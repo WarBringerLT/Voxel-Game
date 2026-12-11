@@ -28,6 +28,11 @@ impl CameraSnapshot {
         Self { eye, yaw, pitch }
     }
 
+    /// Same fields as `voxel_player::CameraPose` (WP-P00 → I01 → E06).
+    pub const fn from_pose(eye: [f32; 3], yaw: f32, pitch: f32) -> Self {
+        Self::new(eye, yaw, pitch)
+    }
+
     pub fn eye_vec3(self) -> Vec3 {
         Vec3::from_array(self.eye)
     }

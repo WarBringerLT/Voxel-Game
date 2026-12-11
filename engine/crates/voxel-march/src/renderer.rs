@@ -329,16 +329,6 @@ fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-#[cfg(test)]
-mod size_checks {
-    use super::*;
-
-    #[test]
-    fn frame_uniforms_matches_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<FrameUniforms>() as u64, UNIFORM_SIZE);
-    }
-}
-
 fn upload_block_colors(queue: &wgpu::Queue, buf: &wgpu::Buffer, table: &BlockTable) {
     let mut colors = [[0.0f32; 4]; 256];
     for id in 0..256u16 {
@@ -354,4 +344,14 @@ fn upload_block_colors(queue: &wgpu::Queue, buf: &wgpu::Buffer, table: &BlockTab
         ];
     }
     queue.write_buffer(buf, 0, bytemuck::cast_slice(&colors));
+}
+
+#[cfg(test)]
+mod size_checks {
+    use super::*;
+
+    #[test]
+    fn frame_uniforms_matches_wgsl_layout() {
+        assert_eq!(std::mem::size_of::<FrameUniforms>() as u64, UNIFORM_SIZE);
+    }
 }
