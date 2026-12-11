@@ -377,6 +377,13 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Birch: short trunk under canopy; tip + apex **dense connected leaf clusters** (solid discs) so primary/shadow rays stop; trunk tip overwritten with leaves. Oak gets tip clusters too. Spruce untouched.
 - Branch: `cursor/birch-leaf-clusters-6883`
 
+## 2026-12-11 — Birch redesign: skeleton + cut-in clumps (#61)
+
+- Owner rejected the prior #61 canopy (hidden branches / lollipops). Held merge until a redesign matched a Junopii-style reference and owner OK'd captures.
+- **Birch:** leaning segmented white trunk; upward primary/secondary forks (intentional skeleton gaps); tip foliage is solid `birch_clump` cube-stamp masses with random AIR surface cut-ins so bubbles aren't perfect. No occluded stub poles through a single blob.
+- Oak tip clusters + spruce unchanged. Captures: store `media/window-verify/birch-cutins-*` (+ reference `birch-reference-junopii.png`).
+- Branch: `cursor/birch-leaf-clusters-6883`
+
 ## 2026-12-11 — Marcher skip wins (VG-50)
 
 - **Shadows (grass-column max):** up-facing hits start shadow DDA on **4×** LOD; switch to column-max heightfield past a short contact band (~96 cubes / `0.25× lod_enter`). Medium near DDA band tightened 2400→768. Side faces keep longer brick DDA with 2× at mid range.
