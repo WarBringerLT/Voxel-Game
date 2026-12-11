@@ -1,0 +1,111 @@
+# User requirements (durable voice)
+
+**Purpose:** Survive chat summarization. Agents must treat this as the owner’s stated needs. If this file and a doc disagree on a **LOCKED** item, fix the doc — do not quietly reinterpret the user.
+
+**Source:** Owner prefs + Stage 0 locks captured 2026-12-11 (Europe/London). Update when the owner corrects you; never invent preferences.
+
+---
+
+## Product intent (in the owner’s words / gist)
+
+- Build a **broad farming-sim style game** on a **custom cube-first voxel engine**, delivered in **stages**.
+- **Design and documentation first** — no gameplay/engine code until roadmap, repo layout, and stacked work packages are agreed.
+- Prefer **work packages** later agents can own independently that **stack**: foundation → engine → content → sim systems.
+- Keep an **`AI/` cache** (changelog, handoff, decisions, notes, **this file**) so agents stay aligned across sessions.
+- Local Windows workflow: **`pull_latest.bat`** + **`build_release.bat`** once the play PC has the toolchain.
+
+## Fantasy & early UX
+
+- Early UX: **launcher** (in-process splash, not a separate process), **Main Menu** (New / Continue / Load / Settings), **ESC pause** overlay.
+- **UI language: English** for now.
+- **Player scale: realistic.**
+- Multi-threaded from day one; **NVIDIA GPU** from day one with **rich graphics settings**.
+- **A★ intro:** spawn at **house + grass field**, free **low-tier lawnmower**, **rake/collector** attachment with **liter** capacity, dump at **bunker silo**.
+- Silo objective: **visual fill**; at **≥80%** of the **field objective** dumped → **one-shot £3000**; **lease** gear early, **buy** later (FS-like).
+- Broader **FS 25/26**-style field pipeline is a long-term goal, but **stage scope stays a lean A★ loop first**: harvest → piles → collect → sell/credit → unlock machines.
+- **Mass-cut surplus** stays mainly as **ground piles** (FS-style), not inventory-primary.
+
+## Art look (**LOCKED** — owner refs 2026-12-11)
+
+Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md). Ref stills: [`docs/art/refs/`](../docs/art/refs/) (Project store originals under `media/art-refs/` stay intact).
+
+- **Inch-scale** voxels; **dense** cuttable wheat / flowers / pumpkins (carpet density).
+- **Golden-hour** warmth: long shadows, volumetric warm haze (`#D6C78F` class), optional godrays.
+- Palette: saturated **golds / greens / reds**; cream **house** + brown **barn** + **red tractor**; dirt double-tracks.
+- Cameras: aerial scout, immersive crop, **third-person tractor**, first-person path.
+- Dense foliage is a **perf stress case** — leave-world cuts, cascade shadows, haze LOD (not per-frame brick rewrites).
+
+## Engine & hardware
+
+- Stack: **Rust + wgpu**, custom cube-first (not Unity/Unreal/Bevy-as-product).
+- Brick / LOD visual quality should match the **reference video author’s layout**; brick size follows that approach → **LOCKED 8³**.
+- Reference play target: **RTX 3060 Laptop 6 GB** + **Ryzen 5600H**; game **RAM working set 10–24 GB** (machine may have 64 GB — that is headroom for IDE/agents, not a license to bloat).
+- Cost driver = **ray steps** + **edit/GPU sync**, not total cube count.
+- Never animate debris by rewriting world bricks every frame (**leave-world** debris → piles / GPU flight plans).
+- Shadows default: **cascaded heightfield / brick-mip** (not uncapped grass shadow rays).
+
+## World & saves
+
+- Saves **reference a stock map** and store **player deltas only**; **never duplicate** stock maps per save.
+- One Stage 2 map: **`homestead_01`**, default envelope **320 × 320 m**.
+- Capacity UI = **liters** first (kg optional later via settings).
+- **Bunker silo** = flat concrete **horizontal** silo (naming).
+
+## Multiplayer
+
+- Up to **4-player coop**.
+- Main-menu **Host / Join**.
+- Usernames **4–16 alphanumeric**.
+- **Python** session server on port **43933**, **no auth** for now.
+- Networking: **TCP only**.
+- Host-authoritative; Python server is a **relay** in v1; **voxel truth stays on host Rust sim**.
+
+## Process / agent expectations
+
+- Agents update `AI/` when they make meaningful progress.
+- Parallel lanes from `docs/WORK_PACKAGES.md` — do not collide ownership.
+- Windows PC (DESKTOP-6D5VA75): clone at `D:\Programming\Voxel-Game`; Rust stable MSVC installed; bats smoke-tested on docs PR branch.
+
+---
+
+## Locked checklist (mirror of VISION — keep in sync)
+
+| # | Lock |
+|---|---|
+| 1 | Brick **8³** |
+| 2 | UI **English** |
+| 3 | Mass-cut → **ground piles** |
+| 4 | In-process splash; threads; NVIDIA settings |
+| 5 | Realistic player scale |
+| 6 | **Rust + wgpu** |
+| 7 | Ref HW **3060 6GB + 5600H**; WS **10–24 GB** |
+| 8 | A★ lawnmower / rake / bunker silo / liters |
+| 9 | Map **`homestead_01` only** (Stage 2) |
+| 10 | Shadows **cascades** default |
+| 11 | MP ≤4, host-auth, Python **:43933**, no auth |
+| 12 | Silo visual fill; **£3000 once** at **≥80%** field objective |
+| 13 | Net **TCP only** |
+| 14 | Envelope **320×320 m** default |
+| 15 | Lease early → buy later (document now) |
+| 16 | Art: golden-hour dense pastoral; house+barn+red tractor — `docs/art/` |
+
+## Still open (owner must confirm lead proposals)
+
+See [CONCEPT_LEAD.md](CONCEPT_LEAD.md) §Proposed locks + `docs/art/ART_DIRECTION.md` open questions. Summarized:
+
+1. Exact authored coords for house / field / silo inside 320 m (sketch exists).  
+2. Stage 2 field: green scrub vs early gold wheat carpet.  
+3. Sunflower vs canola Stage 5 ID; trees as props vs world voxels.  
+4. Keep silo visual fill after £3000 vs reset (lead default: **keep**).  
+5. Lease fee placeholder numbers.
+
+---
+
+## Anti-requirements (do not “helpfully” add)
+
+- No full FS ferment / lime / cultivate chains in Stage 2.
+- No UDP “just in case.”
+- No second stock map until multi-map is unlocked.
+- No separate launcher process.
+- No inventing asset licenses or fake release binaries.
+- No forcing PR merges; docs acceptance is WP-D01.

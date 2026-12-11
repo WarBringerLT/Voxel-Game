@@ -4,22 +4,30 @@ _Update before ending a session._
 
 ## Current
 
-- **Branch:** `cursor/voxel-farm-design-docs-82df`
-- **PR:** https://github.com/WarBringerLT/Voxel-Game/pull/1
-- **Phase:** Stage 0 documentation (no game/engine source yet)
-- **Task:** VG-1 — deepened MP packet/crypto docs on PR #1
-- **Stacked:** PR #2 (`cursor/ai-requirements-lead-ed7d`) may need restack after this push
+- **Branches / PRs:**
+  - Docs: `cursor/voxel-farm-design-docs-82df` → https://github.com/WarBringerLT/Voxel-Game/pull/1
+  - AI lead: `cursor/ai-requirements-lead-ed7d` → https://github.com/WarBringerLT/Voxel-Game/pull/2 (stacked on #1; restacked onto packet/crypto tip)
+- **Phase:** Stage 0 documentation + AI memory deepening (**no** game/engine source)
+- **Windows PC:** toolchain ready at `D:\Programming\Voxel-Game` (rustc 1.100.1 MSVC; bats smoke OK)
 
-## Next (after docs acceptance)
+## What landed (AI lead pass)
 
-1. WP-D01 acceptance  
-2. Parallel: WP-E01 + WP-C01/C02 + WP-N01/N01b (TCP + crypto)  
-3. Restack PR #2 onto new #1 head if needed  
+- `AI/USER_REQUIREMENTS.md` — durable owner requirements (survives summarization)
+- `AI/CONCEPT_LEAD.md` — opinionated lead: layout sketch, lease placeholders, Stage 1 waves, risks
+- NOTES / README / this HANDOFF refreshed
+
+## Next
+
+1. **Owner ack** on CONCEPT_LEAD §9 (silo keep-fill, lease placeholders, homestead coords) → promote **D20–D22** (D19 = art direction locked on PR #1; D16–D18 = MP crypto)
+2. WP-D01 acceptance / merge path for PR #1 (human)
+3. After merge: `pull_latest.bat` on Windows; start Wave A (`WP-E01` ∥ `WP-C01` ∥ `WP-N01` ∥ `WP-T01`)
+4. Do **not** start WP-G* before E06 + C02 + U01
 
 ## Blockers
 
-- None for docs. Opens: art layout; keep silo fill (default keep); lease fees; optional TOFU host pin later.
+- Waiting on owner ack for three proposed locks (see CONCEPT_LEAD).
+- Bats not on `main` until PR #1 merges (use docs branch).
 
 ## Claims in flight
 
-- (finishing MP security docs push)
+- AI requirements / concept lead on `cursor/ai-requirements-lead-ed7d` (restack done)

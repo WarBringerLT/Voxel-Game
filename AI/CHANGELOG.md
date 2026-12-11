@@ -2,6 +2,14 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — AI lead: durable user requirements + concept analysis
+
+- Added `AI/USER_REQUIREMENTS.md` — owner needs/locks for post-summarization memory (includes art locks pointer).
+- Added `AI/CONCEPT_LEAD.md` — alternatives explored; proposed locks (keep silo fill, lease placeholders, homestead layout sketch); Stage 1 dependency waves; risk register.
+- Refreshed `NOTES.md`, `HANDOFF.md`, `README.md` (index new files).
+- Restacked onto PR #1 tip after art-direction docs.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/2
+
 ## 2026-12-11 — Art direction from owner refs
 
 - Added `docs/art/ART_DIRECTION.md` + `docs/art/refs/` (6 PNGs copied; store originals intact).

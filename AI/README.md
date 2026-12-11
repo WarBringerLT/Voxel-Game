@@ -10,6 +10,8 @@ This folder is the **cross-session memory** for coding agents working on Voxel-G
 | [DECISIONS.md](DECISIONS.md) | Locked decisions + pointers into `docs/` |
 | [HANDOFF.md](HANDOFF.md) | Current crumb trail: what’s in flight, blockers, next claims |
 | [NOTES.md](NOTES.md) | Optimized working notes (perf numbers, pitfalls) — keep short |
+| [USER_REQUIREMENTS.md](USER_REQUIREMENTS.md) | **Owner voice** — durable needs after chat memory squash; agents read first |
+| [CONCEPT_LEAD.md](CONCEPT_LEAD.md) | Lead analysis: alternatives, proposed locks, Stage 1 sequence, risks |
 
 Do **not** put secrets, personal saves, or large binaries here. Do **not** duplicate full docs — **link** to `docs/**` paths.
 

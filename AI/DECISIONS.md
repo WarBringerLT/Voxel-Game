@@ -24,4 +24,12 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D18 | v1 **server-mediated** keys (relay can read); host still world authority | SECURITY, ARCHITECTURE |
 | D19 | Art direction: golden-hour dense pastoral voxels (refs in `docs/art/refs/`) | ART_DIRECTION, VISION |
 
-Update VISION when adding rows.
+### Proposed (awaiting owner ack — see CONCEPT_LEAD.md)
+
+| ID | Proposal | Default in lead |
+|---|---|---|
+| D20 | Keep silo visual fill after £3000 | **Keep** (trophy / capacity) |
+| D21 | Lease fee placeholders for UI wiring | Collector £400+£25/day; mid mower later |
+| D22 | Exact authored coords for `homestead_01` landmarks | Sketch in WORLD_AND_SAVES + CONCEPT_LEAD §3C |
+
+Update VISION when promoting proposals to locked rows. D19 is **art direction** (locked on PR #1); do not reuse that ID for proposals.
