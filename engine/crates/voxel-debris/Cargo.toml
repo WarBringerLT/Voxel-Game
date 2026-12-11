@@ -1,0 +1,20 @@
+[package]
+name = "voxel-debris"
+description = "Leave-world debris entity cubes: cut → entity flight without per-frame brick dirty (WP-E09)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+log = "0.4"
+voxel-blocks = { path = "../voxel-blocks" }
+voxel-bricks = { path = "../voxel-bricks" }
+voxel_engine = { path = "../.." }
+# Instance draw path after the E06 marcher (same Vulkan-only wgpu features).
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+[dev-dependencies]
+voxel-blocks = { path = "../voxel-blocks" }

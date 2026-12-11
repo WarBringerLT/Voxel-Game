@@ -28,6 +28,7 @@ voxel_game [OPTIONS]
 | *(default)* | Splash → Main Menu |
 | `--walkable` | Skip menu; walkable map + player + marcher + F3 overlay (WP-I01) |
 | `--march-smoke` | Tiny fly-cam slab (WP-E06 regression only) |
+| `--debris-smoke` | Cut ~1k leave-world debris over a slab (WP-E09) |
 | `--frames <N>` | Present N frames, then exit 0 |
 | `--seconds <N>` | Run N wall-clock seconds, then exit 0 |
 | `--width` / `--height` | Window size (default 1920×1080) |

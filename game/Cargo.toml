@@ -18,3 +18,5 @@ voxel-bricks = { path = "../engine/crates/voxel-bricks" }
 voxel-blocks = { path = "../engine/crates/voxel-blocks" }
 voxel-player = { path = "../engine/crates/voxel-player" }
 voxel-walkable-map = { path = "../engine/crates/voxel-walkable-map" }
+# WP-E09 leave-world debris (`--debris-smoke`).
+voxel-debris = { path = "../engine/crates/voxel-debris" }

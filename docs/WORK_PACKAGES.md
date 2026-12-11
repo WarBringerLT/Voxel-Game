@@ -124,7 +124,13 @@ P00 (player) ─────────────→ I01
 - **Status:** **COMPLETE** on `main` (PR #36, `e5ecd03`)
 
 ### WP-E09 — Leave-world entity cubes · **After walkable**
-- **Docs:** PHYSICS, PERFORMANCE, ENGINE entity table · **Depends on:** E06 (draw path), E02 · **Done when:** 1k airborne without per-frame brick dirty storm · **Parallel-safe:** with E07/E08
+- **Docs:** PHYSICS, PERFORMANCE, ENGINE entity table
+- **Depends on:** E06 (draw path), E02
+- **Owns:** crate `voxel-debris` (`engine/crates/voxel-debris`). Leave-world debris entities, batched `CutQuery` → remove-once + spawn, CPU integrate without brick writes while flying, instance snapshot + [`DebrisDrawer`] after the marcher. `--debris-smoke` on `voxel_game`
+- **Non-scope:** settle → piles / `UpsertPile` (WP-P01); GPU flight plans (WP-P02); mass-cut surplus piles (WP-P03); shared world depth with the marcher
+- **Done when:** 1k airborne without per-frame brick dirty storm (unit test); cut dirties once then flight keeps `dirty_count == 0`
+- **Parallel-safe:** with E07/E08
+- **Status:** in flight `cursor/wp-e09-leave-world-debris-e9c1`
 
 ### WP-E10 — Cascade shadow default · **After walkable**
 - **Docs:** PERFORMANCE shadows, SETTINGS technique dropdown · **Depends on:** E06

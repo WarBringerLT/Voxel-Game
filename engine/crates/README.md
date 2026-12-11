@@ -11,6 +11,7 @@ Leaf crates on the engine side of the workspace (for example the block table and
 | `voxel-upload` | WP-E05 | Budgeted CPU→GPU brick upload (caps, dirty drain, counters) |
 | `voxel-march` | WP-E06 | Primary ray marcher (consumes `voxel-upload`) |
 | `voxel-stream` | WP-S01 | Chunk residency rings + load/unload hysteresis |
+| `voxel-debris` | WP-E09 | Leave-world debris entities + instance draw (no per-frame brick dirty) |
 
 Rules:
 

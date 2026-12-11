@@ -1828,6 +1828,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-debris"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "log",
+ "voxel-blocks",
+ "voxel-bricks",
+ "voxel_engine",
+ "wgpu",
+]
+
+[[package]]
 name = "voxel-march"
 version = "0.1.0"
 dependencies = [
@@ -1919,6 +1932,7 @@ dependencies = [
  "log",
  "voxel-blocks",
  "voxel-bricks",
+ "voxel-debris",
  "voxel-march",
  "voxel-perf-hud",
  "voxel-player",
