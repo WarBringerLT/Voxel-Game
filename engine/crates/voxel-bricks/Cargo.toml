@@ -1,0 +1,15 @@
+[package]
+name = "voxel-bricks"
+description = "Voxel-Game sparse 8x8x8 brick storage: voxel reads, edits, dirty-brick tracking and solid queries (WP-E02)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Block ids and the SOLID flag. No GPU or windowing dependency belongs in this crate.
+voxel-blocks = { path = "../voxel-blocks" }
+
+[[bench]]
+name = "bricks"
+harness = false

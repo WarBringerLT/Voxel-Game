@@ -1,6 +1,6 @@
 # Engine architecture (cube-first)
 
-Design contract for the custom voxel engine. **No implementation in Stage 0.**
+Design contract for the custom voxel engine. Implementation started with Stage 1; what exists is listed in [`engine/README.md`](../../engine/README.md).
 
 Performance detail, streaming, and save/world layering live in sibling docs — keep this file as the structural contract.
 
@@ -33,20 +33,67 @@ Performance detail, streaming, and save/world layering live in sibling docs — 
 
 ## Coordinate systems
 
+One convention for the engine, the game, map data and tools (decisions D28 to D30 in [`AI/DECISIONS.md`](../../AI/DECISIONS.md)). **Canonical place for every axis assumption** — change here and in `voxel_bricks::coords` once.
+
 | Space | Unit | Notes |
 |---|---|---|
-| Cube grid | 1 cube | Integer `(x,y,z)`; +Y up |
-| Brick grid | 1 brick = **8** cubes | `brick = floor(cube / 8)` |
-| World meters | `cube * 0.0254` | UI / physics SI helpers |
+| Cube / voxel grid | 1 cube | Integer `(x,y,z)`; cell fills `[x,x+1)` on each axis |
+| Brick grid | 1 brick = **8** cubes | `brick = floor(cube / 8)` toward −∞ |
+| Chunk grid | 1 chunk = **16** bricks = 128 cubes | Streaming grain ([STREAMING.md](STREAMING.md)) |
+| World (continuous) | 1.0 = one cube | Physics / camera; **not** metres |
+| World metres | `cube * 0.0254` | UI / authored map data only |
+
+### World axes
+
+| Axis | Points |
+|---|---|
+| +X | East |
+| +Y | Up |
+| +Z | North |
+
+- **Handedness: left-handed.** With +X east and +Y up, a right-handed frame would put +Z south; here +Z is north. Use left-handed view and projection maths (in `glam` terms `look_to_lh` and `perspective_lh`, never the `_rh` forms). A camera that looks north with no roll sees +X to its right and +Y up, which is also wgpu clip space (+X right, +Y up, depth 0 near to 1 far), so no axis is flipped between world and screen.
+- **Origin.** For `homestead_01`, `X = 0, Z = 0` is the centre of the 1280 m envelope, so the map spans ±640 m on X and Z and half of all coordinates are negative. What sits at `Y = 0` is stated per map.
+- **Negative coordinates are normal.** Floor means toward minus infinity: `brick = cube.div_euclid(8)`, cell in brick `= cube.rem_euclid(8)`, chunk `= brick.div_euclid(16)`. Rust `/` and `%` truncate toward zero and put cube −1 in brick 0, which is wrong.
+- **Linear memory order** (voxel indices in a brick, brick indices in a chunk, dense `read_box` / `write_box` buffers): **X fastest, then Z, then Y.** One brick occupancy word is one XZ layer (`index = x + 8·z + 64·y`).
+
+### Units
+
+- One world unit is one cube, one inch, exactly 0.0254 m. Positions, sizes, speeds (cubes/s) and accelerations inside the engine are in cubes. Meters appear only at the edges: UI, authored map data, and tuning values quoted from design docs. `cubes = meters / 0.0254` (1 m ≈ 39.37 cubes); round to the nearest cube where a whole cube is needed.
+- Integer cube `(x, y, z)` is the cell that fills `[x, x+1)` on each axis. The cube that contains a float point `p` is `floor(p)` per axis. A float coordinate with a whole value lies on a cube face, not at a cube centre.
+- Float positions are `f32` cubes. At the edge of `homestead_01` (±25,200 cubes) the spacing between adjacent `f32` values is 1/512 cube (0.05 mm).
+- Angles are radians.
+
+### Heading and camera pose
+
+- **Yaw** is a compass bearing: 0 faces north (+Z), π/2 faces east (+X). It increases clockwise seen from above. **Pitch** is 0 when level and positive looking up. There is no roll.
+- `forward = (sin yaw · cos pitch, sin pitch, cos yaw · cos pitch)` and `right = (cos yaw, 0, −sin yaw)`. At yaw 0, forward is +Z and right is +X.
+- A camera pose is an eye position in cubes plus yaw and pitch. Packages that hand a camera to each other pass exactly these values.
+
+### Model space and map data
+
+- **Models** (`.vmodel`, [DATA.md](DATA.md)) use the same axes: +X right, +Y up, +Z forward. A model placed with yaw 0 faces north.
+- **Map data in meters** (plots, POIs) is `(x_m, z_m)` with +X east, +Z north and the origin at the map centre. A polygon is counter-clockwise ([PLOTS.md](../gameplay/PLOTS.md) `boundary`) when it runs counter-clockwise on a north-up map, which is a positive shoelace sum `Σ (x_i · z_{i+1} − x_{i+1} · z_i)`.
+
+### From Blender
+
+Blender is right-handed and Z-up, and its default unit is the meter.
+
+```
+engine (X, Y, Z) = (blender x, blender z, blender y) / 0.0254
+```
+
+- Blender's top view is then the map: Blender +X is east, Blender +Y is north, Blender +Z is up. Model a vehicle with its nose toward Blender +Y.
+- The swap changes handedness, so triangle winding reverses. [`tools/voxelize`](../../tools/voxelize/README.md) ignores winding.
+- No Forward/Up setting of Blender's OBJ exporter produces this mapping, because every setting is a rotation and this is not. The exporter's default (Forward −Z, Up Y) writes `(x, z, −y)`, which mirrors the model north to south. WP-T02 applies the swap itself; `tools/voxelize` passes mesh X, Y, Z through unchanged.
 
 ## Bricks
 
 Each brick stores:
 
 - Dense or sparse **palette indices** for 8³ cells (see [DATA.md](DATA.md))
-- Occupancy bitmask (512 bits) and/or local solid AABB
-- Dirty flag / revision counter for GPU upload
-- Optional neighbour hints
+- Occupancy bitmask (512 bits) — bit set ⇔ cell is non-air
+- Revision counter for GPU upload; dirty set on the world map
+- Optional neighbour hints (not in WP-E02)
 
 Empty bricks omitted from the sparse map.
 
@@ -55,7 +102,55 @@ Empty bricks omitted from the sparse map.
 1. **Allocate** on first solid write  
 2. **Edit** increments revision; marks dirty  
 3. **Upload** dirty bricks via budgeted queue ([PERFORMANCE.md](PERFORMANCE.md))  
-4. **GC** empty bricks after settle (delayed OK)
+4. **GC** empty bricks after settle (delayed OK) — WP-E02 drops them from the map immediately when the last non-air cell clears
+
+### Brick map API (crate `voxel-bricks`, WP-E02)
+
+CPU-only leaf crate: `engine/crates/voxel-bricks`. No GPU dependency. Callers depend on it directly (or via a later `voxel_engine` re-export).
+
+| Caller | Use |
+|---|---|
+| Renderer / GPU upload (E05, E06) | `BrickMap::brick`, `is_brick_empty`, `drain_dirty`, `Brick::{revision,mask,encoding,copy_cells,palette,cells_u8,cells_u16}` |
+| Player / gravity | `BrickMap::is_solid_at`, `box_hits_solid` (world AABB in cube units) |
+| Test map generator (C02) | `BrickMap::{set,fill,write_box,read_box}` |
+
+Key types (cube = voxel = one inch):
+
+| Type | Role |
+|---|---|
+| `VoxelPos` / `BrickPos` / `ChunkPos` | Integer grid positions |
+| `VoxelBox` | Half-open voxel AABB (`min` inclusive, `max` exclusive) |
+| `Aabb` | Continuous world box in cube units |
+| `Brick` | One 8³ payload + mask + revision |
+| `BrickMap` | Sparse `HashMap<BrickPos, Brick>` + dirty set + `SolidTable` |
+| `DirtyBrick { pos, revision }` | `revision == 0` means the brick was removed |
+| `SolidTable` | Per-`block_id` collision solidity (from `SOLID` flags, or “all non-air”) |
+| `BlockId` / `AIR` | Re-exported from `voxel-blocks` |
+
+Encodings (payload heap bytes; empty bricks are absent):
+
+| Encoding | When | Payload |
+|---|---|---|
+| Constant | Uniform non-air | **0 B** |
+| Palette | ≤ 16 distinct ids (air included) | **544 B** |
+| Raw | Palette overflow | **1024 B** |
+
+Occupancy mask: 512 bits, word `y` = XZ layer at local height `y`, bit `index & 63` inside the word (`index = x + 8z + 64y`).
+
+**Measured** (release, CI Linux VM, `cargo bench -p voxel-bricks --bench bricks`):
+
+| Op | Result |
+|---|---|
+| Fill 64³ uniform | ~0.07 ms; 512 constant bricks; **0 B** payload |
+| Fill 256×1×256 slab | ~1.3 ms; 1024 bricks |
+| `write_box` 32×16×32 mixed | ~0.09 ms |
+| Hot single-voxel edit | ~33 ns |
+| `is_solid_at` hit+miss pair | ~9 ns |
+| Player-sized `box_hits_solid` | ~50 ns |
+
+Working-set sketch for a 1280×1280 m map at inch scale: ~50 400² surface columns. A 1-brick-thick constant dirt skin is ~4×10⁷ bricks × ~24 B header ≈ **~1 GB** of map overhead with **0 B** cell payload; mixed Palette terrain is the driver (544 B/brick). Stay inside the 10–24 GB band by streaming cold chunks (WP-S01) — do not keep the whole fine volume resident.
+
+Seams left for later packages (not built here): height/canopy maps (E03), budgeted GPU upload + page table (E05), chunk residency / mount (S01), leave-world debris (E09), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints, local solid AABB cache.
 
 ## Ray tracing / marching
 

@@ -59,31 +59,34 @@ Stage 1 **may** stub splash→blank fly-cam; full Main Menu can land late Stage 
 Dependency waves (not calendar). Claim in HANDOFF.
 
 ```
-Wave A (parallel)
+Wave A (done on main)
   WP-E01  engine skeleton + wgpu NVIDIA path
-  WP-C01  blocks table → from docs/content/BLOCKS.md
-  WP-N01  Python TCP hello          ← optional parallel; not Stage 1 exit
-  WP-T01  voxelize stub             ← optional parallel
+  WP-C01  blocks table
+  WP-N01  Python TCP hello
+  WP-T01  voxelize stub
+  CI      GitHub Actions
 
-Wave B
+Walkable wave (owner "where's the game?" — ship before full Stage 1 exit)
   WP-E02  8³ bricks + edits
-  WP-E04  window + threads
-  WP-C02  homestead_01 fixture (SE campus + objective field + silo; see map-v1)
+  WP-E04  window + threads + frame/input hooks
+  WP-E12  F3 debug overlay (FPS / CPU / GPU / RAM)
+  WP-E05  upload — **minimum** needed to show C06 bricks (full caps after)
+  WP-E06  primary ray marcher (adds wgpu `wgsl`)
+  WP-P00  player capsule + gravity + FP camera
+  WP-C06  procedural walkable test map (not homestead_01)
+  WP-I01  voxel_game integration (frames-and-exit + 3060 screenshots)
 
-Wave C
+Shorter path to pixels: E02∥E04 first; E06 can show a fly-cam over C06 before P00 polish;
+I01 is the integration gate. Real deps: E06 needs E02+E04+E05-min; P00 needs E02+E04;
+I01 needs all of the above. Do **not** wait on E03/S01/C02/U01/E07–E10 for walkable.
+
+Post-walkable Stage 1 exit spine
   WP-E03  height map
-  WP-E05  budgeted GPU upload
-  WP-S01  chunk residency (stub OK: warm a sub-rect of 1280²)
-
-Wave D
-  WP-E06  primary ray marcher
-  WP-E07  skips + step heatmap
-  WP-E08  LOD ring 1
-
-Wave E
-  WP-E09  leave-world debris
-  WP-E10  cascade shadows default
-  WP-U01  splash → main menu shell (recommended before G*)
+  WP-S01  chunk residency (stub OK)
+  WP-E05  full budgeted upload
+  WP-E07 / E08 / E09 / E10
+  WP-C02  homestead_01 fixture
+  WP-U01  splash → main menu shell (before G*)
   WP-E11  3060 acceptance scene  ← Stage 1 EXIT GATE
 ```
 
@@ -156,9 +159,9 @@ Canonical: FARMING_SIM_LOOP.md. WPs: G01–G06, P01–P03, V01–V02, U03.
 |---|---|---|
 | Engine | `engine/` | E01–E11 |
 | Game | `game/` | U01, later G*/V* |
-| Content | `assets/` | C01–C02 |
+| Content | `assets/` (+ content crates under `engine/crates/`) | C01–C02, C06 |
 | Server | `server/` | N01+ (parallel optional) |
-| Tools | `tools/` | T01 |
+| Tools | `tools/` | T01–T02 |
 | Docs / AI | `docs/`, `AI/` | update CHANGELOG/HANDOFF each session |
 
 `game` → `engine`. `engine` ↛ `game`. `server` ↛ voxel crates.
@@ -176,11 +179,11 @@ Canonical: FARMING_SIM_LOOP.md. WPs: G01–G06, P01–P03, V01–V02, U03.
 
 ## 9. First PRs (suggested)
 
-1. **E01** — Cargo workspace + wgpu NVIDIA device + README build (**no window** — present is E04)  
-2. **C01** — `blocks` data from BLOCKS.md  
-3. **E02 ∥ E04** — bricks + window/threads/present  
-4. **C02** — minimal homestead fixture (campus + field + silo)  
-5. Continue waves through **E11**
+1. **E01** — Cargo workspace + wgpu NVIDIA device + README build (**done**; no window — present is **E04**)  
+2. **C01** / **T01** / **N01** — done in parallel  
+3. **E02 ∥ E04 ∥ E12** — bricks + window/threads + F3 overlay  
+4. **E05-min + E06 + C06 + P00 → I01** — walkable test build (pixels + WASD)  
+5. Then C02 / E07–E10 / U01 / E11 for Stage 1 exit  
 
 One WP per PR when possible; note claim in HANDOFF.
 

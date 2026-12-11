@@ -3,9 +3,8 @@
 //! # One bring-up at a time
 //!
 //! All Vulkan instance creation and adapter enumeration in this process must
-//! go through this module. [`GpuContext::new`], [`GpuContext::new_for_window`]
-//! and [`list_adapters`] hold a process-wide lock for their whole duration, so
-//! two bring-ups never overlap.
+//! go through this module. [`GpuContext::new`] and [`list_adapters`] hold a
+//! process-wide lock for their whole duration, so two bring-ups never overlap.
 //! Do not call `wgpu::Instance::new` or `enumerate_adapters` anywhere else.
 //!
 //! Why: on the reference laptop (RTX 3060 + Radeon iGPU, NVIDIA 621.47, AMD
@@ -16,6 +15,8 @@
 mod adapter;
 pub mod self_test;
 mod surface;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -74,17 +75,6 @@ impl GpuError {
             self,
             Self::VulkanInitFailed | Self::AdapterSelect(AdapterSelectError::NoAdapters)
         )
-    }
-}
-
-impl From<PresentableSelectError> for GpuError {
-    fn from(error: PresentableSelectError) -> Self {
-        match error {
-            PresentableSelectError::NoneCanPresent { available } => {
-                Self::NoPresentableAdapter { available }
-            }
-            PresentableSelectError::Select(error) => Self::AdapterSelect(error),
-        }
     }
 }
 

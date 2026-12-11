@@ -25,7 +25,7 @@ Exit code 0 on success, 1 on a bad input (message on stderr, no file written), 2
 ## Input rules
 
 - **Scale:** one cube is one inch (`cube * 0.0254` m, [ENGINE.md](../../docs/architecture/ENGINE.md)). The scale is fixed; `--mesh-unit` only says how to read the mesh numbers.
-- **Axes:** +Y up, as in the engine. X and Z pass through unchanged. Blender's OBJ exporter writes +Y up by default.
+- **Axes:** the mesh must already be in engine axes: +X east/right, +Y up, +Z north/forward, left-handed ([ENGINE.md](../../docs/architecture/ENGINE.md) "Coordinate systems"). X, Y and Z pass through unchanged. Blender's OBJ exporter writes +Y up by default, but its default (Forward −Z, Up Y) mirrors the model north to south in these axes, and no Forward/Up setting fixes that. From Blender use `(x, y, z) → (x, z, y)`; see "From Blender" in ENGINE.md.
 - **Blocks:** each OBJ material name (`usemtl`) must be a block `name` in [`assets/blocks.toml`](../../assets/blocks.toml), for example `barn_plank`. Unknown names and `air` are errors. The tool never makes up an ID and never matches by colour (`dirt` and `barn_plank` share one).
 - **Solids:** the faces of each material must form a closed surface on their own. That surface is filled solid with the material's block. Where two materials overlap, the one that appears later in the file wins. Normals and winding do not matter.
 - **Pivot:** the mesh origin becomes the model's `origin`.
@@ -43,7 +43,7 @@ A centre exactly on the surface counts as inside when the solid is on its +X, +Y
 - Fill is solid, about 37 bytes of JSON per cube, so a 100 × 100 × 100 solid is over 30 MB. Large buildings need the brick or binary form first.
 - Same-material shells that overlap cancel out where they overlap (even-odd). A shell inside another of the same material is a cavity.
 - An open surface is reported when a column has an odd number of crossings; a surface with two holes in line may pass unnoticed.
-- No Blender code here. WP-T02 can export OBJ and call this script, or import `voxelize_lib` inside Blender (convert Blender's Z-up to Y-up first) and call `solid.voxelize` and `vmodel.write`.
+- No Blender code here. WP-T02 can export OBJ and call this script, or import `voxelize_lib` inside Blender (map Blender `(x, y, z)` to `(x, z, y)` first) and call `solid.voxelize` and `vmodel.write`.
 
 ## Layout
 
