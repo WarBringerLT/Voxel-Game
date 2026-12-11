@@ -13,3 +13,6 @@ thiserror = "2"
 # Vulkan is the only compiled backend: the stack lock is "Rust + wgpu (Vulkan)"
 # (docs/ux/SETTINGS.md), so DX12/GL/Metal are left out on purpose.
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan"] }
+
+[dev-dependencies]
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
