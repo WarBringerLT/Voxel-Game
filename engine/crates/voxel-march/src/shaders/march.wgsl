@@ -528,7 +528,10 @@ fn heatmap_color(steps: u32) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
+    // UV comes from clip xy (`uv = pos * 0.5 + 0.5`) with wgpu Y-up, so NDC is
+    // `uv * 2 - 1` with **no** extra Y flip. A `1 - uv.y * 2` form assumes
+    // top-left UV and inverted first-person framing (ground in the upper FOV).
+    let ndc = in.uv * 2.0 - 1.0;
     let near = frame.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
     let far = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     let p0 = near.xyz / near.w;

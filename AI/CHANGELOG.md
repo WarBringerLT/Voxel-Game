@@ -221,3 +221,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `voxel-march`: near 1× / far 2× virtual cubes with enter/exit hysteresis (`LodConfig`, GPU `lod_enter`/`lod_exit`); CPU `TraceOptions::with_lod` + step A/B test.
 - Docs: ENGINE / PERFORMANCE / WORK_PACKAGES / HANDOFF claim `8acc`.
 - Branch: `cursor/wp-e08-lod-ring1-8acc` · **Merged** #36 (`e5ecd03`)
+
+## 2026-12-11 — First-person orientation inverted (NDC Y)
+
+- After demo-camera #34, 3060 walkable capture showed green/brown voxels but **ground in the upper half** and grey void below (upside-down / under-the-plane). Pitch, LH `look_to_lh` / `perspective_lh`, and PPM blit were fine.
+- Root cause: march fullscreen UV is built from wgpu Y-up clip (`uv = pos·0.5 + 0.5`), but `fs_main` reconstructed `ndc.y = 1 − uv.y·2` (top-left UV assumption) → vertical flip of primary rays.
+- Fix: `ndc = uv·2 − 1` (no extra Y flip). Headless regression: looking-down camera puts more sky-like colour at texture row ~0 than near the bottom. Docs: ENGINE.md NDC note. **Does not** touch `voxel-player` / ground collision (VG-41).
+- Branch: `cursor/fix-fp-orientation-ndc-y-3439`

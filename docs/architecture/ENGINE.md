@@ -52,6 +52,7 @@ One convention for the engine, the game, map data and tools (decisions D28 to D3
 | +Z | North |
 
 - **Handedness: left-handed.** With +X east and +Y up, a right-handed frame would put +Z south; here +Z is north. Use left-handed view and projection maths (in `glam` terms `look_to_lh` and `perspective_lh`, never the `_rh` forms). A camera that looks north with no roll sees +X to its right and +Y up, which is also wgpu clip space (+X right, +Y up, depth 0 near to 1 far), so no axis is flipped between world and screen.
+- **Primary march NDC:** the fullscreen triangle builds UV from clip xy (`uv = pos·0.5 + 0.5`, Y-up). Reconstruct rays with `ndc = uv·2 − 1` — do **not** apply a top-left `1 − uv.y·2` flip. Negative pitch (looking down) must put ground in the **lower** half of the frame.
 - **Origin.** For `homestead_01`, `X = 0, Z = 0` is the centre of the 1280 m envelope, so the map spans ±640 m on X and Z and half of all coordinates are negative. What sits at `Y = 0` is stated per map.
 - **Negative coordinates are normal.** Floor means toward minus infinity: `brick = cube.div_euclid(8)`, cell in brick `= cube.rem_euclid(8)`, chunk `= brick.div_euclid(16)`. Rust `/` and `%` truncate toward zero and put cube −1 in brick 0, which is wrong.
 - **Linear memory order** (voxel indices in a brick, brick indices in a chunk, dense `read_box` / `write_box` buffers): **X fastest, then Z, then Y.** One brick occupancy word is one XZ layer (`index = x + 8·z + 64·y`).
