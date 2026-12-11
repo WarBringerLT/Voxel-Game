@@ -554,6 +554,10 @@ struct Column {
     stem_h: i32,
     head: u16,
     head_h: i32,
+    /// Omit stem cubes in `top+1 ..= top+hollow_below` (tall crop interiors).
+    /// Keeps the visible head height while emptying the field's body so rays
+    /// skip empty mid bricks; plot-edge columns leave this at 0.
+    hollow_below: i32,
 }
 
 impl Column {
@@ -569,7 +573,11 @@ impl Column {
         } else if y == self.top {
             self.surface
         } else if y <= self.top + self.stem_h {
-            self.stem
+            if y <= self.top + self.hollow_below {
+                AIR
+            } else {
+                self.stem
+            }
         } else if y <= self.top + self.stem_h + self.head_h {
             self.head
         } else {
@@ -608,6 +616,7 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
         stem_h: 0,
         head: AIR,
         head_h: 0,
+        hollow_below: 0,
     };
     let h = |salt| hash01(x, 0, z, salt);
 
@@ -685,6 +694,14 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                         } else {
                             p.wheat_stem
                         };
+                        // Shell the field: keep a full stalk belt at the plot
+                        // rim so side views stay opaque; hollow interior stems
+                        // under the head so mid-Y bricks go empty (march cost).
+                        const EDGE_FULL: i32 = 48;
+                        const STEM_COLLAR: i32 = 4;
+                        if edge > EDGE_FULL {
+                            c.hollow_below = (c.stem_h - STEM_COLLAR).max(0);
+                        }
                     }
                 }
                 PlotKind::Stubble => {
@@ -772,6 +789,8 @@ fn lay_ground(world: &mut BrickMap, f: &Fields, p: &Palette, progress: &mut dyn 
                 }
             }
             for (i, brick) in cells.iter().enumerate() {
+                // All-air mid stacks (hollow crop interiors) are dropped by
+                // insert_brick_cells — no empty atlas slots.
                 world.insert_brick_cells(BrickPos::new(bx, by0 + i as i32, bz), brick);
             }
         }
@@ -1192,7 +1211,9 @@ fn crown_core(world: &mut BrickMap, cx: i32, cy: i32, cz: i32, rx: f32, ry: f32,
     }
 }
 
-/// Leaf puffs (3–5 cube clumps) on the shell of an ellipsoid crown.
+/// Leaf puffs (2–4 cube clumps) tight on the shell of an ellipsoid crown.
+/// Centres stay inside ~0.88 of the crown radius and droop is mild so spikes
+/// do not float in open air (also fewer empty mid-air bricks for the marcher).
 #[allow(clippy::too_many_arguments)]
 fn crown(
     world: &mut BrickMap,
@@ -1210,18 +1231,16 @@ fn crown(
         let u = hash01(cx, i, cz, seed as u32);
         let v = hash01(cx, i, cz, seed as u32 + 1);
         let w = hash01(cx, i, cz, seed as u32 + 2);
-        // Uniform in the ellipsoid, biased to the outer shell (leaves are
-        // on the outside of a crown).
         let a = u * std::f32::consts::TAU;
         let cos_t = v * 2.0 - 1.0;
         let sin_t = (1.0 - cos_t * cos_t).sqrt();
-        // Shell only: the interior is the solid core.
-        let r = 0.72 + 0.28 * w;
+        // Shell band hugging the solid core (not the far outer ellipsoid).
+        let r = 0.58 + 0.30 * w;
         let px = cx + (a.cos() * sin_t * r * rx) as i32;
         let pz = cz + (a.sin() * sin_t * r * rx) as i32;
         let side = (sin_t * r).powi(2);
         let py = cy + (cos_t * r * ry) as i32 - (side * droop) as i32;
-        let s = 3 + (hash01(cx, i, cz, seed as u32 + 3) * 3.0) as i32;
+        let s = 2 + (hash01(cx, i, cz, seed as u32 + 3) * 3.0) as i32;
         let leaf = if hash01(cx, i, cz, seed as u32 + 4) < 0.55 {
             ids[0]
         } else {
@@ -1292,13 +1311,14 @@ fn plant_tree(
                     p.birch,
                 );
             }
+            // Core + shell radii matched so puffs sit on the core surface.
             crown_core(
                 world,
                 x,
                 cy - sc(8.0),
                 z,
-                sc(56.0) as f32,
-                sc(92.0) as f32,
+                sc(62.0) as f32,
+                sc(100.0) as f32,
                 p.vine,
             );
             crown(
@@ -1306,12 +1326,12 @@ fn plant_tree(
                 x,
                 cy,
                 z,
-                sc(78.0) as f32,
-                sc(120.0) as f32,
-                sc(1700.0),
+                sc(68.0) as f32,
+                sc(108.0) as f32,
+                sc(1200.0),
                 [p.leaves, p.vine],
                 x ^ z,
-                26.0 * scale,
+                8.0 * scale,
             );
         }
         TreeKind::Oak => {
@@ -1320,7 +1340,7 @@ fn plant_tree(
             let cy = base + h + sc(60.0);
             for b in 0..6 {
                 let a = b as f32 / 6.0 * std::f32::consts::TAU + hash01(x, b, z, 34);
-                let r = sc(80.0) as f32;
+                let r = sc(70.0) as f32;
                 branch(
                     world,
                     [x, base + h - sc(20.0), z],
@@ -1333,18 +1353,18 @@ fn plant_tree(
                     p.log,
                 );
             }
-            crown_core(world, x, cy, z, sc(92.0) as f32, sc(70.0) as f32, p.vine);
+            crown_core(world, x, cy, z, sc(96.0) as f32, sc(74.0) as f32, p.vine);
             crown(
                 world,
                 x,
                 cy,
                 z,
-                sc(125.0) as f32,
-                sc(95.0) as f32,
-                sc(2300.0),
+                sc(104.0) as f32,
+                sc(80.0) as f32,
+                sc(1500.0),
                 [p.vine, p.leaves],
                 x ^ (z * 3),
-                10.0,
+                4.0,
             );
         }
         TreeKind::Conifer => {
@@ -1357,8 +1377,8 @@ fn plant_tree(
                 // Layered tiers: each whorl flares out then steps back in.
                 let whorl =
                     1.0 - ((y - skirt) % sc(46.0).max(1)) as f32 / sc(46.0).max(1) as f32 * 0.35;
-                let r = (sc(95.0) as f32 * (1.0 - t) * whorl) as i32 + 4;
-                let core = r * 6 / 10;
+                let r = (sc(82.0) as f32 * (1.0 - t) * whorl) as i32 + 4;
+                let core = r * 7 / 10;
                 if core > 2 {
                     fill(
                         world,
@@ -1367,9 +1387,10 @@ fn plant_tree(
                         p.vine,
                     );
                 }
-                for i in 0..(r * 3 / 2) {
+                // Spikes hug the tier rim (no floating outer needles).
+                for i in 0..(r) {
                     let a = hash01(x, y + i, z, 51) * std::f32::consts::TAU;
-                    let rr = (0.55 + 0.45 * hash01(x, y + i, z, 52)) * r as f32;
+                    let rr = (0.62 + 0.28 * hash01(x, y + i, z, 52)) * r as f32;
                     let px = x + (a.cos() * rr) as i32;
                     let pz = z + (a.sin() * rr) as i32;
                     let id = if hash01(x, y + i, z, 53) < 0.8 {
@@ -1377,8 +1398,8 @@ fn plant_tree(
                     } else {
                         p.scrub
                     };
-                    let droop = (rr / r as f32 * 8.0) as i32;
-                    fill(world, [px - 2, y - droop, pz - 2], [5, 4, 5], id);
+                    let droop = (rr / r as f32 * 3.0) as i32;
+                    fill(world, [px - 2, y - droop, pz - 2], [4, 4, 4], id);
                 }
                 y += 5;
             }
