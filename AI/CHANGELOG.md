@@ -140,3 +140,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Crate `voxel-bricks` (`engine/crates/voxel-bricks`): sparse `BrickMap`, Constant/Palette/Raw encodings, dirty-brick `drain_dirty`, `is_solid_at` / `box_hits_solid`, bulk `fill` / `write_box`.
 - Axes in `coords` match D28 (+X east, +Y up, +Z north, left-handed, inch voxels); ENGINE.md “Brick map API” + measured memory/bench numbers; linear index order X→Z→Y.
 - Branch: `cursor/wp-e02-voxel-bricks-198d` · PR #15
+
+## 2026-12-11 — WP-E12 perf overlay crate (`voxel-perf-hud`)
+
+- Added `engine/crates/voxel-perf-hud` (WP-E12 leaf crate): 1.0 s FPS / 1% low / 99% high, process+system CPU, process RAM MiB (% of system), NVML GPU/VRAM or **n/a**, bitmap-font WGSL panel, overlay self-cost.
+- Headless PNG proof at Project `media/perf-overlay/panel-headless.png`. F3 / window draw waits on WP-E04 (rest of E12 done-when).
+- Branch: `cursor/perf-overlay-crate-0437` · PR #17

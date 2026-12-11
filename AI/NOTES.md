@@ -20,6 +20,7 @@ Short, high-signal. Prefer linking docs over essays — long memory lives in `US
 - Never animate debris inside world bricks (leave-world → piles / GPU plans).
 - 3060 6GB: cascade shadows default; warm GPU residency bounded; keep ≥1 GB VRAM headroom.
 - Brick **8³**; chunk = 16³ bricks; LOD when fine cube ≈ 1 px.
+- Perf overlay: `engine/crates/voxel-perf-hud` (F3, on by default after E04). GPU util only via NVML; else n/a.
 - Bring Vulkan up only through `voxel_engine::gpu` (one process-wide lock). Two bring-ups at once lost all adapters on the 3060 laptop about one run in three: `engine/README.md`.
 
 ## Gameplay / economy

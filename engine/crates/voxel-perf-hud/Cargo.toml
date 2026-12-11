@@ -1,0 +1,22 @@
+[package]
+name = "voxel-perf-hud"
+description = "In-game performance overlay: frame stats, process/system samples, wgpu panel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Same wgpu major as voxel_engine. `wgsl` is required to compile the overlay shader;
+# the engine crate can stay without it until WP-E06.
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
+# Optional NVIDIA Management Library (nvml.dll / libnvidia-ml.so). Loaded at
+# runtime; missing library → GPU/VRAM lines show "n/a", never a panic.
+libloading = "0.8"
+
+[dev-dependencies]
+# GPU tests open a device only through voxel_engine::gpu (one bring-up lock).
+voxel_engine = { path = "../.." }
+png = "0.18"
+pollster = "1"
+naga = { version = "31", features = ["wgsl-in"] }

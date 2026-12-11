@@ -43,6 +43,7 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 - Cost driver = **ray steps** + **edit/GPU sync**, not total cube count.
 - Never animate debris by rewriting world bricks every frame (**leave-world** debris → piles / GPU flight plans).
 - Shadows default: **cascaded heightfield / brick-mip** (not uncapped grass shadow rays).
+- **Perf overlay (owner, 2026-12-11):** “see FPS, low avg., high avg. metrics, GPU Usage %, Cpu usage %, RAM Usage MB (%) and stuff in a little overlay panel that should be toggled off or on (on by default) with pressing F3.” Used to judge every build on the 3060 laptop. Wrong/misleading numbers are worse than missing ones (`n/a` when a source is absent). Canonical crate: `engine/crates/voxel-perf-hud`.
 
 ## World & saves
 
