@@ -12,7 +12,7 @@
 
 After meaningful work:
 
-1. Append [`AI/CHANGELOG.md`](AI/CHANGELOG.md)  
+1. Append to the **bottom** of [`AI/CHANGELOG.md`](AI/CHANGELOG.md) (do not insert at the top)  
 2. Update [`AI/HANDOFF.md`](AI/HANDOFF.md) (branch, PR, next WP, claims)  
 3. If a lock changed, update [`AI/DECISIONS.md`](AI/DECISIONS.md) **and** canonical `docs/`  
 

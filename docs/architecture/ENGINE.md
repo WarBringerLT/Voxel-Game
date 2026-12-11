@@ -1,6 +1,6 @@
 # Engine architecture (cube-first)
 
-Design contract for the custom voxel engine. **No implementation in Stage 0.**
+Design contract for the custom voxel engine. Implementation started with Stage 1; what exists is listed in [`engine/README.md`](../../engine/README.md).
 
 Performance detail, streaming, and save/world layering live in sibling docs — keep this file as the structural contract.
 
@@ -33,11 +33,55 @@ Performance detail, streaming, and save/world layering live in sibling docs — 
 
 ## Coordinate systems
 
+One convention for the engine, the game, map data and tools (decisions D28 to D30 in [`AI/DECISIONS.md`](../../AI/DECISIONS.md)).
+
 | Space | Unit | Notes |
 |---|---|---|
 | Cube grid | 1 cube | Integer `(x,y,z)`; +Y up |
 | Brick grid | 1 brick = **8** cubes | `brick = floor(cube / 8)` |
 | World meters | `cube * 0.0254` | UI / physics SI helpers |
+
+### World axes
+
+| Axis | Points |
+|---|---|
+| +X | East |
+| +Y | Up |
+| +Z | North |
+
+- **Handedness: left-handed.** With +X east and +Y up, a right-handed frame would put +Z south; here +Z is north. Use left-handed view and projection maths (in `glam` terms `look_to_lh` and `perspective_lh`, never the `_rh` forms). A camera that looks north with no roll sees +X to its right and +Y up, which is also wgpu clip space (+X right, +Y up, depth 0 near to 1 far), so no axis is flipped between world and screen.
+- **Origin.** For `homestead_01`, `X = 0, Z = 0` is the centre of the 1280 m envelope, so the map spans ±640 m on X and Z and half of all coordinates are negative. What sits at `Y = 0` is stated per map.
+- **Negative coordinates are normal.** Floor means toward minus infinity: `brick = cube.div_euclid(8)`, cell in brick `= cube.rem_euclid(8)`, chunk `= brick.div_euclid(16)`. Rust `/` and `%` truncate toward zero and put cube −1 in brick 0, which is wrong.
+
+### Units
+
+- One world unit is one cube, one inch, exactly 0.0254 m. Positions, sizes, speeds (cubes/s) and accelerations inside the engine are in cubes. Meters appear only at the edges: UI, authored map data, and tuning values quoted from design docs. `cubes = meters / 0.0254` (1 m ≈ 39.37 cubes); round to the nearest cube where a whole cube is needed.
+- Integer cube `(x, y, z)` is the cell that fills `[x, x+1)` on each axis. The cube that contains a float point `p` is `floor(p)` per axis. A float coordinate with a whole value lies on a cube face, not at a cube centre.
+- Float positions are `f32` cubes. At the edge of `homestead_01` (±25,200 cubes) the spacing between adjacent `f32` values is 1/512 cube (0.05 mm).
+- Angles are radians.
+
+### Heading and camera pose
+
+- **Yaw** is a compass bearing: 0 faces north (+Z), π/2 faces east (+X). It increases clockwise seen from above. **Pitch** is 0 when level and positive looking up. There is no roll.
+- `forward = (sin yaw · cos pitch, sin pitch, cos yaw · cos pitch)` and `right = (cos yaw, 0, −sin yaw)`. At yaw 0, forward is +Z and right is +X.
+- A camera pose is an eye position in cubes plus yaw and pitch. Packages that hand a camera to each other pass exactly these values.
+
+### Model space and map data
+
+- **Models** (`.vmodel`, [DATA.md](DATA.md)) use the same axes: +X right, +Y up, +Z forward. A model placed with yaw 0 faces north.
+- **Map data in meters** (plots, POIs) is `(x_m, z_m)` with +X east, +Z north and the origin at the map centre. A polygon is counter-clockwise ([PLOTS.md](../gameplay/PLOTS.md) `boundary`) when it runs counter-clockwise on a north-up map, which is a positive shoelace sum `Σ (x_i · z_{i+1} − x_{i+1} · z_i)`.
+
+### From Blender
+
+Blender is right-handed and Z-up, and its default unit is the meter.
+
+```
+engine (X, Y, Z) = (blender x, blender z, blender y) / 0.0254
+```
+
+- Blender's top view is then the map: Blender +X is east, Blender +Y is north, Blender +Z is up. Model a vehicle with its nose toward Blender +Y.
+- The swap changes handedness, so triangle winding reverses. [`tools/voxelize`](../../tools/voxelize/README.md) ignores winding.
+- No Forward/Up setting of Blender's OBJ exporter produces this mapping, because every setting is a rotation and this is not. The exporter's default (Forward −Z, Up Y) writes `(x, z, −y)`, which mirrors the model north to south. WP-T02 applies the swap itself; `tools/voxelize` passes mesh X, Y, Z through unchanged.
 
 ## Bricks
 

@@ -1,6 +1,6 @@
 # AI changelog
 
-Append-only. Newest entries at the top.
+Append-only. **Newest entries at the bottom** (avoids every parallel worker conflicting on the first heading).
 
 ## 2026-12-11 — Server Ctrl+C stop checks
 
@@ -29,7 +29,7 @@ Append-only. Newest entries at the top.
 
 - Root Cargo workspace (`engine`, `game`, `engine/crates/*`, `tools/crates/*`), committed `Cargo.lock`, `rust-toolchain.toml` (stable), `rust-version` 1.87. How to add a crate: `docs/architecture/REPO_LAYOUT.md`.
 - `voxel_engine`: Vulkan-only wgpu device, adapter selection that prefers a discrete NVIDIA GPU and logs the choice, headless self-test. `voxel_game`: thin exe that runs it. No window yet (WP-E04).
-- `build_release.bat` now checks for `target\release\voxel_game.exe`. Verified on Linux with software Vulkan only; **not yet run on the 3060 PC**.
+- `build_release.bat` now checks for `target\release\voxel_game.exe`. Owner 3060 PC check **passed** 2026-12-11 (~16:14 UTC): real `cmd` build, MSVC link, RTX 3060 selected over integrated Radeon, GPU self-test passed.
 - Branch: `cursor/wp-e01-engine-skeleton-d5f2`
 
 ## 2026-12-11 — WP-T01 voxelize stub
@@ -105,3 +105,10 @@ Append-only. Newest entries at the top.
 
 - Initial docs tree, 8³ bricks, PERFORMANCE/STREAMING/WORLD_AND_SAVES/SETTINGS, A★ piles-first.
 - PR #1 opened on `cursor/voxel-farm-design-docs-82df`.
+
+## 2026-12-11 — Walkable milestone package specs + axis convention
+
+- Filled Stage 1 walkable packages in `docs/WORK_PACKAGES.md` (E02/E04/E05-min/E06/P00/C06/E12/I01) so parallel agents share interfaces; full E03/E07–E11/C02/S01/U01 remain listed for post-walkable Stage 1 exit.
+- Locked gap fills D28–D36 (axes/handedness/units, Blender map, flag bits, `content_version`, roughness defaults, gravel, Vulkan-only v1, occupancy vs SOLID) without changing D01–D27.
+- Changelog rule → append at **bottom**; HANDOFF claims mark E01/C01/T01/N01/CI merged; `pull_latest.bat` ASCII-only echoes; REPO_LAYOUT tools lane; README notes `server/vxmp_server`.
+- Branch: `cursor/stage1-work-package-specs-7fad`

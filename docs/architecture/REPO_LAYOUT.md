@@ -32,7 +32,7 @@ Voxel-Game/
 ├── engine/                     # Crate `voxel_engine`: Rust + wgpu (Vulkan)
 │   └── crates/                 # Engine-side leaf crates, one directory each (voxel-blocks, …)
 ├── game/                       # Crate `voxel_game`: the executable; net client later
-├── server/                     # Python MP server (future)
+├── server/                     # Python MP server (`vxmp_server/`, WP-N01+)
 ├── tools/
 │   ├── blender/ voxelize/      # Non-Rust tools (voxelize: Python, WP-T01)
 │   └── crates/                 # Rust tools, one directory each
@@ -50,7 +50,8 @@ Research summaries: `docs/research/`.
 | `engine/` | Engine/graphics | WP-E*, WP-S* (engine) |
 | `game/` | Gameplay + client net + UI | WP-G*, WP-U*, WP-V*, WP-N03+ |
 | `server/` | Python server | WP-N01–N02 |
-| `assets/` | Content | WP-C*, WP-T* |
+| `assets/` | Content data | WP-C* |
+| `tools/` | Offline tools (Python + `tools/crates/*`) | WP-T* |
 | `docs/` | Design | WP-D* |
 | `AI/` | All agents | update on meaningful change |
 
