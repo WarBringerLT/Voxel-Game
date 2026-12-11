@@ -27,7 +27,7 @@ Voxel-Game/
 │   └── multiplayer/            # Coop architecture, protocol, UX
 ├── assets/
 │   ├── blocks.toml             # Block table (WP-C01); read by engine/crates/voxel-blocks and tools
-│   ├── maps/                   # homestead_01 (future)
+│   ├── maps/                   # stock ids (homestead_01 README; bricks via voxel-homestead)
 │   ├── models/ textures/ audio/ voxel-sources/
 ├── engine/                     # Crate `voxel_engine`: Rust + wgpu (Vulkan)
 │   └── crates/                 # Engine-side leaf crates, one directory each (voxel-blocks, …)
