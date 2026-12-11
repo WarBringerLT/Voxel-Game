@@ -1,0 +1,12 @@
+# engine/crates/
+
+Leaf crates on the engine side of the workspace (for example the block table). The root `Cargo.toml` includes this directory with the member glob `engine/crates/*`, so a new crate here joins the workspace without any edit to the root manifest.
+
+Rules:
+
+- **Every subdirectory here must be a Cargo package** (`<name>/Cargo.toml`). Cargo fails every command in the workspace if a glob match has no manifest.
+- No `[workspace]` table in the crate's `Cargo.toml`.
+- Crates here must not depend on `game`.
+- Keep this README: Cargo also rejects a glob that matches nothing, and this file is what keeps the glob valid while the directory has no crates.
+
+See [docs/architecture/REPO_LAYOUT.md](../../docs/architecture/REPO_LAYOUT.md).
