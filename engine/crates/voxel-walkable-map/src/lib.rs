@@ -25,7 +25,8 @@
 mod generate;
 
 pub use generate::{
-    Landmarks, PLAYFIELD_SIZE_METERS, SpawnPose, WalkableMap, WalkableMapMeta, build_walkable_map,
+    BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, SpawnPose, WalkableMap, WalkableMapMeta,
+    build_walkable_map, build_walkable_map_with_progress,
 };
 
 /// Stable content id for saves and I01 wiring. **Not** `homestead_01`.

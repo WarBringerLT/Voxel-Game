@@ -305,6 +305,38 @@ fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3
     return vec4<f32>(0.0, 0.0, 0.0, -1.0);
 }
 
+struct CellBounds {
+    lo: vec3<f32>,
+    hi: vec3<f32>,
+}
+
+/// Local-cube AABB (exclusive hi) of the solid cubes in a coarse cell at or
+/// below layer `top_y` (world Y of the chosen surface cube).
+fn cell_bounds(hdr: BrickHeader, base: vec3<i32>, voxel: vec3<i32>, scale: i32, top_y: i32) -> CellBounds {
+    let local = voxel - base;
+    let row_bits = (1u << u32(scale)) - 1u;
+    var lo = vec3<i32>(8, 8, 8);
+    var hi = vec3<i32>(-1, -1, -1);
+    let top = min(top_y - base.y, local.y + scale - 1);
+    for (var y = local.y; y <= top; y++) {
+        for (var dz = 0; dz < scale; dz++) {
+            let z = local.z + dz;
+            let w = mask_word(hdr, u32(y * 2 + (z >> 2u)));
+            let bits = (w >> u32((z & 3) * 8 + local.x)) & row_bits;
+            if (bits != 0u) {
+                lo = min(lo, vec3<i32>(local.x + i32(firstTrailingBit(bits)), y, z));
+                hi = max(hi, vec3<i32>(local.x + i32(firstLeadingBit(bits)), y, z));
+            }
+        }
+    }
+    if (hi.x < 0) {
+        lo = local;
+        hi = local + vec3<i32>(scale - 1);
+    }
+    hi.y = top;
+    return CellBounds(vec3<f32>(lo), vec3<f32>(hi + vec3<i32>(1)));
+}
+
 fn smallest_axis(t: vec3<f32>) -> i32 {
     if (t.x < t.y) {
         if (t.x < t.z) {
@@ -435,8 +467,17 @@ fn march_brick(
             // Hit box = virtual cube with its top clipped to the highest solid
             // fine cube inside it, so coarse rings keep the true ground height
             // (no 1–3 cube step + shadow band at each LOD ring boundary).
-            let bmin = vec3<f32>(voxel);
-            let bsize = vec3<f32>(f32(scale), sample.y + 1.0 - f32(voxel.y), f32(scale));
+            var bmin = vec3<f32>(voxel);
+            var bsize = vec3<f32>(f32(scale), sample.y + 1.0 - f32(voxel.y), f32(scale));
+            if (scale > 1) {
+                // Tight box on every side, not just the top: a 2–4× cell's
+                // side face otherwise floats up to 3 cubes in front of a
+                // wall, so windows / trim read from the wrong cube (lost at
+                // 4×, checkerboarded at 2×).
+                let tight = cell_bounds(hdr, base, voxel, scale, i32(sample.y));
+                bmin = vec3<f32>(base) + tight.lo;
+                bsize = tight.hi - tight.lo;
+            }
             var entry = box_hit(origin, dir, bmin, bsize);
             if (entry.w > -0.5) {
                 if (entry.y < start_t - 1e-3) {
@@ -1067,9 +1108,14 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         i32(floor(pos.z - n.z * 0.5)),
     );
     if (scale > 1) {
-        let fine = fine_block(hit_cell);
-        if (fine != 0u) {
-            bid = fine;
+        // Colour from the real cube at the hit; through a recess (window
+        // glass, door) look a few cubes further in.
+        for (var k = 0; k < 4; k++) {
+            let fine = fine_block(hit_cell - ni * k);
+            if (fine != 0u) {
+                bid = fine;
+                break;
+            }
         }
     }
     var albedo = block_colors[bid].rgb;

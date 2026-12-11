@@ -108,6 +108,15 @@ impl MarchOverlayRenderer {
     }
 }
 
+impl MarchOverlayRenderer {
+    /// Ingests pending brick uploads without drawing (loading screen).
+    /// Returns the resident brick count.
+    pub fn poll_uploads(&mut self, target: &voxel_engine::app::RenderTarget<'_>) -> u32 {
+        self.march.poll_uploads(target.device, target.queue);
+        self.march.hud.resident_bricks
+    }
+}
+
 impl<S> Renderer<S> for MarchOverlayRenderer
 where
     S: MarchView,
