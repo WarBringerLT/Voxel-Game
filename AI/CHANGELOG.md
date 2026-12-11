@@ -183,3 +183,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Unit tests: enter load mounts; leave unload + hold unmounts; no thrash oscillating in the hysteresis band; vehicle+player union.
 - Docs: STREAMING.md defaults/API; WORK_PACKAGES S01 owns crate; HANDOFF claim `9acf`.
 - Branch: `cursor/wp-s01-chunk-residency-9acf`
+
+## 2026-12-11 — WP-U01 splash → Main Menu
+
+- Default `voxel_game` boot: in-process splash → English Main Menu (New/Continue/Load/Multiplayer/Settings/Quit). Quit exits; Load/MP/Settings are stubs.
+- New Game / Continue open the WP-I01 walkable test build in the same process; `--walkable` skips the menu for unattended/CI walkable smokes.
+- Menu text reuses `voxel-perf-hud` `PanelRenderer::encode_text_block` (shared 5×7 atlas; no second UI stack).
+- Branch: `cursor/wp-u01-splash-main-menu-6fba`
+

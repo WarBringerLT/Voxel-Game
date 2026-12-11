@@ -219,6 +219,7 @@ P00 (player) ─────────────→ I01
 - **Non-scope:** walkable I01 may ship first with a direct-into-world path; U01 replaces that for Stage 2
 - **Done when:** boot reaches Main Menu without a separate launcher process; Quit works
 - **Parallel-safe:** with E05+, N03 shell · **Not on walkable I01 critical path**
+- **Status:** in flight — `cursor/wp-u01-splash-main-menu-6fba` (default boot = menu; `--walkable` / New Game → I01)
 
 ### WP-U02 — Settings + graphics knobs (incl. shadow technique, liters display)
 - **Parallel-safe:** with U03

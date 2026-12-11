@@ -1,9 +1,12 @@
 //! Voxel-Game executable.
 //!
-//! **WP-I01 (default):** procedural walkable test map (`walkable_test_01`), primary
-//! ray marcher, gravity player (WASD / mouse / jump), F3 performance overlay on.
+//! **WP-U01 (default):** in-process splash → Main Menu (New/Continue/Load/Settings
+//! stubs; Quit exits). New Game / Continue open the walkable test build.
 //!
+//! **`--walkable`:** skip the menu and enter WP-I01 walkable directly.
 //! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
+
+mod menu;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -26,12 +29,14 @@ use voxel_perf_hud::{DisplayInfo, PerfOverlay};
 use voxel_player::{PlayerController, PlayerInput};
 use voxel_walkable_map::{WalkableMap, build_walkable_map};
 
+use menu::MenuAction;
+
 const USAGE: &str = "\
 Usage: voxel_game [OPTIONS]
 
-Default (WP-I01): ray-march the procedural walkable test map with first-person
-WASD, mouse look, jump (Space), sprint (Shift), and the F3 performance overlay
-(on by default).
+Default (WP-U01): in-process splash → Main Menu. New Game / Continue open the
+walkable test map (WP-I01). Load Save / Multiplayer / Settings are stubs. Quit
+exits. English UI.
 
 Options:
   --frames <N>         Present N frames, then exit 0
@@ -43,18 +48,24 @@ Options:
   --no-vsync           Prefer Mailbox/Immediate present when available
   --stats <PATH>       Write frame-time summary to PATH on exit
   --capture <PATH>     Write one presented frame (PPM); needs --frames or --seconds
-  --demo-input         Script WASD / look / jump (for unattended PC tests)
+  --demo-input         Script WASD / look / jump (for unattended walkable tests)
+  --walkable           Skip menu; enter walkable test build directly (WP-I01)
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
 
-Controls (interactive): click to capture the mouse, WASD move, Shift sprint,
+Main Menu: Up/Down (or W/S) + Enter, or click an entry. Escape / Quit exits.
+
+Walkable controls: click to capture the mouse, WASD move, Shift sprint,
 Space jump, mouse look, F3 toggles the perf overlay (on by default), Escape
 releases capture then exits, close the window to quit.
 
-Unattended walkable smoke (owner PC / CI):
-  voxel_game --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
+Unattended menu smoke (CI):
+  voxel_game --frames 60 --width 800 --height 600 --capture out.ppm
+
+Unattended walkable smoke (owner PC):
+  voxel_game --walkable --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
 
 WP-E06 march regression:
   voxel_game --march-smoke --require-nvidia --seconds 3 --capture out.ppm";
@@ -70,6 +81,7 @@ struct Cli {
     stats: Option<String>,
     capture: Option<String>,
     demo_input: bool,
+    walkable: bool,
     march_smoke: bool,
 }
 
@@ -85,6 +97,7 @@ impl Default for Cli {
             stats: None,
             capture: None,
             demo_input: false,
+            walkable: false,
             march_smoke: false,
         }
     }
@@ -105,6 +118,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--require-nvidia" => cli.policy.require_nvidia_discrete = true,
             "--no-vsync" => cli.vsync = false,
             "--demo-input" => cli.demo_input = true,
+            "--walkable" => cli.walkable = true,
             "--march-smoke" => cli.march_smoke = true,
             "--adapter" => {
                 cli.policy.name_filter = Some(args.next().ok_or("--adapter needs a value")?);
@@ -336,7 +350,29 @@ fn run(cli: Cli) -> ExitCode {
     if cli.march_smoke {
         return run_march_smoke(cli);
     }
-    run_walkable(cli)
+    if cli.walkable {
+        return run_walkable(cli);
+    }
+
+    // Default: splash → Main Menu. New Game / Continue open walkable in-process.
+    let config = app_config_from_cli(&cli, "Voxel-Game");
+    // Menu runs without demo WASD script (that is for the walkable path).
+    let mut menu_cli = cli;
+    let menu_config = {
+        let mut c = config;
+        c.script = None;
+        c.capture_cursor = false;
+        c
+    };
+    match menu::run_menu(menu_config) {
+        Ok(MenuAction::Quit) => ExitCode::SUCCESS,
+        Ok(MenuAction::NewGame) | Ok(MenuAction::Continue) => {
+            // Fresh walkable run after the menu window closed cleanly.
+            menu_cli.demo_input = false;
+            run_walkable(menu_cli)
+        }
+        Err(code) => code,
+    }
 }
 
 fn run_walkable(cli: Cli) -> ExitCode {
@@ -563,6 +599,7 @@ mod tests {
         assert_eq!(cli.capture.as_deref(), Some("out.ppm"));
         assert_eq!(cli.stats.as_deref(), Some("stats.txt"));
         assert!(cli.demo_input);
+        assert!(!cli.walkable);
         assert!(!cli.march_smoke);
         assert_eq!((cli.width, cli.height), (800, 600));
         assert!(!cli.vsync);
@@ -587,6 +624,10 @@ mod tests {
             panic!("expected Run");
         };
         assert!(cli.march_smoke);
+        let Command::Run(cli) = parse(&["--walkable"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert!(cli.walkable);
     }
 
     #[test]
