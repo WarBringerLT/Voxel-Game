@@ -1,9 +1,10 @@
 //! Acceleration for primary rays (WP-E07): empty-brick, height-map, canopy skips.
 //!
-//! Height samples are **interim column max/min solid Y** derived from resident
-//! bricks until WP-E03 owns a shared [`HeightMap`]. Canopy uses the same
-//! min/max plus per-brick solid AABBs so thin foliage bricks skip empty local
-//! space. LOD rings stay WP-E08.
+//! Height samples are a dense brick-column min/max solid Y grid derived from
+//! resident bricks (complements WP-E03 [`voxel_bricks::HeightMap`] per-cube
+//! queries). Above-max air uses **XZ macro jumps** so sky rays do not crawl
+//! empty Y stacks. Canopy uses per-brick solid AABBs so thin foliage bricks
+//! skip empty local space. LOD rings: WP-E08.
 
 use voxel_bricks::{BRICK_SIZE, BrickMask, BrickPos};
 
@@ -12,7 +13,7 @@ use voxel_bricks::{BRICK_SIZE, BrickMask, BrickPos};
 pub struct SkipFlags {
     /// Page-table miss → advance one brick without cube DDA (E06 baseline).
     pub empty_brick: bool,
-    /// Jump down to column max solid Y when the ray is above terrain.
+    /// Height-map air: jump down onto column max, or XZ-skip when above / empty.
     pub height: bool,
     /// Ray↔local solid AABB before cube DDA (canopy / sparse brick).
     pub canopy: bool,

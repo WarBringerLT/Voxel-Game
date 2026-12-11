@@ -113,20 +113,21 @@ Instrument steps on the 3060 reference.
 | Layer | Implementation |
 |---|---|
 | Empty-brick | Sparse page table miss + empty local AABB → skip cube DDA |
-| Height | Dense brick-column grid of min/max solid Y (interim until WP-E03); jump onto `max_y+1` when looking down from above |
+| Height | Dense brick-column min/max solid Y (with E03 `HeightMap` on CPU edits); jump onto `max_y+1` looking down; **XZ macro jumps** above max / empty so sky rays do not crawl empty Y stacks |
 | Canopy | Per-brick solid AABB from occupancy mask; ray–AABB before cube DDA |
 | Heatmap | F4 toggles step-count false colour (cool→hot); CPU `TraceStats` for A/B |
 
 Baseline vs skips: `cargo test -p voxel-march skips_reduce_steps_vs_baseline_above_flat_ground -- --nocapture`.
 
-### WP-E08 LOD ring 1 (landed in `voxel-march`)
+### WP-E08 LOD rings (landed in `voxel-march`)
 
 | Knob | Default | Role |
 |---|---|---|
-| `ring1_enter` | 256 cubes | Promote to 2× virtual cubes |
-| `ring1_exit` | 192 cubes | Demote to 1× (hysteresis band) |
+| `ring1_enter` | 96 cubes | Promote to 2× virtual cubes |
+| `ring1_exit` | 72 cubes | Demote to 1× (hysteresis band) |
+| ring2 (derived) | `2×` enter/exit | Promote to 4× for far outdoor fields |
 
-Far 2× sampling OR-merges 2³ fine cells and steps DDA by 2 — fewer voxel steps past the near ring. CPU: `TraceOptions::with_lod` / `lod_near_is_fine_far_is_coarse_and_cuts_voxel_steps`.
+Far 2×/4× sampling OR-merges fine cells and steps DDA by scale — fewer voxel steps past the near ring. CPU: `TraceOptions::with_lod` / `lod_near_is_fine_far_is_coarse_and_cuts_voxel_steps`.
 
 ---
 

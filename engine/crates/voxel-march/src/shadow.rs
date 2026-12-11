@@ -198,6 +198,7 @@ pub fn heightfield_cascade_lit(
                 let bx = (p[0] / 8.0).floor() as i32;
                 let bz = (p[2] / 8.0).floor() as i32;
                 let col = grid.column(bx, bz);
+                // Column max height: samples above grass/solid skip (no stalk crawl).
                 if !col.is_empty() && (col.max_solid_y as f32) + 0.05 > p[1] {
                     return 0.32;
                 }

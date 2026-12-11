@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes VG-44 horizon FP when merged.
-- **In flight:** menu → walkable EventLoop recreate fix (`cursor/fix-event-loop-menu-play-3ecf`, VG-45).
+- **`main`** tip includes VG-45 (#47, `9894cf6`) — menu → walkable one EventLoop.
+- **In flight:** marcher height/sky XZ skips + LOD ring2 (`cursor/marcher-height-sky-skip-0860`, VG-46).
 
 ## Read first (new agents)
 
@@ -14,7 +14,7 @@
 
 ## Next
 
-1. Land **VG-44** horizon FP (basis rays + pitch 0 demo); 3060 PNG must show sky/horizon.  
+1. Land **VG-46** marcher sky/height skips; Windows 3060 verify ≥60 FPS grass + sky.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
@@ -22,9 +22,10 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `3ecf` | menu → walkable EventLoop | VG-45 — single `app::run` session; New/Continue no recreate |
-| Cloud agent `bae9` / `f504` | horizon FP framing | VG-44 — cam basis rays; fix LH up; pitch-0 demo |
-| Cloud agent `bae9` / `f504` | standing eye + grass look | **Merged** #45 (`9de3cf1`) — VG-43 insufficient on 3060 |
+| Cloud agent `0860` | marcher sky/height skips | VG-46 — XZ macro jumps above column max; LOD 96/72 + 4× ring2 |
+| Cloud agent `3ecf` | menu → walkable EventLoop | **Merged** #47 (`9894cf6`) — VG-45 single `app::run` |
+| Cloud agent `bae9` / `f504` | horizon FP framing | **Merged** #46 (`98acdd3`) — VG-44 cam basis rays |
+| Cloud agent `bae9` / `f504` | standing eye + grass look | **Merged** #45 (`9de3cf1`) — VG-43 |
 | Cloud agent `cd6a` | WP-E03 | **Merged** #25 (`ea0b86f`) — height map in `voxel-bricks` |
 | Cloud agent `ae43` | WP-C02 | **Merged** #29 (`686d93a`) — `voxel-homestead` / `homestead_01` SE campus fixture |
 | Cloud agent `623a` / `ad98` | player ground collision | **Merged** #40 (`e267a5f`) — VG-41 fall-through fix |

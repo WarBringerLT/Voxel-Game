@@ -1,14 +1,14 @@
-//! LOD ring 1 (WP-E08): near 1× cubes, mid/far 2× virtual cubes + hysteresis.
+//! LOD rings (WP-E08 + sky/grass perf): near 1×, mid 2×, far 4× + hysteresis.
 //!
 //! Authoritative world stays fine ([`BrickMap`](voxel_bricks::BrickMap)). The
 //! primary marcher only coarsens **visibility** sampling when ray distance
-//! leaves the near ring. Rings 2–3 (4× / heightfield) stay later packages.
+//! leaves the near ring. Ring 2 (4×) uses `2 × ring1` enter/exit so GPU
+//! uniforms stay two floats.
 //!
-//! Hysteresis mirrors STREAMING load/unload: promote to 2× only past
-//! [`LodConfig::ring1_enter`]; demote to 1× only inside [`LodConfig::ring1_exit`]
-//! (`exit < enter`) so the boundary does not thrash.
+//! Hysteresis mirrors STREAMING load/unload: promote only past enter; demote
+//! only inside exit (`exit < enter`) so the boundary does not thrash.
 
-/// Virtual cube edge in world cubes (ring 0 = 1, ring 1 = 2).
+/// Virtual cube edge in world cubes (ring 0 = 1, ring 1 = 2, ring 2 = 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum LodScale {
@@ -16,6 +16,8 @@ pub enum LodScale {
     Fine = 1,
     /// Ring 1 — 2× virtual cubes (OR of 2³ fine cells).
     Coarse2 = 2,
+    /// Ring 2 — 4× virtual cubes for far outdoor fields.
+    Coarse4 = 4,
 }
 
 impl LodScale {
@@ -32,7 +34,7 @@ impl LodScale {
     }
 }
 
-/// Distance rings (cube units) for ring 0 ↔ ring 1.
+/// Distance rings (cube units) for ring 0 ↔ ring 1 (ring 2 = 2× these).
 ///
 /// Invariant after [`Self::validated`]: `enabled` ⇒ `ring1_exit < ring1_enter`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,11 +48,12 @@ pub struct LodConfig {
 
 impl Default for LodConfig {
     fn default() -> Self {
-        // ~6.5 m / ~4.9 m — mid ring before haze owns the field; tests override.
+        // Outdoor walkable pad (~384 cubes): mid ring before the far edge so
+        // grass does not stay 1× across the whole FOV (Minecraft-grid read).
         Self {
             enabled: true,
-            ring1_enter: 256.0,
-            ring1_exit: 192.0,
+            ring1_enter: 96.0,
+            ring1_exit: 72.0,
         }
     }
 }
@@ -92,6 +95,16 @@ impl LodConfig {
             (0.0, 0.0)
         }
     }
+
+    /// Ring 2 (4×) enter — derived so uniforms stay two floats.
+    pub fn ring2_enter(self) -> f32 {
+        self.ring1_enter * 2.0
+    }
+
+    /// Ring 2 (4×) exit — derived hysteresis.
+    pub fn ring2_exit(self) -> f32 {
+        self.ring1_exit * 2.0
+    }
 }
 
 /// Invalid [`LodConfig`] radii.
@@ -129,9 +142,20 @@ pub fn select_lod(prev: LodScale, distance: f32, cfg: LodConfig) -> LodScale {
     } else {
         0.0
     };
+    let enter2 = cfg.ring2_enter();
+    let exit2 = cfg.ring2_exit();
     match prev {
+        LodScale::Fine if d >= enter2 => LodScale::Coarse4,
         LodScale::Fine if d >= cfg.ring1_enter => LodScale::Coarse2,
+        LodScale::Coarse2 if d >= enter2 => LodScale::Coarse4,
         LodScale::Coarse2 if d < cfg.ring1_exit => LodScale::Fine,
+        LodScale::Coarse4 if d < exit2 => {
+            if d < cfg.ring1_exit {
+                LodScale::Fine
+            } else {
+                LodScale::Coarse2
+            }
+        }
         other => other,
     }
 }
@@ -192,10 +216,30 @@ mod tests {
     }
 
     #[test]
+    fn ring2_promotes_to_4x() {
+        let cfg = LodConfig {
+            enabled: true,
+            ring1_enter: 100.0,
+            ring1_exit: 80.0,
+        };
+        let mut s = LodScale::Fine;
+        s = select_lod(s, 200.0, cfg);
+        assert_eq!(s, LodScale::Coarse4);
+        // Stay at 4× while d ≥ exit2 (160); demote only below exit2.
+        s = select_lod(s, 170.0, cfg);
+        assert_eq!(s, LodScale::Coarse4);
+        s = select_lod(s, 159.0, cfg);
+        assert_eq!(s, LodScale::Coarse2);
+        s = select_lod(s, 79.0, cfg);
+        assert_eq!(s, LodScale::Fine);
+    }
+
+    #[test]
     fn snap_handles_negatives() {
         assert_eq!(snap_voxel(3, 2), 2);
         assert_eq!(snap_voxel(-1, 2), -2);
         assert_eq!(snap_voxel(-2, 2), -2);
         assert_eq!(snap_voxel(5, 1), 5);
+        assert_eq!(snap_voxel(9, 4), 8);
     }
 }

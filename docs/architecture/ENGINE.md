@@ -164,9 +164,9 @@ Camera ray → brick-grid DDA → within brick, masked cube DDA → shade on hit
 
 Acceleration (mandatory for Stage 1+ benchmarks): empty-brick skip, height-map skip, canopy skip, LOD rings, hard step caps. Full budgets in PERFORMANCE.md.
 
-**WP-E07** wires the first three into `voxel-march` (GPU `march.wgsl` + CPU `trace_brick_map_stats`). Authoritative per-column max solid Y lives on `BrickMap::height_map` (WP-E03); the marcher may still sample an interim resident column grid until a follow-up wires skips to that API. F4 enables the ray-step heatmap debug view.
+**WP-E07** wires the first three into `voxel-march` (GPU `march.wgsl` + CPU `trace_brick_map_stats`). Authoritative per-column max solid Y lives on `BrickMap::height_map` (WP-E03); the GPU path samples a dense resident brick-column min/max grid. Above-max / empty columns **XZ-macro-jump** (sky rays must not crawl empty Y); looking down jumps onto `max_y+1`. F4 enables the ray-step heatmap debug view.
 
-**WP-E08** adds LOD ring 1 (2× virtual cubes beyond a distance threshold with enter/exit hysteresis). Rings 2–3 remain later.
+**WP-E08** adds LOD rings: ring 1 = 2× and ring 2 = 4× (derived `2×` enter/exit) with hysteresis. Defaults favour outdoor pads (96 / 72).
 
 ### Hit result
 
@@ -193,10 +193,11 @@ View-dependent; authoritative world always fine.
 
 Radii from **render distance** setting; hysteresis + optional blend to avoid video-style pop/giant cubes. Promote coarser ring when fine cube subtends ≈ **one pixel**.
 
-### WP-E08 ring 1 (`voxel-march`)
+### WP-E08 LOD rings (`voxel-march`)
 
-- Near rays sample **1×** cubes; beyond `LodConfig::ring1_enter` the marcher promotes to **2×** virtual cells (OR of the 2³ fine neighbourhood; DDA step 2).
-- Hysteresis: demote only when distance falls below `ring1_exit` (`exit < enter`) so the ring edge does not thrash.
+- Near rays sample **1×** cubes; beyond `LodConfig::ring1_enter` promote to **2×**; beyond `2×` enter promote to **4×** (derived radii).
+- Hysteresis: demote only when distance falls below the matching exit (`exit < enter`) so ring edges do not thrash.
+- Defaults: enter/exit **96 / 72** (outdoor walkable pad).
 - Defaults: enter **256** / exit **192** cubes (~6.5 m / ~4.9 m); `LodConfig::OFF` or `lod_enter ≤ 0` disables.
 - Rings 2–3 (4× / heightfield) and optional LOD tint / blend are out of scope for E08.
 
