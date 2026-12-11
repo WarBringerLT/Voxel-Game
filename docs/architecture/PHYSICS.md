@@ -1,105 +1,119 @@
 # Physics architecture
 
-How the player, vehicles, and cut debris interact with the cube world. Design only.
+Player, vehicles, cut debris, and **ground piles**. Design only.
 
 ## Principles
 
-1. **World bricks are static** until edited; queries are grid traces / AABB sweeps against solid cubes.
-2. **Debris is temporary entity state**; settled cubes re-enter bricks.
-3. Prefer **simple integrators** (semi-implicit Euler) over a full general-purpose engine until Stage 3 proves need.
-4. When cut counts explode, **degrade fidelity**, do not degrade frame time: GPU-planned flight, then mass-cut fallback.
+1. World bricks are static until edited; queries are grid traces / AABB sweeps against solid cubes.
+2. **Debris leaves the world while flying** — never animate by per-frame world delete/write (video: ~70 syncs/cube × tens of thousands airborne).
+3. **Bulk crop truth = ground piles** (**LOCKED**). Inventory / trailer carry is temporary secondary storage.
+4. When counts explode: **GPU flight plans** and mass-land into piles — degrade fidelity, not frame time.
+5. Prefer simple integrators until Stage 3 proves need for a heavier engine.
 
-## Player
+## Player (**LOCKED**: realistic scale)
 
-| Property | Stage 1–2 default |
+| Property | Default |
 |---|---|
-| Collider | Capsule (radius ~0.35 m ≈ 14 cubes, height ~1.7 m) — **Open question:** tune to inch-cube feel |
-| Move | Walk / sprint on ground normal from cube support |
-| Step | Auto-step 1 cube; jump clears ~1.2 m |
-| Interact | Ray from camera; reach ~5 m; primary = cut/gather per tool |
+| Collider | Capsule ≈ **0.35 m** radius, **1.7 m** height (~14 × 67 inch-cubes) |
+| Move | Walk / sprint; grounded on cube support |
+| Step | Auto-step 1 cube; jump ~1.2 m |
+| Interact | Camera ray; reach ~5 m |
 
-Grounding: sample solid cubes under capsule feet; snap without tunneling using swept AABB along velocity.
+Swept capsule vs solids; no tunneling. Eye height realistic relative to tractor seats later.
 
-## Vehicles (Stage 3)
+## Vehicles (Stage 3+)
 
-- Tractor = rigid body with wheel raycasts or box suspension stubs against height samples.
-- Collision vs world: swept OBB vs solid cubes; reject penetration by axis of least penetration on grid.
-- Power take-off / hitch: logical attach point; implement has its own cut volume.
+- Chassis: rigid body; wheel raycasts or box suspension vs height samples.
+- Collision: swept OBB vs solid cubes; resolve least-penetration on grid axes.
+- **Implement width cuts:** cut volume = implement AABB extruded along motion; batch `CutQuery` once per tick, not per cube-width pixel.
+- Hitch: logical attach; implement owns cut/collect volume.
 
-No soft-body tires early.
+Avoid per-cube tire collision. Large piles = height bump, not N contacts.
 
 ## Cutting
 
-A cut request:
-
 ```
 CutQuery {
-  shape: Sphere | Capsule | Box,   // in world cubes
+  shape: Sphere | Capsule | Box,
   filter: flags (CUTTABLE),
   max_cubes: u32,
   cause: Tool | Implement,
 }
 ```
 
-Pipeline:
+1. Enumerate cuttable solids (cap `max_cubes`).  
+2. **One** batched remove from bricks → dirty set.  
+3. Spawn debris entities **or** GPU plans **or** mass-cut → piles.
 
-1. Enumerate solid cuttable cubes in shape (cap `max_cubes`).
-2. Remove from world bricks (batch dirty).
-3. Spawn debris entities **or** enter mass-cut path.
-
-## Debris entities
-
-Per cube (or merged chunk of same `block_id`):
+## Debris — leave world, reinsert on rest
 
 | Field | Notes |
 |---|---|
 | `block_id` | Material |
-| `pos`, `vel`, `ang` | World space |
-| `mass_g` | From block table |
-| `state` | Flying / Sliding / Settling |
-| `age` | For despawn / gather magnet |
+| `pos`, `vel` | World space (entity / particle) |
+| `state` | Flying / Settling / Planned |
+| `land_pile` | Target consolidation cell (optional) |
 
 ### Integration tiers
 
-| Debris count | Mode |
+| Count | Mode |
 |---|---|
-| &lt; ~256 | CPU rigid cubes, collide vs world + simple cube–cube |
-| ~256–crowd threshold | CPU integrate, collide vs world only (skip debris–debris) |
-| ≥ crowd threshold (default **4096**, tunable) | **GPU-planned flight**: compute shader assigns ballistic / noise trajectories; no narrow-phase until settle window |
+| &lt; ~256 | CPU rigid; collide vs world (+ optional debris–debris) |
+| ~256–4096 | CPU vs world only |
+| ≥ **4096** (tunable) | **GPU-planned flight** — visual/ballistic params; no narrow-phase until land window |
+| Field-scale (10⁵–10⁶+) | Mass path: few visuals + deferred **pile stamps** |
 
-### Re-enter the world
+### Re-enter / piles
 
-When `vel` low and supported by solid (or timer), **stamp** `block_id` into the cube cell:
+On rest (low vel + support) or mass-land:
 
-- If cell empty (air) → write block, kill entity.
-- If cell occupied → try neighbour within 1 cube; else add to inventory overflow / despawn with logged loss (debug).
+1. Prefer **UpsertPile** at cell (same `block_id` stacks count) — consolidation reduces brick fragmentation.  
+2. Else stamp solid cubes upward in a small column (FS-like heap).  
+3. If blocked, search ±1–2 cells; last resort temporary carry capacity.
 
-Gather tool: magnet radius converts flying/settling debris to inventory without stamping.
+**Do not** keep “falling” as world voxels.
 
-## Mass-cut fallback
+## Mass-cut surplus (**LOCKED**: piles)
 
-When `CutQuery` would exceed `max_cubes` or crowd threshold mid-frame:
+When cut exceeds spawn budget:
 
-1. Still remove cubes from world (authoritative).
-2. Do **not** spawn one entity per cube.
-3. Spawn **N representative debris** (shader particles or pooled entities) with randomised velocities.
-4. Award gather credit / inventory for the remainder immediately **or** drop as “loose pile” stamped into nearby air (gameplay choice — default: **inventory credit for soft crops**, stamped pile for soil/stone).
+1. Remove all cut solids from world (authoritative).  
+2. Spawn only N visual debris / GPU plan samples.  
+3. Remainder → **ground piles** near cut footprint (not full inventory credit).  
+4. Inventory/trailer gather remains an explicit collect action with a tool/vehicle.
 
-**Open question:** inventory credit vs stamped pile for soil — see PR questions.
+## Collect vs inventory
 
-## Vehicles hitting debris
+| Path | Role |
+|---|---|
+| Hand gather / vacuum | Small temporary carry to depot or trailer |
+| Collect vehicle / header | Pulls **piles** into tank/trailer capacity |
+| Sell | Depot converts carry/trailer contents to currency |
 
-- Light debris: impulse and continue.
-- Large piles: treat as rough height bump; do not simulate thousands of contacts.
+Piles left in field are valid mid-loop state (FS workflow).
+
+## When **not** to simulate per-cube
+
+- Shadow of every grass blade  
+- Debris–debris in crowds  
+- Airborne cubes as brick edits  
+- Tire vs each soil cube (use height samples)  
+- Deterministic bit-identical flight on GPU plans (visual-only OK)
 
 ## Determinism
 
-Single-player: not required bit-identical across platforms early. Saves store settled world + entity lists; do not store every particle if GPU-planned — store seed + counts if mid-flight on save (Stage 2 may force-settle all debris on save for simplicity).
+Single-player: not bit-identical across GPUs early. **Save:** force-settle airborne → piles/deltas ([WORLD_AND_SAVES.md](WORLD_AND_SAVES.md)). Sim tick for vehicles/player should be stable; flight plans may be visual-only.
 
-**Stage 2 save rule (recommended):** force-settle or convert debris to inventory on save to keep the format small.
+## Pitfalls checklist
+
+| Pitfall | Symptom | Fix |
+|---|---|---|
+| World-synced falling | FPS collapse on cut | Leave-world debris |
+| One entity per crop cube | 4M entities / 2 FPS | GPU plans + piles |
+| Wide implement per-cube loop | Spikes each tick | Batched cut volume |
+| Pile as millions of singles | Memory blow | Consolidated pile counts |
+| Vehicle vs dense debris contacts | Hitch | Height bump / ignore light debris |
 
 ## Related
 
-- Engine entity vs world: [ENGINE.md](ENGINE.md)
-- Mass / sell fields: [DATA.md](DATA.md)
-- Gameplay gather/sell: [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md)
+- [ENGINE.md](ENGINE.md) · [PERFORMANCE.md](PERFORMANCE.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md)

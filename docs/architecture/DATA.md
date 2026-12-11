@@ -23,8 +23,8 @@ Each block row:
 | `base_color` | RGBA8 sRGB | Display / albedo tint |
 | `roughness` | u8 | 0–255 |
 | `metalness` | u8 | usually 0 for organic |
-| `flags` | bitfield | `SOLID`, `CUTTABLE`, `GATHERABLE`, `REPLACEABLE`, `FLUID` (future) |
-| `mass_g` | u16 | per cube, for debris |
+| `flags` | bitfield | `SOLID`, `CUTTABLE`, `GATHERABLE`, `PILEABLE`, `REPLACEABLE`, `FLUID` (future) |
+| `mass_g` | u16 | per cube, for debris / piles |
 | `sell_price` | i32 | Stage 2+; 0 = not sellable |
 | `voxel_model` | optional ref | multi-cube prop; most terrain blocks are single-cube |
 
@@ -36,11 +36,12 @@ Choose encoding per brick based on occupancy (encoder picks; decoder accepts all
 
 ### A — Dense palette indices (good for mixed terrain)
 
-- 16³ = 4096 cells
+- **8³ = 512 cells** (LOCKED brick size — see [ENGINE.md](ENGINE.md))
+- Occupancy: **512-bit** bitmask recommended beside indices
 - Each cell: `u8` **local palette index** (0..15) **or** `u16` raw `block_id` if local palette overflows
 - Local palette header: up to 16 × `u16` block_ids
 
-**Default Stage 1:** dense `u8` local indices + 16-entry palette (air included). Overflow brick upgrades to raw `u16` cells.
+**Default Stage 1:** dense `u8` local indices + 16-entry palette (air included) + occupancy mask. Overflow brick upgrades to raw `u16` cells.
 
 ### B — Sparse run-length (RLE) (good for mostly-air or layered soil)
 
@@ -57,12 +58,14 @@ On disk / network: wrap with `encoding: u8` + `revision: u32`.
 
 ```
 World {
-  brick_size: 16,
+  brick_size: 8,
   bricks: Map<BrickCoord, BrickPayload>,
   height_map: HeightMap,      // max solid Y per column block
   canopy_map: optional MinMaxY,
 }
 ```
+
+Streaming groups bricks into **chunks** (16³ bricks); see [STREAMING.md](STREAMING.md). Saves store **deltas** atop stock maps; see [WORLD_AND_SAVES.md](WORLD_AND_SAVES.md).
 
 Height map resolution: 1 sample per 1×1 cube column for starter; may downsample to 2×2 for huge maps later (document mip rule before changing).
 

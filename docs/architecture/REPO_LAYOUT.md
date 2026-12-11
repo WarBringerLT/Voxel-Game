@@ -1,20 +1,20 @@
 # Repository layout and ownership
 
-Intended tree for Voxel-Game. Paths marked *(future)* must not gain real source until a claimed work package says so. Stage 0 commits only markdown, empty scaffolding, and placeholders.
+Stage 0 commits only markdown, empty scaffolding, and placeholders.
 
 ## Approach
 
-Keep top-level **`engine/`** and **`game/`** directories now (empty + README) so ownership is stable. Justification also lives in the root README.
+Keep empty **`engine/`** and **`game/`** with READMEs for stable ownership (see root README).
 
 ## Intended tree
 
 ```
 Voxel-Game/
-├── README.md                 # Pitch, nav, docs-only notice
-├── CONTRIBUTING.md           # Docs conventions, claiming packages
+├── README.md
+├── CONTRIBUTING.md
 ├── .gitignore
 │
-├── docs/                     # Design contracts (this tree)
+├── docs/
 │   ├── README.md
 │   ├── VISION.md
 │   ├── ROADMAP.md
@@ -22,13 +22,17 @@ Voxel-Game/
 │   ├── architecture/
 │   │   ├── README.md
 │   │   ├── ENGINE.md
+│   │   ├── PERFORMANCE.md
+│   │   ├── STREAMING.md
+│   │   ├── WORLD_AND_SAVES.md
 │   │   ├── DATA.md
 │   │   ├── PHYSICS.md
 │   │   └── REPO_LAYOUT.md
 │   ├── ux/
 │   │   ├── README.md
 │   │   ├── MENUS_AND_FLOW.md
-│   │   └── SAVES.md
+│   │   ├── SAVES.md
+│   │   └── SETTINGS.md
 │   ├── gameplay/
 │   │   ├── README.md
 │   │   └── FARMING_SIM_LOOP.md
@@ -36,62 +40,56 @@ Voxel-Game/
 │       ├── README.md
 │       └── BLOCKS.md
 │
-├── assets/                   # Authored binaries + sources (placeholders)
+├── assets/
 │   ├── README.md
-│   ├── models/               # Built .vmodel (gitkeep until pipeline exists)
-│   ├── textures/             # Optional detail maps later
-│   ├── audio/                # SFX/music placeholders
-│   └── voxel-sources/        # .blend / intermediate authoring
+│   ├── maps/                 # *(future)* stock maps by stock_map_id
+│   ├── models/
+│   ├── textures/
+│   ├── audio/
+│   └── voxel-sources/
 │
-├── engine/                   # *(future)* cube-first engine crate/lib
+├── engine/                   # *(future)* — recommend Rust/wgpu
 │   └── README.md
 │
-├── game/                     # *(future)* game loop, sim, UI, content hooks
+├── game/                     # *(future)* menus, sim, deltas I/O
 │   └── README.md
 │
-├── tools/                    # Offline utilities
+├── tools/
 │   ├── README.md
-│   └── blender/              # Voxelize scripts (future)
+│   └── blender/
 │       └── README.md
 │
-└── saves/                    # Dev convenience only — NOT shipping path
+└── saves/                    # Dev only; gitignored data
     ├── README.md
-    └── .gitignore            # Ignore real save blobs
+    └── .gitignore
 ```
 
-### Possible later additions (do not create until needed)
+### Later additions
 
 ```
+assets/maps/starter_homestead/
+assets/maps/blank_farm/
 engine/src/...
 game/src/...
-game/content/tables/blocks.toml   # machine-readable palette export
-tests/                            # engine golden traces, save migrations
-.github/workflows/                # CI when code exists
+game/content/tables/blocks.toml
+tests/
+.github/workflows/
 ```
 
-## Ownership boundaries (agents)
+## Ownership
 
-| Area | Owner focus | Must not |
+| Area | Focus | Must not |
 |---|---|---|
-| `docs/**` | Design agents / Stage 0 | Invent executable code |
-| `engine/**` | Engine packages WP-E* | Embed farm economy or menu copy |
-| `game/**` | Gameplay / UX packages WP-G*, WP-U* | Reimplement brick tracer |
-| `assets/**` | Content packages WP-C* | Commit unlicensed binaries |
-| `tools/**` | Pipeline packages WP-T* | Depend on `game` runtime |
-| `saves/**` | Local dev only | Commit player saves to git |
+| `docs/**` | Design | Executable code |
+| `engine/**` | WP-E*, WP-S* (engine side) | Economy / menu copy |
+| `game/**` | WP-U*, WP-G*, WP-V* | Reimplement tracer |
+| `assets/maps/**` | WP-C* stock maps | Duplicate into saves |
+| `assets/**` (other) | Content | Unlicensed binaries |
+| `tools/**` | WP-T* | Depend on `game` runtime |
+| `saves/**` | Local dev | Commit player saves |
 
-Shared contracts live in `docs/architecture/*`. If engine and game disagree, **docs win** until a docs PR changes them.
+`game` → `engine`. `engine` ↛ `game`.
 
-## Runtime save location (shipping)
+## Runtime saves
 
-Shipping builds write saves to the OS user data dir (see [../ux/SAVES.md](../ux/SAVES.md)), not to the repo `saves/` folder. Repo `saves/` is optional for developers and is gitignored for data files.
-
-## Module split (future code)
-
-```
-engine  →  rendering, bricks, LOD, uploads, collision queries
-game    →  menus, saves I/O, inventory, economy, vehicles rules, tools
-tools   →  Blender voxelize, palette lint, brick compress
-```
-
-`game` depends on `engine`. `engine` must not depend on `game`.
+OS user data dir; delta-only — [../ux/SAVES.md](../ux/SAVES.md), [WORLD_AND_SAVES.md](WORLD_AND_SAVES.md).

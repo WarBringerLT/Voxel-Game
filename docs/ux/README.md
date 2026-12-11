@@ -1,10 +1,9 @@
 # UX docs
 
-Player-facing flow contracts for early product UX.
-
 | Doc | Covers |
 |---|---|
-| [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) | Launcher, main menu, ESC pause, settings categories, quit paths |
-| [SAVES.md](SAVES.md) | Versioned save format, slots, what is persisted |
+| [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) | Splash, main menu, pause, New Game map pick |
+| [SAVES.md](SAVES.md) | Slots, Continue/Load, player-facing save rules |
+| [SETTINGS.md](SETTINGS.md) | Threading, NVIDIA/GPU-first, settings → engine knobs |
 
-Implementation of menus belongs under `game/` (future). These docs define behaviour only.
+Architecture for deltas/stock maps: [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md).

@@ -1,96 +1,89 @@
 # Farming sim loop
 
-Core fantasy expanding from a tiny cut/gather/sell loop toward broader FS systems. Stages gate content; the loop itself stays recognizable.
+Long-term aspiration: FS 25/26-like field care (cultivate, prep, fertilize, limestone, multi-vehicle chains). **Stage scope stays lean** so we do not rabbit-hole. Deep FS systems are explicitly deferred.
 
-## North-star loop
+## A★ minimum essential loop (**build on this**)
+
+The vertical product fantasy every early stage must serve:
 
 ```
-Cut → Gather → Sell → Buy / Upgrade → Return to field → (repeat, wider)
+Cut / harvest
+    → cubes leave world as debris (brief)
+    → settle as GROUND PILES (bulk truth)
+    → collect with tool or vehicle into temporary carry/trailer
+    → sell at depot
+    → buy / unlock the NEXT machine
+    → return to field (wider / faster)
 ```
 
-Early vehicle fantasy: **buy a tractor** as the first major unlock, then implements and fields.
-
-## Stage 2 — Vertical slice loop
-
-### Cut
-
-- Starter tool (hand saw / clipper) removes `CUTTABLE` cubes in a small radius.
-- Soft vegetation and “wild scrub” on the starter plot are the primary targets.
-- Debris spawns per [PHYSICS.md](../architecture/PHYSICS.md).
-
-### Gather
-
-- Interact / gather key vacuums debris in a magnet radius into inventory stacks by `block_id`.
-- Inventory capacity is limited; full inventory blocks gather (toast).
-
-### Sell
-
-- Walk/drive to a **Depot** volume on the starter map.
-- Open depot UI: list gatherable stacks with `sell_price` > 0; confirm sell → currency++.
-
-### Buy tractor
-
-- Depot catalog offers **Basic Tractor** at a fixed price.
-- On purchase: unlock flag + spawn tractor at pad; tutorial hint to mount.
-- Without tractor, player can still cut/gather on foot (slower fantasy).
-
-### Exit criteria tie-in
-
-A new player completes one full cycle on the tutorial plot in one sitting (see Roadmap Stage 2).
-
-## Stage 3 — Vehicles deepen the loop
-
-- Tractor tows a **cutter** or **trailer**.
-- Cutter mass-cuts scrub/crops; trailer hauls more inventory.
-- Fuel as a soft constraint (buy at depot) — optional light touch in Stage 3, firm in Stage 4.
-
-## Stage 4 — Economy and skills
-
-- Multiple sell prices; demand can be flat initially.
-- Skills: e.g. *Gathering*, *Machinery*, *Farming* — small numeric bonuses and unlocks.
-- Buy catalog expands: better tools, fuel cans, first implement.
-
-## Stage 5 — Fields, seasons, crops
-
-Classic FS layering on the same loop:
-
-| Step | Voxel expression |
+| Step | Meaning |
 |---|---|
-| Prepare field | Replace ground cubes / soil state flags |
-| Plant | Stamp seed / young crop model cubes |
-| Grow | Season + time ticks swap growth-stage models |
-| Harvest | Cut crop cubes → debris → gather → sell |
+| Cut / harvest | Hand tool or implement removes cuttable crop/scrub |
+| Piles | Mass surplus and landings become **field piles** (FS-style), not silent inventory credit |
+| Collect | Separate action: vacuum, header, trailer loading from piles |
+| Sell | Depot converts carry to currency |
+| Buy next machine | Tractor first, then collect/cut implements — progression gate |
 
-Seasons change sky/fog and growth multipliers first; full weather systems later.
+**Inventory is secondary** — small carry / trailer tank only. **World piles are authoritative bulk crop.**
 
-## Systems map (what expands where)
+## What A★ deliberately excludes (defer)
 
-| System | Stage | Depends on |
+Park these until A★ is fun and stable (typically Stage 5+ unless noted):
+
+| Deferred system | Why deferred |
+|---|---|
+| Cultivate / plow / soil prep chain | Needs field parcels + multi-implement UX |
+| Fertilize / limestone / slurry | Balance + tank logistics rabbit-hole |
+| Full season weather / disease | Content + sim clock depth |
+| Multi-field contracts / NPC economy | Meta-game after core machines feel good |
+| Livestock | Separate fantasy |
+| Precision farming overlays | Polish |
+
+Document them as **future FS depth**, not Stage 2 exit criteria.
+
+## Stage 2 — A★ on foot (+ tractor unlock)
+
+1. Cut scrub/crop with hand tool → debris → **piles**.  
+2. Collect piles into limited inventory.  
+3. Sell at depot.  
+4. Buy **basic tractor** (unlock / spawn at pad).  
+5. Save/Continue with delta saves on a stock map.
+
+Optional light tutorial toasts only — no quest framework.
+
+## Stage 3 — Machines accelerate A★
+
+- Drive tractor; hitch **cutter** (mass-cut → piles) and/or **collector/trailer** (pull piles).  
+- Fuel as soft constraint OK.  
+- Still no full cultivate/fertilize chain required for exit.
+
+## Stage 4 — Economy / skills (still on A★)
+
+- Prices, catalog expansion, one skill that speeds collect/cut.  
+- Does not unlock limestone yet.
+
+## Stage 5 — First FS depth slice
+
+Only after A★ + vehicles feel good:
+
+- Field parcels, tilled soil, **one** crop growth chain.  
+- Seasons as growth multiplier + sky.  
+- Then evaluate cultivate / fertilize as follow-on packages — not a single mega-stage.
+
+## Systems map
+
+| System | Stage | Notes |
 |---|---|---|
-| Inventory + depot | 2 | Saves, menus |
-| Tractor | 2 unlock / 3 feel | Physics vehicles |
-| Implements | 3 | Mass-cut |
-| Skills / prices | 4 | Depot |
-| Fields / crops / seasons | 5 | Content pipeline, blocks |
-| Multi-map / contracts | 6+ | Economy |
-
-## Player guidance (light)
-
-Stage 2 uses short objective toasts, not a heavy quest system:
-
-1. Cut scrub
-2. Gather cubes
-3. Sell at depot
-4. Buy tractor
-
-## Non-goals for the loop doc
-
-- Exact numeric balance (prices, XP curves) — placeholders in content tables until a balance pass
-- Multiplayer markets
-- Livestock (post Stage 5 park)
+| Piles + collect + sell | 2 | A★ core |
+| Tractor unlock | 2 | Buy gate |
+| Cutter / collector implements | 3 | A★ speed |
+| Skills / richer catalog | 4 | |
+| Fields / one crop / seasons | 5 | First deferred FS slice |
+| Fertilize / limestone / full prep | 5+ park | Explicitly later |
+| Multi-map contracts | 6+ | |
 
 ## Related
 
-- Blocks & prices: [../content/BLOCKS.md](../content/BLOCKS.md)
-- Menus: [../ux/MENUS_AND_FLOW.md](../ux/MENUS_AND_FLOW.md)
+- Physics piles: [../architecture/PHYSICS.md](../architecture/PHYSICS.md)  
+- Saves/stock maps: [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md)  
 - Roadmap: [../ROADMAP.md](../ROADMAP.md)

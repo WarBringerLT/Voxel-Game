@@ -1,11 +1,9 @@
 # engine/
 
-**Implementation later.** Reserved for the cube-first voxel engine (bricks, ray marcher, LOD, GPU upload, collision queries).
+**Implementation later.** Cube-first voxel engine (8³ bricks, ray marcher, LOD, streaming hooks, GPU upload, collision queries).
 
-See:
+**Recommended stack:** Rust + `wgpu` (Vulkan), NVIDIA reference — see `docs/ux/SETTINGS.md`.
 
-- [docs/architecture/ENGINE.md](../docs/architecture/ENGINE.md)
-- [docs/architecture/REPO_LAYOUT.md](../docs/architecture/REPO_LAYOUT.md)
-- Work packages `WP-E*` in [docs/WORK_PACKAGES.md](../docs/WORK_PACKAGES.md)
+Contracts: `docs/architecture/{ENGINE,PERFORMANCE,STREAMING,DATA,PHYSICS}.md`. Packages: `WP-E*`, `WP-S*` (engine side).
 
-No source files belong here until WP-E01 is claimed. `engine` must not depend on `game`.
+No source until WP-E01. `engine` must not depend on `game`.

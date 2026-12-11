@@ -2,47 +2,65 @@
 
 ## What it is
 
-**Voxel-Game** is a broad **farming simulator** played inside a **fully voxel** world. The player cuts vegetation and soft materials into cubes, gathers them, sells for cash, buys a tractor (and later implements), and expands into classic FS systems: fields, soil, seasons, economy, skills, and vehicles — all on destructible cube terrain at roughly **one-inch** cube scale.
+**Voxel-Game** is a broad **farming simulator** on a custom **cube-first** voxel engine — roughly **one-inch** cubes, brick ray marching, LOD rings, and debris that leaves the world while flying.
 
-Tone: grounded rural fantasy of competence — satisfying tools, readable materials, and a world that reacts when you cut it — not arcade voxel crafting as the end state. Early game is tactile and local; mid/late game is management and machinery without losing the cube-world identity.
+Tone: grounded rural competence — tools, machines, and a field that reacts when you cut it. Early game is tactile (A★ loop); later game adds FS-like depth **without** requiring every FS 25/26 system on day one.
+
+## A★ product fantasy (always)
+
+**Cut/harvest → ground piles → collect → sell → buy the next machine.**  
+Piles are bulk truth; inventory/trailer is temporary carry. Broader FS pipelines (cultivate, fertilize, limestone, …) are long-term goals staged carefully — see [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md).
 
 ## Why a custom cube-first voxel engine
 
-Off-the-shelf mesh or Minecraft-scale engines fight the product:
-
 | Need | Why custom helps |
 |---|---|
-| ~1 inch cubes | Dense enough for debris, implements, and readable crops; too fine for naive per-cube meshes |
-| Destructible everything | Cutting must yield real cubes, not decals |
-| Brick ray marching | March sparse bricks, not empty air, for large outdoor farms |
-| LOD rings | Near field stays cube-true; far field collapses cost |
-| Height / canopy skips | Rays jump over known empty columns and under foliage shells |
-| Debris that leaves the world | Cut cubes become entities (or GPU-planned particles) while flying, then re-enter the voxel grid on settle |
+| ~1 inch cubes | Debris, implements, readable crops |
+| Destructible fields | Real cubes, not decals |
+| Brick ray marching | Sparse 8³ bricks; skip empty space |
+| LOD rings | Near cube-true; far coarsens at ≈1 px/cube |
+| Height / canopy skips | Outdoor farms without sky-ray death |
+| Leave-world debris | Avoid tens of thousands of per-frame world syncs |
 
-The engine is **cube-first**: the authoritative world is a voxel volume organized into bricks. Rendering ray-marches (or brick-traces) that volume. Meshing traditional greedy quads is an optional LOD/fallback path, not the identity.
+## Locked decisions (Stage 0)
+
+| # | Decision | Status |
+|---|---|---|
+| 1 | Brick size **8³** (brickmap / video-style LOD quality) | **LOCKED** |
+| 2 | UI/copy language **English only** for now | **LOCKED** |
+| 3 | Mass-cut surplus → **ground piles** (FS-style); inventory secondary | **LOCKED** |
+| 4 | **In-process splash** → main menu; multi-threaded; NVIDIA day one; rich graphics settings | **LOCKED** |
+| 5 | Player scale **realistic** (~1.7 m capsule) | **LOCKED** |
+
+### Stack recommendation (not a hard lock until user confirms)
+
+**Rust + wgpu** (Vulkan backend), NVIDIA as reference GPU — GPU-first for brick buffers, compute flight plans, and explicit upload control. See [ux/SETTINGS.md](ux/SETTINGS.md).
+
+## Remaining open questions
+
+1. Confirm **Rust + wgpu** vs alternate (C++/Vulkan, etc.) for WP-E01.  
+2. Exact **reference resolution / GPU SKU** for the 60/100/57 FPS budgets.  
+3. First collect machine after tractor: **trailer** vs **pickup header** priority.  
+4. Stock map set for launch of Stage 2: names/bounds of `blank_farm` vs `starter_homestead`.  
+5. Shadow technique default: budgeted ray taps vs cascaded maps.
 
 ## Pillars
 
-1. **Cubes are truth** — world edits, debris, and tools speak the same language.
-2. **Farm loop first** — cut → gather → sell → buy tractor → expand; every stage deepens that loop.
-3. **Readable materials** — a small, strong palette beats noisy textures early.
-4. **Scale with honesty** — inch cubes near the player; LOD and skips buy distance without lying about local structure.
-5. **Agent-friendly build** — docs and work packages stack so multiple implementers can own slices without redesigning contracts.
+1. Cubes are truth (settled world + piles).  
+2. A★ farm loop first; defer deep FS.  
+3. Readable palette.  
+4. Honest LOD (pixel-matched rings).  
+5. Agent-stackable work packages.  
+6. Performance by **ray steps** and **edit sync**, not vanity cube counts.
 
 ## Non-goals (for now)
 
-- Competing with AAA FS on feature count in Stage 1–2
-- Multiplayer / dedicated servers in early stages
-- Photoreal foliage or film GI
-- Shipping a second engine backend “just in case”
-- Real licensed vehicle/brand assets until licenses are settled (placeholders only)
-
-## Success picture (long term)
-
-A player boots the launcher, continues a save, drives a tractor across a voxel field they plowed earlier, watches cut crop cubes scatter (then settle back into the world or inventory), sells at a depot, and unlocks the next implement — with the same engine still ray-marching bricks under LOD rings.
+- Full FS 25/26 system parity in early stages  
+- Multiplayer  
+- Film GI / photoreal grass as blockers  
+- Separate launcher process  
+- Invented third-party asset licenses  
 
 ## Related
 
-- Roadmap stages: [ROADMAP.md](ROADMAP.md)
-- Engine contract: [architecture/ENGINE.md](architecture/ENGINE.md)
-- Early UX: [ux/MENUS_AND_FLOW.md](ux/MENUS_AND_FLOW.md)
+- [ROADMAP.md](ROADMAP.md) · [architecture/PERFORMANCE.md](architecture/PERFORMANCE.md) · [ux/MENUS_AND_FLOW.md](ux/MENUS_AND_FLOW.md)

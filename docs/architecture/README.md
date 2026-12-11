@@ -1,12 +1,13 @@
 # Architecture docs
 
-Contracts for the custom cube-first engine, data formats, physics, and repository ownership.
-
 | Doc | Covers |
 |---|---|
-| [ENGINE.md](ENGINE.md) | Bricks, ray tracing, LOD rings, lighting/fog/shadows, height/canopy skips, entity vs world voxels, GPU upload |
-| [DATA.md](DATA.md) | Block IDs, materials, palette, sparse brick storage, RLE, Blender → voxelize pipeline |
-| [PHYSICS.md](PHYSICS.md) | Player, vehicles, cut debris, mass-cut fallback, re-entry into the world |
-| [REPO_LAYOUT.md](REPO_LAYOUT.md) | Full intended tree and agent ownership boundaries |
+| [ENGINE.md](ENGINE.md) | 8³ bricks, rays, LOD, entity vs world, GPU upload |
+| [PERFORMANCE.md](PERFORMANCE.md) | Ray-step budgets, video pain → fixes, profiling, FPS targets |
+| [STREAMING.md](STREAMING.md) | Chunks, residency rings, async I/O, hysteresis |
+| [WORLD_AND_SAVES.md](WORLD_AND_SAVES.md) | Stock maps, delta-only saves, force-settle |
+| [DATA.md](DATA.md) | Block IDs, palette, encodings, model pipeline |
+| [PHYSICS.md](PHYSICS.md) | Player, vehicles, leave-world debris, piles |
+| [REPO_LAYOUT.md](REPO_LAYOUT.md) | Tree + ownership |
 
-**Rule:** implementers treat these as APIs. Changing a contract requires a docs PR before code that depends on it.
+**Rule:** treat these as APIs. Contract changes need a docs PR first.

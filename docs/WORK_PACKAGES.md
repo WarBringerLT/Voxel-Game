@@ -1,19 +1,17 @@
 # Work packages
 
-Bite-sized packages for later agents. Claim one at a time per [CONTRIBUTING.md](../CONTRIBUTING.md). Respect **Depends on**; packages marked **parallel-safe** may run beside siblings if deps are met.
+Bite-sized packages for later agents. Claim one at a time per [CONTRIBUTING.md](../CONTRIBUTING.md). Respect **Depends on**.
 
-Legend: **WP-D** docs · **WP-E** engine · **WP-T** tools · **WP-C** content · **WP-U** UX/shell · **WP-G** gameplay/sim · **WP-P** physics/debris · **WP-V** vehicles
+Legend: **WP-D** docs · **WP-E** engine · **WP-S** streaming · **WP-T** tools · **WP-C** content · **WP-U** UX · **WP-G** gameplay · **WP-P** physics/debris · **WP-V** vehicles
 
 ---
 
 ## Tier 0 — Foundation (docs)
 
 ### WP-D01 — Stage 0 docs acceptance
-- **Scope:** User/reviewer accepts VISION, ROADMAP, architecture, UX, work packages; resolves open questions listed in the Stage 0 PR.
-- **Depends on:** This docs PR merged or explicitly approved for implementation kickoff.
-- **Inputs:** All files under `docs/`.
-- **Outputs:** Decision notes (open questions answered) in a short follow-up docs commit if needed.
-- **Done when:** Open questions have answers or deferred tickets; Stage 1 packages unblocked.
+- **Scope:** Accept VISION/ROADMAP/architecture (incl. PERFORMANCE, STREAMING, WORLD_AND_SAVES), UX, A★ loop, work packages; confirm remaining opens (esp. Rust/wgpu).
+- **Depends on:** This docs PR.
+- **Done when:** Locked decisions acknowledged; Stage 1 unblocked.
 - **Parallel-safe:** N/A (gate).
 
 ---
@@ -21,227 +19,212 @@ Legend: **WP-D** docs · **WP-E** engine · **WP-T** tools · **WP-C** content �
 ## Tier 1 — Engine vertical slice
 
 ### WP-E01 — Project skeleton (engine crate)
-- **Scope:** Create `engine` build skeleton only (no renderer yet): module layout matching REPO_LAYOUT, logging, unit-test harness.
+- **Scope:** `engine` build skeleton; module layout; logging; tests. Default stack: **Rust + wgpu** unless WP-D01 overrides.
 - **Depends on:** WP-D01.
-- **Inputs:** `docs/architecture/REPO_LAYOUT.md`, `engine/README.md`.
-- **Outputs:** Compilable empty `engine` package; CI stub optional.
-- **Done when:** `engine` builds empty lib; README updated with build command.
-- **Parallel-safe:** With WP-T01, WP-C01, WP-U01.
+- **Done when:** Empty lib builds; README has build command.
+- **Parallel-safe:** With WP-T01, WP-C01.
 
-### WP-E02 — Brick storage + edits
-- **Scope:** CPU sparse brick map, 16³ payloads (dense local palette), set/get cube, dirty revisions, empty-brick GC.
+### WP-E02 — Brick storage + edits (8³)
+- **Scope:** Sparse brick map, **8³** payloads + occupancy mask, set/get, dirty revisions, GC.
 - **Depends on:** WP-E01.
-- **Inputs:** `docs/architecture/DATA.md`, `ENGINE.md`.
-- **Outputs:** Brick API + tests for encode/decode roundtrip.
-- **Done when:** Tests cover air omission, local palette, dirty flag; no GPU yet.
-- **Parallel-safe:** With WP-E01 siblings that do not touch bricks.
+- **Inputs:** DATA.md, ENGINE.md.
+- **Done when:** Encode/decode tests; air omission; dirty flag.
+- **Parallel-safe:** With WP-E04.
 
 ### WP-E03 — Height map build
-- **Scope:** Build/maintain max-Y height map from bricks; incremental update on edits.
 - **Depends on:** WP-E02.
-- **Inputs:** ENGINE.md height-map skip section.
-- **Outputs:** HeightMap type + tests.
-- **Done when:** Random fill + dig updates match brute-force max Y.
-- **Parallel-safe:** With WP-E05 once E02 exists (coord on API).
+- **Done when:** Incremental max-Y matches brute force.
+- **Parallel-safe:** With WP-E05 after E02.
 
-### WP-E04 — Window + GPU device
-- **Scope:** Window, device/swapchain, clear colour, frame loop timing HUD stub.
+### WP-E04 — Window + GPU device + thread stubs
+- **Scope:** Window, wgpu device (NVIDIA path), clear, frame timing; stub thread channels for sim/stream.
 - **Depends on:** WP-E01.
-- **Inputs:** ENGINE.md Stage 1 lighting minimum (clear/sky only OK).
-- **Outputs:** Runnable engine example `brick_clear`.
-- **Done when:** Window presents at stable refresh; exit clean.
-- **Parallel-safe:** With WP-E02, WP-E03.
+- **Inputs:** SETTINGS.md thread model; PERFORMANCE budgets.
+- **Done when:** Presents stably; worker threads join clean on exit.
+- **Parallel-safe:** With WP-E02.
 
-### WP-E05 — Brick GPU upload
-- **Scope:** Page table + brick buffer upload; dirty-set budget per frame.
+### WP-E05 — Brick GPU upload (budgeted)
+- **Scope:** Page table + brick buffer; **per-frame brick/MB caps**; no full-world sync.
 - **Depends on:** WP-E02, WP-E04.
-- **Inputs:** ENGINE.md GPU upload strategy.
-- **Outputs:** Upload path + debug count of bricks resident.
-- **Done when:** Editing CPU bricks reflects in GPU-resident set within N frames.
-- **Parallel-safe:** No (owns upload).
+- **Done when:** Edits appear within N frames; upload HUD counts.
+- **Parallel-safe:** No.
 
 ### WP-E06 — Primary ray marcher
-- **Scope:** Camera brick/cube DDA; shade Lambert + palette; distance fog.
 - **Depends on:** WP-E05.
-- **Inputs:** ENGINE.md ray section; BLOCKS palette.
-- **Outputs:** First-person fly camera through a test brick volume.
-- **Done when:** Hits match CPU reference ray for sample pixels (test).
+- **Done when:** Fly camera; CPU reference hit tests pass.
 - **Parallel-safe:** No.
 
-### WP-E07 — Height-map / empty-brick skips
-- **Scope:** Wire skips into marcher; benchmark vs off.
+### WP-E07 — Skips + ray-step profiling
+- **Scope:** Empty-brick, height-map, canopy stubs; **step heatmap** HUD.
 - **Depends on:** WP-E03, WP-E06.
-- **Inputs:** ENGINE.md acceleration.
-- **Outputs:** Toggle + benchmark numbers in doc comment or `docs/` note.
-- **Done when:** Sky-heavy camera shows measurable speedup.
+- **Inputs:** PERFORMANCE.md.
+- **Done when:** Sky camera step count drops with skips on; heatmap visible.
 - **Parallel-safe:** No.
 
-### WP-E08 — LOD ring 1
-- **Scope:** One coarser ring (2×) with hysteresis; debug tint.
+### WP-E08 — LOD ring 1 (pixel-aware)
+- **Scope:** 2× ring + hysteresis; radii from render-distance stub.
 - **Depends on:** WP-E06.
-- **Inputs:** ENGINE.md LOD rings.
-- **Outputs:** LOD bias setting stub; visual ring boundary.
-- **Done when:** Far cubes show 2× representation; near stays 1×.
+- **Done when:** Far 2× / near 1×; no hard pop at boundary (hysteresis).
 - **Parallel-safe:** With WP-E07 after E06.
 
-### WP-E09 — Entity cube render path
-- **Scope:** Render N flying single-cube entities separate from world bricks.
+### WP-E09 — Entity cube render (leave-world)
+- **Scope:** Flying cubes as instances — **not** world rewrites.
 - **Depends on:** WP-E06.
-- **Inputs:** ENGINE.md entity vs world.
-- **Outputs:** Instance buffer path; debug spawn.
-- **Done when:** 1k cubes animate without stomping world buffer.
+- **Done when:** 1k animated cubes; brick dirty count stays flat while airborne.
 - **Parallel-safe:** With WP-E07/E08.
+
+### WP-E10 — Shadow / effect step caps
+- **Scope:** Budgeted shadow taps; quality enum hooks; grass cheap path.
+- **Depends on:** WP-E07.
+- **Inputs:** PERFORMANCE.md, SETTINGS.md.
+- **Done when:** Shadow Off/Low/High change step counters; dense grass scene stays within shadow budget on Low.
+- **Parallel-safe:** With WP-E08.
+
+### WP-E11 — Perf acceptance scene
+- **Scope:** Tractor-in-field style stress fixture; document FPS vs targets.
+- **Depends on:** WP-E08, WP-E09, WP-E10.
+- **Done when:** ≥60 FPS on reference NVIDIA at default settings **or** listed gaps filed as follow-ups.
+- **Parallel-safe:** N/A.
 
 ---
 
-## Tier 1b — Tools & content (parallel with engine)
+## Tier 1b — Streaming
+
+### WP-S01 — Chunk residency API
+- **Scope:** Chunk = 16³ bricks; hot/warm/cold desires; hysteresis helpers (no I/O yet).
+- **Depends on:** WP-E02.
+- **Inputs:** STREAMING.md.
+- **Done when:** Unit tests for load/unload hysteresis.
+- **Parallel-safe:** With WP-E04+.
+
+### WP-S02 — Async stock chunk I/O
+- **Scope:** Worker pool reads stock chunk blobs; publish to sim thread.
+- **Depends on:** WP-S01, WP-E04.
+- **Done when:** Hot ring fills without main-thread disk stalls (instrumented).
+- **Parallel-safe:** With WP-E05+.
+
+### WP-S03 — Delta apply on chunk mount
+- **Scope:** Apply save deltas when chunk becomes resident.
+- **Depends on:** WP-S02, WP-U03.
+- **Inputs:** WORLD_AND_SAVES.md.
+- **Done when:** Edit → unload → reload chunk restores delta.
+- **Parallel-safe:** No with U03 world format.
+
+### WP-S04 — Vehicle secondary focus rings
+- **Depends on:** WP-S01, WP-V01.
+- **Done when:** Chunks under tractor stay warm/hot while driving.
+- **Parallel-safe:** After V01.
+
+---
+
+## Tier 1c — Tools & content
 
 ### WP-T01 — Voxelize tool stub
-- **Scope:** CLI stub under `tools/` that reads a trivial JSON voxel list and writes `.vmodel` v1.
-- **Depends on:** WP-D01.
-- **Inputs:** DATA.md model format.
-- **Outputs:** Tool README with usage; sample under `assets/models/` (tiny text fixture OK).
-- **Done when:** Roundtrip fixture test green.
-- **Parallel-safe:** Yes with all WP-E*.
+- **Depends on:** WP-D01. **Done when:** `.vmodel` fixture roundtrip. **Parallel-safe:** Yes.
 
-### WP-T02 — Blender export notes / script stub
-- **Scope:** Document operator steps; optional Python stub that exports cube centres (no binary `.blend` required).
-- **Depends on:** WP-T01.
-- **Inputs:** `tools/blender/README.md`, DATA.md pipeline.
-- **Outputs:** Script stub + docs.
-- **Done when:** Another agent can export a 8³ prop following the README.
-- **Parallel-safe:** Yes.
+### WP-T02 — Blender export stub
+- **Depends on:** WP-T01. **Done when:** README exports 8³ prop. **Parallel-safe:** Yes.
 
 ### WP-C01 — Blocks table export
-- **Scope:** Generate machine-readable `blocks` table from [content/BLOCKS.md](content/BLOCKS.md) (toml/json).
-- **Depends on:** WP-D01.
-- **Inputs:** BLOCKS.md, DATA.md.
-- **Outputs:** Content file path agreed in REPO_LAYOUT; lint that IDs unique.
-- **Done when:** Engine/game can parse table (consumer may be stub).
-- **Parallel-safe:** Yes.
+- **Depends on:** WP-D01. **Done when:** Unique IDs; `PILEABLE` flag present. **Parallel-safe:** Yes.
 
-### WP-C02 — Starter heightmap / scrub plot (data only)
-- **Scope:** Author a small starter region description (noise params or baked sparse bricks as text fixture).
-- **Depends on:** WP-C01, WP-E02 (for format).
-- **Inputs:** FARMING_SIM_LOOP.md tutorial plot needs.
-- **Outputs:** Fixture loadable by engine tests / future game.
-- **Done when:** Plot contains dirt, grass, scrub, depot pad markers.
+### WP-C02 — Stock map: starter_homestead fixture
+- **Scope:** Curated small map package (dirt/grass/scrub/depot pad) as stock — not a save.
+- **Depends on:** WP-C01, WP-E02.
+- **Done when:** Loadable by id `starter_homestead`.
 - **Parallel-safe:** With WP-E04+.
+
+### WP-C03 — Stock map: blank_farm fixture
+- **Depends on:** WP-C01, WP-E02.
+- **Done when:** Open field stock map selectable at New Game.
+- **Parallel-safe:** With WP-C02.
 
 ---
 
 ## Tier 2 — UX shell & saves
 
-### WP-U01 — Game crate + app entry
-- **Scope:** `game` binary depends on `engine`; shows Main Menu placeholder UI (text/immediate mode OK).
+### WP-U01 — Game crate + in-process splash → Main Menu
 - **Depends on:** WP-E04.
-- **Inputs:** MENUS_AND_FLOW.md.
-- **Outputs:** Runnable `game` with menu stub states.
-- **Done when:** Can navigate New/Settings/Quit stubs without world.
-- **Parallel-safe:** With WP-E05+ if using only E04 APIs.
+- **Inputs:** MENUS_AND_FLOW.md, SETTINGS.md.
+- **Done when:** Splash then menu; New/Settings/Quit stubs.
+- **Parallel-safe:** With WP-E05+.
 
-### WP-U02 — Settings store
-- **Scope:** `settings.json` load/save; Video/Audio/Gameplay categories wired to stubs.
+### WP-U02 — Settings store + graphics knobs
+- **Scope:** `settings.json`; wire render distance, fog, shadows, sunbeams, clouds, volumes to engine stubs.
 - **Depends on:** WP-U01.
-- **Inputs:** MENUS_AND_FLOW.md settings table.
-- **Outputs:** Persistent settings across runs.
-- **Done when:** Change volume, restart, value persists.
+- **Done when:** Knobs persist; at least render distance changes LOD radii stub.
 - **Parallel-safe:** With WP-U03.
 
-### WP-U03 — Save / load slot I/O
-- **Scope:** Implement slot dirs, `meta.json`, atomic write, Continue vs Load listing.
-- **Depends on:** WP-U01; world serialize needs WP-E02 (+ game world wrapper).
-- **Inputs:** SAVES.md.
-- **Outputs:** Save/load API; corrupt-slot handling.
-- **Done when:** Roundtrip meta+player+empty world; Continue hidden when empty.
-- **Parallel-safe:** Partially — coordinate world blob with WP-G01.
+### WP-U03 — Delta save / load I/O
+- **Scope:** Slots, meta with `stock_map_id`, `deltas.bin`, atomic write, Continue/Load, force-settle hook.
+- **Depends on:** WP-U01, WP-E02.
+- **Inputs:** SAVES.md, WORLD_AND_SAVES.md.
+- **Done when:** Save size ≪ stock; roundtrip deltas; no full map dump.
+- **Parallel-safe:** Coord with WP-S03.
 
 ### WP-U04 — Pause overlay
-- **Scope:** ESC pause with Continue / Save / Options / Quit to Main Menu + unsaved confirm.
-- **Depends on:** WP-U02, WP-U03, in-world enter from WP-G01.
-- **Inputs:** MENUS_AND_FLOW.md.
-- **Outputs:** Overlay states stacked correctly.
-- **Done when:** Flow matches docs; Quit unloads to Main Menu.
-- **Parallel-safe:** No once in-world exists.
+- **Depends on:** WP-U02, WP-U03, WP-G01.
+- **Done when:** Continue/Save/Options/Quit to Menu per docs.
+- **Parallel-safe:** No.
+
+### WP-U05 — New Game stock map picker
+- **Depends on:** WP-U01, WP-C02.
+- **Done when:** Player selects stock map before slot write.
+- **Parallel-safe:** With WP-U02.
 
 ---
 
-## Tier 2 — Farm loop
+## Tier 2 — A★ farm loop
 
 ### WP-G01 — Enter world from New Game
-- **Scope:** New Game loads starter fixture; spawn player capsule; basic walk.
-- **Depends on:** WP-E06, WP-C02, WP-U01.
-- **Inputs:** PHYSICS.md player; FARMING_SIM_LOOP.md.
-- **Outputs:** In-world state machine.
-- **Done when:** New Game → walk on dirt; ESC returns via WP-U04 when ready.
-- **Parallel-safe:** No with competing world owners.
-
-### WP-G02 — Cut tool + debris spawn
-- **Scope:** Primary action cuts CUTTABLE cubes; spawns debris entities.
-- **Depends on:** WP-G01, WP-E09, WP-P01.
-- **Inputs:** PHYSICS.md cutting; BLOCKS flags.
-- **Outputs:** CutQuery usage in game.
-- **Done when:** Scrub removed; debris visible.
+- **Depends on:** WP-E06, WP-C02, WP-U01, WP-U05.
+- **Done when:** Realistic capsule walks on stock map.
 - **Parallel-safe:** No.
 
-### WP-G03 — Gather + inventory
-- **Scope:** Magnet gather into stacks; capacity limit; HUD counts.
-- **Depends on:** WP-G02.
-- **Inputs:** FARMING_SIM_LOOP.md.
-- **Outputs:** Inventory in player save blob.
-- **Done when:** Gather empties debris into inventory; full blocks gather.
+### WP-G02 — Cut → leave-world debris
+- **Depends on:** WP-G01, WP-E09, WP-P01.
+- **Done when:** Cut removes solids once; airborne does not dirty bricks each frame.
+- **Parallel-safe:** No.
+
+### WP-G03 — Piles + collect (carry secondary)
+- **Scope:** Settle/mass-land → **ground piles**; collect into limited inventory/trailer later.
+- **Depends on:** WP-G02, WP-P03.
+- **Done when:** Field shows consolidated piles; collect empties piles into carry.
 - **Parallel-safe:** No.
 
 ### WP-G04 — Depot sell + currency
-- **Scope:** Depot volume UI; sell gatherables; wallet.
-- **Depends on:** WP-G03, WP-C01 prices.
-- **Inputs:** FARMING_SIM_LOOP.md; BLOCKS sell column.
-- **Outputs:** Currency in save.
-- **Done when:** Sell increases wallet; stacks decrease.
+- **Depends on:** WP-G03, WP-C01.
+- **Done when:** Sell carry → wallet++.
 - **Parallel-safe:** With WP-U04.
 
 ### WP-G05 — Buy basic tractor unlock
-- **Scope:** Catalog entry; purchase spawns tractor pad entity (static OK if WP-V01 not done).
 - **Depends on:** WP-G04.
-- **Inputs:** FARMING_SIM_LOOP.md buy step.
-- **Outputs:** `has_tractor` flag + spawn.
-- **Done when:** Afford → buy → flag set; cannot double-buy.
+- **Done when:** Purchase once; spawn pad entity.
 - **Parallel-safe:** No.
 
-### WP-G06 — Stage 2 loop acceptance
-- **Scope:** Checklist pass of Stage 2 exit criteria; fix glue gaps.
-- **Depends on:** WP-G05, WP-U04, WP-U03.
-- **Inputs:** ROADMAP Stage 2.
-- **Outputs:** Short test notes / checklist in PR.
-- **Done when:** New → cut → gather → sell → buy → save → continue works.
-- **Parallel-safe:** N/A (integration).
+### WP-G06 — A★ Stage 2 acceptance
+- **Depends on:** WP-G05, WP-U03, WP-U04.
+- **Done when:** Cut → piles → collect → sell → buy → save → continue on stock map.
+- **Parallel-safe:** N/A.
 
 ---
 
 ## Tier 2/3 — Physics & debris
 
-### WP-P01 — Debris CPU integration
-- **Scope:** Flying cubes collide vs world; settle stamp / neighbour resolve.
+### WP-P01 — Debris CPU integration (leave-world)
 - **Depends on:** WP-E02, WP-E09.
-- **Inputs:** PHYSICS.md debris.
-- **Outputs:** Debris world module (engine or game — prefer engine query + game policy).
-- **Done when:** Ballistic cube comes to rest and re-enters brick.
-- **Parallel-safe:** With WP-G01 before cut wires in.
+- **Done when:** Ballistic cube settles without per-frame world rewrites while flying.
+- **Parallel-safe:** With WP-G01.
 
-### WP-P02 — Crowd GPU-planned flight
-- **Scope:** When count ≥ threshold, switch to compute planned trajectories.
+### WP-P02 — Crowd GPU flight plans
 - **Depends on:** WP-P01, WP-E05.
-- **Inputs:** PHYSICS.md tiers; ENGINE.md crowd threshold.
-- **Outputs:** Mode switch + visual acceptable chaos.
-- **Done when:** 8k cut does not tank CPU integrate path.
+- **Done when:** ≥8k planned debris without CPU integrate death.
 - **Parallel-safe:** After P01.
 
-### WP-P03 — Mass-cut fallback
-- **Scope:** Cap entities; inventory credit / pile stamp policy.
-- **Depends on:** WP-P01, WP-G03.
-- **Inputs:** PHYSICS.md mass-cut; open question resolution.
-- **Outputs:** Policy + tests.
-- **Done when:** Huge cut respects frame budget and resources accounted.
+### WP-P03 — Mass-cut → ground piles
+- **Scope:** Surplus → **piles** (LOCKED); visual samples only; inventory not primary.
+- **Depends on:** WP-P01.
+- **Done when:** Huge cut accounted as piles; FPS within budget with WP-P02.
 - **Parallel-safe:** With WP-P02.
 
 ---
@@ -249,44 +232,48 @@ Legend: **WP-D** docs · **WP-E** engine · **WP-T** tools · **WP-C** content �
 ## Tier 3 — Vehicles
 
 ### WP-V01 — Driveable tractor
-- **Scope:** Mount/dismount; simple move; collision vs voxels.
 - **Depends on:** WP-G05, WP-E06.
-- **Inputs:** PHYSICS.md vehicles.
-- **Outputs:** Tractor controller.
-- **Done when:** Drive across starter plot without tunneling.
+- **Done when:** Mount/drive without tunneling.
 - **Parallel-safe:** With WP-G06 polish.
 
-### WP-V02 — First implement (cutter or trailer)
-- **Scope:** Hitch; cut volume or cargo capacity.
+### WP-V02 — Cutter implement (mass-cut → piles)
 - **Depends on:** WP-V01, WP-P03.
-- **Inputs:** ROADMAP Stage 3.
-- **Outputs:** One implement usable in loop.
-- **Done when:** Stage 3 exit criteria for implement met.
+- **Done when:** Batched width cut; piles left in field.
 - **Parallel-safe:** No.
+
+### WP-V03 — Collector / trailer (pile pickup)
+- **Depends on:** WP-V01, WP-G03.
+- **Done when:** Pulls piles into capacity; sells at depot.
+- **Parallel-safe:** With WP-V02.
 
 ---
 
-## Tier 4–5 — Economy, skills, fields (sketches)
+## Tier 4–5 — Economy & first FS depth (after A★)
 
-### WP-G10 — Skills track stub
-- **Depends on:** WP-G06. **Done when:** One skill changes gather radius. **Parallel-safe:** With WP-V*.
+### WP-G10 — Skills stub
+- **Depends on:** WP-G06. **Done when:** One skill changes collect radius.
 
-### WP-G11 — Field parcels + tilled soil
-- **Depends on:** WP-G06, WP-C01. **Done when:** Marked field can be tilled to `soil_tilled`.
+### WP-G11 — Field parcels + minimal till
+- **Depends on:** WP-G06. **Done when:** Parcel marked; soil_tilled. **Note:** Full fertilize/limestone **out of scope** here.
 
 ### WP-G12 — One crop growth chain
-- **Depends on:** WP-G11, WP-T01. **Done when:** Plant → grow stages → harvest ripe wheat cubes.
+- **Depends on:** WP-G11, WP-T01. **Done when:** Plant → grow → harvest → piles.
 
 ### WP-G13 — Season clock
-- **Depends on:** WP-G12. **Done when:** Season changes growth rate + sky tint.
+- **Depends on:** WP-G12. **Done when:** Growth rate + sky tint.
+
+### WP-G14 — (Parked) Fertilize / limestone chain
+- **Depends on:** WP-G12 + explicit reprioritization.
+- **Done when:** N/A until unparked — listed so agents do not invent it inside G11–G13.
 
 ---
 
 ## Suggested first claims after WP-D01
 
-1. WP-E01 + WP-C01 + WP-T01 (parallel)
-2. WP-E02 → WP-E03 and WP-E04 → WP-E05 → WP-E06
-3. WP-U01 beside WP-E05+
-4. WP-G01 once E06 + C02 ready
+1. WP-E01 + WP-C01 + WP-T01  
+2. WP-E02 → WP-E03; WP-E04 → WP-E05 → WP-E06 → WP-E07/E08/E09  
+3. WP-S01 beside E02+  
+4. WP-U01 beside E04+; WP-U03 with delta format  
+5. A★ packages only after leave-world debris (E09/P01) exists  
 
-Do not start Tier 3+ until Stage 2 acceptance (WP-G06) unless explicitly reprioritized.
+Do not start fertilize/limestone (WP-G14) or Tier 5 depth until A★ acceptance (WP-G06).

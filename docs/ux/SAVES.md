@@ -1,6 +1,6 @@
-# Saves contract
+# Saves contract (player-facing)
 
-Versioned save format and slot behaviour. Stage 2 must implement this contract; Stage 1 may stub.
+Versioned slots, Continue vs Load, and what the user sees. Architecture of stock maps + **delta-only** payloads: [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md).
 
 ## Locations
 
@@ -9,24 +9,23 @@ Versioned save format and slot behaviour. Stage 2 must implement this contract; 
 | Shipping (Windows) | `%APPDATA%/Voxel-Game/saves/` |
 | Shipping (Linux) | `~/.local/share/voxel-game/saves/` |
 | Shipping (macOS) | `~/Library/Application Support/Voxel-Game/saves/` |
-| Dev convenience | repo `saves/` (gitignored data; see folder README) |
+| Dev convenience | repo `saves/` (gitignored data) |
 
-Each slot is a directory: `saves/slot_<nn>/` or `saves/<uuid>/`.
+Slots: `slot_01` … `slot_09` + optional `slot_00_autosave`.
 
-**Recommended Stage 2:** `slot_01` … `slot_09` plus optional autosave slot `slot_00_autosave`.
+## Slot metadata
 
-## Slot metadata (menu listing)
-
-File: `meta.json` (UTF-8 JSON)
+`meta.json`:
 
 ```json
 {
   "format_version": 1,
   "content_version": 1,
-  "slot_name": "Starter Farm",
+  "stock_map_id": "starter_homestead",
+  "stock_map_content_version": 1,
+  "slot_name": "My Farm",
   "saved_at": "2026-12-11T14:00:00Z",
   "playtime_seconds": 3600,
-  "seed": 12345,
   "player_summary": {
     "currency": 500,
     "has_tractor": false
@@ -34,77 +33,56 @@ File: `meta.json` (UTF-8 JSON)
 }
 ```
 
-`Continue` uses the max `saved_at` among successfully validated slots.
+`Continue` = newest valid `saved_at`. Missing stock map on disk → error, hide from Continue.
 
 ## What is persisted
 
 | Domain | Persist | Notes |
 |---|---|---|
-| World bricks | Yes | Sparse map; encoding per [DATA.md](../architecture/DATA.md) |
-| Height / canopy maps | Yes or rebuild | Prefer rebuild on load if cheaper; document choice in WP |
-| Player transform | Yes | Position, yaw/pitch |
-| Inventory | Yes | Stack list `{block_id, count}` |
-| Currency / economy | Yes | Wallet + unlock flags |
-| Skills | Yes (Stage 4) | IDs + XP |
-| Vehicles | Yes (Stage 3+) | Type, transform, fuel, hitch state |
-| Settings | **No** (separate) | User settings live in `settings.json` outside slot |
-| Flying debris | Stage 2: force-settle or inventory | Do not store thousands of particles |
-| RNG seed | Yes | World gen + any ongoing sim RNG |
+| Stock map voxels | **No** | Reference `stock_map_id` only |
+| World **deltas** | Yes | Edits, grown/destroyed voxels, piles |
+| Player transform | Yes | |
+| Inventory / trailer carry | Yes | Temporary carry — piles are bulk truth |
+| Currency / unlocks | Yes | |
+| Vehicles | Yes (Stage 3+) | |
+| Skills / seasons | When unlocked | |
+| Settings | **No** | `settings.json` global |
+| Airborne debris | **No** | Force-settle to piles on save |
 
-## Payload layout (slot directory)
+## Payload layout
 
 ```
 slot_01/
-  meta.json           # listing + versions
-  world.bin           # or world/ bricks sharded
-  player.json         # transform, inventory, wallet
-  vehicles.json       # optional empty array
-  sim.json            # season, time of day, skill state
+  meta.json
+  deltas.bin          # edit ops + piles (see WORLD_AND_SAVES)
+  player.json
+  vehicles.json
+  sim.json
 ```
 
-Binary `world.bin` header:
-
-```
-magic: b"VXSV"
-format_version: u32
-brick_size: u32
-brick_count: u32
-# then brick records: coord + encoding + payload
-```
-
-Exact endianness: **little-endian**. JSON sidecars are UTF-8.
-
-## Versioning and migration
-
-- `format_version` = save schema.
-- `content_version` = block/content table epoch.
-- Loaders must refuse unknown **future** `format_version` with a clear error.
-- Migrations: sequential functions `vN → vN+1` registered in game code (future). Document each in `docs/ux/save-migrations.md` when first code lands.
-
-## Save Game behaviour
-
-1. Pause or async snapshot world (Stage 2: sync on pause is fine).
-2. Write to `*.tmp` then rename into slot (atomic replace).
-3. Update `meta.json` last.
-4. On failure: leave previous slot intact; surface error toast.
+Magic for `deltas.bin`: `VXDL` (little-endian), then `format_version`, op count, records. **Never** embed a full stock copy.
 
 ## New Game
 
-1. Pick free slot or confirm overwrite.
-2. Write fresh world from starter template/seed.
-3. Set as most recent for Continue.
+1. Choose **stock map** (blank / curated).  
+2. Choose slot (overwrite confirm).  
+3. Create meta + empty deltas; spawn at map default.
 
-## Load validation
+## Save Game
 
-Before entering world:
+1. Force-settle airborne → piles.  
+2. Write deltas to `*.tmp` → rename.  
+3. Update `meta.json` last.  
+4. On failure, previous slot remains intact.
 
-- Check magic + versions
-- Check required files present
-- Optional checksum field in meta (Stage 6)
+## Load
 
-Corrupt slot: keep files, mark `meta.corrupt = true`, hide from Continue, show in Load Save as unusable with “Reveal folder”.
+1. Validate meta + versions.  
+2. Resolve stock map package.  
+3. Enter world; stream chunks; apply deltas on mount ([STREAMING.md](../architecture/STREAMING.md)).
+
+Corrupt: mark `meta.corrupt`, hide Continue, offer Reveal folder.
 
 ## Related
 
-- Menu flows: [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md)
-- Block IDs: [../architecture/DATA.md](../architecture/DATA.md)
+- [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) · [WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [SETTINGS.md](SETTINGS.md)

@@ -1,46 +1,50 @@
 # Roadmap
 
-Staged delivery from docs to a broad farming sim. Each stage lists **goals**, **exit criteria**, and **dependencies**. Do not start a stage’s implementation packages until its dependencies’ exit criteria are met (docs stages can run ahead as contracts).
+Staged delivery. **A★ loop** (cut → piles → collect → sell → buy machine) is the spine; deep FS systems wait until A★ + vehicles are solid.
 
 ```
-Stage 0  Docs & contracts
+Stage 0  Docs & contracts (incl. perf / streaming / delta saves)
    ↓
-Stage 1  Engine vertical slice
+Stage 1  Engine vertical slice (+ perf hooks, thread skeleton)
    ↓
-Stage 2  Farm loop (cut / gather / sell / buy tractor)
+Stage 2  A★ farm loop + menus + delta saves on stock map
    ↓
-Stage 3  Vehicles & implements
+Stage 3  Vehicles & implements (accelerate A★)
    ↓
-Stage 4  Economy & skills
+Stage 4  Economy & skills (still A★)
    ↓
-Stage 5  Content depth (fields, seasons, crops)
+Stage 5  First FS depth (fields / one crop / seasons) — not full prep chain
    ↓
-Stage 6  Polish & feel
+Stage 6  Polish, auto-quality, content feel
 ```
+
+---
+
+## Locked decisions
+
+See [VISION.md](VISION.md): 8³ bricks; English UI; piles-first mass-cut; in-process splash + threads + NVIDIA settings; realistic player scale. Stack recommendation: Rust/wgpu.
+
+## Remaining open questions
+
+1. Confirm Rust + wgpu for implementation.  
+2. Reference GPU/resolution for FPS budgets.  
+3. First post-tractor collect implement.  
+4. Stage 2 stock map list/bounds.  
+5. Default shadow technique.
 
 ---
 
 ## Stage 0 — Documentation and repo contracts
 
-**Goals**
-
-- Agree vision, layout, engine/data/physics contracts, UX flows, save format, and stacked work packages.
-- Scaffold folders so later agents have ownership paths.
+**Goals:** Vision, roadmap, engine/data/physics/**performance**/**streaming**/world-saves, UX (menus, saves, settings), A★ gameplay, work packages, folder scaffold.
 
 **Exit criteria**
 
-- [ ] `docs/` complete enough that another agent can implement without re-deciding core contracts
-- [ ] Root README states docs-only status and navigation
-- [ ] Work packages listed with deps and “done when”
-- [ ] Open design questions listed for user review
+- [x] Core docs present (this PR)  
+- [ ] User accepts locked decisions + remaining opens  
+- [ ] Work packages cover perf/streaming/delta saves  
 
-**Dependencies**
-
-- None (this stage)
-
-**Notes**
-
-- No game/engine source. This PR is Stage 0.
+**Dependencies:** None.
 
 ---
 
@@ -48,130 +52,86 @@ Stage 6  Polish & feel
 
 **Goals**
 
-- Boot a windowed app from a future launcher entrypoint.
-- Load a small brick world; ray-march cubes; camera fly/walk.
-- One LOD ring transition visible; basic sky/fog; upload bricks to GPU.
-- Place/remove a few palette blocks; prove entity-vs-world voxel split for a single flying cube.
+- In-process splash → clear screen / debug world (menu shell may be stub).  
+- Multi-thread skeleton (render/sim/stream stubs).  
+- 8³ bricks; ray march; height skip; one LOD ring; dirty upload budget.  
+- Profiling HUD: ray steps, upload, debris mode.  
+- Entity cube separate from world (leave-world proof).
 
 **Exit criteria**
 
-- [ ] Stable 60 Hz on a reference mid-range GPU for a ~256³ filled region with LOD (exact budget TBD in package WP-E04)
-- [ ] Brick edit → GPU refresh path documented and working for dirty bricks
-- [ ] Height-map skip accelerates empty sky rays in a benchmark scene
-- [ ] No game economy yet — debug HUD allowed
+- [ ] ≥60 FPS on reference NVIDIA for agreed test scene with LOD  
+- [ ] Ray-step heatmap available  
+- [ ] Dirty upload capped; no per-frame full-world sync  
+- [ ] Height-map skip shows measurable step reduction  
 
-**Dependencies**
-
-- Stage 0 contracts accepted (especially ENGINE, DATA, REPO_LAYOUT)
+**Dependencies:** Stage 0 acceptance; ENGINE + PERFORMANCE.
 
 ---
 
-## Stage 2 — Farm loop vertical slice
+## Stage 2 — A★ farm loop
 
 **Goals**
 
-- Main menu: Settings, New Game, Continue (if saves), Load Save.
-- In-world: cut soft blocks → debris → gather → sell at a depot → earn currency → buy a basic tractor unlock.
-- ESC pause overlay: Continue, Save Game, Options, Quit to Main Menu.
-- Persist/load one save slot end-to-end.
+- Main menu: Settings, New Game (**stock map pick**), Continue, Load Save.  
+- Cut → piles → collect → sell → buy tractor.  
+- ESC pause flows; delta save/load; force-settle on save.  
+- Settings knobs wired to at least render distance / fog / volumes.
 
 **Exit criteria**
 
-- [ ] New → play → save → quit → continue restores position, inventory, currency, and world edits for the starter map
-- [ ] Cut/gather/sell/buy path completable in under ~15 minutes by a new player on the tutorial plot
-- [ ] Pause and main-menu flows match [ux/MENUS_AND_FLOW.md](ux/MENUS_AND_FLOW.md)
+- [ ] A★ completable on starter stock map in one sitting  
+- [ ] Save size ≪ stock map; reload applies deltas  
+- [ ] Continue / Load behave per MENUS + SAVES  
 
-**Dependencies**
-
-- Stage 1 exit criteria
-- Save contract [ux/SAVES.md](ux/SAVES.md)
-- Loop design [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md)
+**Dependencies:** Stage 1; WORLD_AND_SAVES; FARMING_SIM_LOOP.
 
 ---
 
-## Stage 3 — Vehicles and implements
+## Stage 3 — Vehicles & implements
 
-**Goals**
-
-- Driveable tractor with simple chassis collision against voxel terrain.
-- At least one implement (e.g. cutter or trailer) that modifies the world or carries cubes.
-- Debris / mass-cut path when the implement removes many cubes in one sweep.
+**Goals:** Driveable tractor; cutter and/or collector; mass-cut → piles; GPU flight plans under crowd; streaming residency around vehicle.
 
 **Exit criteria**
 
-- [ ] Tractor mounts/dismounts; controllable; does not tunnel through solid bricks
-- [ ] Implement applies a defined cut volume and produces debris per PHYSICS contract
-- [ ] Performance holds under “crowd debris” threshold with GPU-planned flight path engaged
+- [ ] No tunneling; implement cut batched  
+- [ ] Large cut stays within FPS budget via GPU plans + piles  
+- [ ] Collector empties piles into trailer capacity  
 
-**Dependencies**
-
-- Stage 2
-- [architecture/PHYSICS.md](architecture/PHYSICS.md)
+**Dependencies:** Stage 2; PHYSICS; PERFORMANCE crowd path; STREAMING hot rings.
 
 ---
 
-## Stage 4 — Economy and skills
+## Stage 4 — Economy & skills
 
-**Goals**
+**Goals:** Richer prices/catalog; one skill affecting A★; still **no** fertilize/limestone requirement.
 
-- Sell prices, buy catalog (fuel/tools/implements), and a simple skill track that gates tools or efficiency.
-- Depot UI and wallet as first-class save fields.
+**Exit criteria:** 3+ sellables; skill changes a measurable collect/cut number; economy in deltas.
 
-**Exit criteria**
-
-- [ ] At least 3 sellable materials with distinct prices
-- [ ] Skill unlock changes a measurable gameplay number (e.g. cut radius or gather magnet)
-- [ ] Economy state survives save/load
-
-**Dependencies**
-
-- Stage 2 (Stage 3 may proceed in parallel for vehicle feel, but economy UI can ship without all implements)
+**Dependencies:** Stage 2 (can overlap late Stage 3).
 
 ---
 
-## Stage 5 — Content depth (fields, seasons, crops)
+## Stage 5 — First FS depth (bounded)
 
-**Goals**
+**Goals:** Field parcels; one crop chain; seasons as growth + sky. **Defer** full cultivate/fertilize/limestone chains to follow-on packages after this ships.
 
-- Field parcels, soil state, plantable crops with growth stages as voxel models.
-- Seasons as a staged sim clock affecting growth and visuals (fog/sky first; full FS weather later).
+**Exit criteria:** Prepare (minimal) → plant → grow → harvest → piles → collect → sell for one crop.
 
-**Exit criteria**
-
-- [ ] Player can prepare → plant → grow → harvest one crop type on a marked field
-- [ ] Season change is visible and affects growth tick rate
-- [ ] Crop voxels use the DATA pipeline (Blender → voxelize → palette indices)
-
-**Dependencies**
-
-- Stage 3–4 foundations
-- [content/BLOCKS.md](content/BLOCKS.md) and DATA pipeline
+**Dependencies:** Stage 3–4; content pipeline.
 
 ---
 
-## Stage 6 — Polish and feel
+## Stage 6 — Polish
 
-**Goals**
-
-- Audio stubs replaced with real SFX (licenses recorded), menu/gamepad polish, tutorials, options completeness, profiling and LOD tuning.
-- Content pass on starter map readability.
-
-**Exit criteria**
-
-- [ ] Settings categories from MENUS_AND_FLOW all wired
-- [ ] No debug-only paths required for the Stage 2 loop
-- [ ] Performance budgets revisited and documented
-
-**Dependencies**
-
-- Stages 2–5 feature-complete for the “vertical farm” fantasy
+Settings completeness, auto-quality, audio licenses, tutorial feel, budget revisit.
 
 ---
 
-## Parallelism notes
+## Parallelism
 
-- After Stage 0: content palette docs and tool pipeline packages can advance beside engine packages that do not need final art.
-- After Stage 1: UX shell (menus) can proceed beside world gen for the starter plot.
-- Vehicles (Stage 3) and economy (Stage 4) can partially overlap once save/inventory exist.
+- After Stage 0: content + tool packages beside engine.  
+- Perf/streaming packages stack onto Stage 1 foundation.  
+- Deep FS packages **blocked** on A★ acceptance (Stage 2–3).
 
-See [WORK_PACKAGES.md](WORK_PACKAGES.md) for the bite-sized breakdown.
+See [WORK_PACKAGES.md](WORK_PACKAGES.md).
