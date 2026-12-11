@@ -1,0 +1,10 @@
+[package]
+name = "voxel-stream"
+description = "Chunk residency rings and load/unload hysteresis (WP-S01)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+voxel-bricks = { path = "../voxel-bricks" }

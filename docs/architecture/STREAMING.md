@@ -33,6 +33,19 @@ Radii derive from **render distance** setting (cubes) with conversion to chunk c
 - Time hysteresis: chunk must stay outside unload radius for ≥ **N ms** (e.g. 500–1000) before drop.
 - Vehicle + player: use **union**; do not unload under a moving tractor’s warm ring.
 
+### WP-S01 implementation (`voxel-stream`)
+
+Crate: `engine/crates/voxel-stream`. Distance = **Chebyshev** in chunk space (`max(|dx|,|dy|,|dz|)`).
+
+| Knob | Default | Role |
+|---|---|---|
+| `hot_radius_chunks` | 2 | → **Hot** |
+| `load_radius_chunks` (`R_load`) | 4 | Enter → **Mount** (warm outer) |
+| `unload_radius_chunks` (`R_unload`) | 6 | Leave + hold → **Unmount** |
+| `unload_hold_ms` | 750 | Time gate |
+
+API: `ResidencyTracker::tick(now_ms, &[Focus])` → `ResidencyEvent::{Mount, Unmount, RingChanged}`. Callers apply mounts on the sim thread; this crate does not touch `BrickMap` or disk (S02/S03).
+
 ## Thread model (streaming side)
 
 See also [../ux/SETTINGS.md](../ux/SETTINGS.md).

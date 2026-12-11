@@ -140,9 +140,11 @@ P00 (player) ─────────────→ I01
 ### WP-S01 — Chunk residency + hysteresis
 - **Docs:** [STREAMING.md](architecture/STREAMING.md)
 - **Depends on:** E02 · **Not required for walkable I01** (test map stays fully resident)
-- **Owns:** hot/warm/cold residency rings + load/unload hysteresis around focus
-- **Non-scope:** async stock file I/O (S02); delta apply (S03)
+- **Owns:** crate `voxel-stream` (`engine/crates/voxel-stream`). Hot/warm/cold residency rings + load/unload hysteresis around focus (Chebyshev chunk distance; multi-focus union)
+- **Non-scope:** async stock file I/O (S02); delta apply (S03); GPU upload; brick map mutation
+- **Exposes / consumes:** consumes `ChunkPos` from `voxel-bricks`. Public API: `ResidencyTracker::tick` → `ResidencyEvent::{Mount,Unmount,RingChanged}`; `ResidencyConfig` (`R_load` / `R_unload` / hot / hold ms)
 - **Done when:** entering R_load mounts; leaving R_unload + time gate unmounts; no thrash at the boundary in a unit test
+- **Status:** in flight — `cursor/wp-s01-chunk-residency-9acf`
 - **Parallel-safe:** with E04+
 
 ### WP-S02 — Async stock I/O
