@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use voxel_blocks::BlockTable;
 use voxel_engine::app::{Frame, RenderTarget, Renderer, SimView, SurfaceInfo};
 
@@ -22,12 +22,16 @@ const UNIFORM_SIZE: u64 = 208;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FrameUniforms {
-    inv_view_proj: [[f32; 4]; 4],
+    cam_forward: [f32; 4],
+    cam_right: [f32; 4],
+    cam_up: [f32; 4],
     camera_pos: [f32; 4],
     sun_dir: [f32; 4],
     sky_horizon: [f32; 4],
     sky_zenith: [f32; 4],
     fog_color: [f32; 4],
+    tan_half_fov_y: f32,
+    aspect: f32,
     fog_start: f32,
     fog_end: f32,
     brick_count: u32,
@@ -45,7 +49,8 @@ struct FrameUniforms {
     /// WP-E10: 0 Cascades, 1 Ray taps stub, 2 Off.
     shadow_technique: u32,
     shadow_quality: u32,
-    _pad: [u32; 2],
+    /// Keep total size 208 (16-byte multiple) to match WGSL uniform packing.
+    _pad: [u32; 4],
 }
 
 /// Last-frame counters for E12 / acceptance HUD (WP-E05 + E06).
@@ -355,19 +360,25 @@ impl MarchRenderer {
 
     /// Records the march pass into `target` (also used by headless tests).
     pub fn draw(&self, target: &mut RenderTarget<'_>, camera: CameraSnapshot, aspect: f32) {
-        let view_proj = camera.view_projection(aspect, self.fov_y);
-        let inv_view_proj = view_proj.inverse();
+        let forward = camera.forward();
+        let right = camera.right();
+        let up = camera.up();
         let sun = Vec3::new(0.35, 0.85, 0.25).normalize();
         let grid = self.resident.column_grid();
+        let aspect = aspect.max(0.01);
 
         let uniforms = FrameUniforms {
-            inv_view_proj: mat4_to_cols(inv_view_proj),
+            cam_forward: [forward.x, forward.y, forward.z, 0.0],
+            cam_right: [right.x, right.y, right.z, 0.0],
+            cam_up: [up.x, up.y, up.z, 0.0],
             camera_pos: [camera.eye[0], camera.eye[1], camera.eye[2], 0.0],
             sun_dir: [sun.x, sun.y, sun.z, 0.0],
             sky_horizon: [0.84, 0.78, 0.62, 0.0],
             sky_zenith: [0.45, 0.62, 0.92, 0.0],
             // Warm golden haze (#D6C78F) — ART_DIRECTION / SETTINGS default fog tint.
             fog_color: [0.839, 0.780, 0.561, 0.0],
+            tan_half_fov_y: (self.fov_y * 0.5).tan(),
+            aspect,
             // ~2 m → ~8 m: haze owns far grazing grass before inch cubes sparkle into a grid.
             fog_start: 80.0,
             fog_end: 320.0,
@@ -383,7 +394,7 @@ impl MarchRenderer {
             lod_exit: self.lod.gpu_radii().1,
             shadow_technique: self.shadow_technique.pack(),
             shadow_quality: self.shadow_quality.pack(),
-            _pad: [0; 2],
+            _pad: [0; 4],
         };
         target
             .queue
@@ -435,10 +446,6 @@ fn interpolated_camera<S: MarchView>(sim: &SimView<S>) -> CameraSnapshot {
     let a = sim.previous.march_camera();
     let b = sim.current.march_camera();
     a.lerp(b, sim.alpha)
-}
-
-fn mat4_to_cols(m: Mat4) -> [[f32; 4]; 4] {
-    m.to_cols_array_2d()
 }
 
 #[allow(clippy::too_many_arguments)]
