@@ -1,0 +1,18 @@
+[package]
+name = "voxel-net"
+description = "VXMP multiplayer framing and cleartext Hello client (WP-N03 handshake slice)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = "2"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "vxmp_hello"
+path = "src/bin/vxmp_hello.rs"

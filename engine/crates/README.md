@@ -1,6 +1,6 @@
 # engine/crates/
 
-Leaf crates on the engine side of the workspace (for example the block table). The root `Cargo.toml` includes this directory with the member glob `engine/crates/*`, so a new crate here joins the workspace without any edit to the root manifest.
+Leaf crates on the engine side of the workspace (for example the block table and the VXMP net client). The root `Cargo.toml` includes this directory with the member glob `engine/crates/*`, so a new crate here joins the workspace without any edit to the root manifest.
 
 Rules:
 
