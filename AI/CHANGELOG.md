@@ -2,6 +2,11 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — GitHub Actions CI
+
+- Added `.github/workflows/ci.yml`: on every PR and every push to `main`, Rust build/test/clippy/fmt on Linux (GPU tests on software Vulkan, required to run), release build and tests on Windows, Python tests for `tools/voxelize` and `server` on both. Jobs a change cannot affect are skipped; the path rules are in the workflow's `changes` job.
+- Branch: `cursor/github-actions-ci-8464`
+
 ## 2026-12-11 — WP-N01 Python TCP hello
 
 - Added `server/vxmp_server/` (Python 3.10+, stdlib only): `VXMP` framing on TCP :43933, `Hello` / `HelloAck` / `HelloReject`, username check, max 4 players.
