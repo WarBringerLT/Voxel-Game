@@ -23,6 +23,14 @@ Ship a runnable game/engine binary that:
 
 ---
 
+## Walkable test build (first playable — before full Stage 1 exit)
+
+Owner milestone: window + small voxel map + gravity/collision player + ray-marched view + F3 metrics overlay.
+
+Packages: **E02, E04, E05-min, E06, P00, C06, E12, I01** — see [WORK_PACKAGES.md](WORK_PACKAGES.md) "Walkable test build".
+
+This is intentionally **earlier** than LOD/cascades/debris/`homestead_01`/E11. Do not block walkable on S01, C02, U01, E07–E10.
+
 ## Non-goals (Stage 1)
 
 - Full A★ economy (£3000, shop, leases) — Stage 2  
@@ -53,12 +61,9 @@ Ship a runnable game/engine binary that:
 ## Work package spine
 
 ```
-E01 → E02 → E03
-   ↘ E04 → E05 → E06 → E07/E08/E09/E10 → E11
-C01 ∥ E01
-C02 after E02/E04
-S01 after E02 (sub-rect residency OK)
-U01 before G* (late Stage 1 OK)
+E01 → E02 ∥ E04 ∥ E12 → E05-min + E06 + P00 + C06 → I01   ← walkable
+         ↘ E03, S01, E05-full, E07–E10, C02, U01 → E11   ← Stage 1 exit
+C01 ∥ E01 (done)
 ```
 
 ### Exit gate — WP-E11

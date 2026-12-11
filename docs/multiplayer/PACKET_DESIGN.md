@@ -77,7 +77,7 @@ Bump `proto_major` on incompatible layout; `proto_minor` for additive opcodes.
 
 ## Handshake wire format (proto 1.0, byte-exact)
 
-Implemented in cleartext by **WP-N01** (`server/`). This section is the contract for the Rust client. Conformance vectors: [handshake_vectors.json](handshake_vectors.json) — the server tests replay every entry over TCP.
+Implemented in cleartext by **WP-N01** (`server/`). This section is the contract for the Rust client. Conformance vectors: [handshake_vectors.json](handshake_vectors.json) — single frames with their expected reply, and multi-connection scenarios for the rules that depend on who is already connected. The server tests replay every entry over TCP.
 
 ### Frame bytes
 
@@ -143,8 +143,21 @@ reason: u16
 | 4 | `MALFORMED` | `frame_len < 16`; reserved flag bit set; both compression flags set; `Hello` with non-zero `flags`, `session_id` or `seq`; payload empty, shorter than `1 + username_len`, or with trailing bytes | generic error |
 | 5 | `FRAME_TOO_LARGE` | `frame_len > 262144` | generic error |
 | 6 | `UNEXPECTED_OPCODE` | first frame is not `Hello` | generic error |
+| 7 | `USERNAME_TAKEN` | a connected player already holds this username (compared without letter case) | rename prompt ([UX.md](UX.md#name-already-taken)) |
 
-The server closes the connection after `HelloReject`. A rejected connection never takes a player slot.
+The server closes the connection after `HelloReject`. A rejected connection never takes a player slot and never holds a username.
+
+### Username uniqueness
+
+Two players on one server never share a username.
+
+- **Comparison:** the whole name, with ASCII letters compared without case. `Bob1`, `bob1` and `BOB1` are the same name; `Bob1` and `Bob10` are not.  
+- **Who holds a name:** only an admitted player, from the moment its `Hello` is accepted until its TCP connection closes, exactly as long as it holds its player slot. A connection that has not completed `Hello`, and one that was rejected, hold nothing.  
+- **Spelling:** the holder keeps the name as it sent it; a refused `Hello` does not change it.  
+- **Full server:** capacity is checked first. With four players connected the answer is `SERVER_FULL` even when the name is also held, because a different name could not get the player in. `USERNAME_TAKEN` therefore always means "a new name will work right now, unless someone else takes the last slot first".  
+- **Simultaneous Hellos:** the server decides one `Hello` at a time, and checking the name and claiming it is a single step. Of several `Hello` frames racing for one name, exactly one is admitted (the first the server finishes reading) and every other gets `USERNAME_TAKEN`, or `SERVER_FULL` if the slots ran out first.  
+- **After the reject:** the connection is closed, so trying another name needs a new TCP connection and a new `Hello`.  
+- **No auth:** names are first come, first served. Nothing reserves a name for a player who is not connected.
 
 ### Server checks, in order
 
@@ -158,7 +171,10 @@ The first failing check decides the outcome.
 6. `Hello` header fields and payload shape → `MALFORMED`.  
 7. Username length and charset → `BAD_USERNAME`.  
 8. Four players connected → `SERVER_FULL`.  
-9. Otherwise → `HelloAck`.
+9. Username held by a connected player → `USERNAME_TAKEN`.  
+10. Otherwise → `HelloAck`.
+
+Steps 8 to 10 happen as one step with nothing in between, which is what makes the simultaneous-`Hello` rule above hold.
 
 ### Limits and close behaviour
 
@@ -204,8 +220,7 @@ Not needed by WP-N01 and deliberately not decided here:
 - `Ping` and `Pong` share opcode 0x00F0 (WP-N01b).  
 - The zstd fallback below needs a capability field that `Hello` does not have; add it by appending under a minor bump (WP-N04).  
 - “Unknown opcode → disconnect with reason” has no opcode to carry a reason once the handshake is over (WP-N02 / WP-N07).  
-- Duplicate usernames are accepted; `peer_id` is the identity. Whether names must be unique is the owner's call.  
-- A peer that vanishes without closing TCP keeps its slot until the OS notices; liveness needs `Ping` (WP-N01b / WP-N07).
+- A peer that vanishes without closing TCP keeps its slot **and its username** until the OS notices, so that player can be told its own name is taken when it reconnects; liveness needs `Ping` (WP-N01b / WP-N07).
 
 ## Inner payloads (logical)
 

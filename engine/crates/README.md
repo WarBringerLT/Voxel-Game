@@ -1,6 +1,11 @@
 # engine/crates/
 
-Leaf crates on the engine side of the workspace (for example the block table). The root `Cargo.toml` includes this directory with the member glob `engine/crates/*`, so a new crate here joins the workspace without any edit to the root manifest.
+Leaf crates on the engine side of the workspace (for example the block table and the brick map). The root `Cargo.toml` includes this directory with the member glob `engine/crates/*`, so a new crate here joins the workspace without any edit to the root manifest.
+
+| Crate | Package | Role |
+|---|---|---|
+| `voxel-blocks` | WP-C01 | Block table from `assets/blocks.toml` |
+| `voxel-bricks` | WP-E02 | Sparse 8³ world map, edits, dirty tracking, solid queries |
 
 Rules:
 

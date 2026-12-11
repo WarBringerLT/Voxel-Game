@@ -1,0 +1,266 @@
+# CI for Voxel-Game: Rust workspace on Linux and Windows, Python tools and server.
+#
+# The repo is private, so every job is billed per started minute and Windows
+# minutes cost double. That is why:
+#   - `changes` decides which jobs a commit needs, and the rest are skipped;
+#   - a new push to a PR cancels the run of the previous push;
+#   - there is no schedule and no build matrix.
+#
+# Skipped jobs report "skipped", which branch protection treats as passing, so
+# the job names below can be made required checks without blocking docs PRs.
+name: CI
+
+on:
+  pull_request:
+  push:
+    # Runs on main also fill the caches that PR runs restore from. A PR cannot
+    # read a cache written by another PR, only one written on its base branch.
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per PR. Runs on main get a group of their own and are never
+  # cancelled: the path filter looks at one push at a time, so cancelling a
+  # push would drop its checks.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # Explicit bash gives `-eo pipefail` on both Linux and Windows.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      rust_windows: ${{ steps.filter.outputs.rust_windows }}
+      python: ${{ steps.filter.outputs.python }}
+      python_windows: ${{ steps.filter.outputs.python_windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # On a PR the checkout is the merge commit; its first parent is the
+          # current tip of the base branch.
+          fetch-depth: 2
+
+      - name: Decide which jobs this commit needs
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base=""
+          case "$EVENT" in
+            pull_request)
+              if git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+                base='HEAD^1'
+              fi
+              ;;
+            push)
+              if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] \
+                && git fetch -q --no-tags --depth=1 origin "$BEFORE"; then
+                base="$BEFORE"
+              fi
+              ;;
+          esac
+
+          rust=false rust_windows=false python=false python_windows=false
+          if [ -n "$base" ] && files=$(git diff --name-only --no-renames "$base" HEAD) && [ -n "$files" ]; then
+            # A path that no line below names runs everything. Only add a path
+            # to a narrower line when no build or test in the skipped jobs
+            # reads it.
+            while IFS= read -r file; do
+              case "$file" in
+                # Read by no build and no test. tools/blender has no tests yet.
+                AI/* | saves/* | tools/blender/*)
+                  why="nothing" ;;
+                server/* | tools/voxelize/*)
+                  python=true python_windows=true
+                  why="python" ;;
+                scripts/windows/*)
+                  rust_windows=true
+                  why="rust (windows)" ;;
+                engine/* | game/* | tools/crates/* | Cargo.toml | Cargo.lock | rust-toolchain.toml)
+                  rust=true rust_windows=true
+                  why="rust" ;;
+                # Tests on both sides read docs (voxel-blocks docs_sync,
+                # voxelize test_vmodel, the server handshake vectors). The
+                # Linux jobs cover that; the Windows jobs add nothing for docs.
+                docs/* | *.md)
+                  rust=true python=true
+                  why="rust (linux), python (linux)" ;;
+                *)
+                  rust=true rust_windows=true python=true python_windows=true
+                  why="everything" ;;
+              esac
+              printf '%-28s <- %s\n' "$why" "$file"
+            done <<< "$files"
+          else
+            echo "No usable diff for a $EVENT event: running everything."
+            rust=true rust_windows=true python=true python_windows=true
+          fi
+
+          {
+            echo "rust=$rust"
+            echo "rust_windows=$rust_windows"
+            echo "python=$python"
+            echo "python_windows=$python_windows"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  rust-linux:
+    name: Rust (Linux)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # engine/tests/gpu_smoke.rs skips itself when there is no Vulkan adapter.
+      # With this set, a missing adapter is a test failure.
+      VOXEL_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner image ships stable Rust; rust-toolchain.toml selects it and
+      # rustup installs anything missing on first use.
+      - name: Toolchain
+        run: rustc -Vv && cargo -V && cargo clippy -V && cargo fmt --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Mesa lavapipe (llvmpipe): a software Vulkan adapter for the GPU tests.
+      - name: Install software Vulkan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
+
+      - name: cargo build --release
+        run: cargo build --release --locked
+
+      # Logs the adapters this runner has and runs the engine self-test on the
+      # selected one. Exit 1 here means no Vulkan adapter or a failed self-test.
+      - name: Run the release binary on software Vulkan
+        run: ./target/release/voxel_game
+
+      # --show-output prints what passing tests wrote, so a test that skipped
+      # itself is visible. Convention (engine/README.md): such a test prints a
+      # line starting with SKIPPED. On this job that is an error.
+      - name: cargo test --workspace
+        run: |
+          cargo test --workspace --locked -- --show-output 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+          if grep -n '^SKIPPED' "$RUNNER_TEMP/cargo-test.log"; then
+            echo "::error title=Tests skipped themselves::The lines above come from tests that passed without testing anything."
+            exit 1
+          fi
+
+      - name: cargo clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo fmt --check
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all -- --check
+
+  rust-windows:
+    name: Rust (Windows)
+    needs: changes
+    if: needs.changes.outputs.rust_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          rustc -Vv && cargo -V
+          echo "core.autocrlf: $(git config --get core.autocrlf || echo unset)"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo build --release
+        run: cargo build --release --locked
+
+      # The script the owner runs on the play PC. The build above makes its
+      # own build a no-op; this checks the script and the .exe path it reports.
+      - name: scripts\windows\build_release.bat
+        shell: cmd
+        run: |
+          call scripts\windows\build_release.bat
+          exit /b %ERRORLEVEL%
+
+      # Hosted Windows runners have no Vulkan driver, so this cannot run the
+      # GPU self-test. It checks that the linked .exe starts, and that without
+      # a driver it exits with its own GPU error (exit 1) instead of crashing.
+      - name: Start voxel_game.exe
+        run: |
+          ./target/release/voxel_game.exe --help
+          code=0
+          ./target/release/voxel_game.exe || code=$?
+          case "$code" in
+            0) echo "::notice title=Vulkan on Windows::This runner had a Vulkan adapter and the self-test passed on it." ;;
+            1) echo "Exit 1 (GPU failure, reported above). Expected here: hosted Windows runners have no Vulkan driver." ;;
+            *) echo "::error title=voxel_game.exe::Exit code $code; expected 0 (self-test passed) or 1 (GPU failure)."
+               exit 1 ;;
+          esac
+
+      # Release profile so the dependencies built above are reused. The GPU
+      # tests are expected to skip here; the notice below counts them.
+      - name: cargo test --workspace (GPU tests skip)
+        run: |
+          cargo test --workspace --locked --release -- --show-output 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
+          skipped=$(grep -c '^SKIPPED' "$RUNNER_TEMP/cargo-test.log" || true)
+          echo "::notice title=GPU tests on Windows::$skipped test(s) skipped themselves (no Vulkan driver on hosted Windows). Rust (Linux) runs them."
+
+  python-linux:
+    name: Python (Linux)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps: &python_steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 3.12 exits non-zero when a test run finds no tests.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: tools/voxelize tests
+        run: python -m unittest discover -s tools/voxelize -v
+
+      # Runs as soon as server/ has test files, with the command from
+      # server/README.md. Until then the step says so and passes.
+      - name: server tests
+        run: |
+          if [ -z "$(find server -type f -name 'test*.py' -print -quit 2>/dev/null)" ]; then
+            echo "::notice title=server tests not run::No test*.py under server/ on this commit."
+            exit 0
+          fi
+          if [ -f server/requirements.txt ] && grep -Eqv '^[[:space:]]*(#|$)' server/requirements.txt; then
+            python -m pip install --disable-pip-version-check -r server/requirements.txt
+          fi
+          cd server
+          python -m unittest -v
+
+  python-windows:
+    name: Python (Windows)
+    needs: changes
+    if: needs.changes.outputs.python_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps: *python_steps

@@ -46,8 +46,15 @@ Reason, measured on the reference laptop (RTX 3060 + Radeon iGPU, NVIDIA driver 
 
 The GPU tests run in parallel on purpose, and `contexts_open_from_several_threads_at_once` starts four bring-ups at the same instant. Together they check the rule above, so do not run them with `--test-threads=1` to get a pass. A failing GPU test prints wgpu's own debug log, which is where wgpu reports why a Vulkan instance could not be created.
 
+## Leaf crates
+
+| Crate | Path | Notes |
+|---|---|---|
+| `voxel-blocks` | [`crates/voxel-blocks`](crates/voxel-blocks) | Block table (WP-C01) |
+| `voxel-bricks` | [`crates/voxel-bricks`](crates/voxel-bricks) | Sparse 8³ brick map + edits + solid queries (WP-E02). Depend on this crate for world storage; API in rustdoc and `docs/architecture/ENGINE.md`. |
+
 ## Not here yet
 
-Bricks (WP-E02), window and thread model (WP-E04), GPU upload (WP-E05), ray marcher (WP-E06) and later packages. `GpuContext` has no surface; WP-E04 should drop adapters that fail `Adapter::is_surface_supported` before ranking.
+Window and thread model (WP-E04), GPU upload (WP-E05), ray marcher (WP-E06) and later packages. `GpuContext` has no surface; WP-E04 should drop adapters that fail `Adapter::is_surface_supported` before ranking.
 
-Leaf crates live in [`crates/`](crates/README.md).
+Other leaf crates: [`crates/`](crates/README.md).

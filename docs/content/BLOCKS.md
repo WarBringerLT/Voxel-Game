@@ -8,7 +8,9 @@ Machine-facing table. Colours align with [../art/ART_DIRECTION.md](../art/ART_DI
 
 - **S** SOLID · **C** CUTTABLE · **G** GATHERABLE · **P** PILEABLE · **R** REPLACEABLE
 
-Gatherable A★ materials should also be **P**.
+Gatherable A★ materials should also be **P**. Every row that is both **C** and **G** is. `gravel` (7) is **G** without **C** or **P** and stays that way (D34): it is not cut, so it never enters the cut-to-pile path. The loader does not enforce the rule.
+
+Bit values of the flags, and what counts as solid for collision: [DATA.md](../architecture/DATA.md) "Flag bits" and "Occupancy and solidity".
 
 ## Palette (IDs stable — append only)
 

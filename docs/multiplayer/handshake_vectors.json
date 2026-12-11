@@ -1,5 +1,5 @@
 {
-  "about": "VXMP proto 1.0 handshake conformance vectors (WP-N01). Contract: PACKET_DESIGN.md 'Handshake wire format'. Each client_to_server entry is sent as the first bytes of a new connection to an empty server; `reply` names the server_to_client frame that must come back before the server closes, or null when the server closes without sending anything. A real server picks session_id at random; these vectors use the value below.",
+  "about": "VXMP proto 1.0 handshake conformance vectors (WP-N01). Contract: PACKET_DESIGN.md 'Handshake wire format'. Each client_to_server entry is sent as the first bytes of a new connection to an empty server; `reply` names the server_to_client frame that must come back before the server closes, or null when the server closes without sending anything. A real server picks session_id at random; these vectors use the value below. Each scenario starts with an empty server and runs its steps in order: every step opens a new connection, sends `hex` and must receive `reply`. Connections that received a HelloAck stay open until the scenario ends.",
   "session_id": "0x1122334455667788",
   "server_to_client": [
     {
@@ -11,6 +11,36 @@
         "peer_id": 1
       },
       "hex": "56584d5001000000110000000200000088776655443322110100000001"
+    },
+    {
+      "name": "hello_ack_peer_2",
+      "fields": {
+        "opcode": "0x0002",
+        "session_id": "0x1122334455667788",
+        "seq": 1,
+        "peer_id": 2
+      },
+      "hex": "56584d5001000000110000000200000088776655443322110100000002"
+    },
+    {
+      "name": "hello_ack_peer_3",
+      "fields": {
+        "opcode": "0x0002",
+        "session_id": "0x1122334455667788",
+        "seq": 1,
+        "peer_id": 3
+      },
+      "hex": "56584d5001000000110000000200000088776655443322110100000003"
+    },
+    {
+      "name": "hello_ack_peer_4",
+      "fields": {
+        "opcode": "0x0002",
+        "session_id": "0x1122334455667788",
+        "seq": 1,
+        "peer_id": 4
+      },
+      "hex": "56584d5001000000110000000200000088776655443322110100000004"
     },
     {
       "name": "hello_reject_version_mismatch",
@@ -71,6 +101,16 @@
         "reason": 6
       },
       "hex": "56584d500100000012000000030000000000000000000000000000000600"
+    },
+    {
+      "name": "hello_reject_username_taken",
+      "fields": {
+        "opcode": "0x0003",
+        "session_id": "0x0",
+        "seq": 0,
+        "reason": 7
+      },
+      "hex": "56584d500100000012000000030000000000000000000000000000000700"
     }
   ],
   "client_to_server": [
@@ -253,6 +293,117 @@
       "note": "１２３４ as UTF-8",
       "hex": "56584d50010000001d000000010000000000000000000000000000000cefbc91efbc92efbc93efbc94",
       "reply": "hello_reject_bad_username"
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "username_taken",
+      "note": "a name held by an admitted player is refused; the refusal takes no slot",
+      "steps": [
+        {
+          "username": "Farmer01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723031",
+          "reply": "hello_ack_peer_1"
+        },
+        {
+          "username": "Farmer01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723031",
+          "reply": "hello_reject_username_taken"
+        },
+        {
+          "username": "Farmer02",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723032",
+          "reply": "hello_ack_peer_2"
+        }
+      ]
+    },
+    {
+      "name": "username_taken_ignores_case",
+      "note": "letters compare without case",
+      "steps": [
+        {
+          "username": "Farmer01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723031",
+          "reply": "hello_ack_peer_1"
+        },
+        {
+          "username": "FARMER01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084641524d45523031",
+          "reply": "hello_reject_username_taken"
+        },
+        {
+          "username": "farmer01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000086661726d65723031",
+          "reply": "hello_reject_username_taken"
+        },
+        {
+          "username": "fArMeR01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000086641724d65523031",
+          "reply": "hello_reject_username_taken"
+        }
+      ]
+    },
+    {
+      "name": "username_taken_needs_whole_name",
+      "note": "a name that only contains or extends a held name is free",
+      "steps": [
+        {
+          "username": "Farmer01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723031",
+          "reply": "hello_ack_peer_1"
+        },
+        {
+          "username": "Farmer010",
+          "hex": "56584d50010000001a00000001000000000000000000000000000000094661726d6572303130",
+          "reply": "hello_ack_peer_2"
+        },
+        {
+          "username": "Farmer0",
+          "hex": "56584d50010000001800000001000000000000000000000000000000074661726d657230",
+          "reply": "hello_ack_peer_3"
+        },
+        {
+          "username": "armer01",
+          "hex": "56584d500100000018000000010000000000000000000000000000000761726d65723031",
+          "reply": "hello_ack_peer_4"
+        }
+      ]
+    },
+    {
+      "name": "server_full_before_username_taken",
+      "note": "with four players connected the answer is SERVER_FULL even for a held name",
+      "steps": [
+        {
+          "username": "Farmer01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723031",
+          "reply": "hello_ack_peer_1"
+        },
+        {
+          "username": "Farmer02",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723032",
+          "reply": "hello_ack_peer_2"
+        },
+        {
+          "username": "Farmer03",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723033",
+          "reply": "hello_ack_peer_3"
+        },
+        {
+          "username": "Farmer04",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723034",
+          "reply": "hello_ack_peer_4"
+        },
+        {
+          "username": "Farmer01",
+          "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723031",
+          "reply": "hello_reject_server_full"
+        },
+        {
+          "username": "farmer03",
+          "hex": "56584d50010000001900000001000000000000000000000000000000086661726d65723033",
+          "reply": "hello_reject_server_full"
+        }
+      ]
     }
   ]
 }

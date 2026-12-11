@@ -46,8 +46,8 @@ Windows helpers: [scripts/windows/README.md](scripts/windows/README.md).
 
 ## Scaffolding
 
-`engine/` and `game/` hold the first Rust crates; `server/`, `tools/` and most of `assets/` are still READMEs for ownership. Layout and how to add a crate: [docs/architecture/REPO_LAYOUT.md](docs/architecture/REPO_LAYOUT.md). Implement only after claiming a package.
+`engine/` and `game/` hold the first Rust crates; `server/vxmp_server/` is the Python MP hello server (WP-N01); `tools/voxelize/` and most of `assets/` are content/tooling. Layout and how to add a crate: [docs/architecture/REPO_LAYOUT.md](docs/architecture/REPO_LAYOUT.md). Implement only after claiming a package.
 
 ## Status
 
-Stage 0 docs are complete; Stage 1 engine work has started — see roadmap & work packages.
+Stage 0 docs are complete; Stage 1 engine work has started. Next playable gate is the **walkable test build** (window + test map + player + marcher) in [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md) — see roadmap & work packages.

@@ -148,6 +148,8 @@ Instrument `primary_steps` in dense gold fields as a named benchmark scene (WP-E
 
 HUD: primary/shadow costs, bricks resident/uploaded, debris mode, VRAM estimate, working-set MB, ray-step heatmap.
 
+**F3 debug overlay (WP-E12, owner 2026-12-11):** panel on by default, toggle **F3**, shows FPS / low avg / high avg / GPU % / CPU % / RAM MB (%). Metric definitions live in the overlay crate; acceptance scene (E11) still needs ray-step / dirty / upload visibility (may share the panel).
+
 Auto-quality if FPS &lt; 57 for &gt;1 s: shadow quality → sunbeams → render distance → clouds → render scale.
 
 ---
