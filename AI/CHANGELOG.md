@@ -18,6 +18,13 @@ Append-only. Newest entries at the top.
 - Added `.github/workflows/ci.yml`: on every PR and every push to `main`, Rust build/test/clippy/fmt on Linux (GPU tests on software Vulkan, required to run), release build and tests on Windows, Python tests for `tools/voxelize` and `server` on both. Jobs a change cannot affect are skipped; the path rules are in the workflow's `changes` job.
 - Branch: `cursor/github-actions-ci-8464`
 
+## 2026-12-11 — WP-E01 follow-up: serialised GPU bring-up
+
+- Owner's exe check passed on the 3060 PC at `edc3cc5`: `build_release.bat` built with MSVC, `voxel_game.exe --require-nvidia` listed the RTX 3060 and the Radeon iGPU, selected the RTX 3060, self-test passed.
+- Defect found there: with default test threads, one of the two `gpu_smoke` tests failed with "no Vulkan adapter found" in roughly one run in three. It never failed with `--test-threads=1`.
+- Change: `voxel_engine::gpu` now holds a process-wide lock across instance creation, adapter enumeration and device creation. Rule for all engine and game code: bring Vulkan up only through `voxel_engine::gpu` (see `engine/README.md`). New `GpuError::VulkanInitFailed` separates "Vulkan did not start" from "no adapters".
+- **Not yet confirmed on the 3060 PC.** The failure does not reproduce on Linux software Vulkan, so the Linux test pass says nothing about it.
+- Branch: `cursor/wp-e01-serialize-gpu-bringup-d5f2`
 
 ## 2026-12-11 — WP-N01 Python TCP hello
 
@@ -29,7 +36,7 @@ Append-only. Newest entries at the top.
 
 - Root Cargo workspace (`engine`, `game`, `engine/crates/*`, `tools/crates/*`), committed `Cargo.lock`, `rust-toolchain.toml` (stable), `rust-version` 1.87. How to add a crate: `docs/architecture/REPO_LAYOUT.md`.
 - `voxel_engine`: Vulkan-only wgpu device, adapter selection that prefers a discrete NVIDIA GPU and logs the choice, headless self-test. `voxel_game`: thin exe that runs it. No window yet (WP-E04).
-- `build_release.bat` now checks for `target\release\voxel_game.exe`. Verified on Linux with software Vulkan only; **not yet run on the 3060 PC**.
+- `build_release.bat` now checks for `target\release\voxel_game.exe`. Verified on Linux with software Vulkan only; **not yet run on the 3060 PC**. (Later: it ran there, see the follow-up entry above.)
 - Branch: `cursor/wp-e01-engine-skeleton-d5f2`
 
 ## 2026-12-11 — WP-T01 voxelize stub

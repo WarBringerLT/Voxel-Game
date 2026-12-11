@@ -23,7 +23,7 @@
 | Agent / human | WP | Notes |
 |---|---|---|
 | _(none yet)_ | | Stage 1 code not started |
-| Cloud agent `d5f2` | WP-E01 | Root Cargo workspace + `engine/` GPU bring-up + thin `game/` exe; branch `cursor/wp-e01-engine-skeleton-d5f2`. Owner check still open: run `build_release.bat`, then `voxel_game.exe --require-nvidia` on the 3060 PC |
+| Cloud agent `d5f2` | WP-E01 | Root Cargo workspace + `engine/` GPU bring-up + thin `game/` exe; merged as `edc3cc5`. Owner's exe check passed on the 3060 PC (`build_release.bat`, then `voxel_game.exe --require-nvidia`: RTX 3060 selected, self-test passed). Open: parallel GPU tests failed intermittently there; fix on branch `cursor/wp-e01-serialize-gpu-bringup-d5f2`, waiting for a test run on the 3060 PC |
 | Cloud agent `a0ba` | WP-C01 | `assets/blocks.toml` + `engine/crates/voxel-blocks`; branch `cursor/wp-c01-blocks-table-a0ba` |
 | Cloud agent `18b3` | WP-T01 | `tools/voxelize/` + `.vmodel` v1 encoding in DATA.md; branch `cursor/wp-t01-voxelize-stub-18b3` |
 | Cloud agent `1fc1` | WP-N01 | `server/vxmp_server/` + byte-exact handshake in PACKET_DESIGN.md; branch `cursor/wp-n01-python-tcp-hello-1fc1`; next is WP-N01b |
