@@ -68,7 +68,8 @@ impl CameraSnapshot {
     pub fn primary_ray_dir(self, ndc_x: f32, ndc_y: f32, aspect: f32, fov_y_rad: f32) -> Vec3 {
         let half_v = (fov_y_rad * 0.5).tan();
         let half_h = half_v * aspect.max(0.01);
-        (self.forward() + self.right() * (ndc_x * half_h) + self.up() * (ndc_y * half_v)).normalize()
+        (self.forward() + self.right() * (ndc_x * half_h) + self.up() * (ndc_y * half_v))
+            .normalize()
     }
 
     /// Left-handed view matrix (cube space).
@@ -166,7 +167,13 @@ mod framing_tests {
         let aspect = 1920.0 / 1080.0;
         let fov = 70.0_f32.to_radians();
         let inv = cam.view_projection(aspect, fov).inverse();
-        for (nx, ny) in [(0.0, 1.0), (0.0, 0.0), (0.0, -1.0), (0.5, 0.25), (-0.7, -0.5)] {
+        for (nx, ny) in [
+            (0.0, 1.0),
+            (0.0, 0.0),
+            (0.0, -1.0),
+            (0.5, 0.25),
+            (-0.7, -0.5),
+        ] {
             let near = inv * glam::Vec4::new(nx, ny, 0.0, 1.0);
             let far = inv * glam::Vec4::new(nx, ny, 1.0, 1.0);
             let p0 = near.truncate() / near.w;

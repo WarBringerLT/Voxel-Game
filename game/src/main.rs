@@ -516,12 +516,9 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 let pose = self.player.camera_pose();
                 let feet = self.player.feet_position();
                 let eye_m = voxel_bricks::voxels_to_meters(pose.eye[1] - feet[1]);
-                let forward = voxel_march::CameraSnapshot::from_pose(
-                    pose.eye,
-                    pose.yaw,
-                    pose.pitch,
-                )
-                .forward();
+                let forward =
+                    voxel_march::CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch)
+                        .forward();
                 log::info!(
                     "walkable physics @ tick {}: grounded={} feet=[{:.3},{:.3},{:.3}] vy={:.3} eye_y={:.3} eye_above_feet_m={:.3} yaw={:.3} pitch={:.3} fwd_y={:.3}",
                     step.tick,
@@ -1092,8 +1089,16 @@ mod tests {
         let fov = 70.0_f32.to_radians();
         let top = cam.primary_ray_dir(0.0, 1.0, aspect, fov);
         let bottom = cam.primary_ray_dir(0.0, -1.0, aspect, fov);
-        assert!(top.y > 0.3, "top FOV must look up at pitch=0, elev={}", top.y.asin().to_degrees());
-        assert!(bottom.y < -0.3, "bottom FOV must look down, elev={}", bottom.y.asin().to_degrees());
+        assert!(
+            top.y > 0.3,
+            "top FOV must look up at pitch=0, elev={}",
+            top.y.asin().to_degrees()
+        );
+        assert!(
+            bottom.y < -0.3,
+            "bottom FOV must look down, elev={}",
+            bottom.y.asin().to_degrees()
+        );
 
         let map = build_walkable_map(0);
         let mut grounded = PlayerController::with_default_config([0.0, 1.0, -20.0], 0.0);
