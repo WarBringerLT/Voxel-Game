@@ -146,9 +146,9 @@ Instrument `primary_steps` in dense gold fields as a named benchmark scene (WP-E
 
 ## Profiling hooks (Stage 1+)
 
-### Perf overlay (`voxel-perf-hud`) — brought forward
+### Perf overlay (`voxel-perf-hud`) — WP-E12
 
-Owner-facing panel (F3, **on by default** once WP-E04 wires the window). One HUD only — later Stage 1 lines (ray steps, dirty bricks, upload MB) **extend this panel**, they do not invent a second overlay.
+Owner-facing panel (F3, **on by default** once WP-E04 wires the window). This is **WP-E12**; one HUD only — later Stage 1 lines (ray steps, dirty bricks, upload MB) **extend this panel**, they do not invent a second overlay.
 
 | Crate | Role |
 |---|---|
@@ -172,9 +172,7 @@ Owner-facing panel (F3, **on by default** once WP-E04 wires the window). One HUD
 
 Host sampling runs on a **background thread**. Missing GPU sources must show **n/a**.
 
-Still planned on the same panel: primary/shadow costs, bricks resident/uploaded, debris mode, ray-step heatmap.
-
-**F3 debug overlay (WP-E12, owner 2026-12-11):** panel on by default, toggle **F3**, shows FPS / low avg / high avg / GPU % / CPU % / RAM MB (%). Metric definitions live in the overlay crate; acceptance scene (E11) still needs ray-step / dirty / upload visibility (may share the panel).
+Still planned on the same panel: primary/shadow costs, bricks resident/uploaded, debris mode, ray-step heatmap. E11 acceptance still needs those counters visible (may share this panel).
 
 Auto-quality if FPS &lt; 57 for &gt;1 s: shadow quality → sunbeams → render distance → clouds → render scale.
 
@@ -182,4 +180,4 @@ Auto-quality if FPS &lt; 57 for &gt;1 s: shadow quality → sunbeams → render 
 
 ## Related packages
 
-`WP-E07`–`WP-E11`, `WP-P02`–`P03`, `WP-S*` — [../WORK_PACKAGES.md](../WORK_PACKAGES.md).
+`WP-E07`–`WP-E12`, `WP-P02`–`P03`, `WP-S*` — [../WORK_PACKAGES.md](../WORK_PACKAGES.md).
