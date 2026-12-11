@@ -2,6 +2,14 @@
 
 Append-only. **Newest entries at the bottom** (avoids every parallel worker conflicting on the first heading).
 
+## 2026-12-11 — WP-E04 window + threads
+
+- `voxel_engine::app`: winit window, wgpu surface present, fixed 60 Hz sim, input (keyboard/mouse + capture), stream/asset worker pools, `Simulation` / `Renderer` hooks, clear-colour presenter until E06.
+- Adapter selection with a window drops non-presentable adapters before NVIDIA-first ranking (`GpuContext::new_for_window`, under the process-wide bring-up lock).
+- Unattended: `--frames` / `--seconds`, `--demo-input`, `--capture` (PPM), `--stats`. CI Linux smoke runs under Xvfb.
+- Docs: ENGINE hooks section; SETTINGS sim rate; WORK_PACKAGES E04; STAGE1_ASTAR_HANDOFF §9 (E01 had no present). Verified on Linux lavapipe+Xvfb; **not yet on the 3060 PC**.
+- Branch: `cursor/wp-e04-window-threads-ffbb`
+
 ## 2026-12-11 — Server Ctrl+C stop checks
 
 - `tests.test_cli.CtrlC` presses a real console Ctrl+C when the runner can deliver one (skips when it cannot); README documents a manual Windows console stop check. Programmatic Ctrl+C on the play PC failed delivery; the asyncio path itself is unchanged.
@@ -138,3 +146,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Crate `voxel-bricks` (`engine/crates/voxel-bricks`): sparse `BrickMap`, Constant/Palette/Raw encodings, dirty-brick `drain_dirty`, `is_solid_at` / `box_hits_solid`, bulk `fill` / `write_box`.
 - Axes in `coords` match D28 (+X east, +Y up, +Z north, left-handed, inch voxels); ENGINE.md “Brick map API” + measured memory/bench numbers; linear index order X→Z→Y.
 - Branch: `cursor/wp-e02-voxel-bricks-198d` · PR #15
+
+## 2026-12-11 — WP-E12 perf overlay crate (`voxel-perf-hud`)
+
+- Added `engine/crates/voxel-perf-hud` (WP-E12 leaf crate): 1.0 s FPS / 1% low / 99% high, process+system CPU, process RAM MiB (% of system), NVML GPU/VRAM or **n/a**, bitmap-font WGSL panel, overlay self-cost.
+- Headless PNG proof at Project `media/perf-overlay/panel-headless.png`. F3 / window draw waits on WP-E04 (rest of E12 done-when).
+- Branch: `cursor/perf-overlay-crate-0437` · PR #17

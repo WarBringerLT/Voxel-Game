@@ -1,0 +1,108 @@
+//! The simulation thread: fixed-step updates on their own clock.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::clock::FixedStep;
+use super::handle::{AppHandle, Shared, SnapshotSlot, lock};
+use super::hooks::{Simulation, StepContext};
+use super::thread_guard::ThreadGuard;
+use crate::threads::Workers;
+
+pub(crate) const THREAD_NAME: &str = "vx-sim";
+
+pub(crate) struct SimThread<S: Simulation> {
+    pub shared: Arc<Shared>,
+    pub simulation: S,
+    pub slot: Arc<SnapshotSlot<S::Snapshot>>,
+    pub workers: Arc<Workers>,
+    pub hz: u32,
+}
+
+impl<S: Simulation> SimThread<S> {
+    pub fn run(self) {
+        // Declared first so it is dropped last, after the simulation.
+        let _guard = ThreadGuard::new(&self.shared, "sim", |shared| &shared.sim_done);
+        self.run_loop();
+    }
+
+    fn run_loop(self) {
+        let Self {
+            shared,
+            mut simulation,
+            slot,
+            workers,
+            hz,
+        } = self;
+        let handle = AppHandle {
+            shared: Arc::clone(&shared),
+        };
+
+        let mut clock = FixedStep::new(hz);
+        let step = clock.step();
+        let dt = step.as_secs_f32();
+        let mut tick: u64 = 0;
+        let mut last = Instant::now();
+
+        while !shared.stop.load(Ordering::Acquire) {
+            let now = Instant::now();
+            let steps = clock.advance(now.duration_since(last));
+            last = now;
+
+            for _ in 0..steps {
+                if shared.stop.load(Ordering::Acquire) {
+                    break;
+                }
+
+                // Scripted actions share the collector with the window.
+                let sim_time = Duration::from_secs_f64(f64::from(dt) * tick as f64);
+                let effects = {
+                    let mut input = lock(&shared.input);
+                    let mut script = lock(&shared.script);
+                    match script.as_mut() {
+                        Some(queue) => queue.apply(sim_time, &mut input),
+                        None => Default::default(),
+                    }
+                };
+                if let Some(captured) = effects.capture_cursor {
+                    handle.set_cursor_captured(captured);
+                }
+                if let Some(path) = effects.capture_frame {
+                    *lock(&shared.capture_path) = Some(path);
+                }
+                if effects.exit {
+                    handle.request_exit();
+                }
+
+                let input = lock(&shared.input).take_tick();
+
+                let started = Instant::now();
+                simulation.fixed_update(&StepContext {
+                    dt,
+                    tick,
+                    input: &input,
+                    app: &handle,
+                    workers: &workers,
+                });
+                let finished = Instant::now();
+
+                tick += 1;
+                slot.publish(simulation.snapshot(), tick, finished);
+                lock(&shared.stats)
+                    .sim_times
+                    .record(finished.duration_since(started));
+            }
+
+            thread::sleep(clock.until_next());
+        }
+
+        if !clock.dropped().is_zero() {
+            log::warn!(
+                "simulation could not keep up: {:.1} ms of wall time was dropped",
+                clock.dropped().as_secs_f64() * 1000.0
+            );
+        }
+    }
+}

@@ -21,6 +21,8 @@ Warm: pipelines, audio, settings, stock map catalog, optional username load.
 | Asset | Decode later | Sim mutations |
 | Net (coop) | Client socket I/O | Own voxel truth |
 
+**Simulation rate (WP-E04):** fixed **60 Hz** (`1/60` s per tick). Render presents as fast as the swapchain allows; camera/motion interpolate between the last two sim snapshots. See [ENGINE.md](../architecture/ENGINE.md) “Window, threads and frame hooks”.
+
 ## Stack (**LOCKED**)
 
 | Pick | Why |
@@ -81,7 +83,7 @@ Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM consc
 
 ### Audio / Gameplay / Controls / Accessibility / System
 
-As before: volumes; invert Y, sensitivity, **capacity display liters (default) / show kg secondary**; rebinds; UI scale; English-only language; Show FPS; Quit Desktop.
+As before: volumes; invert Y, sensitivity, **capacity display liters (default) / show kg secondary**; rebinds; UI scale; English-only language; **Show FPS / perf overlay** (default **on**; **F3** toggles — see `engine/crates/voxel-perf-hud`); Quit Desktop.
 
 ### Profile
 
