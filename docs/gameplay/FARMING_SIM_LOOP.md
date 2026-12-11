@@ -13,7 +13,7 @@ New Game on homestead_01
   → dump into BUNKER SILO (flat concrete horizontal silo)
   → visual fill rises
   → when ≥80% of FIELD OBJECTIVE volume is dumped → one-shot £3000
-  → later: lease better kit → eventually own (FS-like)
+  → later: lease better kit → buy plots → shops → config upgrades
 ```
 
 | Element | Spec |
@@ -52,13 +52,16 @@ if !reward_paid && dumped_objective_liters >= 0.80 * objective_grass_liters:
 - Never re-award after load if `reward_paid`.  
 - Coop: host awards once to the **shared farm wallet**.
 
-### Future lease → own (document now, implement staged)
+### Future lease → own, plots, shops (document now, implement staged)
 
 | Phase | Behaviour |
 |---|---|
-| Stage 2 | Free mower; unlock/lease rake-collector cheaply |
-| Stage 3–4 | Shop: **Lease** (upfront + periodic fee) vs **Buy**; used-market later |
-| Later | Full FS-like finance — not required for A★ exit |
+| Stage 2 | Free mower; unlock/lease rake-collector cheaply; minimap; scenery stores/roads OK |
+| Stage 3 | Full map **`M`**; **buy irregular plots** (size × rectangularity); vehicle + attachment stores |
+| Stage 4 | Mechanic **config-only** upgrades; buy vs lease clarity |
+| Later | Used-market / mesh upgrade skins — not required for A★ exit |
+
+Deep dives: [PLOTS.md](PLOTS.md) · [SHOPS_AND_UPGRADES.md](SHOPS_AND_UPGRADES.md) · [../ux/MAP_UI.md](../ux/MAP_UI.md).
 
 ## Deferred FS systems (do not pull into Stage 2)
 
@@ -76,15 +79,16 @@ if !reward_paid && dumped_objective_liters >= 0.80 * objective_grass_liters:
 
 | Stage | Focus |
 |---|---|
-| 2 | A★ + visual silo + £3000 objective + delta save |
-| 2b | Coop on same objective |
-| 3 | Lease shop feel; better collector |
-| 4 | Skills / prices; buy vs lease clarity |
-| 5 | First arable crop slice |
-| 6 | Polish |
+| 2 | A★ + visual silo + £3000 + delta save + minimap |
+| 2b | Coop on same objective / wallet / plots |
+| 3 | Map `M` + plot buy + vehicle/attachment stores |
+| 4 | Mechanic upgrades; buy vs lease; light skills |
+| 5 | First arable crop slice on owned plots |
+| 6 | Polish / optional FoW |
 
 ## Related
 
+- [PLOTS.md](PLOTS.md) · [SHOPS_AND_UPGRADES.md](SHOPS_AND_UPGRADES.md)  
 - [../research/FS_ECONOMY_AND_SILO.md](../research/FS_ECONOMY_AND_SILO.md)  
 - [../architecture/PHYSICS.md](../architecture/PHYSICS.md)  
 - [../ROADMAP.md](../ROADMAP.md)

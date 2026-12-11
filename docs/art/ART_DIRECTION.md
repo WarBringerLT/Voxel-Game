@@ -78,20 +78,23 @@ Tractor third-person is a **core fantasy camera**, not a debug afterthought.
 
 ## Content motifs (homestead_01 target)
 
+**Primary layout ref:** [refs/07-homestead-map-v1.png](refs/07-homestead-map-v1.png). Envelope **1280×1280 m**.
+
 Must read in the starter map / Stage 2–5 content:
 
-- **House** (cream + red roof) + **barn** (brown + red roof)  
-- **Red tractor** (and later implements)  
-- **Dirt double-track** paths  
-- Dense **wheat / gold crop** field (A★ mow target)  
-- **Sunflower** or similar tall gold block  
-- **Pumpkin patch** on dark soil  
-- **Wildflowers** in green meadow  
-- Landmark **trees** (birch, willow-like, tall poplars)  
-- Gentle **rolling hills** + strip fields fading into haze  
-- Fence lines around patches (simple posts/rails)
+- **Compact SE starter:** cream house + **one** barn (red roofs) — **no** extra campus sheds  
+- **Field sheds** on some mid + **all** large plots (sold with land)  
+- **Red tractor** in-game (not on map **art**)  
+- **Dense asphalt** road network (dirt secondary); roads cut irregular plots  
+- **No fence lines** around plots  
+- Dense **wheat / gold** + grass beginners; beet / other crop collection hubs  
+- **Vehicle / attachment / mechanic** commercial yard (SW)  
+- **Collection points:** grass/bunker silos, wheat, beetroots, other — asphalt access  
+- Forest rim, wildflower meadows, optional pumpkin accent  
+- **Smooth hills/dips** (LOD-visible); flat starter fields; no cliffs/holes  
 
-Bunker silo remains gameplay-locked (flat horizontal concrete) — place it as a readable landmark near the field objective even if refs emphasize barn/house.
+Map **art** rules: no labels/ha text, no vehicles, no bottom legend — [MAP_UI.md](../ux/MAP_UI.md).  
+Prompts: [MAP_IMAGE_GEN_PROMPT.md](MAP_IMAGE_GEN_PROMPT.md).
 
 ---
 
@@ -138,8 +141,9 @@ Defaults already golden-hour biased — [SETTINGS.md](../ux/SETTINGS.md).
 
 1. Exact sunflower vs canola as Stage 5 crop IDs (both read as “gold carpet”).  
 2. Whether Stage 2 grass field uses wheat-gold early or stays green scrub until crop unlock.  
-3. Willow / birch as props vs world voxels only.
+3. Willow / birch as props vs world voxels only.  
+4. Store facade voxel detail level vs simple coloured footprints for Stage 2 scenery.
 
 ## Related
 
-[VISION.md](../VISION.md) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [../content/BLOCKS.md](../content/BLOCKS.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md)
+[VISION.md](../VISION.md) · [MAP_IMAGE_GEN_PROMPT.md](MAP_IMAGE_GEN_PROMPT.md) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [../content/BLOCKS.md](../content/BLOCKS.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md) · [../ux/MAP_UI.md](../ux/MAP_UI.md)

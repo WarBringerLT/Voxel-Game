@@ -27,6 +27,15 @@ Same process: wgpu/NVIDIA init, threads, settings, profile username load → Mai
 
 Continue vs Load: unchanged. Missing stock map → error.
 
+## In-game map
+
+| Input | Action |
+|---|---|
+| **`M`** | Toggle **full map** (whole stock map) — [MAP_UI.md](MAP_UI.md) |
+| HUD | Realtime **minimap** always on (default) |
+
+ESC closes full map first if open, then pause.
+
 ## ESC pause
 
 | Entry | Action |
@@ -38,4 +47,4 @@ Continue vs Load: unchanged. Missing stock map → error.
 
 ## Related
 
-- [SAVES.md](SAVES.md) · [SETTINGS.md](SETTINGS.md) · [../multiplayer/UX.md](../multiplayer/UX.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md)
+- [MAP_UI.md](MAP_UI.md) · [SAVES.md](SAVES.md) · [SETTINGS.md](SETTINGS.md) · [../multiplayer/UX.md](../multiplayer/UX.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md)

@@ -47,9 +47,15 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 ## World & saves
 
 - Saves **reference a stock map** and store **player deltas only**; **never duplicate** stock maps per save.
-- One Stage 2 map: **`homestead_01`**, default envelope **320 × 320 m**.
+- One Stage 2 map: **`homestead_01`**, default envelope **1280 × 1280 m** (map-v1 ~2× prior 640 plan).
+- **Primary layout image:** `docs/art/refs/07-homestead-map-v1.png`.
 - Capacity UI = **liters** first (kg optional later via settings).
-- **Bunker silo** = flat concrete **horizontal** silo (naming).
+- **Bunker / collection:** grass bunker silos + wheat/beet/other hubs on asphalt.
+- **Map UI:** realtime minimap + full map on **`M`**; FoW **off**; map art: **no** fences, labels/ha, vehicles, or bottom legend.
+- **Plots:** purchasable irregular fields; price by **size** and **rectangularity**; ~10 / ~15 / ~4–5 / ~3; sheds on some mid + all large (in purchase); compact SE starter (house + one barn).
+- **Terrain:** smooth hills/dips; flat starter fields; no cliffs/holes.
+- **Shops:** vehicle store, attachment store, mechanic; lease early → buy later.
+- **Upgrades:** config-only under-hood (speed, torque, fuel capacity, efficiency) — **no mesh change** in v1.
 
 ## Multiplayer
 
@@ -85,19 +91,24 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 | 11 | MP ≤4, host-auth, Python **:43933**, no auth |
 | 12 | Silo visual fill; **£3000 once** at **≥80%** field objective |
 | 13 | Net **TCP only** |
-| 14 | Envelope **320×320 m** default |
+| 14 | Envelope **1280×1280 m** default |
 | 15 | Lease early → buy later (document now) |
 | 16 | Art: golden-hour dense pastoral; house+barn+red tractor — `docs/art/` |
+| 17 | Minimap + full map **`M`**; FoW off v1 |
+| 18 | Plots: size × rectangularity; tiers ~10/15/4–5/3; no fences; shed rules |
+| 19 | Vehicle + attachment stores + mechanic; config-only upgrades |
+| 20 | Layout ref map-v1; hills; collection hubs; map-art cleanliness |
 
 ## Still open (owner must confirm lead proposals)
 
-See [CONCEPT_LEAD.md](CONCEPT_LEAD.md) §Proposed locks + `docs/art/ART_DIRECTION.md` open questions. Summarized:
+See [CONCEPT_LEAD.md](CONCEPT_LEAD.md) §Proposed locks + art/plot open questions. Summarized:
 
-1. Exact authored coords for house / field / silo inside 320 m (sketch exists).  
+1. Exact plot polygons / POI coords (use `docs/art/MAP_IMAGE_GEN_PROMPT.md`).  
 2. Stage 2 field: green scrub vs early gold wheat carpet.  
 3. Sunflower vs canola Stage 5 ID; trees as props vs world voxels.  
 4. Keep silo visual fill after £3000 vs reset (lead default: **keep**).  
-5. Lease fee placeholder numbers.
+5. Lease fee / £/m² placeholder balance pass.  
+6. Trespass-cut on unowned plots (docs default: allow cut, no ownership).
 
 ---
 

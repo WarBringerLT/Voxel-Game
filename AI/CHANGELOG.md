@@ -2,6 +2,20 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Map-v1 layout lock (1280² + iteration rules)
+
+- Added `docs/art/refs/07-homestead-map-v1.png` as **primary** homestead_01 layout ref.
+- Envelope **1280×1280 m** (~2× prior 640 plan); hills/dips; collection hubs; dense asphalt.
+- No plot fences; map art: no labels/ha, vehicles, or bottom legend; compact SE campus (no extra sheds); sheds on some mid + all large.
+- Rewrote PRIMARY image-gen prompt; updated PLOTS, MAP_UI, WORLD_AND_SAVES, ART_DIRECTION, AI/*.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/4
+
+## 2026-12-11 — Plots, map UI, shops/upgrades + map image-gen prompts
+
+- Docs: `PLOTS.md`, `MAP_UI.md`, `SHOPS_AND_UPGRADES.md`, `MAP_IMAGE_GEN_PROMPT.md` (store mirror under `/cursor/stores/self/docs/`).
+- Envelope then **640×640 m** (later raised to 1280² on map-v1); FoW off v1; plot tiers; config-only upgrades.
+- PR branch: `cursor/plots-map-shops-upgrades-82df`
+
 ## 2026-12-11 — AI lead: durable user requirements + concept analysis
 
 - Added `AI/USER_REQUIREMENTS.md` — owner needs/locks for post-summarization memory (includes art locks pointer).

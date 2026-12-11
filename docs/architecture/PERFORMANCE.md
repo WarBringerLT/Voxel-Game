@@ -118,6 +118,15 @@ Crowd → GPU plans; field-scale → mass piles ([PHYSICS.md](PHYSICS.md)).
 
 ---
 
+## Map size 1280×1280 m
+
+Envelope is **~16×** the original 320² area (4× linear vs 320; 2× vs interim 640). Contracts:
+
+- Stream rim cold; do not keep entire fine brick set warm.  
+- Map UI uses **atlas**, not a second march.  
+- Gentle hills are LOD-visible height, not cliff meshes.  
+- Profile working set still **10–24 GB** target — cut LOD / residency before raising the ceiling.
+
 ## Dense foliage (art direction)
 
 Owner refs show **carpet-density** wheat/flowers at inch scale ([../art/ART_DIRECTION.md](../art/ART_DIRECTION.md)). On the 3060 this is the stress case (tractor-in-field FPS pain class).

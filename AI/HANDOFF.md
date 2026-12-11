@@ -1,33 +1,13 @@
 # Handoff
 
-_Update before ending a session._
-
 ## Current
 
-- **Branches / PRs:**
-  - Docs: `cursor/voxel-farm-design-docs-82df` → https://github.com/WarBringerLT/Voxel-Game/pull/1
-  - AI lead: `cursor/ai-requirements-lead-ed7d` → https://github.com/WarBringerLT/Voxel-Game/pull/2 (stacked on #1; restacked onto packet/crypto tip)
-- **Phase:** Stage 0 documentation + AI memory deepening (**no** game/engine source)
-- **Windows PC:** toolchain ready at `D:\Programming\Voxel-Game` (rustc 1.100.1 MSVC; bats smoke OK)
-
-## What landed (AI lead pass)
-
-- `AI/USER_REQUIREMENTS.md` — durable owner requirements (survives summarization)
-- `AI/CONCEPT_LEAD.md` — opinionated lead: layout sketch, lease placeholders, Stage 1 waves, risks
-- NOTES / README / this HANDOFF refreshed
+- PR #4: https://github.com/WarBringerLT/Voxel-Game/pull/4 — `cursor/plots-map-shops-upgrades-82df`
+- Map-v1 locked: `docs/art/refs/07-homestead-map-v1.png`; envelope **1280×1280 m**
+- Tracker: **VG-4 should remain For Review** after this docs push (awaiting owner merge/ack)
 
 ## Next
 
-1. **Owner ack** on CONCEPT_LEAD §9 (silo keep-fill, lease placeholders, homestead coords) → promote **D20–D22** (D19 = art direction locked on PR #1; D16–D18 = MP crypto)
-2. WP-D01 acceptance / merge path for PR #1 (human)
-3. After merge: `pull_latest.bat` on Windows; start Wave A (`WP-E01` ∥ `WP-C01` ∥ `WP-N01` ∥ `WP-T01`)
-4. Do **not** start WP-G* before E06 + C02 + U01
-
-## Blockers
-
-- Waiting on owner ack for three proposed locks (see CONCEPT_LEAD).
-- Bats not on `main` until PR #1 merges (use docs branch).
-
-## Claims in flight
-
-- AI requirements / concept lead on `cursor/ai-requirements-lead-ed7d` (restack done)
+1. Owner review/merge PR #4.  
+2. Trace polygons from map-v1 (WP-C02).  
+3. No Stage 1 code until owner says go.

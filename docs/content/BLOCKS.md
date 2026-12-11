@@ -40,9 +40,12 @@ Gatherable A★ materials should also be **P**.
 | 23 | pumpkin_orange | `#E07020` | S C G P | 400 | 4 | Multi-cube pumpkins |
 | 24 | vine_green | `#4E6B32` | S C G P | 60 | 0 | Pumpkin vines/leaves |
 | 25 | birch_bark | `#E8E4DC` | S | 800 | 0 | Landmark trunks |
-| 26 | fence_wood | `#5A4030` | S | 700 | 0 | Posts/rails |
+| 26 | fence_wood | `#5A4030` | S | 700 | 0 | Decorative only — **not** plot borders (plots have no fences) |
+| 27 | asphalt | `#3A3A40` | S R | 1600 | 0 | Shop spine / yards |
+| 28 | concrete_silo | `#B0B0B0` | S | 1800 | 0 | Bunker silo shell |
+| 29 | metal_store | `#6A7A8A` | S | 2000 | 0 | Store / mechanic accents |
 
-IDs 27–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
+IDs 30–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
 
 ## Material guidance
 
