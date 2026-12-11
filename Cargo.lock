@@ -1843,6 +1843,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-walkable-map"
+version = "0.1.0"
+dependencies = [
+ "voxel-blocks",
+ "voxel-bricks",
+]
+
+[[package]]
 name = "voxel_engine"
 version = "0.1.0"
 dependencies = [
