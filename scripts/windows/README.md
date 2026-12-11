@@ -46,7 +46,15 @@ Run the game from a terminal (a double-click closes the console before you can r
 target\release\voxel_game.exe --require-nvidia
 ```
 
-At WP-E01 it has no window. It lists the Vulkan adapters, logs `Selected adapter [...]`, runs a GPU self-test and exits. On the reference laptop the selected adapter should be the RTX 3060, not the integrated Radeon. `--require-nvidia` makes it exit with code 1 if it is not. If `CARGO_TARGET_DIR` is set, the `.exe` is under that directory instead of `target\`.
+A window opens (WP-E04). It lists Vulkan adapters, selects one that can present (discrete NVIDIA first on the hybrid 3060 laptop), presents a pulsing clear colour, and shows FPS in the title bar. Click to capture the mouse; Escape releases capture, Escape again exits.
+
+Unattended check (does not grab the owner's mouse/keyboard):
+
+```bat
+target\release\voxel_game.exe --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
+```
+
+`--require-nvidia` exits with code 1 if the selected adapter is not a discrete NVIDIA GPU. If `CARGO_TARGET_DIR` is set, the `.exe` is under that directory instead of `target\`.
 
 ## Docs
 

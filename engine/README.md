@@ -16,14 +16,20 @@ cargo test --workspace
 cargo run --release -p voxel_game -- --require-nvidia
 ```
 
+Unattended / CI (virtual display on Linux):
+
+```
+xvfb-run -a cargo run --release -p voxel_game -- --frames 60 --stats /tmp/stats.txt --capture /tmp/frame.ppm
+```
+
 On Windows, `scripts\windows\build_release.bat` runs the release build and prints the path of `voxel_game.exe`.
 
-## What exists (WP-E01)
+## What exists (WP-E01 + WP-E04)
 
 | Item | Where |
 |---|---|
-| Vulkan-only wgpu instance, device and queue, no window | `src/gpu/mod.rs` (`GpuContext`) |
-| Adapter selection: discrete NVIDIA, then other discrete, integrated, virtual, unknown, software | `src/gpu/adapter.rs` (`select_adapter`) |
+| Vulkan-only wgpu instance, device and queue | `src/gpu/mod.rs` (`GpuContext`) |
+| Adapter selection: discrete NVIDIA first; with a window, only surface-capable adapters | `src/gpu/adapter.rs`, `src/gpu/surface.rs` |
 | Headless self-test: clear an offscreen texture and read it back | `src/gpu/self_test.rs` |
 | Process-wide bring-up lock | `src/gpu/mod.rs` (`BRING_UP`) |
 | Tests | Unit tests beside the code; GPU tests in `tests/gpu_smoke.rs` |
