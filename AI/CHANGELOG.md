@@ -330,3 +330,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - **Atlas:** growable (slots, page table, GPU buffers); page table guarantees ≤ 64 probes; 8-bit cells in four 128 MiB bindings (lavapipe / portable limit); incremental dirty-slot uploads and incremental column-grid updates.
 - **voxel-bricks:** `BrickMap::insert_brick_cells` bulk path; column rescans probe by key over the Y range instead of scanning every brick (each top-voxel removal was O(world)).
 - `[profile.dev.package.voxel-bricks|voxel-walkable-map] opt-level = 3`.
+
+## 2026-12-11 — LOD walls, fewer flowers, loading screen
+
+- **LOD walls:** coarse (2×/4×) hit boxes are now tight on every side, not just the top, and colour looks through recesses. Windows / trim no longer vanish at 4× or checkerboard at 2× (owner report: "3 proximity levels").
+- **Flowers −70%** on grass, margins, meadows, pastures and woodland floor.
+- **Loading screen** for New Game / Continue (`game/src/loading.rs`): the farm builds on a worker thread (`build_walkable_map_with_progress` → `BuildStage`). The screen shows a progress bar and a checklist: save → roads/plots → terrain/fields → farmyard → vehicles → trees → GPU upload → spawn. Play starts once the world is resident on the GPU. Continue has no save system yet; it says so and starts the stock farm.

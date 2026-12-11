@@ -13,18 +13,17 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
 use voxel_bricks::BrickMap;
 use voxel_engine::app::{
     self, AppConfig, ExitReason, Frame, Renderer, Simulation, StepContext, SurfaceInfo,
 };
-use voxel_march::{
-    CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, batch_all_bricks, upload_channel,
-};
+use voxel_march::{CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, upload_channel};
 use voxel_player::PlayerController;
-use voxel_walkable_map::{WalkableMap, build_walkable_map};
+
+use crate::loading::{Loading, LoadingSnapshot};
 
 use crate::menu::{MenuAction, MenuRenderer, MenuSim, MenuSnapshot};
 use crate::overlay::{
@@ -35,6 +34,7 @@ use crate::overlay::{
 #[derive(Clone)]
 enum SessionSnapshot {
     Menu(MenuSnapshot),
+    Loading(LoadingSnapshot),
     Walkable(CameraSnapshot),
 }
 
@@ -42,14 +42,18 @@ impl MarchView for SessionSnapshot {
     fn march_camera(&self) -> CameraSnapshot {
         match self {
             SessionSnapshot::Walkable(cam) => *cam,
-            // Unused while drawing the menu.
-            SessionSnapshot::Menu(_) => CameraSnapshot::TEST_OVER_SLAB,
+            // Unused while drawing the menu / loading screen.
+            SessionSnapshot::Menu(_) | SessionSnapshot::Loading(_) => {
+                CameraSnapshot::TEST_OVER_SLAB
+            }
         }
     }
 }
 
 enum SessionMode {
     Menu(MenuSim),
+    /// New Game / Continue: worker builds the farm, screen shows progress.
+    Loading(Box<Loading>),
     /// Boxed so Menu/Walkable sizes stay close (clippy `large_enum_variant`).
     Walkable(Box<WalkablePlay>),
 }
@@ -68,45 +72,18 @@ struct BootSim {
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
     shadow_technique: Arc<AtomicU32>,
+    /// Bricks resident on the GPU (written by the renderer while loading).
+    gpu_resident: Arc<AtomicU32>,
 }
 
 impl BootSim {
     fn enter_walkable(&mut self, action: MenuAction) {
-        log::info!(
-            "Boot session: {:?} → walkable test build (same EventLoop)",
-            action
-        );
-        let WalkableMap { world, meta } = build_walkable_map(0);
-        log::info!(
-            "map id={} bricks={} spawn feet={:?} yaw={:.2}",
-            meta.stock_map_id,
-            world.brick_count(),
-            meta.spawn.position_voxels,
-            meta.spawn.yaw_radians
-        );
-
-        let initial = batch_all_bricks(&world);
-        if let Err(error) = self.upload_tx.send(initial) {
-            log::error!("walkable upload channel closed: {error}");
-        }
-
-        let spawn = meta.spawn;
-        let mut player =
-            PlayerController::with_default_config(spawn.position_voxels, spawn.yaw_radians);
-        player.snap_to_world(&world);
-        log::info!(
-            "walkable spawn grounded={} feet_y={:.3} solid_under={}",
-            player.is_grounded(),
-            player.feet_position()[1],
-            world.is_solid_at(meta.landmarks.spawn_solid_under)
-        );
-
-        self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
-            world,
-            player,
-            upload_queue: UploadQueue::with_default_budget(),
-            logged_motion: false,
-        }));
+        log::info!("Boot session: {action:?} → loading screen (same EventLoop)");
+        self.mode = SessionMode::Loading(Box::new(Loading::start(
+            action,
+            self.upload_tx.clone(),
+            Arc::clone(&self.gpu_resident),
+        )));
     }
 }
 
@@ -125,6 +102,17 @@ impl Simulation for BootSim {
                     .ok()
                     .and_then(|mut g| g.take())
                     .filter(|action| action.enters_play());
+            }
+            SessionMode::Loading(loading) => {
+                if let Some(loaded) = loading.poll() {
+                    log::info!("Loading done → play");
+                    self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
+                        world: loaded.world,
+                        player: loaded.player,
+                        upload_queue: UploadQueue::with_default_budget(),
+                        logged_motion: false,
+                    }));
+                }
             }
             SessionMode::Walkable(play) => {
                 handle_debug_toggles(
@@ -184,6 +172,7 @@ impl Simulation for BootSim {
     fn snapshot(&self) -> Self::Snapshot {
         match &self.mode {
             SessionMode::Menu(menu) => SessionSnapshot::Menu(menu.snapshot()),
+            SessionMode::Loading(loading) => SessionSnapshot::Loading(loading.snapshot()),
             SessionMode::Walkable(play) => {
                 let pose = play.player.camera_pose();
                 SessionSnapshot::Walkable(CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch))
@@ -195,6 +184,7 @@ impl Simulation for BootSim {
 struct BootRenderer {
     menu: MenuRenderer,
     walkable: MarchOverlayRenderer,
+    gpu_resident: Arc<AtomicU32>,
 }
 
 impl Renderer<SessionSnapshot> for BootRenderer {
@@ -210,6 +200,15 @@ impl Renderer<SessionSnapshot> for BootRenderer {
         // taking `&mut frame` for clear + text (or the walkable marcher).
         let menu_snap = match frame.sim.current.as_ref() {
             SessionSnapshot::Menu(snap) => Some(snap.clone()),
+            SessionSnapshot::Loading(snap) => {
+                let block = snap.text_block(frame.target.width, frame.target.height);
+                self.menu.draw_block_on_frame(frame, &block);
+                // Ingest the world batch here (the screen stays on "Sending the
+                // world to the graphics card" while it uploads).
+                let resident = self.walkable.poll_uploads(&frame.target);
+                self.gpu_resident.store(resident, Ordering::Relaxed);
+                return;
+            }
             SessionSnapshot::Walkable(_) => None,
         };
         if let Some(snap) = menu_snap {
@@ -233,6 +232,8 @@ pub fn run_boot(config: AppConfig, shadow: ShadowTechnique) -> ExitCode {
     let overlay_enabled = new_overlay_flag();
     let heatmap_enabled = Arc::new(AtomicBool::new(false));
     let shadow_technique = Arc::new(AtomicU32::new(shadow.pack()));
+    let gpu_resident = Arc::new(AtomicU32::new(0));
+    let gpu_resident_render = Arc::clone(&gpu_resident);
 
     let size_for_sim = Arc::clone(&surface_size);
     let size_for_render = Arc::clone(&surface_size);
@@ -255,6 +256,7 @@ pub fn run_boot(config: AppConfig, shadow: ShadowTechnique) -> ExitCode {
             overlay_enabled: overlay_for_sim,
             heatmap_enabled: heatmap_for_sim,
             shadow_technique: shadow_for_sim,
+            gpu_resident,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(
@@ -277,6 +279,7 @@ pub fn run_boot(config: AppConfig, shadow: ShadowTechnique) -> ExitCode {
                     Arc::clone(&shadow_technique),
                     shadow,
                 ),
+                gpu_resident: Arc::clone(&gpu_resident_render),
             }
         },
     );

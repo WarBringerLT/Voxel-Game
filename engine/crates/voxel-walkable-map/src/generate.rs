@@ -643,14 +643,14 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
         Surface::Wood => {
             if h(10) < 0.5 {
                 c.tuft(p.vine, 1 + (h(11) * 4.0) as i32);
-            } else if h(10) < 0.53 {
+            } else if h(10) < 0.509 {
                 c.flower(p, 2 + (h(12) * 4.0) as i32, h(13));
             }
         }
         Surface::Margin => {
             // Wildflower strip: long grass and plenty of blooms.
             let r = h(14);
-            if r < 0.12 {
+            if r < 0.036 {
                 c.flower(p, 3 + (h(15) * 7.0) as i32, h(16));
             } else if r < 0.75 {
                 let id = if h(17) < 0.55 { p.scrub } else { p.vine };
@@ -694,7 +694,7 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                 }
                 PlotKind::Pasture => {
                     let r = h(25);
-                    if r < 0.03 {
+                    if r < 0.009 {
                         c.flower(p, 4 + (h(26) * 5.0) as i32, h(27));
                     } else if r < 0.8 {
                         let id = if h(28) < 0.6 { p.scrub } else { p.vine };
@@ -703,7 +703,7 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                 }
                 PlotKind::Meadow => {
                     let r = h(30);
-                    if r < 0.09 {
+                    if r < 0.027 {
                         c.flower(p, 2 + (h(31) * 6.0) as i32, h(32));
                     } else if r < 0.45 {
                         let id = if h(33) < 0.55 { p.scrub } else { p.vine };
@@ -717,12 +717,14 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
 }
 
 /// Builds every ground brick of the map through the bulk insert path.
-fn lay_ground(world: &mut BrickMap, f: &Fields, p: &Palette) {
+fn lay_ground(world: &mut BrickMap, f: &Fields, p: &Palette, progress: &mut dyn FnMut(f32)) {
     const APRON: usize = 10;
     let mut tops = [[0i32; APRON]; APRON];
     let mut cols = [[None::<Column>; 8]; 8];
     let mut cells = vec![[AIR; BRICK_VOXELS]; 0];
+    let rows = MAP_D / CELL;
     for bz in Z0 / CELL..(Z0 + MAP_D) / CELL {
+        progress((bz - Z0 / CELL) as f32 / rows as f32);
         for bx in X0 / CELL..(X0 + MAP_W) / CELL {
             let x0 = bx * CELL;
             let z0 = bz * CELL;
@@ -1453,8 +1455,47 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
 // Map
 // ---------------------------------------------------------------------------
 
+/// Broad phases of [`build_walkable_map_with_progress`] (loading screen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildStage {
+    Surveying,
+    Terrain,
+    Farmyard,
+    Vehicles,
+    Trees,
+}
+
+impl BuildStage {
+    pub const ALL: [Self; 5] = [
+        Self::Surveying,
+        Self::Terrain,
+        Self::Farmyard,
+        Self::Vehicles,
+        Self::Trees,
+    ];
+
+    /// Player-facing description.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Surveying => "Surveying roads and plots",
+            Self::Terrain => "Laying terrain and fields",
+            Self::Farmyard => "Building the farmyard",
+            Self::Vehicles => "Loading vehicles",
+            Self::Trees => "Growing trees",
+        }
+    }
+}
+
 /// Builds the walkable farm map. `seed` is reserved (layout is authored).
 pub fn build_walkable_map(seed: u64) -> WalkableMap {
+    build_walkable_map_with_progress(seed, |_, _| {})
+}
+
+/// [`build_walkable_map`] reporting `(stage, fraction 0..=1 within stage)`.
+pub fn build_walkable_map_with_progress(
+    seed: u64,
+    mut progress: impl FnMut(BuildStage, f32),
+) -> WalkableMap {
     let table = BlockTable::builtin();
     let p = Palette::load(table);
     let mut solid = SolidTable::from_block_table(table);
@@ -1464,16 +1505,24 @@ pub fn build_walkable_map(seed: u64) -> WalkableMap {
     let mut world = BrickMap::with_solid(solid);
     let _ = seed;
 
+    progress(BuildStage::Surveying, 0.0);
     let f = Fields::build();
-    lay_ground(&mut world, &f, &p);
+    progress(BuildStage::Terrain, 0.0);
+    lay_ground(&mut world, &f, &p, &mut |t| {
+        progress(BuildStage::Terrain, t)
+    });
 
+    progress(BuildStage::Farmyard, 0.0);
     let y0 = FARMYARD.y;
     let house_wall = build_farmhouse(&mut world, &p, y0);
     let barn_wall = build_barn(&mut world, &p, y0);
     build_machine_shed(&mut world, &p, y0);
+    progress(BuildStage::Vehicles, 0.0);
     // In front of the barn doors, nose toward the barn.
     let tractor_body = park_tractor(&mut world, &p, 1460, y0 + 1, -1030);
+    progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
+    progress(BuildStage::Trees, 1.0);
 
     // Probes for tests: the main road's carriageway mid-map (off the centre
     // dashes) and the first rut floor found.

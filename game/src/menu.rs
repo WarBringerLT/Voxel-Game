@@ -379,6 +379,19 @@ impl MenuRenderer {
         self.encode_text(&mut frame.target, snap);
     }
 
+    /// Clear + one centred text panel (loading screen).
+    pub fn draw_block_on_frame<S>(&mut self, frame: &mut Frame<'_, S>, block: &TextBlock) {
+        self.clear.render(frame);
+        let target = &mut frame.target;
+        self.text.encode_text_block(
+            target.queue,
+            target.encoder,
+            target.view,
+            (target.width, target.height),
+            block,
+        );
+    }
+
     fn encode_text(&mut self, target: &mut RenderTarget<'_>, snap: &MenuSnapshot) {
         let block = match snap.phase {
             Phase::Splash => Self::splash_block(snap.splash_progress),
