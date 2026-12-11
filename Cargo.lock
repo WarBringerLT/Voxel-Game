@@ -1841,6 +1841,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-homestead"
+version = "0.1.0"
+dependencies = [
+ "voxel-blocks",
+ "voxel-bricks",
+]
+
+[[package]]
 name = "voxel-march"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,14 @@
+[package]
+name = "voxel-homestead"
+description = "WP-C02 homestead_01 stock map fixture (Stage 1 SE+N campus residency)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+voxel-blocks = { path = "../voxel-blocks" }
+voxel-bricks = { path = "../voxel-bricks" }
+
+[dev-dependencies]
+voxel-bricks = { path = "../voxel-bricks" }

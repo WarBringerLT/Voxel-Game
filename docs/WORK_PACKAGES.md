@@ -208,11 +208,13 @@ P00 (player) ─────────────→ I01
 - **Parallel-safe:** with E04, E06, P00 after E02
 
 ### WP-C02 — `homestead_01` stock fixture · **After walkable**
+- **Status:** in flight (`cursor/wp-c02-homestead-fixture-ae43`) — crate `voxel-homestead`
 - **Docs:** WORLD_AND_SAVES, FARMING_SIM_LOOP, STAGE1_ASTAR_HANDOFF fixture guidance, art refs/07
 - **Depends on:** E02; practically E04 for interactive load · **Not on walkable critical path**
+- **Owns:** `engine/crates/voxel-homestead`; `assets/maps/homestead_01/` notes; `load_stock_map("homestead_01")`
 - **Scope:** SE house + one barn; grass field objective; bunker silo; mower pad; asphalt stub; height flat near starter
-- **Non-scope:** full 1280² density; shipping-density foliage; plot purchase data beyond stubs
-- **Done when:** loadable by stock id `homestead_01`; envelope contract unchanged (1280²); Stage 1 may resident only a campus window
+- **Non-scope:** full 1280² density; shipping-density foliage; plot purchase data beyond stubs; wiring into `voxel_game` default path (stays C06/I01 until U01/G01)
+- **Done when:** loadable by stock id `homestead_01`; envelope contract unchanged (1280²); Stage 1 may resident only a campus window; landmark/spawn tests
 - **Parallel-safe:** with E04+ once E02 exists
 
 ### WP-C03 — (parked) extra maps — do not start until multi-map unlocked

@@ -249,4 +249,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Fix in `voxel-player`: always apply last-safe `lo`; segment large sweeps; tighten toe bias; `resolve_penetration` + stricter grounded; `snap_to_world` at walkable spawn.
 - Tests: land on floor, stay grounded 600 ticks, wall block, thin floor, downward sweep non-penetration, walkable_test_01 spawn.
 - Walkable logs `grounded` / feet Y at ticks 1/60/120/…
-- Branch: `cursor/fix-player-ground-collision-ad98` (VG-41)
+- Branch: `cursor/fix-player-ground-collision-ad98` · **Merged** #40 (`e267a5f`)
+
+## 2026-12-11 — WP-C02 `homestead_01` stock fixture
+
+- Added `engine/crates/voxel-homestead`: `load_stock_map("homestead_01")` builds a SE+N campus `BrickMap` inside the locked 1280² envelope (house + barn, grass field, bunker silo + dump apron, mower pad, asphalt stub SW, flat starter / gentle northern hills).
+- `assets/maps/homestead_01/README.md` documents the stock id; Stage 1 does not fill full-map density.
+- Tests: stock id load, envelope/residency, spawn air+underfoot, landmark block probes.
+- Branch: `cursor/wp-c02-homestead-fixture-ae43`
