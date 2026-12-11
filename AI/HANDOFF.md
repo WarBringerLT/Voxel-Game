@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog (#30) + demo-camera (#34) + **WP-E05** budgeted upload (#32).
-- **WP-E08** LOD ring 1 in flight on `cursor/wp-e08-lod-ring1-8acc` (agent `8acc`); rebasing onto E05.
+- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog (#30) + demo-camera (#34) + **WP-E05** (#32) + **WP-E08** LOD ring 1 (#36, `e5ecd03`).
+- Next: Stage 1 exit spine (E03/E09/E10/C02/E11); S02 after S01.
 
 ## Read first (new agents)
 
@@ -14,15 +14,14 @@
 
 ## Next
 
-1. Finish / merge **WP-E08** (2× far / 1× near + hysteresis).  
-2. Rest of Stage 1 exit spine (E03/E09/E10/C02/E11); S02 after S01.  
-3. MP: N01b session crypto; N03 Hello client is on `main`.
+1. Rest of Stage 1 exit spine (E03/E09/E10/C02/E11); S02 after S01.  
+2. MP: N01b session crypto; N03 Hello client is on `main`.
 
 ## Claims
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `8acc` | WP-E08 | `cursor/wp-e08-lod-ring1-8acc` — LOD ring 1 (2×/1× + hysteresis); rebased onto E05 #32 |
+| Cloud agent `8acc` | WP-E08 | **Merged** #36 (`e5ecd03`) — LOD ring 1 (2×/1× + hysteresis) |
 | Cloud agent `bad4` | WP-E05 (full) | **Merged** #32 (`e6c72bf`) — `engine/crates/voxel-upload` |
 | Cloud agent `1af5` | walkable camera miss | **Merged** #34 (`232573f`) — demo off-map + look-down; VG-38 |
 | Cloud agent `814b` | WP-E07 | **Merged** #28 |

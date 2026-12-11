@@ -121,7 +121,7 @@ P00 (player) ─────────────→ I01
 - **Owns:** ring 0 (1×) / ring 1 (2× virtual cubes) in `voxel-march` (GPU + CPU); distance hysteresis (`enter`/`exit`); `LodConfig` uniforms
 - **Non-scope:** rings 2–3 (4× / heightfield); blend; LOD tint debug view (may land later); cascades (E10)
 - **Done when:** 2× far / 1× near + hysteresis · **Parallel-safe:** with E07/E09
-- **Status:** in flight `cursor/wp-e08-lod-ring1-8acc`
+- **Status:** **COMPLETE** on `main` (PR #36, `e5ecd03`)
 
 ### WP-E09 — Leave-world entity cubes · **After walkable**
 - **Docs:** PHYSICS, PERFORMANCE, ENGINE entity table · **Depends on:** E06 (draw path), E02 · **Done when:** 1k airborne without per-frame brick dirty storm · **Parallel-safe:** with E07/E08

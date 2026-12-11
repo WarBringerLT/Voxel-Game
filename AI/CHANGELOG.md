@@ -220,4 +220,4 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 
 - `voxel-march`: near 1× / far 2× virtual cubes with enter/exit hysteresis (`LodConfig`, GPU `lod_enter`/`lod_exit`); CPU `TraceOptions::with_lod` + step A/B test.
 - Docs: ENGINE / PERFORMANCE / WORK_PACKAGES / HANDOFF claim `8acc`.
-- Branch: `cursor/wp-e08-lod-ring1-8acc`
+- Branch: `cursor/wp-e08-lod-ring1-8acc` · **Merged** #36 (`e5ecd03`)
