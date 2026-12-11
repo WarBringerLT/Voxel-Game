@@ -131,10 +131,11 @@ fn gpu_render_centre_pixel_not_sky() {
         WIDTH as f32 / HEIGHT as f32,
     );
 
-    let bytes_per_row = WIDTH * 4;
+    // wgpu requires copy row pitch aligned to 256 bytes.
+    const COPY_ROW_PITCH: u32 = 256;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("march_readback"),
-        size: u64::from(bytes_per_row * HEIGHT),
+        size: u64::from(COPY_ROW_PITCH),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -153,7 +154,7 @@ fn gpu_render_centre_pixel_not_sky() {
             buffer: &readback,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(4),
+                bytes_per_row: Some(COPY_ROW_PITCH),
                 rows_per_image: Some(1),
             },
         },
