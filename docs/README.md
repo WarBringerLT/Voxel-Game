@@ -11,5 +11,7 @@
 | [ux/](ux/) | Menus, saves, settings |
 | [gameplay/](gameplay/) | A★ loop |
 | [content/](content/) | Blocks |
-| [multiplayer/](multiplayer/) | Coop |
+| [multiplayer/](multiplayer/) | Coop (TCP) |
+| [research/](research/) | Cited technique summaries |
 | [../AI/](../AI/) | Agent cache (not contracts) |
+| [../scripts/windows/](../scripts/windows/) | Windows pull/build helpers |

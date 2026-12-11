@@ -1,51 +1,90 @@
 # Farming sim loop
 
-Long-term: FS-like field care and many machines. **Near-term: A★ lawnmower loop only** — do not rabbit-hole into cultivate/fertilize/limestone until A★ is solid.
+Long-term: FS-like field care and many machines. **Near-term: A★ lawnmower → bunker silo only.**
 
-## A★ onboarding loop (**LOCKED**)
+## A★ onboarding (**LOCKED**)
 
 ```
 New Game on homestead_01
-  → spawn at HOUSE beside a decent GRASS FIELD
+  → spawn at HOUSE beside marked GRASS FIELD (objective)
   → free low-tier slow DRIVABLE LAWNMOWER
-  → cut grass (debris leave-world → piles / into mower capacity)
-  → unlock / attach RAKE-COLLECTOR (cuts + collects into capacity)
-  → dump at BUNKER SILO (flat concrete horizontal silo)
-  → earn currency → buy next machine
+  → cut grass (leave-world debris → piles and/or tank liters)
+  → rake/collector attachment (lease or unlock) cut+collect
+  → dump into BUNKER SILO (flat concrete horizontal silo)
+  → visual fill rises
+  → when ≥80% of FIELD OBJECTIVE volume is dumped → one-shot £3000
+  → later: lease better kit → eventually own (FS-like)
 ```
 
 | Element | Spec |
 |---|---|
-| Spawn | By **house**; visible grass field |
-| Starter vehicle | Free **lawnmower** — slow, low tier, drivable |
-| Collect progression | **Rake/collector attachment** — cut+collect into tank |
-| Capacity UI | **Liters primary**; optional kg conversion in Settings |
-| Dump target | **Bunker silo** — flat concrete horizontal silo (use this name in UI/docs) |
-| Bulk truth | Ground **piles** when not in tank; inventory secondary |
-| Deferred | Tractor fleets, cultivate, fertilize, limestone, headers, etc. |
+| Spawn | House + visible grass **field objective** parcel |
+| Starter | Free **lawnmower** |
+| Collect | **Rake/collector** — cut+collect into tank (**liters** UI) |
+| Dump | **Bunker silo** |
+| Fill UX | **Visual fill level** on/in the silo (0–100% of silo display capacity) |
+| Tutorial reward | When dumped volume ≥ **80% of field objective** → **£3000 once** (company start money) |
+| Economy path | Prefer **lease** mid-tier equipment early; **purchase** later |
+| Deferred | Full ferment/compact/blanket; cultivate/sow/fertilize/lime/harvest arable chains |
 
-### Stage 2 exit fantasy
+## Field objective & silo reward (**LOCKED**)
 
-Player mows grass near the house, fills liters (or leaves piles), dumps at the **bunker silo**, sees currency rise, and understands the next unlock is a better machine — without needing a full FS prep chain.
+### Tracking
 
-### Coop note
+- Map authors a **field objective** region (AABB / parcel id) with `objective_grass_liters` = estimated cuttable grass volume in **liters** (or cube-equivalent converted to liters).  
+- Sim tracks `dumped_objective_liters` — only material originating from that field (or all grass dumped during tutorial — **default: any grass liters dumped to silo count toward the objective** for Stage 2 simplicity; refine to provenance later if abused).  
+- Progress UI: `min(100, dumped / objective * 100)%` toward the **80% threshold** (separate from silo visual fill if silo capacity ≠ objective).
 
-Up to 4 players share the same A★ field; default **one lawnmower per player** cloned from starter template ([../multiplayer/ARCHITECTURE.md](../multiplayer/ARCHITECTURE.md)).
+### Visual fill
 
-## What A★ excludes (parked)
+- Bunker silo shows a **mesh/voxel fill** height proportional to `silo_stored_liters / silo_capacity_liters`.  
+- Fill is cosmetic + capacity gate (cannot dump beyond capacity without emptying — Stage 2 may auto-credit and keep fill as progress prop).
 
-Cultivate / plow chains, fertilize, limestone, slurry, livestock, NPC contracts, multi-map — park until WP-G06-class acceptance.
+### One-shot £3000
+
+```
+if !reward_paid && dumped_objective_liters >= 0.80 * objective_grass_liters:
+    wallet += 3000  # GBP display £
+    reward_paid = true  # persist in save deltas
+```
+
+- Currency symbol in UI: **£**.  
+- Never re-award after load if `reward_paid`.  
+- Coop: host awards once to the **shared farm wallet**.
+
+### Future lease → own (document now, implement staged)
+
+| Phase | Behaviour |
+|---|---|
+| Stage 2 | Free mower; unlock/lease rake-collector cheaply |
+| Stage 3–4 | Shop: **Lease** (upfront + periodic fee) vs **Buy**; used-market later |
+| Later | Full FS-like finance — not required for A★ exit |
+
+## Deferred FS systems (do not pull into Stage 2)
+
+| System | Earliest stage | Notes |
+|---|---|---|
+| Silo compact / blanket / ferment | 5+ | Research: FS_ECONOMY_AND_SILO |
+| Cultivate / plow | 5 | |
+| Sow / plant | 5 | One crop first |
+| Fertilize | 5+ park | WP-G14 |
+| Lime | 5+ park | |
+| Multi-crop harvest chains | 5–6 | |
+| Livestock | Park | |
 
 ## Stage map
 
 | Stage | Focus |
 |---|---|
-| 2 | House, field, lawnmower, piles, bunker silo dump, delta save |
-| 3 | Rake/collector feel, better handling, streaming around vehicles |
-| 4 | Economy/skills on A★ |
-| 5 | First FS depth slice (one crop) — still not full prep chain |
+| 2 | A★ + visual silo + £3000 objective + delta save |
+| 2b | Coop on same objective |
+| 3 | Lease shop feel; better collector |
+| 4 | Skills / prices; buy vs lease clarity |
+| 5 | First arable crop slice |
 | 6 | Polish |
 
 ## Related
 
-- [PHYSICS.md](../architecture/PHYSICS.md) · [../ROADMAP.md](../ROADMAP.md) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md)
+- [../research/FS_ECONOMY_AND_SILO.md](../research/FS_ECONOMY_AND_SILO.md)  
+- [../architecture/PHYSICS.md](../architecture/PHYSICS.md)  
+- [../ROADMAP.md](../ROADMAP.md)

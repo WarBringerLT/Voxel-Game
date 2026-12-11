@@ -2,9 +2,17 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Silo £3000 @ 80%, TCP-only, research, Windows scripts
+
+- Locked: bunker silo **visual fill**; field objective; **one-shot £3000** at ≥80% dumped; **TCP only** net; `homestead_01` default **320×320 m**.
+- ROADMAP/FARMING_SIM_LOOP: lease early → buy later; defer cultivate/sow/fertilize/lime/ferment.
+- Added `docs/research/` (voxel, FS silo/lease, wgpu/3060) — summaries + links only.
+- Added `scripts/windows/` (`pull_latest.bat`, `build_release.bat`, README) for local PC workflow; build fails clearly until Cargo exists.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
+
 ## 2026-12-11 — Stage 0 docs: locks + MP + AI cache
 
-- Locked: Rust+wgpu; RTX 3060 6GB / 5600H / 10–24 GB working set; A★ lawnmower → rake/collector → bunker silo (liters); one map `homestead_01`; cascade shadows default; 4p host-auth MP, Python server :43933.
+- Locked: Rust+wgpu; RTX 3060 6GB / 5600H / 10–24 GB working set; A★ lawnmower→rake/collector→bunker silo (liters); one map `homestead_01`; cascade shadows; 4p host-auth MP, Python server :43933.
 - Added `docs/multiplayer/*`, `AI/*`, `server/` scaffold README.
 - PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
 

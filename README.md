@@ -13,7 +13,11 @@ Farming sim on a **custom cube-first** engine (**Rust + wgpu**) — inch cubes, 
 | A★ | House spawn, free **lawnmower**, **rake/collector**, dump at **bunker silo**, **liters** UI |
 | Map | One stock map **`homestead_01`** (delta saves) |
 | Shadows | **Cascaded heightfield/brick-mip** default |
-| MP | ≤4, host-auth, Python server **:43933**, no auth yet |
+| MP | ≤4, host-auth, Python **:43933**, **TCP only**, no auth yet |
+| Silo | Visual fill; **£3000 once** at **≥80%** field objective dumped |
+| Map envelope | **`homestead_01` 320×320 m** default |
+
+Windows helpers: [scripts/windows/README.md](scripts/windows/README.md).
 
 ## Navigate
 
@@ -25,6 +29,7 @@ Farming sim on a **custom cube-first** engine (**Rust + wgpu**) — inch cubes, 
 | [docs/architecture/PERFORMANCE.md](docs/architecture/PERFORMANCE.md) | 3060 budgets |
 | [docs/multiplayer/](docs/multiplayer/) | Coop architecture + protocol |
 | [AI/](AI/) | Agent session cache |
+| [docs/research/](docs/research/) | Voxel / FS / wgpu summaries |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Claim WP + update AI/ |
 
 ## Scaffolding

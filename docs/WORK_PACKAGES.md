@@ -150,14 +150,18 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 - **Docs:** PHYSICS, FARMING_SIM_LOOP (liters UI)  
 - **Done when:** piles + capacity liters update
 
-### WP-G04 — Bunker silo dump → currency
-- **Done when:** dump at **bunker silo** credits wallet
+### WP-G04 — Bunker silo dump + visual fill + £3000 objective
+- **Docs:** FARMING_SIM_LOOP (80% field objective → **£3000 once**), WORLD_AND_SAVES  
+- **Done when:** visual fill updates; dump counts toward objective; reward pays once and persists in save  
+- **Parallel-safe:** after G03
 
-### WP-G05 — Unlock rake/collector attachment
-- **Done when:** purchasable/attachable; cut+collect into liters
+### WP-G05 — Unlock / lease rake-collector attachment
+- **Docs:** FARMING_SIM_LOOP lease→own  
+- **Done when:** attachable; cut+collect into liters; lease stub acceptable before full shop  
+- **Parallel-safe:** after G04 or parallel with shop UI stub
 
 ### WP-G06 — A★ SP acceptance
-- **Done when:** house→mow→(piles|tank)→silo→save→continue
+- **Done when:** house→mow→(piles|tank)→silo fill→**£3000 @ ≥80%**→save→continue
 
 ---
 
@@ -174,7 +178,7 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 
 ### WP-N01 — Protocol stub + Python server Hello
 - **Docs:** `docs/multiplayer/PROTOCOL.md`, `server/README.md`  
-- **Scope:** TCP :43933, Hello/Ack, max 4, username validate  
+- **Scope:** **TCP only** :43933, Hello/Ack, max 4, username validate  
 - **Done when:** two netcats/clients handshake  
 - **Parallel-safe:** **yes with all WP-E\*** (no engine dependency)
 

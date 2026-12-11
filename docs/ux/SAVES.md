@@ -27,7 +27,9 @@ Slots `slot_01`…`slot_09` + optional autosave.
   "player_summary": {
     "currency": 500,
     "has_lawnmower": true,
-    "has_rake_collector": false
+    "has_rake_collector": false,
+    "silo_reward_paid": false,
+    "field_objective_pct": 0
   }
 }
 ```

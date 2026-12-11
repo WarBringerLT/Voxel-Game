@@ -15,5 +15,9 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D09 | One stock map `homestead_01` | WORLD_AND_SAVES |
 | D10 | Shadow default = cascaded heightfield/brick-mip | PERFORMANCE, SETTINGS |
 | D11 | MP ≤4, host-auth, Python :43933, no auth | `docs/multiplayer/*` |
+| D12 | Silo visual fill; **£3000 once** at **≥80%** field objective dumped | FARMING_SIM_LOOP, SAVES |
+| D13 | Networking **TCP only** | PROTOCOL, ARCHITECTURE |
+| D14 | `homestead_01` default envelope **320×320 m** | WORLD_AND_SAVES |
+| D15 | Lease equipment early, purchase later (FS-like) | FARMING_SIM_LOOP, ROADMAP |
 
 Update VISION when adding rows.

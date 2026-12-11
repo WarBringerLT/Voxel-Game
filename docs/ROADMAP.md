@@ -1,67 +1,65 @@
 # Roadmap
 
-Spine: **A★ lawnmower → bunker silo** loop, then machines, then bounded FS depth. Coop packages can parallel engine after protocol exists.
+Spine: **A★ grass → mower → collector → bunker silo (£3000 @ 80%)**, then lease/buy machines, then bounded arable FS chains.
 
 ```
-Stage 0  Docs (locks, perf, streaming, deltas, MP, AI/)
-   ↓
-Stage 1  Engine vertical slice (Rust/wgpu, 3060 budgets)
-   ↓
-Stage 2  A★ SP loop + menus + delta saves
-   ↓
-Stage 2b Multiplayer vertical (≤4, host auth, :43933)  ← can overlap late Stage 2
-   ↓
-Stage 3  Vehicles / rake-collector depth
-   ↓
-Stage 4  Economy & skills
-   ↓
-Stage 5  First FS depth (one crop) — prep chain still parked
-   ↓
-Stage 6  Polish
+Stage 0   Docs (locks, research, Windows scripts, AI/)
+Stage 1   Engine vertical slice (Rust/wgpu, 3060 budgets)
+Stage 2   A★ SP + silo visual fill + £3000 one-shot + delta saves
+Stage 2b  Multiplayer ≤4 (TCP :43933) — overlap late Stage 2
+Stage 3   Lease-friendly shop + rake/collector depth
+Stage 4   Economy/skills; buy vs lease
+Stage 5   First arable slice (cultivate/sow/… carefully)
+Stage 6   Polish; optional ferment/compact depth
 ```
 
 ## Locked decisions
 
-See [VISION.md](VISION.md) table (bricks, English, piles, splash/threads, scale, **Rust+wgpu**, **RTX 3060 / 10–24 GB**, A★ lawnmower/silo, **one map**, cascade shadows, **4p host-auth MP**).
+See [VISION.md](VISION.md). Includes silo **£3000 @ ≥80%** one-shot, **TCP-only** net, **homestead_01** default envelope **320×320 m**.
 
 ## Remaining opens
 
-1. Authored `homestead_01` bounds inside envelope.  
-2. Silo dump = instant currency vs stored silage (default instant).  
-3. TCP vs UDP for first server prototype (default TCP).
+1. Exact art placement of house / field / silo inside the 320 m envelope.  
+2. Whether Stage 2 silo auto-clears stored liters after reward or keeps fill as trophy (default: **keep visual fill**, wallet already paid).  
+3. Lease fee numbers (placeholder until balance pass).
 
 ---
 
 ## Stage 0 — Docs
 
-**Exit:** Contracts + `AI/` cache + MP docs + work packages. **This PR.**
+Contracts, `docs/research/`, `scripts/windows/`, `AI/` cache. **This PR.**
 
-## Stage 1 — Engine slice
+## Stage 1 — Engine
 
-Rust+wgpu window; 8³ bricks; ray march; height skip; LOD ring; cascade shadow stub; leave-world entity cube; profiling HUD; thread stubs. Meet 3060 budgets on a stress scene or file gaps.
+Rust+wgpu; 8³; march; skips; LOD; cascade shadows; leave-world debris; profiling on 3060.
 
 ## Stage 2 — A★ single-player
 
-Splash → menu; New Game on `homestead_01` (house + grass + free lawnmower + bunker silo); cut/piles/capacity liters; dump → currency; delta save/load; settings knobs.
+`homestead_01`; free lawnmower; piles/liters; **bunker silo visual fill**; field objective; **£3000 once at ≥80% dumped**; settings; delta saves.
 
-## Stage 2b — Multiplayer vertical
+## Stage 2b — Multiplayer
 
-Username gate; Host/Join :43933; Python server relay; host-auth deltas; 2–4 players on A★ field. Can start once PROTOCOL + host sim exist.
+TCP-only Python server :43933; host-auth; shared wallet/objective.
 
-## Stage 3 — Machine depth
+## Stage 3 — Machines / lease
 
-Rake/collector attachment; better cut/collect; streaming around vehicles; GPU plans under load.
+Rake-collector depth; **lease** offerings before full purchase prices; streaming around vehicles.
 
 ## Stage 4 — Economy / skills
 
-Catalog + one skill; still no fertilize/limestone requirement.
+Buy vs lease clarity; skills; still **no** fertilize/lime requirement.
 
-## Stage 5 — First FS depth
+## Stage 5 — First arable FS slice
 
-One crop chain; seasons light; **park** full cultivate/fertilize/limestone.
+Introduce **cultivate → sow → (light fertilize?) → harvest** for **one** crop.  
+**Lime / heavy fertilize / full silage ferment** remain optional follow-ons (see research note).
 
 ## Stage 6 — Polish
 
-Auto-quality, audio licenses, MP robustness, map detail pass.
+Auto-quality, audio licenses, map detail, MP robustness, optional bunker compact/ferment.
 
-See [WORK_PACKAGES.md](WORK_PACKAGES.md).
+## Explicit deferrals
+
+Do not schedule fertilize/lime/ferment into Stage 2 packages. See WP-G14 parked + [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md).
+
+[WORK_PACKAGES.md](WORK_PACKAGES.md) · [research/](research/)

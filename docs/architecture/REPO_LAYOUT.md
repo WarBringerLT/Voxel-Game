@@ -28,8 +28,12 @@ Voxel-Game/
 ├── game/                       # Rust game + net client (future)
 ├── server/                     # Python MP server (future)
 ├── tools/
+├── scripts/
+│   └── windows/                # pull_latest.bat, build_release.bat, README
 └── saves/                      # Dev only; gitignored data
 ```
+
+Research summaries: `docs/research/`.
 
 ## Ownership
 

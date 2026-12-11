@@ -1,6 +1,6 @@
 # Multiplayer architecture
 
-**LOCKED v1:** host-authoritative, ≤4 players, stock map + deltas, Python game server on port **43933**, **no auth**.
+**LOCKED v1:** host-authoritative, ≤4 players, stock map + deltas, Python game server on port **43933**, **TCP only**, **no auth**.
 
 ## Goals
 

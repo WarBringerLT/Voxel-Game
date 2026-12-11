@@ -1,7 +1,7 @@
 # Multiplayer protocol (v1 sketch)
 
 **Default port: `43933`** (prefilled in Join UI).  
-**Transport default: TCP**, length-prefixed frames (easy for Python + Rust). UDP optional later for snapshots.
+**Transport: TCP only (**LOCKED**)** — length-prefixed frames for accuracy/reliability (Python + Rust). No UDP in v1.
 
 Agents implement against this contract; bump `protocol_version` on breaking changes.
 
