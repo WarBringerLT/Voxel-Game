@@ -966,11 +966,7 @@ mod tests {
         // Start well south of the pad, aimed down onto its centre grass.
         let eye = [0.0f32, 20.0, -400.0];
         let target = [0.0f32, 1.0, 0.0];
-        let mut dir = [
-            target[0] - eye[0],
-            target[1] - eye[1],
-            target[2] - eye[2],
-        ];
+        let mut dir = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
         let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
         dir = [dir[0] / len, dir[1] / len, dir[2] / len];
         let baseline = trace_brick_map_stats(&map, eye, dir, TraceOptions::baseline());
