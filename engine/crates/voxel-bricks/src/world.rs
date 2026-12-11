@@ -1,0 +1,766 @@
+//! Sparse brick map: the authoritative world volume for Stage 1.
+//!
+//! # Callers
+//!
+//! | Caller | Needs |
+//! |---|---|
+//! | Ray-marched renderer (WP-E05/E06) | [`BrickMap::brick`], [`BrickMap::is_brick_empty`], [`BrickMap::drain_dirty`], revision |
+//! | Player / gravity (WP-P*) | [`BrickMap::is_solid_at`], [`BrickMap::box_hits_solid`] |
+//! | Test map generator (WP-C02) | [`BrickMap::fill`], [`BrickMap::write_box`], [`BrickMap::set`] |
+//!
+//! # Layout
+//!
+//! Bricks live in a hash map keyed by [`BrickPos`]. Missing ⇒ air. Chunks
+//! are not stored yet (WP-S01), but every brick exposes
+//! [`BrickPos::chunk`](crate::BrickPos::chunk) so a residency layer can
+//! group them without a layout change.
+//!
+//! Solid queries consult a [`SolidTable`](crate::SolidTable). The default
+//! treats every non-air id as solid; pass
+//! [`SolidTable::from_block_table`](crate::SolidTable::from_block_table)
+//! when non-solid non-air blocks appear.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::BuildHasherDefault;
+use std::ops::ControlFlow;
+
+use voxel_blocks::{AIR, BlockId};
+
+use crate::brick::{Brick, BrickMask};
+use crate::coords::{
+    BRICK_VOXELS, BrickPos, ChunkPos, PosHasher, VoxelBox, VoxelPos, Aabb, chunk_range_len,
+    for_each_brick_span, gather_brick,
+};
+use crate::solid::SolidTable;
+
+type BrickHasher = BuildHasherDefault<PosHasher>;
+
+/// Maximum number of chunks a single [`BrickMap::fill`] / [`write_box`] /
+/// solid query will walk. Larger boxes return [`EditError::BoxTooLarge`].
+/// 1 000 000 chunks ≈ 128³ km of voxels — well above any Stage 1 map.
+pub const MAX_CHUNKS_PER_EDIT: u128 = 1_000_000;
+
+/// Why a bulk edit or query was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditError {
+    /// The box spans more than [`MAX_CHUNKS_PER_EDIT`] chunks.
+    BoxTooLarge { chunks: u128 },
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BoxTooLarge { chunks } => write!(
+                f,
+                "edit box spans {chunks} chunks (max {MAX_CHUNKS_PER_EDIT})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+/// One brick that changed since the last [`BrickMap::drain_dirty`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DirtyBrick {
+    pub pos: BrickPos,
+    /// Brick revision after the edit. `0` means the brick was removed
+    /// (became empty); the upload path should free the GPU page.
+    pub revision: u32,
+}
+
+/// Sparse map of 8³ bricks.
+#[derive(Clone)]
+pub struct BrickMap {
+    bricks: HashMap<BrickPos, Brick, BrickHasher>,
+    /// Positions awaiting a GPU upload drain. A brick edited twice stays
+    /// once; its entry's revision is whatever the brick holds now (or 0 if
+    /// removed).
+    dirty: HashMap<BrickPos, u32, BrickHasher>,
+    solid: SolidTable,
+}
+
+impl Default for BrickMap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for BrickMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrickMap")
+            .field("bricks", &self.bricks.len())
+            .field("dirty", &self.dirty.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BrickMap {
+    /// An empty world. Every non-air block id is treated as solid.
+    pub fn new() -> Self {
+        Self {
+            bricks: HashMap::with_hasher(BrickHasher::default()),
+            dirty: HashMap::with_hasher(BrickHasher::default()),
+            solid: SolidTable::all_non_air(),
+        }
+    }
+
+    /// An empty world that uses `solid` for movement queries.
+    pub fn with_solid(solid: SolidTable) -> Self {
+        Self {
+            solid,
+            ..Self::new()
+        }
+    }
+
+    /// Replaces the solid table. Does not dirty any bricks.
+    pub fn set_solid_table(&mut self, solid: SolidTable) {
+        self.solid = solid;
+    }
+
+    pub fn solid_table(&self) -> &SolidTable {
+        &self.solid
+    }
+
+    /// Number of allocated (non-empty) bricks.
+    pub fn brick_count(&self) -> usize {
+        self.bricks.len()
+    }
+
+    /// Number of bricks waiting for [`drain_dirty`](Self::drain_dirty).
+    pub fn dirty_count(&self) -> usize {
+        self.dirty.len()
+    }
+
+    /// Sum of on-heap brick payloads (see [`Brick::payload_bytes`]). Does
+    /// not include hash-map overhead.
+    pub fn payload_bytes(&self) -> usize {
+        self.bricks.values().map(Brick::payload_bytes).sum()
+    }
+
+    /// True when no brick occupies `pos` (i.e. the brick is all air).
+    pub fn is_brick_empty(&self, pos: BrickPos) -> bool {
+        !self.bricks.contains_key(&pos)
+    }
+
+    /// The brick at `pos`, if allocated.
+    pub fn brick(&self, pos: BrickPos) -> Option<&Brick> {
+        self.bricks.get(&pos)
+    }
+
+    /// Every allocated brick. Order is unspecified.
+    pub fn iter_bricks(&self) -> impl Iterator<Item = (BrickPos, &Brick)> {
+        self.bricks.iter().map(|(&p, b)| (p, b))
+    }
+
+    /// Reads one voxel. Missing bricks read as air.
+    pub fn get(&self, pos: VoxelPos) -> BlockId {
+        match self.bricks.get(&pos.brick()) {
+            Some(brick) => brick.get(pos.index_in_brick()),
+            None => AIR,
+        }
+    }
+
+    /// Writes one voxel. No-ops when the value is unchanged. Allocates a
+    /// brick on the first solid write; drops it when the last solid cell
+    /// clears. Marks the brick dirty when anything changes.
+    pub fn set(&mut self, pos: VoxelPos, id: BlockId) -> BlockId {
+        let brick_pos = pos.brick();
+        let index = pos.index_in_brick();
+        match self.bricks.entry(brick_pos) {
+            Entry::Vacant(slot) => {
+                if id == AIR {
+                    return AIR;
+                }
+                let mut cells = [AIR; BRICK_VOXELS];
+                cells[index] = id;
+                let brick = Brick::from_cells(&cells).expect("just wrote a non-air cell");
+                let revision = brick.revision();
+                slot.insert(brick);
+                self.dirty.insert(brick_pos, revision);
+                AIR
+            }
+            Entry::Occupied(mut slot) => {
+                let brick = slot.get_mut();
+                let previous = brick.get(index);
+                if previous == id {
+                    return previous;
+                }
+                brick.set(index, id);
+                if brick.is_empty() {
+                    slot.remove();
+                    self.dirty.insert(brick_pos, 0);
+                } else {
+                    let revision = brick.revision();
+                    self.dirty.insert(brick_pos, revision);
+                }
+                previous
+            }
+        }
+    }
+
+    /// Fills every voxel of `region` with `id`. Empty regions are a no-op.
+    /// Marks each touched brick dirty at most once.
+    pub fn fill(&mut self, region: VoxelBox, id: BlockId) -> Result<u64, EditError> {
+        if region.is_empty() {
+            return Ok(0);
+        }
+        self.edit_box(region, |map, brick_pos, lo, hi, full| {
+            map.fill_brick(brick_pos, lo, hi, full, id)
+        })
+    }
+
+    /// Copies `ids` into `region`. `ids.len()` must equal
+    /// `region.volume()`; cells are laid out in the crate's linear order
+    /// (see [`crate::coords`]). Panics on a length mismatch.
+    pub fn write_box(&mut self, region: VoxelBox, ids: &[BlockId]) -> Result<u64, EditError> {
+        assert_eq!(
+            ids.len() as u64,
+            region.volume(),
+            "write_box: ids length {} != region volume {}",
+            ids.len(),
+            region.volume()
+        );
+        if region.is_empty() {
+            return Ok(0);
+        }
+        let size = region.size();
+        self.edit_box(region, |map, brick_pos, lo, hi, full| {
+            if full {
+                let origin = [
+                    brick_pos.min_voxel().x.abs_diff(region.min.x),
+                    brick_pos.min_voxel().y.abs_diff(region.min.y),
+                    brick_pos.min_voxel().z.abs_diff(region.min.z),
+                ];
+                let mut cells = [AIR; BRICK_VOXELS];
+                gather_brick(ids, size, origin, &mut cells);
+                map.replace_brick(brick_pos, &cells)
+            } else {
+                let mut changed = 0u64;
+                for_each_local_in(lo, hi, |local| {
+                    let voxel = brick_pos.voxel_at(crate::voxel_index_in_brick(local));
+                    let id = ids[region.linear_index(voxel)];
+                    if map.set_in_edit(brick_pos, crate::voxel_index_in_brick(local), id) {
+                        changed += 1;
+                    }
+                });
+                changed
+            }
+        })
+    }
+
+    /// Reads every voxel of `region` into a newly allocated buffer in
+    /// linear order. Empty regions return an empty vec.
+    pub fn read_box(&self, region: VoxelBox) -> Vec<BlockId> {
+        if region.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![AIR; region.volume() as usize];
+        self.read_box_into(region, &mut out);
+        out
+    }
+
+    /// Like [`read_box`](Self::read_box) but writes into `out`. Panics if
+    /// `out.len() != region.volume()`.
+    pub fn read_box_into(&self, region: VoxelBox, out: &mut [BlockId]) {
+        assert_eq!(out.len() as u64, region.volume());
+        if region.is_empty() {
+            return;
+        }
+        out.fill(AIR);
+        let (min_chunk, max_chunk) = region.chunk_range();
+        let mut chunk = min_chunk;
+        loop {
+            if let Some((lo, hi)) = region.clip_to_chunk(chunk) {
+                let _ = for_each_brick_span(lo, hi, |span| {
+                    let brick_pos = brick_in_chunk(chunk, span.brick);
+                    if let Some(brick) = self.bricks.get(&brick_pos) {
+                        crate::coords::for_each_local(span.lo, span.hi, |local| {
+                            let index = crate::voxel_index_in_brick(local);
+                            let voxel = brick_pos.voxel_at(index);
+                            out[region.linear_index(voxel)] = brick.get(index);
+                        });
+                    }
+                    ControlFlow::Continue(())
+                });
+            }
+            if !advance_chunk(&mut chunk, min_chunk, max_chunk) {
+                break;
+            }
+        }
+    }
+
+    /// Takes every dirty brick since the previous drain. Clears the dirty
+    /// set. Order is unspecified. A `revision` of 0 means the brick was
+    /// removed and the GPU page (if any) should be freed.
+    pub fn drain_dirty(&mut self) -> Vec<DirtyBrick> {
+        let out = self
+            .dirty
+            .drain()
+            .map(|(pos, revision)| DirtyBrick { pos, revision })
+            .collect();
+        out
+    }
+
+    /// True when the voxel at `pos` is solid according to the solid table.
+    #[inline]
+    pub fn is_solid_at(&self, pos: VoxelPos) -> bool {
+        match self.bricks.get(&pos.brick()) {
+            None => false,
+            Some(brick) => {
+                if !brick.mask().get(pos.index_in_brick()) {
+                    return false;
+                }
+                if self.solid.all_non_air_solid() {
+                    return true;
+                }
+                self.solid.is_solid(brick.get(pos.index_in_brick()))
+            }
+        }
+    }
+
+    /// True when `aabb` overlaps the interior of any solid voxel. An empty
+    /// AABB (including NaN) never hits.
+    pub fn box_hits_solid(&self, aabb: Aabb) -> bool {
+        let Some(region) = aabb.voxel_box() else {
+            return false;
+        };
+        self.box_hits_solid_voxels(region)
+    }
+
+    /// True when any solid voxel of `region` is set.
+    pub fn box_hits_solid_voxels(&self, region: VoxelBox) -> bool {
+        if region.is_empty() {
+            return false;
+        }
+        if chunk_range_len(region.chunk_range().0, region.chunk_range().1) > MAX_CHUNKS_PER_EDIT {
+            // Degenerate: treat as a hit so physics fails closed rather than
+            // scanning the whole i32 range. Callers should keep queries small.
+            return true;
+        }
+        let (min_chunk, max_chunk) = region.chunk_range();
+        let mut chunk = min_chunk;
+        loop {
+            if let Some((lo, hi)) = region.clip_to_chunk(chunk) {
+                let hit = for_each_brick_span(lo, hi, |span| {
+                    let Some(brick) = self.bricks.get(&brick_in_chunk(chunk, span.brick)) else {
+                        return ControlFlow::Continue(());
+                    };
+                    if self.brick_region_hits_solid(brick, span.lo, span.hi, span.full) {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                });
+                if hit.is_break() {
+                    return true;
+                }
+            }
+            if !advance_chunk(&mut chunk, min_chunk, max_chunk) {
+                break;
+            }
+        }
+        false
+    }
+
+    fn brick_region_hits_solid(
+        &self,
+        brick: &Brick,
+        lo: [u32; 3],
+        hi: [u32; 3],
+        full: bool,
+    ) -> bool {
+        let region_mask = if full {
+            BrickMask::FULL
+        } else {
+            BrickMask::from_words(crate::coords::box_mask(lo, hi))
+        };
+        if !brick.mask().intersects(&region_mask) {
+            return false;
+        }
+        if self.solid.all_non_air_solid() {
+            return true;
+        }
+        // Must inspect ids: some occupied cells may be non-solid.
+        if full {
+            for index in 0..BRICK_VOXELS {
+                if brick.mask().get(index) && self.solid.is_solid(brick.get(index)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        let mut hit = false;
+        crate::coords::for_each_local(lo, hi, |local| {
+            if hit {
+                return;
+            }
+            let index = crate::voxel_index_in_brick(local);
+            if brick.mask().get(index) && self.solid.is_solid(brick.get(index)) {
+                hit = true;
+            }
+        });
+        hit
+    }
+
+    fn edit_box(
+        &mut self,
+        region: VoxelBox,
+        mut touch: impl FnMut(&mut Self, BrickPos, [u32; 3], [u32; 3], bool) -> u64,
+    ) -> Result<u64, EditError> {
+        let (min_chunk, max_chunk) = region.chunk_range();
+        let chunks = chunk_range_len(min_chunk, max_chunk);
+        if chunks > MAX_CHUNKS_PER_EDIT {
+            return Err(EditError::BoxTooLarge { chunks });
+        }
+        let mut changed = 0u64;
+        let mut chunk = min_chunk;
+        loop {
+            if let Some((lo, hi)) = region.clip_to_chunk(chunk) {
+                let _ = for_each_brick_span(lo, hi, |span| {
+                    changed += touch(
+                        self,
+                        brick_in_chunk(chunk, span.brick),
+                        span.lo,
+                        span.hi,
+                        span.full,
+                    );
+                    ControlFlow::Continue(())
+                });
+            }
+            if !advance_chunk(&mut chunk, min_chunk, max_chunk) {
+                break;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn fill_brick(
+        &mut self,
+        brick_pos: BrickPos,
+        lo: [u32; 3],
+        hi: [u32; 3],
+        full: bool,
+        id: BlockId,
+    ) -> u64 {
+        match self.bricks.entry(brick_pos) {
+            Entry::Vacant(slot) => {
+                if id == AIR {
+                    return 0;
+                }
+                let brick = if full {
+                    Brick::constant(id)
+                } else {
+                    let mut cells = [AIR; BRICK_VOXELS];
+                    crate::coords::for_each_local(lo, hi, |local| {
+                        cells[crate::voxel_index_in_brick(local)] = id;
+                    });
+                    Brick::from_cells(&cells).expect("filled non-air")
+                };
+                let volume = if full {
+                    BRICK_VOXELS as u64
+                } else {
+                    volume_of(lo, hi)
+                };
+                let revision = brick.revision();
+                slot.insert(brick);
+                self.dirty.insert(brick_pos, revision);
+                volume
+            }
+            Entry::Occupied(mut slot) => {
+                let brick = slot.get_mut();
+                let changed = if full {
+                    brick.fill_all(id) as u64
+                } else {
+                    brick.fill_box(lo, hi, id) as u64
+                };
+                if changed == 0 {
+                    return 0;
+                }
+                if brick.is_empty() {
+                    slot.remove();
+                    self.dirty.insert(brick_pos, 0);
+                } else {
+                    let revision = brick.revision();
+                    self.dirty.insert(brick_pos, revision);
+                }
+                changed
+            }
+        }
+    }
+
+    fn replace_brick(&mut self, brick_pos: BrickPos, cells: &[BlockId; BRICK_VOXELS]) -> u64 {
+        match self.bricks.entry(brick_pos) {
+            Entry::Vacant(slot) => match Brick::from_cells(cells) {
+                None => 0,
+                Some(brick) => {
+                    let mut changed = 0u64;
+                    for &id in cells {
+                        if id != AIR {
+                            changed += 1;
+                        }
+                    }
+                    let revision = brick.revision();
+                    slot.insert(brick);
+                    self.dirty.insert(brick_pos, revision);
+                    changed
+                }
+            },
+            Entry::Occupied(mut slot) => {
+                let brick = slot.get_mut();
+                let mut changed = 0u64;
+                for (index, &id) in cells.iter().enumerate() {
+                    if brick.get(index) != id {
+                        changed += 1;
+                    }
+                }
+                if changed == 0 {
+                    return 0;
+                }
+                brick.replace_cells(cells);
+                if brick.is_empty() {
+                    slot.remove();
+                    self.dirty.insert(brick_pos, 0);
+                } else {
+                    let revision = brick.revision();
+                    self.dirty.insert(brick_pos, revision);
+                }
+                changed
+            }
+        }
+    }
+
+    /// Sets one cell of an existing or new brick during a bulk edit. Returns
+    /// whether the value changed.
+    fn set_in_edit(&mut self, brick_pos: BrickPos, index: usize, id: BlockId) -> bool {
+        match self.bricks.entry(brick_pos) {
+            Entry::Vacant(slot) => {
+                if id == AIR {
+                    return false;
+                }
+                let mut cells = [AIR; BRICK_VOXELS];
+                cells[index] = id;
+                let brick = Brick::from_cells(&cells).expect("non-air");
+                let revision = brick.revision();
+                slot.insert(brick);
+                self.dirty.insert(brick_pos, revision);
+                true
+            }
+            Entry::Occupied(mut slot) => {
+                let brick = slot.get_mut();
+                if brick.get(index) == id {
+                    return false;
+                }
+                brick.set(index, id);
+                if brick.is_empty() {
+                    slot.remove();
+                    self.dirty.insert(brick_pos, 0);
+                } else {
+                    let revision = brick.revision();
+                    self.dirty.insert(brick_pos, revision);
+                }
+                true
+            }
+        }
+    }
+}
+
+fn brick_in_chunk(chunk: ChunkPos, local: [u32; 3]) -> BrickPos {
+    let min = chunk.min_brick();
+    BrickPos::new(
+        min.x + local[0] as i32,
+        min.y + local[1] as i32,
+        min.z + local[2] as i32,
+    )
+}
+
+fn volume_of(lo: [u32; 3], hi: [u32; 3]) -> u64 {
+    (hi[0] - lo[0]) as u64 * (hi[1] - lo[1]) as u64 * (hi[2] - lo[2]) as u64
+}
+
+fn for_each_local_in(lo: [u32; 3], hi: [u32; 3], f: impl FnMut([u32; 3])) {
+    crate::coords::for_each_local(lo, hi, f);
+}
+
+/// Advances `chunk` through the inclusive range `min..=max` in X-fast, then
+/// Z, then Y order. Returns false when the walk is finished.
+fn advance_chunk(chunk: &mut ChunkPos, min: ChunkPos, max: ChunkPos) -> bool {
+    if chunk.x < max.x {
+        chunk.x += 1;
+        return true;
+    }
+    chunk.x = min.x;
+    if chunk.z < max.z {
+        chunk.z += 1;
+        return true;
+    }
+    chunk.z = min.z;
+    if chunk.y < max.y {
+        chunk.y += 1;
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brick::BrickEncoding;
+    use crate::coords::{CHUNK_SIZE, meters_to_voxels};
+
+    #[test]
+    fn read_write_single_voxel() {
+        let mut map = BrickMap::new();
+        assert_eq!(map.get(VoxelPos::new(0, 0, 0)), AIR);
+        assert_eq!(map.set(VoxelPos::new(0, 0, 0), 1), AIR);
+        assert_eq!(map.get(VoxelPos::new(0, 0, 0)), 1);
+        assert_eq!(map.brick_count(), 1);
+        assert_eq!(map.set(VoxelPos::new(0, 0, 0), 1), 1); // no-op
+        assert_eq!(map.dirty_count(), 1);
+        assert_eq!(map.set(VoxelPos::new(0, 0, 0), AIR), 1);
+        assert_eq!(map.brick_count(), 0);
+        let dirty = map.drain_dirty();
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].revision, 0);
+        assert!(map.drain_dirty().is_empty());
+    }
+
+    #[test]
+    fn edits_across_brick_boundaries() {
+        let mut map = BrickMap::new();
+        let region = VoxelBox::new(VoxelPos::new(-2, -2, -2), VoxelPos::new(10, 1, 1));
+        assert_eq!(map.fill(region, 5).unwrap(), 12 * 3 * 3);
+        // Spans bricks (-1,-1,-1) through (1,0,0) on x; y/z one brick each side of 0.
+        assert!(map.brick_count() >= 2);
+        assert_eq!(map.get(VoxelPos::new(-2, -2, -2)), 5);
+        assert_eq!(map.get(VoxelPos::new(9, 0, 0)), 5);
+        assert_eq!(map.get(VoxelPos::new(10, 0, 0)), AIR);
+        assert_eq!(map.get(VoxelPos::new(7, -2, -2)), 5);
+        assert_eq!(map.get(VoxelPos::new(8, -2, -2)), 5);
+
+        let dirty = map.drain_dirty();
+        assert!(!dirty.is_empty());
+        assert!(dirty.iter().all(|d| d.revision != 0));
+    }
+
+    #[test]
+    fn negative_coordinates_round_trip() {
+        let mut map = BrickMap::new();
+        let positions = [
+            VoxelPos::new(-1, -1, -1),
+            VoxelPos::new(-8, 0, 8),
+            VoxelPos::new(-129, 64, -128),
+            VoxelPos::new(-1_000_000, -40, 1_000_000),
+        ];
+        for (n, pos) in positions.iter().enumerate() {
+            map.set(*pos, (n as BlockId) + 1);
+        }
+        for (n, pos) in positions.iter().enumerate() {
+            assert_eq!(map.get(*pos), (n as BlockId) + 1);
+            assert!(map.is_solid_at(*pos));
+        }
+        // Neighbour of the first voxel, same brick, still air.
+        assert_eq!(map.get(VoxelPos::new(-2, -1, -1)), AIR);
+        assert!(!map.is_solid_at(VoxelPos::new(-2, -1, -1)));
+        assert_eq!(
+            map.brick(VoxelPos::new(-1, -1, -1).brick())
+                .unwrap()
+                .encoding(),
+            BrickEncoding::Palette
+        );
+    }
+
+    #[test]
+    fn write_box_and_read_box_match() {
+        let mut map = BrickMap::new();
+        let region = VoxelBox::new(VoxelPos::new(-4, 2, 5), VoxelPos::new(12, 6, 9));
+        let ids: Vec<BlockId> = (0..region.volume() as u16)
+            .map(|i| (i % 7) + 1)
+            .collect();
+        assert_eq!(map.write_box(region, &ids).unwrap(), region.volume());
+        assert_eq!(map.read_box(region), ids);
+        // Second write of the same data changes nothing.
+        assert_eq!(map.write_box(region, &ids).unwrap(), 0);
+    }
+
+    #[test]
+    fn fill_clears_and_marks_removed() {
+        let mut map = BrickMap::new();
+        let region = VoxelBox::from_min_size(VoxelPos::new(0, 0, 0), [16, 8, 8]);
+        map.fill(region, 3).unwrap();
+        assert_eq!(map.brick_count(), 2);
+        map.drain_dirty();
+        map.fill(region, AIR).unwrap();
+        assert_eq!(map.brick_count(), 0);
+        let dirty = map.drain_dirty();
+        assert_eq!(dirty.len(), 2);
+        assert!(dirty.iter().all(|d| d.revision == 0));
+    }
+
+    #[test]
+    fn solid_queries_point_and_box() {
+        let mut map = BrickMap::new();
+        map.set(VoxelPos::new(0, 0, 0), 1);
+        map.set(VoxelPos::new(2, 0, 0), 1);
+        assert!(map.is_solid_at(VoxelPos::new(0, 0, 0)));
+        assert!(!map.is_solid_at(VoxelPos::new(1, 0, 0)));
+
+        // Box resting exactly on top of y=1 does not overlap voxel y=0.
+        let above = Aabb::new([0.0, 1.0, 0.0], [1.0, 2.0, 1.0]);
+        assert!(!map.box_hits_solid(above));
+        // Box that dips into the voxel does.
+        let into = Aabb::new([0.0, 0.5, 0.0], [1.0, 1.5, 1.0]);
+        assert!(map.box_hits_solid(into));
+        // Empty / inverted.
+        assert!(!map.box_hits_solid(Aabb::new([0.0; 3], [0.0; 3])));
+        // Player-scale capsule footprint around a block.
+        let player = Aabb::from_center_half_extents(
+            [0.5, meters_to_voxels(0.85), 0.5],
+            [
+                meters_to_voxels(0.35),
+                meters_to_voxels(0.85),
+                meters_to_voxels(0.35),
+            ],
+        );
+        assert!(map.box_hits_solid(player));
+    }
+
+    #[test]
+    fn solid_table_can_ignore_non_solid_ids() {
+        let mut solid = SolidTable::all_non_air();
+        solid.set_solid(20, false); // crop_gold-like
+        let mut map = BrickMap::with_solid(solid);
+        map.set(VoxelPos::new(0, 0, 0), 20);
+        map.set(VoxelPos::new(1, 0, 0), 1);
+        assert!(!map.is_solid_at(VoxelPos::new(0, 0, 0)));
+        assert!(map.is_solid_at(VoxelPos::new(1, 0, 0)));
+        assert!(map.box_hits_solid(Aabb::new([0.0, 0.0, 0.0], [2.0, 1.0, 1.0])));
+        assert!(!map.box_hits_solid(Aabb::new([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])));
+    }
+
+    #[test]
+    fn uniform_brick_is_cheap() {
+        let mut map = BrickMap::new();
+        let region = VoxelBox::from_min_size(VoxelPos::new(0, 0, 0), [8, 8, 8]);
+        map.fill(region, 9).unwrap();
+        let brick = map.brick(BrickPos::new(0, 0, 0)).unwrap();
+        assert_eq!(brick.encoding(), BrickEncoding::Constant);
+        assert_eq!(brick.payload_bytes(), 0);
+        assert_eq!(map.payload_bytes(), 0);
+    }
+
+    #[test]
+    fn fill_rejects_absurd_boxes() {
+        let mut map = BrickMap::new();
+        // 2e6 chunks along X alone.
+        let region = VoxelBox::new(
+            VoxelPos::new(0, 0, 0),
+            VoxelPos::new(CHUNK_SIZE.saturating_mul(2_000_000), 1, 1),
+        );
+        match map.fill(region, 1) {
+            Err(EditError::BoxTooLarge { chunks }) => assert!(chunks > MAX_CHUNKS_PER_EDIT),
+            other => panic!("expected BoxTooLarge, got {other:?}"),
+        }
+    }
+}

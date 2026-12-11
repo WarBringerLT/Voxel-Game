@@ -921,6 +921,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-bricks"
+version = "0.1.0"
+dependencies = [
+ "voxel-blocks",
+]
+
+[[package]]
 name = "voxel_engine"
 version = "0.1.0"
 dependencies = [
