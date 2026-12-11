@@ -17,8 +17,15 @@ struct FrameUniforms {
     fog_end: f32,
     brick_count: u32,
     max_steps: u32,
-    _pad2: u32,
-    _pad3: u32,
+    /// 0 = shaded, 1 = ray-step heatmap
+    debug_mode: u32,
+    /// bit0 empty-brick, bit1 height, bit2 canopy (AABB)
+    skip_flags: u32,
+    height_origin_bx: i32,
+    height_origin_bz: i32,
+    height_size_x: u32,
+    height_size_z: u32,
+    _pad_end: vec2<u32>,
 }
 
 struct BrickHeader {
@@ -27,6 +34,13 @@ struct BrickHeader {
     mask1: vec4<u32>,
     mask2: vec4<u32>,
     mask3: vec4<u32>,
+    aabb_min: vec4<u32>,
+    aabb_max: vec4<u32>,
+}
+
+struct TraceOut {
+    hit: vec4<f32>,
+    steps: u32,
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -34,6 +48,7 @@ struct BrickHeader {
 @group(0) @binding(2) var<storage, read> brick_headers: array<BrickHeader>;
 @group(0) @binding(3) var<storage, read> brick_cells: array<u32>;
 @group(0) @binding(4) var<storage, read> block_colors: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> column_skips: array<i32>;
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -165,15 +180,89 @@ fn smallest_axis(t: vec3<f32>) -> i32 {
     return 2;
 }
 
+fn skip_empty() -> bool {
+    return (frame.skip_flags & 1u) != 0u;
+}
+
+fn skip_height() -> bool {
+    return (frame.skip_flags & 2u) != 0u;
+}
+
+fn skip_canopy() -> bool {
+    return (frame.skip_flags & 4u) != 0u;
+}
+
+fn column_at(bx: i32, bz: i32) -> vec2<i32> {
+    let ix = bx - frame.height_origin_bx;
+    let iz = bz - frame.height_origin_bz;
+    if (ix < 0 || iz < 0 || u32(ix) >= frame.height_size_x || u32(iz) >= frame.height_size_z) {
+        return vec2<i32>(2147483647, -2147483648);
+    }
+    let idx = (u32(iz) * frame.height_size_x + u32(ix)) * 2u;
+    return vec2<i32>(column_skips[idx], column_skips[idx + 1u]);
+}
+
+fn aabb_empty(hdr: BrickHeader) -> bool {
+    return hdr.aabb_max.x < hdr.aabb_min.x
+        || hdr.aabb_max.y < hdr.aabb_min.y
+        || hdr.aabb_max.z < hdr.aabb_min.z;
+}
+
+fn slab_axis(o: f32, d: f32, mn: f32, mx: f32, t0: ptr<function, f32>, t1: ptr<function, f32>) -> bool {
+    if (abs(d) < 1e-8) {
+        return o >= mn && o <= mx;
+    }
+    let inv = 1.0 / d;
+    var a = (mn - o) * inv;
+    var b = (mx - o) * inv;
+    if (a > b) {
+        let tmp = a;
+        a = b;
+        b = tmp;
+    }
+    *t0 = max(*t0, a);
+    *t1 = min(*t1, b);
+    return *t0 <= *t1;
+}
+
+fn ray_aabb_enter(
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+    bmin: vec3<f32>,
+    bmax: vec3<f32>,
+    t_min: f32,
+) -> f32 {
+    var t0 = t_min;
+    var t1 = 1e30;
+    if (!slab_axis(origin.x, dir.x, bmin.x, bmax.x, &t0, &t1)) {
+        return -1.0;
+    }
+    if (!slab_axis(origin.y, dir.y, bmin.y, bmax.y, &t0, &t1)) {
+        return -1.0;
+    }
+    if (!slab_axis(origin.z, dir.z, bmin.z, bmax.z, &t0, &t1)) {
+        return -1.0;
+    }
+    if (t1 < t_min) {
+        return -1.0;
+    }
+    return max(t0, t_min);
+}
+
 fn march_brick(
     origin: vec3<f32>,
     dir: vec3<f32>,
     slot: i32,
     hdr: BrickHeader,
     start_t: f32,
+    steps: ptr<function, u32>,
 ) -> vec4<f32> {
-    let pos = origin + dir * start_t;
+    var t = max(start_t, 0.0);
+    var pos = origin + dir * t;
     var voxel = vec3<i32>(i32(floor(pos.x)), i32(floor(pos.y)), i32(floor(pos.z)));
+    let bp = hdr.pos.xyz;
+    let base = bp * i32(BRICK_SIZE);
+    voxel = clamp(voxel, base, base + vec3<i32>(7, 7, 7));
     let step = dir_sign(dir);
     var t_max = vec3<f32>(
         t_max_voxel(pos.x, dir.x, voxel.x),
@@ -181,10 +270,10 @@ fn march_brick(
         t_max_voxel(pos.z, dir.z, voxel.z),
     );
     let t_delta = vec3<f32>(t_delta_voxel(dir.x), t_delta_voxel(dir.y), t_delta_voxel(dir.z));
-  let bp = hdr.pos.xyz;
 
     for (var i = 0u; i < 64u; i++) {
-        let local = voxel - bp * i32(BRICK_SIZE);
+        *steps = *steps + 1u;
+        let local = voxel - base;
         if (local.x < 0 || local.y < 0 || local.z < 0 || local.x >= 8 || local.y >= 8 || local.z >= 8) {
             break;
         }
@@ -207,29 +296,55 @@ fn march_brick(
         let axis = smallest_axis(t_max);
         if (axis == 0) {
             voxel.x += step.x;
-        } else if (axis == 1) {
-            voxel.y += step.y;
-        } else {
-            voxel.z += step.z;
-        }
-        if (axis == 0) {
+            t = t_max.x;
             t_max.x += t_delta.x;
         } else if (axis == 1) {
+            voxel.y += step.y;
+            t = t_max.y;
             t_max.y += t_delta.y;
         } else {
+            voxel.z += step.z;
+            t = t_max.z;
             t_max.z += t_delta.z;
         }
     }
     return vec4<f32>(0.0, 0.0, 0.0, -1.0);
 }
 
-fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
-    var brick = floor_brick(origin);
+fn reinit_brick_dda(
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+    t: f32,
+) -> vec3<i32> {
+    let pos = origin + dir * t;
+    return floor_brick(pos);
+}
+
+fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
+    var steps = 0u;
+    var t = 0.0;
+
+    if (skip_height() && dir.y < -1e-8) {
+        let bp0 = floor_brick(origin);
+        let col0 = column_at(bp0.x, bp0.z);
+        if (col0.x <= col0.y) {
+            let top = f32(col0.y) + 1.0;
+            if (origin.y > top) {
+                let t_plane = (top - origin.y) / dir.y;
+                if (t_plane > 0.0) {
+                    t = t_plane;
+                }
+            }
+        }
+    }
+
+    var brick = reinit_brick_dda(origin, dir, t);
     let step = dir_sign(dir);
+    var pos = origin + dir * t;
     var t_max = vec3<f32>(
-        t_max_brick(origin.x, dir.x, brick.x),
-        t_max_brick(origin.y, dir.y, brick.y),
-        t_max_brick(origin.z, dir.z, brick.z),
+        t_max_brick(pos.x, dir.x, brick.x),
+        t_max_brick(pos.y, dir.y, brick.y),
+        t_max_brick(pos.z, dir.z, brick.z),
     );
     let t_delta = vec3<f32>(t_delta_brick(dir.x), t_delta_brick(dir.y), t_delta_brick(dir.z));
 
@@ -237,27 +352,82 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
         if (s >= frame.max_steps) {
             break;
         }
-        let slot = brick_slot(vec3<i32>(brick));
-        if (slot >= 0) {
-            let hdr = brick_headers[slot];
-            let hit = march_brick(origin, dir, slot, hdr, 0.0);
-            if (hit.w >= 0.0) {
-                return hit;
+        steps = steps + 1u;
+
+        if (skip_height() && dir.y < -1e-8) {
+            let col = column_at(brick.x, brick.z);
+            if (col.x <= col.y) {
+                let max_by = i32(floor(f32(col.y) / BRICK_SIZE));
+                if (brick.y > max_by) {
+                    let top = f32(col.y) + 1.0;
+                    let t_plane = (top - origin.y) / dir.y;
+                    if (t_plane > t + 1e-4) {
+                        t = t_plane;
+                        brick = reinit_brick_dda(origin, dir, t);
+                        pos = origin + dir * t;
+                        t_max = vec3<f32>(
+                            t_max_brick(pos.x, dir.x, brick.x),
+                            t_max_brick(pos.y, dir.y, brick.y),
+                            t_max_brick(pos.z, dir.z, brick.z),
+                        );
+                        continue;
+                    }
+                }
             }
         }
+
+        let slot = brick_slot(brick);
+        if (slot >= 0) {
+            let hdr = brick_headers[slot];
+            var enter = true;
+            var start_t = t;
+            if (skip_empty() && aabb_empty(hdr)) {
+                enter = false;
+            } else if (skip_canopy() && !aabb_empty(hdr)) {
+                let bmin = vec3<f32>(
+                    f32(hdr.pos.x * i32(BRICK_SIZE) + i32(hdr.aabb_min.x)),
+                    f32(hdr.pos.y * i32(BRICK_SIZE) + i32(hdr.aabb_min.y)),
+                    f32(hdr.pos.z * i32(BRICK_SIZE) + i32(hdr.aabb_min.z)),
+                );
+                let bmax = vec3<f32>(
+                    f32(hdr.pos.x * i32(BRICK_SIZE) + i32(hdr.aabb_max.x) + 1),
+                    f32(hdr.pos.y * i32(BRICK_SIZE) + i32(hdr.aabb_max.y) + 1),
+                    f32(hdr.pos.z * i32(BRICK_SIZE) + i32(hdr.aabb_max.z) + 1),
+                );
+                let t_aabb = ray_aabb_enter(origin, dir, bmin, bmax, t);
+                if (t_aabb < 0.0) {
+                    enter = false;
+                } else {
+                    start_t = t_aabb;
+                }
+            }
+            if (enter) {
+                let hit = march_brick(origin, dir, slot, hdr, start_t, &steps);
+                if (hit.w >= 0.0) {
+                    return TraceOut(hit, steps);
+                }
+            }
+        }
+
         let axis = smallest_axis(t_max);
         if (axis == 0) {
             brick.x += step.x;
+            t = t_max.x;
             t_max.x += t_delta.x;
         } else if (axis == 1) {
             brick.y += step.y;
+            t = t_max.y;
             t_max.y += t_delta.y;
         } else {
             brick.z += step.z;
+            t = t_max.z;
             t_max.z += t_delta.z;
         }
+        if (t > 8192.0) {
+            break;
+        }
     }
-    return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps);
 }
 
 fn shade(hit: vec4<f32>) -> vec3<f32> {
@@ -275,6 +445,25 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
     return mix(frame.sky_horizon, frame.sky_zenith, t);
 }
 
+fn heatmap_color(steps: u32) -> vec3<f32> {
+    let t = clamp(f32(steps) / max(f32(frame.max_steps), 1.0), 0.0, 1.0);
+    // cool (few) → hot (many)
+    if (t < 0.25) {
+        let u = t / 0.25;
+        return mix(vec3<f32>(0.05, 0.1, 0.45), vec3<f32>(0.1, 0.55, 0.85), u);
+    }
+    if (t < 0.5) {
+        let u = (t - 0.25) / 0.25;
+        return mix(vec3<f32>(0.1, 0.55, 0.85), vec3<f32>(0.2, 0.85, 0.25), u);
+    }
+    if (t < 0.75) {
+        let u = (t - 0.5) / 0.25;
+        return mix(vec3<f32>(0.2, 0.85, 0.25), vec3<f32>(0.95, 0.85, 0.15), u);
+    }
+    let u = (t - 0.75) / 0.25;
+    return mix(vec3<f32>(0.95, 0.85, 0.15), vec3<f32>(0.95, 0.15, 0.08), u);
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
@@ -285,15 +474,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dir = normalize(p1 - p0);
     let origin = frame.camera_pos;
 
-    let hit = trace_world(origin, dir);
+    let traced = trace_world(origin, dir);
     var color: vec3<f32>;
-    if (hit.w < 0.0) {
-        color = sky_color(dir);
+    if (frame.debug_mode == 1u) {
+        color = heatmap_color(traced.steps);
     } else {
-        color = shade(hit);
+        if (traced.hit.w < 0.0) {
+            color = sky_color(dir);
+        } else {
+            color = shade(traced.hit);
+        }
+        let fog_dist = length(p1 - origin);
+        let fog = clamp((fog_dist - frame.fog_start) / (frame.fog_end - frame.fog_start), 0.0, 1.0);
+        color = mix(color, frame.fog_color, fog);
     }
-    let dist = length(p1 - origin);
-    let fog = clamp((dist - frame.fog_start) / (frame.fog_end - frame.fog_start), 0.0, 1.0);
-    color = mix(color, frame.fog_color, fog);
     return vec4<f32>(color, 1.0);
 }

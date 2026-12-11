@@ -106,7 +106,18 @@ frame_ms ≈ present
 ## Ray-step budget
 
 Empty-brick skip → height-map skip → canopy skip → LOD rings → `max_primary_steps` hard cap.  
-Details unchanged in spirit from prior PERFORMANCE; instrument steps on the 3060 reference.
+Instrument steps on the 3060 reference.
+
+### WP-E07 (landed in `voxel-march`)
+
+| Layer | Implementation |
+|---|---|
+| Empty-brick | Sparse page table miss + empty local AABB → skip cube DDA |
+| Height | Dense brick-column grid of min/max solid Y (interim until WP-E03); jump onto `max_y+1` when looking down from above |
+| Canopy | Per-brick solid AABB from occupancy mask; ray–AABB before cube DDA |
+| Heatmap | F4 toggles step-count false colour (cool→hot); CPU `TraceStats` for A/B |
+
+Baseline vs skips: `cargo test -p voxel-march skips_reduce_steps_vs_baseline_above_flat_ground -- --nocapture`.
 
 ---
 

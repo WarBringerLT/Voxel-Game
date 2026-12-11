@@ -190,3 +190,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - New Game / Continue open the WP-I01 walkable test build in the same process; `--walkable` skips the menu for unattended/CI walkable smokes.
 - Menu text reuses `voxel-perf-hud` `PanelRenderer::encode_text_block` (shared 5×7 atlas; no second UI stack).
 - Branch: `cursor/wp-u01-splash-main-menu-6fba`
+
+## 2026-12-11 — WP-E07 skips + step heatmap
+
+- `voxel-march`: empty-brick / height / canopy (AABB) skips in WGSL + CPU `trace_brick_map_stats`; fixed brick entry `t` for cube DDA; interim column min/max solid Y until E03.
+- F4 toggles ray-step heatmap in `voxel_game`; unit test proves skips reduce steps vs E06 baseline.
+- Branch: `cursor/wp-e07-skips-heatmap-814b`

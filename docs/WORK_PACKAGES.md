@@ -109,7 +109,11 @@ P00 (player) ─────────────→ I01
 - **Parallel-safe:** no (needs E02+E04); can parallel P00/C06 until glue in I01
 
 ### WP-E07 — Skips + step heatmap · **After walkable**
-- **Docs:** PERFORMANCE · **Depends on:** E06 · **Done when:** skips reduce steps vs E06 baseline; heatmap toggle works · **Parallel-safe:** with E08 after E06
+- **Docs:** PERFORMANCE · **Depends on:** E06
+- **Owns:** empty-brick / height / canopy skips in `voxel-march` (GPU + CPU reference); F4 ray-step heatmap; interim column height/canopy grid until E03 owns `HeightMap`
+- **Non-scope:** LOD rings (E08); cascades (E10); debris (E09); authoritative shared height-map crate (E03 — rebase if it lands)
+- **Done when:** skips reduce steps vs E06 baseline (CPU A/B test); heatmap toggle works · **Parallel-safe:** with E08 after E06
+- **Status:** in flight `cursor/wp-e07-skips-heatmap-814b`
 
 ### WP-E08 — LOD ring 1 · **After walkable**
 - **Depends on:** E06 · **Done when:** 2× far / 1× near + hysteresis · **Parallel-safe:** with E07/E09

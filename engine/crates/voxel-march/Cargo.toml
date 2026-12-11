@@ -1,6 +1,6 @@
 [package]
 name = "voxel-march"
-description = "WP-E05-min GPU brick upload + WP-E06 primary ray marcher"
+description = "WP-E05-min GPU brick upload + WP-E06 primary ray marcher + WP-E07 skips/heatmap"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

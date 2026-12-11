@@ -150,13 +150,15 @@ Occupancy mask: 512 bits, word `y` = XZ layer at local height `y`, bit `index & 
 
 Working-set sketch for a 1280×1280 m map at inch scale: ~50 400² surface columns. A 1-brick-thick constant dirt skin is ~4×10⁷ bricks × ~24 B header ≈ **~1 GB** of map overhead with **0 B** cell payload; mixed Palette terrain is the driver (544 B/brick). Stay inside the 10–24 GB band by streaming cold chunks (WP-S01) — do not keep the whole fine volume resident.
 
-Seams left for later packages (not built here): height/canopy maps (E03), budgeted GPU upload + page table (E05), chunk residency / mount (S01), leave-world debris (E09), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints, local solid AABB cache.
+Seams left for later packages (not built here): authoritative height map crate (E03 — E07 uses an interim column grid), full budgeted upload caps (E05), chunk residency / mount (S01), leave-world debris (E09), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints.
 
 ## Ray tracing / marching
 
 Camera ray → brick-grid DDA → within brick, masked cube DDA → shade on hit.
 
 Acceleration (mandatory for Stage 1+ benchmarks): empty-brick skip, height-map skip, canopy skip, LOD rings, hard step caps. Full budgets in PERFORMANCE.md.
+
+**WP-E07** wires the first three into `voxel-march` (GPU `march.wgsl` + CPU `trace_brick_map_stats`). Height/canopy samples are an interim column grid on the resident set until WP-E03 owns a shared height map; F4 enables the ray-step heatmap debug view.
 
 ### Hit result
 

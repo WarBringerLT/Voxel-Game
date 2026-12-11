@@ -58,8 +58,9 @@ Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
 Main Menu: Up/Down (or W/S) + Enter, or click an entry. Escape / Quit exits.
 
 Walkable controls: click to capture the mouse, WASD move, Shift sprint,
-Space jump, mouse look, F3 toggles the perf overlay (on by default), Escape
-releases capture then exits, close the window to quit.
+Space jump, mouse look, F3 toggles the perf overlay (on by default), F4 toggles
+the ray-step heatmap (WP-E07), Escape releases capture then exits, close the
+window to quit.
 
 Unattended menu smoke (CI):
   voxel_game --frames 60 --width 800 --height 600 --capture out.ppm
@@ -205,10 +206,18 @@ fn player_input_from_step(step: &StepContext<'_>) -> PlayerInput {
     }
 }
 
-fn handle_f3_and_capture(step: &StepContext<'_>, overlay_enabled: &AtomicBool) {
+fn handle_debug_toggles(
+    step: &StepContext<'_>,
+    overlay_enabled: &AtomicBool,
+    heatmap_enabled: &AtomicBool,
+) {
     if step.input.key_pressed(KeyCode::F3) {
         let on = apply_f3_toggle(overlay_enabled, true);
         log::info!("F3: performance overlay {}", if on { "on" } else { "off" });
+    }
+    if step.input.key_pressed(KeyCode::F4) {
+        let on = apply_f3_toggle(heatmap_enabled, true);
+        log::info!("F4: ray-step heatmap {}", if on { "on" } else { "off" });
     }
     if step
         .input
@@ -224,6 +233,7 @@ struct MarchOverlayRenderer {
     march: MarchRenderer,
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
+    heatmap_enabled: Arc<AtomicBool>,
     adapter_name: String,
     log_overlay_once: bool,
 }
@@ -234,17 +244,19 @@ impl MarchOverlayRenderer {
         upload_rx: std::sync::mpsc::Receiver<voxel_march::BrickUploadBatch>,
         initial: voxel_march::BrickUploadBatch,
         overlay_enabled: Arc<AtomicBool>,
+        heatmap_enabled: Arc<AtomicBool>,
     ) -> Self {
         let mut march = MarchRenderer::new(surface, upload_rx, BlockTable::builtin());
-        march.upload_initial(surface.queue, initial);
+        march.upload_initial(surface.device, surface.queue, initial);
         log::info!(
-            "march: {} bricks resident on GPU",
+            "march: {} bricks resident on GPU (skips on; F4 = step heatmap)",
             march.hud.resident_bricks
         );
         Self {
             march,
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
+            heatmap_enabled,
             adapter_name: surface.gpu.adapter_summary().name.clone(),
             log_overlay_once: true,
         }
@@ -256,6 +268,8 @@ where
     S: MarchView,
 {
     fn render(&mut self, frame: &mut Frame<'_, S>) {
+        self.march
+            .set_heatmap_enabled(self.heatmap_enabled.load(Ordering::Relaxed));
         self.march.render(frame);
 
         let enabled = self.overlay_enabled.load(Ordering::Relaxed);
@@ -401,6 +415,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
         player: PlayerController,
         upload_tx: Sender<voxel_march::BrickUploadBatch>,
         overlay_enabled: Arc<AtomicBool>,
+        heatmap_enabled: Arc<AtomicBool>,
         logged_motion: bool,
     }
 
@@ -408,7 +423,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
         type Snapshot = CameraSnapshot;
 
         fn fixed_update(&mut self, step: &StepContext<'_>) {
-            handle_f3_and_capture(step, &self.overlay_enabled);
+            handle_debug_toggles(step, &self.overlay_enabled, &self.heatmap_enabled);
             let input = player_input_from_step(step);
             self.player.fixed_update(step.dt, &input, &self.world);
             let batch = drain_upload_batch(&mut self.world);
@@ -434,7 +449,9 @@ fn run_walkable(cli: Cli) -> ExitCode {
 
     let config = app_config_from_cli(&cli, "Voxel-Game (walkable)");
     let overlay_enabled = new_overlay_flag();
+    let heatmap_enabled = Arc::new(AtomicBool::new(false));
     let overlay_for_sim = Arc::clone(&overlay_enabled);
+    let heatmap_for_sim = Arc::clone(&heatmap_enabled);
 
     let result = app::run(
         config,
@@ -443,6 +460,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
             player,
             upload_tx,
             overlay_enabled: overlay_for_sim,
+            heatmap_enabled: heatmap_for_sim,
             logged_motion: false,
         },
         move |surface: &SurfaceInfo<'_>| {
@@ -453,7 +471,13 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 surface.format,
                 surface.gpu.adapter_summary().name
             );
-            MarchOverlayRenderer::new(surface, upload_rx, initial, Arc::clone(&overlay_enabled))
+            MarchOverlayRenderer::new(
+                surface,
+                upload_rx,
+                initial,
+                Arc::clone(&overlay_enabled),
+                Arc::clone(&heatmap_enabled),
+            )
         },
     );
 
@@ -497,6 +521,7 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
         cam: FlyCamera,
         _upload_tx: Sender<voxel_march::BrickUploadBatch>,
         overlay_enabled: Arc<AtomicBool>,
+        heatmap_enabled: Arc<AtomicBool>,
         logged_motion: bool,
     }
 
@@ -504,7 +529,7 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
         type Snapshot = CameraSnapshot;
 
         fn fixed_update(&mut self, step: &StepContext<'_>) {
-            handle_f3_and_capture(step, &self.overlay_enabled);
+            handle_debug_toggles(step, &self.overlay_enabled, &self.heatmap_enabled);
             self.cam.integrate(step.input, step.dt);
             let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);
             let move_z = step.input.axis(KeyCode::KeyS, KeyCode::KeyW);
@@ -522,7 +547,9 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
 
     let config = app_config_from_cli(&cli, "Voxel-Game (march smoke)");
     let overlay_enabled = new_overlay_flag();
+    let heatmap_enabled = Arc::new(AtomicBool::new(false));
     let overlay_for_sim = Arc::clone(&overlay_enabled);
+    let heatmap_for_sim = Arc::clone(&heatmap_enabled);
 
     let result = app::run(
         config,
@@ -530,10 +557,17 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
             cam: FlyCamera::default(),
             _upload_tx: upload_tx,
             overlay_enabled: overlay_for_sim,
+            heatmap_enabled: heatmap_for_sim,
             logged_motion: false,
         },
         move |surface: &SurfaceInfo<'_>| {
-            MarchOverlayRenderer::new(surface, upload_rx, initial, Arc::clone(&overlay_enabled))
+            MarchOverlayRenderer::new(
+                surface,
+                upload_rx,
+                initial,
+                Arc::clone(&overlay_enabled),
+                Arc::clone(&heatmap_enabled),
+            )
         },
     );
 

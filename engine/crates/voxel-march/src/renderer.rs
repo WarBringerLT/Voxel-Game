@@ -8,12 +8,14 @@ use voxel_engine::app::{Frame, RenderTarget, Renderer, SimView, SurfaceInfo};
 
 use crate::camera::{CameraSnapshot, MarchView};
 use crate::cpu_trace::MAX_TRACE_STEPS;
+use crate::skip::SkipFlags;
 use crate::upload::{
     BrickUploadBatch, GpuBrickHeader, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks,
 };
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
-const UNIFORM_SIZE: u64 = 176;
+/// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
+const UNIFORM_SIZE: u64 = 192;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -28,10 +30,14 @@ struct FrameUniforms {
     fog_end: f32,
     brick_count: u32,
     max_steps: u32,
-    _pad2: u32,
-    _pad3: u32,
-    /// WGSL `FrameUniforms` size is 176 bytes (struct align); keep in sync with `march.wgsl`.
-    _struct_pad: [u32; 2],
+    debug_mode: u32,
+    skip_flags: u32,
+    height_origin_bx: i32,
+    height_origin_bz: i32,
+    height_size_x: u32,
+    height_size_z: u32,
+    /// WGSL uniform struct size rounds to 16-byte multiple (192).
+    _pad: [u32; 2],
 }
 
 /// Last-frame counters for E12 / acceptance HUD (walkable minimum).
@@ -40,21 +46,28 @@ pub struct MarchHudCounters {
     pub resident_bricks: u32,
     pub uploads_last_frame: u32,
     pub upload_bytes_total: u64,
+    /// 1 when step heatmap is on (F4).
+    pub heatmap_enabled: u32,
 }
 
-/// Primary ray marcher + brick upload (WP-E05-min / WP-E06).
+/// Primary ray marcher + brick upload (WP-E05-min / WP-E06) + skips (WP-E07).
 pub struct MarchRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
+    bind_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     page_table_buf: wgpu::Buffer,
     headers_buf: wgpu::Buffer,
     cells_buf: wgpu::Buffer,
-    _colors_buf: wgpu::Buffer,
+    colors_buf: wgpu::Buffer,
+    column_buf: wgpu::Buffer,
+    column_capacity_words: u64,
     resident: ResidentBricks,
     upload_rx: Receiver<BrickUploadBatch>,
     pub hud: MarchHudCounters,
     fov_y: f32,
+    heatmap: bool,
+    skips: SkipFlags,
 }
 
 impl MarchRenderer {
@@ -80,6 +93,7 @@ impl MarchRenderer {
                 storage_entry(2),
                 storage_entry(3),
                 storage_entry(4),
+                storage_entry(5),
             ],
         });
 
@@ -118,32 +132,25 @@ impl MarchRenderer {
         });
         upload_block_colors(queue, &colors_buf, blocks);
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("voxel_march_bg"),
-            layout: &bind_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: page_table_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: headers_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: cells_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: colors_buf.as_entire_binding(),
-                },
-            ],
+        // Placeholder column grid (2 i32 words).
+        let column_capacity_words = 2u64;
+        let column_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel_march_column_skips"),
+            size: column_capacity_words * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
+
+        let bind_group = make_bind_group(
+            device,
+            &bind_layout,
+            &uniforms,
+            &page_table_buf,
+            &headers_buf,
+            &cells_buf,
+            &colors_buf,
+            &column_buf,
+        );
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("voxel_march_pl"),
@@ -180,20 +187,48 @@ impl MarchRenderer {
         Self {
             pipeline,
             bind_group,
+            bind_layout,
             uniforms,
             page_table_buf,
             headers_buf,
             cells_buf,
-            _colors_buf: colors_buf,
+            colors_buf,
+            column_buf,
+            column_capacity_words,
             resident: ResidentBricks::new(),
             upload_rx,
             hud: MarchHudCounters::default(),
             fov_y: 70.0_f32.to_radians(),
+            heatmap: false,
+            skips: SkipFlags::ALL,
         }
     }
 
+    /// F4 / debug: colour pixels by primary ray step count.
+    pub fn set_heatmap_enabled(&mut self, enabled: bool) {
+        self.heatmap = enabled;
+        self.hud.heatmap_enabled = u32::from(enabled);
+    }
+
+    pub fn heatmap_enabled(&self) -> bool {
+        self.heatmap
+    }
+
+    pub fn toggle_heatmap(&mut self) -> bool {
+        self.set_heatmap_enabled(!self.heatmap);
+        self.heatmap
+    }
+
+    pub fn set_skip_flags(&mut self, flags: SkipFlags) {
+        self.skips = flags;
+    }
+
+    pub fn skip_flags(&self) -> SkipFlags {
+        self.skips
+    }
+
     /// Applies any pending upload batches (call at start of each frame).
-    pub fn poll_uploads(&mut self, queue: &wgpu::Queue) {
+    pub fn poll_uploads(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut uploads = 0u32;
         while let Ok(batch) = self.upload_rx.try_recv() {
             uploads += self.resident.apply_batch(&batch);
@@ -202,19 +237,24 @@ impl MarchRenderer {
         self.hud.resident_bricks = self.resident.brick_count;
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
         if uploads > 0 || self.resident.brick_count > 0 {
-            self.write_brick_buffers(queue);
+            self.write_brick_buffers(device, queue);
         }
     }
 
     /// Seeds the resident set synchronously (e.g. before the render loop starts).
-    pub fn upload_initial(&mut self, queue: &wgpu::Queue, batch: BrickUploadBatch) {
+    pub fn upload_initial(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        batch: BrickUploadBatch,
+    ) {
         self.resident.apply_batch(&batch);
-        self.write_brick_buffers(queue);
+        self.write_brick_buffers(device, queue);
         self.hud.resident_bricks = self.resident.brick_count;
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
     }
 
-    fn write_brick_buffers(&self, queue: &wgpu::Queue) {
+    fn write_brick_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let headers = self.resident.headers();
         queue.write_buffer(
             &self.page_table_buf,
@@ -224,6 +264,29 @@ impl MarchRenderer {
         queue.write_buffer(&self.headers_buf, 0, bytemuck::cast_slice(&headers));
         let cells = self.resident.cells_flat();
         queue.write_buffer(&self.cells_buf, 0, bytemuck::cast_slice(&cells));
+
+        let words = self.resident.column_grid().gpu_words();
+        let need = words.len().max(2) as u64;
+        if need > self.column_capacity_words {
+            self.column_capacity_words = need.next_power_of_two();
+            self.column_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("voxel_march_column_skips"),
+                size: self.column_capacity_words * 4,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.bind_group = make_bind_group(
+                device,
+                &self.bind_layout,
+                &self.uniforms,
+                &self.page_table_buf,
+                &self.headers_buf,
+                &self.cells_buf,
+                &self.colors_buf,
+                &self.column_buf,
+            );
+        }
+        queue.write_buffer(&self.column_buf, 0, bytemuck::cast_slice(&words));
     }
 
     /// Records the march pass into `target` (also used by headless tests).
@@ -231,6 +294,7 @@ impl MarchRenderer {
         let view_proj = camera.view_projection(aspect, self.fov_y);
         let inv_view_proj = view_proj.inverse();
         let sun = Vec3::new(0.35, 0.85, 0.25).normalize();
+        let grid = self.resident.column_grid();
 
         let uniforms = FrameUniforms {
             inv_view_proj: mat4_to_cols(inv_view_proj),
@@ -243,9 +307,13 @@ impl MarchRenderer {
             fog_end: 480.0,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
-            _pad2: 0,
-            _pad3: 0,
-            _struct_pad: [0; 2],
+            debug_mode: u32::from(self.heatmap),
+            skip_flags: self.skips.pack(),
+            height_origin_bx: grid.origin_bx,
+            height_origin_bz: grid.origin_bz,
+            height_size_x: grid.size_x,
+            height_size_z: grid.size_z,
+            _pad: [0; 2],
         };
         target
             .queue
@@ -286,7 +354,7 @@ where
     S: MarchView,
 {
     fn render(&mut self, frame: &mut Frame<'_, S>) {
-        self.poll_uploads(frame.target.queue);
+        self.poll_uploads(frame.target.device, frame.target.queue);
         let camera = interpolated_camera(&frame.sim);
         let aspect = frame.target.width as f32 / frame.target.height.max(1) as f32;
         self.draw(&mut frame.target, camera, aspect);
@@ -303,6 +371,49 @@ fn mat4_to_cols(m: Mat4) -> [[f32; 4]; 4] {
     m.to_cols_array_2d()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn make_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    page_table: &wgpu::Buffer,
+    headers: &wgpu::Buffer,
+    cells: &wgpu::Buffer,
+    colors: &wgpu::Buffer,
+    columns: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("voxel_march_bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: page_table.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: headers.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: cells.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: colors.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: columns.as_entire_binding(),
+            },
+        ],
+    })
+}
+
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -310,7 +421,7 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
-            min_binding_size: std::num::NonZeroU64::new(176),
+            min_binding_size: std::num::NonZeroU64::new(UNIFORM_SIZE),
         },
         count: None,
     }
