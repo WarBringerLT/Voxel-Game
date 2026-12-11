@@ -364,3 +364,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - **Marcher:** far up-facing shadow rays start on the 4× LOD ring (grass-column / open-farm shadow win; look unchanged).
 - **Stats:** walkable map **915551 → 787756 bricks** (−14%, 475→408 MiB payload). Lavapipe bench (960×540): aerial ~311 ms/frame proxy (not 3060). Verify shots under store `media/window-verify/canopy-*` and `wheat-field-*`.
 - Branch: `cursor/canopy-crop-hollow-6883`
+
+## 2026-12-11 — Birch/oak: original puffs, lightly compacted
+
+- Owner: solid-core deciduous crowns read as bubbles; spruce was fine.
+- Birch/oak restored to the original puff-scatter crown (no solid ellipsoid core); radii/droop ~12% tighter and puff `r` capped at 0.90 so tips stay closer. Conifer unchanged. Also rustfmt for the wheat-hollow test from #58.
+- Branch: `cursor/fix-birch-oak-bubbles-6883`
