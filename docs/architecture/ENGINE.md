@@ -214,6 +214,8 @@ Stock maps + chunk residency: [STREAMING.md](STREAMING.md), [WORLD_AND_SAVES.md]
 
 Brick bounds, LOD tint, height-map viz, upload HUD, **ray-step heatmap**, debris mode.
 
+**Perf overlay:** crate `voxel-perf-hud` (FPS / 1% low / 99% high / CPU / RAM / GPU-or-n/a). F3 toggle once WP-E04 exists. Extend this panel for ray-step / dirty / upload counts — do not ship a second HUD.
+
 ## Related packages
 
 `WP-E*` / `WP-S*` in [../WORK_PACKAGES.md](../WORK_PACKAGES.md).

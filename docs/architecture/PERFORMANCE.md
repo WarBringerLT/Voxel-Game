@@ -146,7 +146,33 @@ Instrument `primary_steps` in dense gold fields as a named benchmark scene (WP-E
 
 ## Profiling hooks (Stage 1+)
 
-HUD: primary/shadow costs, bricks resident/uploaded, debris mode, VRAM estimate, working-set MB, ray-step heatmap.
+### Perf overlay (`voxel-perf-hud`) — brought forward
+
+Owner-facing panel (F3, **on by default** once WP-E04 wires the window). One HUD only — later Stage 1 lines (ray steps, dirty bricks, upload MB) **extend this panel**, they do not invent a second overlay.
+
+| Crate | Role |
+|---|---|
+| `engine/crates/voxel-perf-hud` | Frame stats, host sampler (CPU/RAM/GPU), WGSL panel |
+
+**Text/UI choice (docs were silent):** embedded 5×7 monospace bitmap font + one WGSL pass. Menus (WP-U01) should reuse that drawer (or extract it) rather than throw it away for a second stack.
+
+**Metric contract (labels also appear on the panel):**
+
+| Line | Definition |
+|---|---|
+| FPS | Frames in the last **1.0 s** ÷ window span |
+| Low (1% avg) | Mean of the slowest `ceil(n×1%)` frames in the window, as FPS |
+| High (99% avg) | Mean of the fastest `ceil(n×1%)` frames in the window, as FPS |
+| Frame | Mean frame time (ms) in the window |
+| CPU process | This process, **% of all logical CPUs** |
+| CPU system | Whole-machine busy % |
+| RAM | Process RSS/working set in **MiB**, and **% of physical system RAM** (denominator shown) |
+| GPU util / VRAM | NVML when present; else **n/a** (never crash) |
+| Overlay | CPU µs of the last panel encode (shown as ms) |
+
+Host sampling runs on a **background thread**. Missing GPU sources must show **n/a**.
+
+Still planned on the same panel: primary/shadow costs, bricks resident/uploaded, debris mode, ray-step heatmap.
 
 **F3 debug overlay (WP-E12, owner 2026-12-11):** panel on by default, toggle **F3**, shows FPS / low avg / high avg / GPU % / CPU % / RAM MB (%). Metric definitions live in the overlay crate; acceptance scene (E11) still needs ray-step / dirty / upload visibility (may share the panel).
 
