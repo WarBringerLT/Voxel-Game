@@ -14,12 +14,16 @@ pub const PAGE_TABLE_SIZE: usize = 16_384;
 /// Maximum resident bricks for Stage 1 walkable builds (full E05 raises this).
 pub const MAX_RESIDENT_BRICKS: u32 = 8_192;
 
-/// Mix coordinates into a spread 64-bit value (same as `voxel_bricks::coords::mix3`).
-fn mix3(x: i32, y: i32, z: i32) -> u64 {
-    let mut h = (x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    h = (h ^ (y as u32 as u64)).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-    h = (h ^ (z as u32 as u64)).wrapping_mul(0x1656_67B1_9E37_79F9);
-    h ^ (h >> 32)
+/// Page-table mix — **must match** `mix3` in `shaders/march.wgsl` (32-bit).
+///
+/// Do not reuse `voxel_bricks`' 64-bit `mix3` here: the shader only has `u32`
+/// multiplies. A CPU/GPU hash mismatch empties every `brick_slot` lookup
+/// (resident bricks + solid beige frames with no voxels).
+fn mix3_page(x: i32, y: i32, z: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B9);
+    h = (h ^ (y as u32)).wrapping_mul(0xC2B2_AE3D);
+    h = (h ^ (z as u32)).wrapping_mul(0x1656_67B1);
+    h ^ (h >> 16)
 }
 
 /// One GPU-bound brick record (expanded to raw `u16` cells at upload).
@@ -323,8 +327,7 @@ impl ResidentBricks {
 }
 
 fn page_hash(pos: BrickPos) -> usize {
-    let h = mix3(pos.x, pos.y, pos.z);
-    (h as usize) & (PAGE_TABLE_SIZE - 1)
+    (mix3_page(pos.x, pos.y, pos.z) as usize) & (PAGE_TABLE_SIZE - 1)
 }
 
 impl Default for ResidentBricks {
@@ -336,7 +339,7 @@ impl Default for ResidentBricks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxel_bricks::VoxelPos;
+    use voxel_bricks::{BrickPos, VoxelPos};
 
     #[test]
     fn drain_and_resident_round_trip() {
@@ -352,5 +355,24 @@ mod tests {
         let batch = drain_upload_batch(&mut map);
         res.apply_batch(&batch);
         assert_eq!(res.brick_count, 0);
+    }
+
+    #[test]
+    fn page_hash_matches_wgsl_mix3_vectors() {
+        let vectors = [
+            ([0, 0, 0], 0u32),
+            ([0, 0, -3], 3_170_661_393u32),
+            ([0, 0, -2], 3_545_490_381u32),
+            ([15, 0, 12], 2_880_860_849u32),
+            ([-7, 1, -1], 588_819_463u32),
+        ];
+        for (xyz, expected) in vectors {
+            let h = mix3_page(xyz[0], xyz[1], xyz[2]);
+            assert_eq!(h, expected, "mix3_page{xyz:?}");
+            assert_eq!(
+                page_hash(BrickPos::new(xyz[0], xyz[1], xyz[2])),
+                (expected as usize) & (PAGE_TABLE_SIZE - 1)
+            );
+        }
     }
 }
