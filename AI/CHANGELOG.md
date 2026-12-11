@@ -170,3 +170,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Terrain: 384³-inch playfield (~9.75 m/side), flat grass, terraced hill, 1-cube steps, stone wall, overhang; dirt/grass/stone/gravel/marker_yellow.
 - Release build ~7 ms on Linux VM; debug unit test budget &lt;200 ms.
 - Branch: `cursor/wp-c06-walkable-test-map-5720`
+
+## 2026-12-11 — WP-I01 walkable test build (`voxel_game`)
+
+- Default `voxel_game`: `build_walkable_map` → GPU upload → `MarchRenderer` + `PlayerController` on the E04 fixed-step loop; F3 overlay on by default.
+- `--march-smoke` keeps the tiny fly-cam slab for WP-E06 regression; unattended `--seconds` / `--demo-input` / `--capture` / `--stats` unchanged.
+- Branch: `cursor/wp-i01-walkable-integration-7095`

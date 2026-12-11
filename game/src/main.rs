@@ -1,27 +1,37 @@
 //! Voxel-Game executable.
 //!
-//! WP-E04 window shell + WP-E12 F3 performance overlay. Clear-colour present
-//! until the ray marcher lands; the overlay composites on top (on by default).
+//! **WP-I01 (default):** procedural walkable test map (`walkable_test_01`), primary
+//! ray marcher, gravity player (WASD / mouse / jump), F3 performance overlay on.
+//!
+//! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
 
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+use voxel_blocks::BlockTable;
+use voxel_bricks::BrickMap;
 use voxel_engine::app::{
-    self, AppConfig, ClearRenderer, Frame, InputScript, Renderer, Simulation, StepContext,
-    SurfaceInfo,
+    self, AppConfig, Frame, InputScript, Renderer, Simulation, StepContext, SurfaceInfo,
 };
 use voxel_engine::gpu::AdapterPolicy;
 use voxel_engine::input::KeyCode;
+use voxel_march::{
+    CameraSnapshot, FlyCamera, MarchRenderer, MarchView, batch_all_bricks, drain_upload_batch,
+    upload_channel,
+};
 use voxel_perf_hud::{DisplayInfo, PerfOverlay};
+use voxel_player::{PlayerController, PlayerInput};
+use voxel_walkable_map::{WalkableMap, build_walkable_map};
 
 const USAGE: &str = "\
 Usage: voxel_game [OPTIONS]
 
-Opens a window, presents frames (clear colour until the ray marcher lands),
-shows the F3 performance overlay (on by default), and runs until the window
-is closed, Escape is pressed, or a limit is reached.
+Default (WP-I01): ray-march the procedural walkable test map with first-person
+WASD, mouse look, jump (Space), sprint (Shift), and the F3 performance overlay
+(on by default).
 
 Options:
   --frames <N>         Present N frames, then exit 0
@@ -33,19 +43,21 @@ Options:
   --no-vsync           Prefer Mailbox/Immediate present when available
   --stats <PATH>       Write frame-time summary to PATH on exit
   --capture <PATH>     Write one presented frame (PPM); needs --frames or --seconds
-  --demo-input         Script WASD hold + mouse look (for unattended PC tests)
-  --march-smoke        Ray-march a tiny test map (WP-E06 smoke; fly-cam + F3 overlay)
+  --demo-input         Script WASD / look / jump (for unattended PC tests)
+  --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
 
-Controls (interactive): click to capture the mouse, move to look, WASD is
-read by the input layer (no player controller yet), F3 toggles the perf
-overlay (on by default), Escape releases capture then exits, close the
-window to quit.
+Controls (interactive): click to capture the mouse, WASD move, Shift sprint,
+Space jump, mouse look, F3 toggles the perf overlay (on by default), Escape
+releases capture then exits, close the window to quit.
 
-Unattended example (owner PC / CI):
-  voxel_game --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt";
+Unattended walkable smoke (owner PC / CI):
+  voxel_game --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
+
+WP-E06 march regression:
+  voxel_game --march-smoke --require-nvidia --seconds 3 --capture out.ppm";
 
 #[derive(Debug)]
 struct Cli {
@@ -155,7 +167,6 @@ fn init_logging() {
 }
 
 /// Shared on/off for the F3 overlay (sim toggles, render reads).
-/// On by default per owner request / WP-E12.
 fn new_overlay_flag() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(true))
 }
@@ -163,7 +174,6 @@ fn new_overlay_flag() -> Arc<AtomicBool> {
 /// Applies one F3 edge to the shared flag. Returns the new enabled state.
 fn apply_f3_toggle(flag: &AtomicBool, f3_pressed: bool) -> bool {
     if f3_pressed {
-        // fetch_xor flips and returns the *previous* value.
         let was = flag.fetch_xor(true, Ordering::SeqCst);
         !was
     } else {
@@ -171,81 +181,79 @@ fn apply_f3_toggle(flag: &AtomicBool, f3_pressed: bool) -> bool {
     }
 }
 
-/// Placeholder simulation until the player controller package lands. Reads
-/// WASD / mouse so scripted and interactive input are visibly exercised, and
-/// toggles the F3 overlay flag.
-struct ShellSim {
-    logged_motion: bool,
-    overlay_enabled: Arc<AtomicBool>,
-}
-
-impl Simulation for ShellSim {
-    type Snapshot = ();
-
-    fn fixed_update(&mut self, step: &StepContext<'_>) {
-        if step.input.key_pressed(KeyCode::F3) {
-            let on = apply_f3_toggle(&self.overlay_enabled, true);
-            log::info!("F3: performance overlay {}", if on { "on" } else { "off" });
-        }
-
-        let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);
-        let move_z = step.input.axis(KeyCode::KeyS, KeyCode::KeyW);
-        let (mx, my) = step.input.mouse_delta();
-        if (move_x != 0.0 || move_z != 0.0 || mx != 0.0 || my != 0.0) && !self.logged_motion {
-            log::info!(
-                "input ok: move=({move_x:.0},{move_z:.0}) look=({mx:.1},{my:.1}) at tick {}",
-                step.tick
-            );
-            self.logged_motion = true;
-        }
-        if step
-            .input
-            .mouse_button_pressed(voxel_engine::input::MouseButton::Left)
-            && !step.input.cursor_captured()
-        {
-            step.app.set_cursor_captured(true);
-        }
+fn player_input_from_step(step: &StepContext<'_>) -> PlayerInput {
+    PlayerInput {
+        move_x: step.input.axis(KeyCode::KeyA, KeyCode::KeyD),
+        move_z: step.input.axis(KeyCode::KeyS, KeyCode::KeyW),
+        jump: step.input.key_pressed(KeyCode::Space),
+        sprint: step.input.key_down(KeyCode::ShiftLeft),
+        look_delta: step.input.mouse_delta(),
     }
-
-    fn snapshot(&self) -> Self::Snapshot {}
 }
 
-/// Clear colour + WP-E12 perf overlay composited on top.
-struct ShellRenderer {
-    clear: ClearRenderer,
+fn handle_f3_and_capture(step: &StepContext<'_>, overlay_enabled: &AtomicBool) {
+    if step.input.key_pressed(KeyCode::F3) {
+        let on = apply_f3_toggle(overlay_enabled, true);
+        log::info!("F3: performance overlay {}", if on { "on" } else { "off" });
+    }
+    if step
+        .input
+        .mouse_button_pressed(voxel_engine::input::MouseButton::Left)
+        && !step.input.cursor_captured()
+    {
+        step.app.set_cursor_captured(true);
+    }
+}
+
+/// March pass + WP-E12 perf overlay composited on top.
+struct MarchOverlayRenderer {
+    march: MarchRenderer,
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
     adapter_name: String,
+    log_overlay_once: bool,
 }
 
-impl ShellRenderer {
-    fn new(surface: &SurfaceInfo<'_>, overlay_enabled: Arc<AtomicBool>) -> Self {
-        let overlay = PerfOverlay::new(surface.device, surface.queue, surface.format);
+impl MarchOverlayRenderer {
+    fn new(
+        surface: &SurfaceInfo<'_>,
+        upload_rx: std::sync::mpsc::Receiver<voxel_march::BrickUploadBatch>,
+        initial: voxel_march::BrickUploadBatch,
+        overlay_enabled: Arc<AtomicBool>,
+    ) -> Self {
+        let mut march = MarchRenderer::new(surface, upload_rx, BlockTable::builtin());
+        march.upload_initial(surface.queue, initial);
+        log::info!(
+            "march: {} bricks resident on GPU",
+            march.hud.resident_bricks
+        );
         Self {
-            clear: ClearRenderer::new(surface),
-            overlay,
+            march,
+            overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
             adapter_name: surface.gpu.adapter_summary().name.clone(),
+            log_overlay_once: true,
         }
     }
 }
 
-impl<S> Renderer<S> for ShellRenderer {
+impl<S> Renderer<S> for MarchOverlayRenderer
+where
+    S: MarchView,
+{
     fn render(&mut self, frame: &mut Frame<'_, S>) {
-        self.clear.render(frame);
+        self.march.render(frame);
 
         let enabled = self.overlay_enabled.load(Ordering::Relaxed);
         self.overlay.set_enabled(enabled);
         if !enabled {
             return;
         }
-
         self.overlay.set_display_info(DisplayInfo {
             adapter_name: self.adapter_name.clone(),
             width: frame.target.width,
             height: frame.target.height,
         });
-        // Prefer the loop's measured frame dt so the panel tracks real presents.
         if !frame.dt.is_zero() {
             self.overlay.push_frame_time(frame.dt);
         }
@@ -255,7 +263,8 @@ impl<S> Renderer<S> for ShellRenderer {
             frame.target.view,
             (frame.target.width, frame.target.height),
         );
-        if frame.index == 1 {
+        if self.log_overlay_once && frame.index == 1 {
+            self.log_overlay_once = false;
             log::info!(
                 "perf overlay draw ok (CPU encode {} µs, adapter {:?})",
                 cost.cpu_micros,
@@ -269,8 +278,7 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
     if !cli.demo_input {
         return None;
     }
-    // Hold W ~1.5 s, look, hold D — wall/sim time, so pair with --seconds ≥ 3.
-    // Tap F3 near the end so a --capture run can prove the toggle path.
+    // Hold W, look, jump tap, strafe D — wall/sim time; pair with --seconds ≥ 3.
     Some(
         InputScript::new()
             .hold_key(
@@ -280,12 +288,15 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
             )
             .look(Duration::from_millis(400), 40.0, -5.0)
             .hold_key(
-                Duration::from_millis(900),
+                Duration::from_millis(1000),
+                Duration::from_millis(80),
+                KeyCode::Space,
+            )
+            .hold_key(
+                Duration::from_millis(1200),
                 Duration::from_millis(600),
                 KeyCode::KeyD,
             )
-            // Short F3 press so unattended runs exercise the toggle path
-            // (capture index is earlier, so the saved frame still shows overlay on).
             .hold_key(
                 Duration::from_millis(2200),
                 Duration::from_millis(50),
@@ -296,48 +307,107 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
 
 fn capture_frame_index(cli: &Cli) -> Option<(u64, String)> {
     let path = cli.capture.as_ref()?.clone();
-    // Prefer a mid/late frame *before* the demo F3 tap (~2.2 s) so a capture
-    // with --demo-input still shows the overlay (on by default).
     let index = cli.frames.map(|n| n.saturating_sub(5).max(1)).unwrap_or(60);
     Some((index, path))
 }
 
-fn run(cli: Cli) -> ExitCode {
-    if cli.march_smoke {
-        return run_march_smoke(cli);
-    }
-
-    log::info!(
-        "Voxel-Game {} window shell (WP-E04 + WP-E12 overlay)",
-        env!("CARGO_PKG_VERSION")
-    );
-
+fn app_config_from_cli(cli: &Cli, title: &str) -> AppConfig {
     let mut config = AppConfig {
-        title: "Voxel-Game".to_owned(),
+        title: title.to_owned(),
         width: cli.width.max(64),
         height: cli.height.max(64),
         vsync: cli.vsync,
         adapter: cli.policy.clone(),
         frame_limit: cli.frames,
         time_limit: cli.seconds.map(Duration::from_secs_f64),
-        capture_frame: capture_frame_index(&cli),
+        capture_frame: capture_frame_index(cli),
         stats_path: cli.stats.clone(),
-        script: build_script(&cli),
+        script: build_script(cli),
         ..AppConfig::default()
     };
     if cli.frames.is_some() || cli.seconds.is_some() {
         config.capture_cursor = false;
         config.fullscreen = false;
     }
+    config
+}
 
+fn run(cli: Cli) -> ExitCode {
+    if cli.march_smoke {
+        return run_march_smoke(cli);
+    }
+    run_walkable(cli)
+}
+
+fn run_walkable(cli: Cli) -> ExitCode {
+    log::info!(
+        "Voxel-Game {} walkable test build (WP-I01)",
+        env!("CARGO_PKG_VERSION")
+    );
+
+    let WalkableMap { world, meta } = build_walkable_map(0);
+    log::info!(
+        "map id={} bricks={} spawn feet={:?} yaw={:.2}",
+        meta.stock_map_id,
+        world.brick_count(),
+        meta.spawn.position_voxels,
+        meta.spawn.yaw_radians
+    );
+
+    let initial = batch_all_bricks(&world);
+    let (upload_tx, upload_rx) = upload_channel();
+
+    let spawn = meta.spawn;
+    let player = PlayerController::with_default_config(spawn.position_voxels, spawn.yaw_radians);
+
+    struct WalkableSim {
+        world: BrickMap,
+        player: PlayerController,
+        upload_tx: Sender<voxel_march::BrickUploadBatch>,
+        overlay_enabled: Arc<AtomicBool>,
+        logged_motion: bool,
+    }
+
+    impl Simulation for WalkableSim {
+        type Snapshot = CameraSnapshot;
+
+        fn fixed_update(&mut self, step: &StepContext<'_>) {
+            handle_f3_and_capture(step, &self.overlay_enabled);
+            let input = player_input_from_step(step);
+            self.player.fixed_update(step.dt, &input, &self.world);
+            let batch = drain_upload_batch(&mut self.world);
+            if !batch.updates.is_empty() {
+                let _ = self.upload_tx.send(batch);
+            }
+            let (mx, mz) = (input.move_x, input.move_z);
+            let (dx, dy) = input.look_delta;
+            if (mx != 0.0 || mz != 0.0 || dx != 0.0 || dy != 0.0) && !self.logged_motion {
+                log::info!(
+                    "walkable input ok: move=({mx:.0},{mz:.0}) look=({dx:.1},{dy:.1}) tick {}",
+                    step.tick
+                );
+                self.logged_motion = true;
+            }
+        }
+
+        fn snapshot(&self) -> Self::Snapshot {
+            let pose = self.player.camera_pose();
+            CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch)
+        }
+    }
+
+    let config = app_config_from_cli(&cli, "Voxel-Game (walkable)");
     let overlay_enabled = new_overlay_flag();
     let overlay_for_sim = Arc::clone(&overlay_enabled);
 
     let result = app::run(
         config,
-        ShellSim {
-            logged_motion: false,
+        WalkableSim {
+            world,
+            player,
+            upload_tx,
             overlay_enabled: overlay_for_sim,
+            logged_motion: false,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(
@@ -347,7 +417,87 @@ fn run(cli: Cli) -> ExitCode {
                 surface.format,
                 surface.gpu.adapter_summary().name
             );
-            ShellRenderer::new(surface, Arc::clone(&overlay_enabled))
+            MarchOverlayRenderer::new(surface, upload_rx, initial, Arc::clone(&overlay_enabled))
+        },
+    );
+
+    match result {
+        Ok(reason) => {
+            log::info!("Exited: {reason:?}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            log::error!("{error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_march_smoke(cli: Cli) -> ExitCode {
+    use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
+
+    log::info!(
+        "Voxel-Game {} march smoke (WP-E06)",
+        env!("CARGO_PKG_VERSION")
+    );
+
+    let mut world = BrickMap::new();
+    if let Err(error) = world.fill(
+        VoxelBox::from_min_size(VoxelPos::new(0, 0, 0), [96, 8, 96]),
+        2,
+    ) {
+        log::error!("test map fill failed: {error}");
+        return ExitCode::from(1);
+    }
+    let _ = world.fill(
+        VoxelBox::from_min_size(VoxelPos::new(40, 8, 40), [8, 12, 8]),
+        5,
+    );
+
+    let initial = batch_all_bricks(&world);
+    let (upload_tx, upload_rx) = upload_channel();
+
+    struct MarchSim {
+        cam: FlyCamera,
+        _upload_tx: Sender<voxel_march::BrickUploadBatch>,
+        overlay_enabled: Arc<AtomicBool>,
+        logged_motion: bool,
+    }
+
+    impl Simulation for MarchSim {
+        type Snapshot = CameraSnapshot;
+
+        fn fixed_update(&mut self, step: &StepContext<'_>) {
+            handle_f3_and_capture(step, &self.overlay_enabled);
+            self.cam.integrate(step.input, step.dt);
+            let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);
+            let move_z = step.input.axis(KeyCode::KeyS, KeyCode::KeyW);
+            let (mx, my) = step.input.mouse_delta();
+            if (move_x != 0.0 || move_z != 0.0 || mx != 0.0 || my != 0.0) && !self.logged_motion {
+                log::info!("march smoke input ok at tick {}", step.tick);
+                self.logged_motion = true;
+            }
+        }
+
+        fn snapshot(&self) -> Self::Snapshot {
+            self.cam.snapshot()
+        }
+    }
+
+    let config = app_config_from_cli(&cli, "Voxel-Game (march smoke)");
+    let overlay_enabled = new_overlay_flag();
+    let overlay_for_sim = Arc::clone(&overlay_enabled);
+
+    let result = app::run(
+        config,
+        MarchSim {
+            cam: FlyCamera::default(),
+            _upload_tx: upload_tx,
+            overlay_enabled: overlay_for_sim,
+            logged_motion: false,
+        },
+        move |surface: &SurfaceInfo<'_>| {
+            MarchOverlayRenderer::new(surface, upload_rx, initial, Arc::clone(&overlay_enabled))
         },
     );
 
@@ -378,167 +528,10 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_march_smoke(cli: Cli) -> ExitCode {
-    use std::sync::mpsc::Sender;
-
-    use voxel_blocks::BlockTable;
-    use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
-    use voxel_march::{
-        CameraSnapshot, FlyCamera, MarchRenderer, MarchView, batch_all_bricks, upload_channel,
-    };
-
-    log::info!(
-        "Voxel-Game {} march smoke (WP-E06)",
-        env!("CARGO_PKG_VERSION")
-    );
-
-    let mut world = BrickMap::new();
-    if let Err(error) = world.fill(
-        VoxelBox::from_min_size(VoxelPos::new(0, 0, 0), [96, 8, 96]),
-        2,
-    ) {
-        log::error!("test map fill failed: {error}");
-        return ExitCode::from(1);
-    }
-    let _ = world.fill(
-        VoxelBox::from_min_size(VoxelPos::new(40, 8, 40), [8, 12, 8]),
-        5,
-    );
-
-    let initial = batch_all_bricks(&world);
-    let (upload_tx, upload_rx) = upload_channel();
-
-    let mut config = AppConfig {
-        title: "Voxel-Game (march smoke)".to_owned(),
-        width: cli.width.max(64),
-        height: cli.height.max(64),
-        vsync: cli.vsync,
-        adapter: cli.policy.clone(),
-        frame_limit: cli.frames,
-        time_limit: cli.seconds.map(Duration::from_secs_f64),
-        capture_frame: capture_frame_index(&cli),
-        stats_path: cli.stats.clone(),
-        script: build_script(&cli),
-        ..AppConfig::default()
-    };
-    if cli.frames.is_some() || cli.seconds.is_some() {
-        config.capture_cursor = false;
-        config.fullscreen = false;
-    }
-
-    struct MarchSim {
-        cam: FlyCamera,
-        upload_tx: Sender<voxel_march::BrickUploadBatch>,
-        overlay_enabled: Arc<AtomicBool>,
-        logged_motion: bool,
-    }
-
-    impl Simulation for MarchSim {
-        type Snapshot = CameraSnapshot;
-
-        fn fixed_update(&mut self, step: &StepContext<'_>) {
-            if step.input.key_pressed(KeyCode::F3) {
-                let on = apply_f3_toggle(&self.overlay_enabled, true);
-                log::info!("F3: performance overlay {}", if on { "on" } else { "off" });
-            }
-            self.cam.integrate(step.input, step.dt);
-            let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);
-            let move_z = step.input.axis(KeyCode::KeyS, KeyCode::KeyW);
-            let (mx, my) = step.input.mouse_delta();
-            if (move_x != 0.0 || move_z != 0.0 || mx != 0.0 || my != 0.0) && !self.logged_motion {
-                log::info!("march smoke input ok at tick {}", step.tick);
-                self.logged_motion = true;
-            }
-            if step
-                .input
-                .mouse_button_pressed(voxel_engine::input::MouseButton::Left)
-                && !step.input.cursor_captured()
-            {
-                step.app.set_cursor_captured(true);
-            }
-            let _ = self.upload_tx;
-        }
-
-        fn snapshot(&self) -> Self::Snapshot {
-            self.cam.snapshot()
-        }
-    }
-
-    struct MarchShellRenderer {
-        march: MarchRenderer,
-        overlay: PerfOverlay,
-        overlay_enabled: Arc<AtomicBool>,
-        adapter_name: String,
-    }
-
-    impl<S> Renderer<S> for MarchShellRenderer
-    where
-        S: MarchView,
-    {
-        fn render(&mut self, frame: &mut Frame<'_, S>) {
-            self.march.render(frame);
-
-            let enabled = self.overlay_enabled.load(Ordering::Relaxed);
-            self.overlay.set_enabled(enabled);
-            if !enabled {
-                return;
-            }
-            self.overlay.set_display_info(DisplayInfo {
-                adapter_name: self.adapter_name.clone(),
-                width: frame.target.width,
-                height: frame.target.height,
-            });
-            if !frame.dt.is_zero() {
-                self.overlay.push_frame_time(frame.dt);
-            }
-            let _ = self.overlay.draw(
-                frame.target.queue,
-                frame.target.encoder,
-                frame.target.view,
-                (frame.target.width, frame.target.height),
-            );
-        }
-    }
-
-    let overlay_enabled = new_overlay_flag();
-    let overlay_for_sim = Arc::clone(&overlay_enabled);
-
-    let result = app::run(
-        config,
-        MarchSim {
-            cam: FlyCamera::default(),
-            upload_tx,
-            overlay_enabled: overlay_for_sim,
-            logged_motion: false,
-        },
-        move |surface: &SurfaceInfo<'_>| {
-            let mut march = MarchRenderer::new(surface, upload_rx, BlockTable::builtin());
-            march.upload_initial(surface.queue, initial);
-            log::info!("march smoke: {} bricks on GPU", march.hud.resident_bricks);
-            MarchShellRenderer {
-                march,
-                overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
-                overlay_enabled: Arc::clone(&overlay_enabled),
-                adapter_name: surface.gpu.adapter_summary().name.clone(),
-            }
-        },
-    );
-
-    match result {
-        Ok(reason) => {
-            log::info!("Exited: {reason:?}");
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            log::error!("{error}");
-            ExitCode::from(1)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxel_walkable_map::STOCK_MAP_ID;
 
     fn parse(args: &[&str]) -> Result<Command, String> {
         parse_args(args.iter().map(|arg| (*arg).to_owned()))
@@ -570,6 +563,7 @@ mod tests {
         assert_eq!(cli.capture.as_deref(), Some("out.ppm"));
         assert_eq!(cli.stats.as_deref(), Some("stats.txt"));
         assert!(cli.demo_input);
+        assert!(!cli.march_smoke);
         assert_eq!((cli.width, cli.height), (800, 600));
         assert!(!cli.vsync);
         assert_eq!(capture_frame_index(&cli), Some((85, "out.ppm".to_owned())));
@@ -589,6 +583,10 @@ mod tests {
         };
         assert!(cli.policy.require_nvidia_discrete);
         assert_eq!(cli.policy.name_filter.as_deref(), Some("RTX"));
+        let Command::Run(cli) = parse(&["--march-smoke"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert!(cli.march_smoke);
     }
 
     #[test]
@@ -599,7 +597,6 @@ mod tests {
         assert!(!flag.load(Ordering::SeqCst));
         assert!(apply_f3_toggle(&flag, true));
         assert!(flag.load(Ordering::SeqCst));
-        // No edge: state unchanged.
         assert!(apply_f3_toggle(&flag, false));
     }
 
@@ -610,11 +607,18 @@ mod tests {
             ..Cli::default()
         };
         let script = build_script(&cli).expect("demo script");
-        // Sanity: script is non-empty and mentions F3 via Debug.
         let debug = format!("{script:?}");
         assert!(
             debug.contains("F3") || debug.contains("f3"),
             "expected F3 in script debug: {debug}"
         );
+    }
+
+    #[test]
+    fn walkable_map_stock_id() {
+        let map = build_walkable_map(0);
+        assert_eq!(map.meta.stock_map_id, STOCK_MAP_ID);
+        assert!(map.world.brick_count() > 100);
+        assert_eq!(map.meta.spawn.position_voxels, [0.0, 1.0, -20.0]);
     }
 }

@@ -16,3 +16,5 @@ voxel-perf-hud = { path = "../engine/crates/voxel-perf-hud" }
 voxel-march = { path = "../engine/crates/voxel-march" }
 voxel-bricks = { path = "../engine/crates/voxel-bricks" }
 voxel-blocks = { path = "../engine/crates/voxel-blocks" }
+voxel-player = { path = "../engine/crates/voxel-player" }
+voxel-walkable-map = { path = "../engine/crates/voxel-walkable-map" }

@@ -2,9 +2,9 @@
 
 ## Current
 
-- **`main`** tip includes E01 + E02 (`ab00185`) + GPU bring-up lock (#11) + N03 Hello client (#14).
-- Owner 3060 check for E01 **passed** (2026-12-11 ~16:14 UTC).
-- Next playable gate: **walkable test build** (E04 / E05-min / E06 / P00 / C06 / E12 / I01) — see [../docs/WORK_PACKAGES.md](../docs/WORK_PACKAGES.md).
+- **`main`** tip: walkable wave (E04, E12 wire, E05-min/E06, P00, C06) merged; **WP-I01** integration in flight (`cursor/wp-i01-walkable-integration-7095`).
+- Owner 3060 check for E01 **passed** (2026-12-11 ~16:14 UTC); full walkable visual pass on 3060 **pending** after I01 merge.
+- Next after I01: Stage 1 exit spine (E03/S01/E07–E10/C02/U01/E11).
 
 ## Read first (new agents)
 
@@ -15,8 +15,8 @@
 
 ## Next
 
-1. Land walkable packages (window → marcher → player → test map → I01).  
-2. Then Stage 1 exit spine (E03/S01/E07–E10/C02/U01/E11).  
+1. Finish **WP-I01** (`voxel_game` default walkable).  
+2. Stage 1 exit spine (E03/S01/E07–E10/C02/U01/E11).  
 3. MP: N01b session crypto; N03 Hello client is on `main`.
 
 ## Claims
@@ -32,7 +32,7 @@
 | Cloud agent `6f8d` | WP-N03 | **Merged** #14 (`voxel-net` Hello client) |
 | Cloud agent `8464` | CI | **Merged** `b87f2b4` |
 | _(PR #12)_ | D27 unique usernames | **Merged** `a534597` |
-| _(walkable in flight)_ | E04, E12 wire, … | Claim here when starting |
+| Cloud agent `7095` | WP-I01 | `cursor/wp-i01-walkable-integration-7095` |
 
 ## Do not
 
