@@ -7,6 +7,7 @@ Leaf crates on the engine side of the workspace (for example the block table and
 | `voxel-blocks` | WP-C01 | Block table from `assets/blocks.toml` |
 | `voxel-bricks` | WP-E02 | Sparse 8³ world map, edits, dirty tracking, solid queries |
 | `voxel-walkable-map` | WP-C06 | Procedural `walkable_test_01` map for I01 |
+| `voxel-player` | WP-P00 | FP capsule controller, voxel collision, camera pose |
 
 Rules:
 
