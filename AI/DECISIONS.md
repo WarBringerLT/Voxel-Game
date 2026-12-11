@@ -19,5 +19,8 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D13 | Networking **TCP only** | PROTOCOL, ARCHITECTURE |
 | D14 | `homestead_01` default envelope **320×320 m** | WORLD_AND_SAVES |
 | D15 | Lease equipment early, purchase later (FS-like) | FARMING_SIM_LOOP, ROADMAP |
+| D16 | MP framing magic `VXMP`, LE, zstd bulk, chunked delta sync + BLAKE3 | PACKET_DESIGN, PROTOCOL |
+| D17 | Session crypto: X25519 ECDH + ChaCha20-Poly1305 + seq replay; **≠ login auth** | SECURITY |
+| D18 | v1 **server-mediated** keys (relay can read); host still world authority | SECURITY, ARCHITECTURE |
 
 Update VISION when adding rows.

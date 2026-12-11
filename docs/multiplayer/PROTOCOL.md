@@ -1,66 +1,66 @@
-# Multiplayer protocol (v1 sketch)
+# Multiplayer protocol (v1)
 
-**Default port: `43933`** (prefilled in Join UI).  
-**Transport: TCP only (**LOCKED**)** — length-prefixed frames for accuracy/reliability (Python + Rust). No UDP in v1.
+**Port: `43933`** (Join UI prefilled).  
+**Transport: TCP only (**LOCKED**).**  
+**Framing / opcodes / compression:** [PACKET_DESIGN.md](PACKET_DESIGN.md) (`VXMP` magic, LE, zstd).  
+**Crypto / replay / trust:** [SECURITY.md](SECURITY.md) (X25519 + ChaCha20-Poly1305; session crypto ≠ login auth).
 
-Agents implement against this contract; bump `protocol_version` on breaking changes.
+Agents implement against these contracts; bump `proto_major` on breaks.
 
-## Framing
+## Connection lifecycle
 
 ```
-u32 le frame_len   # bytes following this field
-u16 le msg_type
-u16 le flags
-payload[frame_len - 4]
+TCP connect :43933
+  → Hello (clear, username)
+  → HelloAck + server X25519 pub  |  HelloReject
+  → ClientEphemeral
+  → CryptoReady
+  → encrypted session
+      Host: HostAnnounce → SessionInfo to peers
+      Join: JoinRequest → TransferOffer/Chunks (delta) → EntitySnapshot → play
 ```
 
-Max frame: 1 MiB (reject larger). Endianness: little-endian.
+- Max **4** clients.  
+- Username: 4–16 chars, `^[A-Za-z0-9]+$` — **no password/auth**.  
+- Stock map agreed (`homestead_01`); **never** send full stock voxels — **deltas only**.
 
-## Handshake
+## Message classes
 
-1. Client → Server `Hello { protocol_version: 1, username }`  
-2. Server validates username: length 4–16, `^[A-Za-z0-9]+$`  
-3. Server → Client `HelloAck { peer_id, max_players: 4 }` or `HelloReject { reason }`  
-4. If Host: Client → Server `HostAnnounce { stock_map_id, save_slot_hint? }`  
-5. If Join: wait for `SessionInfo` from server (filled by host)
+| Class | Opcodes (see PACKET_DESIGN) | Notes |
+|---|---|---|
+| Handshake | Hello…CryptoReady | Cleartext |
+| Session | HostAnnounce, SessionInfo, JoinRequest, PeerLeft, SessionEnd | Encrypted |
+| Input | InputFrame | Client→host only; validated |
+| Live state | EntitySnapshot, DeltaLive | Host→peers |
+| World sync | TransferOffer/Chunk/Ack/Cancel/Resume | Chunked compressed deltas + BLAKE3 |
 
-No passwords, tokens, or accounts in v1.
+## World sync (join / full refresh)
 
-## Message types (initial set)
+1. Host builds uncompressed delta blob (same logical content as save deltas — [WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md)).  
+2. `TransferOffer` with `uncompressed_len`, `chunk_count`, `blake3_whole`.  
+3. Stream `TransferChunk` (64 KiB slices, zstd per chunk, `blake3_chunk`).  
+4. Peer acks with backpressure; on drop → `TransferResume`.  
+5. Peer verifies hashes → apply atomically → then accept live deltas.
 
-| ID | Name | Direction | Purpose |
-|---:|---|---|---|
-| 1 | Hello | C→S | Connect |
-| 2 | HelloAck / HelloReject | S→C | |
-| 3 | HostAnnounce | Host→S | Session create |
-| 4 | SessionInfo | S→C | map id, player list |
-| 5 | JoinRequest | C→S | Non-host ready |
-| 6 | DeltaBlob | Host→S→C | World deltas chunk |
-| 7 | EntitySnapshot | Host→S→C | Poses, capacities (liters) |
-| 8 | InputFrame | C→S→Host | Move, interact, vehicle |
-| 9 | Chat | C↔ | Optional later |
-| 10 | PeerLeft | S→C | |
-| 11 | SessionEnd | S→C | Host gone / shutdown |
-
-Exact binary layouts land in `server/protocol.md` or generated schemas during WP-N01 — this doc is the behavioural contract.
+Live play uses small `DeltaLive` ops; if desync suspected, host starts a new transfer.
 
 ## Tick rates
 
-| Stream | Rate | Notes |
-|---|---|---|
-| Input | 30–60 Hz | Client → host |
-| Entity snapshot | 10–20 Hz | Host → peers |
-| Delta ops | event | Batched per sim tick |
+| Stream | Rate |
+|---|---|
+| InputFrame | 30–60 Hz |
+| EntitySnapshot | 10–20 Hz |
+| DeltaLive | event / sim tick batch |
+| TransferChunk | as fast as ack window allows |
 
-## Python server responsibilities
+## Python server (v1)
 
-- Bind `0.0.0.0:43933` (configurable).  
-- Accept ≤4 clients.  
-- Relay host packets to peers; relay inputs to host.  
-- Do **not** author voxel truth in v1.  
-- Log connections; graceful Ctrl-C shutdown → SessionEnd.
+- Bind TCP `0.0.0.0:43933`.  
+- Terminate sessions; run handshake + **server-mediated** crypto (SECURITY).  
+- Enforce max frame size, max players, username charset.  
+- Relay / route; **do not** author voxels.  
+- Host Rust sim remains world authority.
 
 ## Related
 
-- Scaffolding: [../../server/README.md](../../server/README.md)  
-- UX: [UX.md](UX.md)
+[PACKET_DESIGN.md](PACKET_DESIGN.md) · [SECURITY.md](SECURITY.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [UX.md](UX.md) · [../../server/README.md](../../server/README.md)

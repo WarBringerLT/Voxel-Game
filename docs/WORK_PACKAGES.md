@@ -176,35 +176,52 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 
 ## Tier 2b — Multiplayer (**parallel to late Stage 2**)
 
-### WP-N01 — Protocol stub + Python server Hello
-- **Docs:** `docs/multiplayer/PROTOCOL.md`, `server/README.md`  
-- **Scope:** **TCP only** :43933, Hello/Ack, max 4, username validate  
-- **Done when:** two netcats/clients handshake  
-- **Parallel-safe:** **yes with all WP-E\*** (no engine dependency)
+Docs lane: `docs/multiplayer/{PROTOCOL,PACKET_DESIGN,SECURITY,ARCHITECTURE,UX}.md`
 
-### WP-N02 — Relay HostAnnounce / SessionInfo / peer list
+### WP-N01 — Framing + Python Hello (cleartext)
+- **Docs:** PACKET_DESIGN, PROTOCOL, `server/README.md`  
+- **Scope:** TCP :43933, magic `VXMP`, LE frames, max sizes, Hello/Ack/Reject, username validate, max 4  
+- **Done when:** two clients/netcats complete Hello; oversized frame rejected  
+- **Parallel-safe:** **yes with all WP-E\***  
+
+### WP-N01b — Session crypto handshake
+- **Docs:** SECURITY (X25519 + ChaCha20-Poly1305 + seq replay)  
 - **Depends on:** N01  
-- **Parallel-safe:** with E* / G* until client integration
+- **Done when:** CryptoReady; encrypted Ping works; replayed seq dropped  
+- **Parallel-safe:** with E* / C*
+
+### WP-N02 — Session relay (HostAnnounce / SessionInfo / peers)
+- **Depends on:** N01b  
+- **Done when:** host+1 peer listed encrypted  
+- **Parallel-safe:** with E* / G* until world sync
 
 ### WP-N03 — Rust client net module
-- **Docs:** PROTOCOL, ARCHITECTURE  
-- **Depends on:** U01, N01  
-- **Done when:** connect/join API; no voxel authority on peer  
+- **Docs:** PROTOCOL, PACKET_DESIGN, SECURITY  
+- **Depends on:** U01, N01b  
+- **Done when:** connect API; peer cannot inject world ops  
 - **Parallel-safe:** with G* if feature-flagged
 
-### WP-N04 — Host delta + snapshot publish
-- **Depends on:** N03, U03, G01  
-- **Docs:** ARCHITECTURE sync  
-- **Done when:** 2 clients see shared piles/silo credit
+### WP-N04 — Chunked delta transfer + integrity
+- **Docs:** PACKET_DESIGN Transfer*, SECURITY hashes  
+- **Depends on:** N03, U03  
+- **Scope:** TransferOffer/Chunk/Ack/Resume; zstd; BLAKE3 per-chunk + whole; backpressure; apply only after verify  
+- **Done when:** join applies stock+delta; corrupt chunk detected; mid-disconnect resume path stubbed  
+- **Parallel-safe:** after U03 delta format stable
 
-### WP-N05 — Multiplayer menu UX
-- **Docs:** multiplayer/UX.md  
+### WP-N05 — Live DeltaLive + EntitySnapshot
+- **Depends on:** N04, G01  
+- **Done when:** 2 clients see shared piles/silo credit under host auth  
+- **Parallel-safe:** with V* carefully
+
+### WP-N06 — Multiplayer menu UX
+- **Docs:** UX.md  
 - **Depends on:** U05, N03  
-- **Done when:** Host/Join flows match docs (port 43933 default)
+- **Done when:** Host/Join; port 43933 default
 
-### WP-N06 — Join-in-progress + failure modes
-- **Depends on:** N04  
-- **Done when:** mid-session join applies stock+delta; host leave ends session
+### WP-N07 — Failure modes / abuse hardening
+- **Depends on:** N04, N05  
+- **Done when:** host leave ends session; flood/rate-limit; hash fail kicks; documented residual host-cheat  
+- **Parallel-safe:** N/A integration
 
 ---
 
@@ -229,8 +246,8 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 WP-E01 ─── WP-E02 ─── WP-E03
    └────── WP-E04 ─── WP-E05 ─── WP-E06 ─── E07/E08/E09/E10
 WP-C01, WP-C02 (map)
-WP-N01 ─── WP-N02          ← server lane, no engine wait
+WP-N01 ─── WP-N01b ─── WP-N02   ← server lane (crypto), no engine wait
 WP-T01
 ```
 
-Then: U01 + G01 + N03/N05 when menus exist.
+Then: U01 + G01 + N03/N04/N06 when menus + saves exist.

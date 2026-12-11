@@ -26,12 +26,14 @@ House + grass field → free **lawnmower** → **rake/collector** → dump **bun
 | 12 | Silo: **visual fill**; **£3000 once** at **≥80%** field objective dumped | **LOCKED** |
 | 13 | Networking: **TCP only** | **LOCKED** |
 | 14 | `homestead_01` default envelope **320 m × 320 m** playable | **LOCKED** (art may place within) |
+| 15 | MP session crypto: **X25519 + ChaCha20-Poly1305** + seq replay; framing **VXMP**/zstd/BLAKE3 chunk sync | **LOCKED** (≠ login auth) |
 
 ## Remaining true opens
 
 1. Art layout of house / field / silo inside the 320 m envelope.  
 2. Keep silo visual fill after £3000 vs reset (default keep).  
-3. Lease fee placeholder values.
+3. Lease fee placeholder values.  
+4. Optional later: TOFU host key pin / blind relay (not v1).
 
 ## Pillars
 

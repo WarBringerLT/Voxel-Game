@@ -1,11 +1,13 @@
 # Multiplayer docs
 
-Coop design for Voxel-Game. **Max 4 players.** Single-player remains first-class (local host sim without network).
+Coop: **max 4**, **TCP :43933**, host-authoritative, stock + **deltas**, session crypto without login auth.
 
 | Doc | Covers |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Authority, ownership of world/piles/vehicles, join-in-progress, failure modes |
-| [PROTOCOL.md](PROTOCOL.md) | Port **43933**, framing, message types, Python server ↔ Rust client |
-| [UX.md](UX.md) | Main-menu Multiplayer flow, username gate, host/join |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Authority, sync, failure modes, trust |
+| [PROTOCOL.md](PROTOCOL.md) | Lifecycle, message classes, server role |
+| [PACKET_DESIGN.md](PACKET_DESIGN.md) | Magic `VXMP`, opcodes, compression, chunk transfer |
+| [SECURITY.md](SECURITY.md) | X25519/AEAD, replay, checksums, honest cheat residual |
+| [UX.md](UX.md) | Menu Host/Join, username gate |
 
-Work packages: `WP-N*` in [../WORK_PACKAGES.md](../WORK_PACKAGES.md). Server scaffolding: [`server/`](../../server/README.md).
+Packages: `WP-N*` in [../WORK_PACKAGES.md](../WORK_PACKAGES.md). Server: [`server/`](../../server/README.md).

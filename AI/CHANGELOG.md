@@ -2,6 +2,13 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Deep multiplayer packet/crypto design
+
+- Added `docs/multiplayer/PACKET_DESIGN.md` (magic `VXMP`, opcodes, zstd, chunked delta transfer, seq).
+- Added `docs/multiplayer/SECURITY.md` (X25519 + ChaCha20-Poly1305, replay, BLAKE3, honest host-cheat residual, session crypto ≠ auth).
+- Updated PROTOCOL/ARCHITECTURE; WP-N01b/N04/N07 split for crypto + transfer + hardening.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
+
 ## 2026-12-11 — Silo £3000 @ 80%, TCP-only, research, Windows scripts
 
 - Locked: bunker silo **visual fill**; field objective; **one-shot £3000** at ≥80% dumped; **TCP only** net; `homestead_01` default **320×320 m**.
