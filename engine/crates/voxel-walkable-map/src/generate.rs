@@ -1193,9 +1193,129 @@ enum TreeKind {
     Conifer,
 }
 
-/// Leaf puffs (3–5 cube clumps) scattered through an ellipsoid crown.
-/// Same as the original deciduous look; radius is capped a bit so tips stay
-/// closer to the tree (less floating air) without turning into a solid bubble.
+/// Radii + leaf ids for [`solid_crown`] (keeps the helper under clippy's arg limit).
+struct SolidCrownSpec {
+    /// Horizontal X, vertical Y, horizontal Z radii in cubes.
+    radii: [i32; 3],
+    ids: [u16; 2],
+    seed: i32,
+}
+
+/// Solid ellipsoid crown (Minecraft / classic voxel tree): every horizontal
+/// slice is a filled disc with continuous Y steps — opaque, no pancake gaps,
+/// no bubble scatter.
+fn solid_crown(world: &mut BrickMap, center: [i32; 3], spec: SolidCrownSpec) {
+    let [cx, cy, cz] = center;
+    let rx = spec.radii[0].max(4) as f32;
+    let ry = spec.radii[1].max(4) as f32;
+    let rz = spec.radii[2].max(4) as f32;
+    let seed = spec.seed;
+    let ids = spec.ids;
+    let y0 = -ry as i32;
+    let y1 = ry as i32;
+    for dy in y0..=y1 {
+        let t = dy as f32 / ry;
+        // Keep poles fat enough that a trunk tip cannot poke through.
+        let slice = (1.0 - t * t).max(0.0).sqrt().max(0.32);
+        let j = 0.94 + 0.12 * hash01(cx, dy, cz, seed as u32);
+        let wx = (rx * slice * j).round().max(3.0) as i32;
+        let wz = (rz * slice * j).round().max(3.0) as i32;
+        let id = if hash01(cx, dy, cz, seed as u32 + 1) < 0.55 {
+            ids[0]
+        } else {
+            ids[1]
+        };
+        fill(world, [cx - wx, cy + dy, cz - wz], [2 * wx, 1, 2 * wz], id);
+    }
+}
+
+/// Dense leaf ball used on oak tip clusters (solid discs).
+fn leaf_cluster(
+    world: &mut BrickMap,
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    radius: i32,
+    ids: [u16; 2],
+    seed: i32,
+) {
+    let r = radius.max(4);
+    solid_crown(
+        world,
+        [cx, cy, cz],
+        SolidCrownSpec {
+            radii: [r, r, r],
+            ids,
+            seed,
+        },
+    );
+}
+
+/// Irregular solid leaf clump for birch (reference-style): stamped cubes in a
+/// rough ellipsoid — opaque and jagged, without pancake disc stripes.
+fn birch_clump(
+    world: &mut BrickMap,
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    radius: i32,
+    ids: [u16; 2],
+    seed: i32,
+) {
+    let r = radius.max(6) as f32;
+    let rx = r * (0.9 + 0.2 * hash01(cx, 0, cz, seed as u32));
+    let ry = r * (0.75 + 0.3 * hash01(cx, 1, cz, seed as u32));
+    let rz = r * (0.9 + 0.2 * hash01(cx, 2, cz, seed as u32));
+    // Dense cube stamps — solid mass with a ragged edge (not layered discs).
+    let n = ((r * r * 1.8) as i32).clamp(40, 220);
+    for i in 0..n {
+        let u = hash01(cx, i, cz, seed as u32 + 3);
+        let v = hash01(cx, i, cz, seed as u32 + 4);
+        let w = hash01(cx, i, cz, seed as u32 + 5);
+        let a = u * std::f32::consts::TAU;
+        let cos_t = v * 2.0 - 1.0;
+        let sin_t = (1.0 - cos_t * cos_t).sqrt();
+        // Angular radius wobble so the shell isn't a clean ellipsoid.
+        let lobe = 0.78 + 0.28 * hash01(cx, (a * 8.0) as i32, cz, seed as u32 + 8);
+        let rad = (w.powf(0.4) * lobe).min(0.98);
+        let px = cx + (a.cos() * sin_t * rad * rx) as i32;
+        let py = cy + (cos_t * rad * ry) as i32;
+        let pz = cz + (a.sin() * sin_t * rad * rz) as i32;
+        let s = 4 + (hash01(cx, i, cz, seed as u32 + 6) * 5.0) as i32;
+        let id = if hash01(cx, i, cz, seed as u32 + 7) < 0.55 {
+            ids[0]
+        } else {
+            ids[1]
+        };
+        fill(world, [px - s / 2, py - s / 2, pz - s / 2], [s, s, s], id);
+    }
+    // Random surface cut-ins — big AIR bites so the bubble silhouette breaks up.
+    let cuts = 5 + (hash01(cx, 9, cz, seed as u32 + 20) * 4.0) as i32; // 5..8
+    for c in 0..cuts {
+        let a = hash01(cx, c, cz, seed as u32 + 21) * std::f32::consts::TAU;
+        let elev = (hash01(cx, c, cz, seed as u32 + 22) - 0.5) * 1.6;
+        let cos_e = (1.0 - elev * elev).max(0.0).sqrt();
+        // Bite from the outer shell inward so the outline gets real notches.
+        let depth = 0.55 + 0.35 * hash01(cx, c, cz, seed as u32 + 26);
+        let px = cx + (a.cos() * cos_e * rx * depth) as i32;
+        let py = cy + (elev * ry * depth) as i32;
+        let pz = cz + (a.sin() * cos_e * rz * depth) as i32;
+        let bite = (r * (0.35 + 0.35 * hash01(cx, c, cz, seed as u32 + 23)))
+            .round()
+            .max(8.0) as i32;
+        let sy = (bite as f32 * (0.55 + 0.5 * hash01(cx, c, cz, seed as u32 + 24)))
+            .round()
+            .max(6.0) as i32;
+        fill(
+            world,
+            [px - bite / 2, py - sy / 2, pz - bite / 2],
+            [bite, sy, bite],
+            AIR,
+        );
+    }
+}
+
+/// Leaf puffs (3–5 cube clumps) scattered through an ellipsoid crown (oak fill).
 #[allow(clippy::too_many_arguments)]
 fn crown(
     world: &mut BrickMap,
@@ -1213,8 +1333,6 @@ fn crown(
         let u = hash01(cx, i, cz, seed as u32);
         let v = hash01(cx, i, cz, seed as u32 + 1);
         let w = hash01(cx, i, cz, seed as u32 + 2);
-        // Uniform in the ellipsoid, biased to the outer shell (leaves are
-        // on the outside of a crown).
         let a = u * std::f32::consts::TAU;
         let cos_t = v * 2.0 - 1.0;
         let sin_t = (1.0 - cos_t * cos_t).sqrt();
@@ -1264,78 +1382,130 @@ fn plant_tree(
     let sc = |v: f32| (v * scale) as i32;
     match kind {
         TreeKind::Birch => {
-            let h = sc(330.0);
-            fill(world, [x - 6, base - 4, z - 6], [12, h, 12], p.birch);
-            for y in (base..base + h).step_by(9) {
-                if hash01(x, y, z, 31) < 0.7 {
-                    let (min, size) = match (hash01(x, y, z, 32) * 4.0) as i32 {
-                        0 => ([x - 6, y, z - 3], [1, 3, 6]),
-                        1 => ([x + 5, y, z - 3], [1, 3, 6]),
-                        2 => ([x - 3, y, z - 6], [6, 3, 1]),
-                        _ => ([x - 3, y, z + 5], [6, 3, 1]),
+            // Reference-style birch (Junopii-like): slender white skeleton with
+            // upward forks, then solid irregular leaf clumps on the tips —
+            // intentional gaps so wood reads; never a lollipop blob.
+            let trunk_h = sc(220.0);
+            let ids = [p.leaves, p.vine];
+            // Segmented trunk with slight lean (organic, not a perfect post).
+            let mut tx = x;
+            let mut tz = z;
+            let mut y = base - 4;
+            let seg = sc(18.0).max(8);
+            while y < base + trunk_h {
+                let h = (base + trunk_h - y).min(seg);
+                fill(world, [tx - 4, y, tz - 4], [8, h, 8], p.birch);
+                if y < base + trunk_h * 45 / 100 && hash01(tx, y, tz, 31) < 0.7 {
+                    let (min, size) = match (hash01(tx, y, tz, 32) * 4.0) as i32 {
+                        0 => ([tx - 4, y + 2, tz - 2], [1, 2, 4]),
+                        1 => ([tx + 3, y + 2, tz - 2], [1, 2, 4]),
+                        2 => ([tx - 2, y + 2, tz - 4], [4, 2, 1]),
+                        _ => ([tx - 2, y + 2, tz + 3], [4, 2, 1]),
                     };
                     fill(world, min, size, p.log);
                 }
+                tx += ((hash01(x, y, z, 33) - 0.5) * 3.0) as i32;
+                tz += ((hash01(x, y, z, 34) - 0.5) * 3.0) as i32;
+                y += h;
             }
-            let cy = base + h * 62 / 100;
-            for b in 0..7 {
-                let a = b as f32 / 7.0 * std::f32::consts::TAU + hash01(x, b, z, 33);
-                let y0 = base + h * 40 / 100 + b * sc(18.0);
-                let r = sc(60.0) as f32;
-                branch(
+            let top = [tx, base + trunk_h, tz];
+            // Primary upward forks from mid-trunk; tips carry leaf clumps.
+            let fork_n = 6;
+            for b in 0..fork_n {
+                let a =
+                    b as f32 / fork_n as f32 * std::f32::consts::TAU + hash01(x, b, z, 40) * 0.7;
+                let rise = 0.55 + 0.35 * hash01(x, b, z, 41);
+                let out = sc(55.0) as f32 * (0.55 + 0.45 * hash01(x, b, z, 42));
+                let y0 = base + trunk_h * 48 / 100 + b * sc(10.0);
+                let from = [
+                    x + ((hash01(x, b, z, 43) - 0.5) * 6.0) as i32,
+                    y0.min(base + trunk_h - sc(20.0)),
+                    z + ((hash01(x, b, z, 44) - 0.5) * 6.0) as i32,
+                ];
+                let tip = [
+                    from[0] + (a.cos() * out) as i32,
+                    from[1] + (out * rise) as i32,
+                    from[2] + (a.sin() * out) as i32,
+                ];
+                branch(world, from, tip, 5, p.birch);
+                // Secondary twig for a wider skeleton (still intentional wood).
+                let a2 = a + (hash01(x, b, z, 45) - 0.5) * 1.2;
+                let tip2 = [
+                    tip[0] + (a2.cos() * sc(28.0) as f32) as i32,
+                    tip[1] + sc(18.0) - (hash01(x, b, z, 46) * sc(22.0) as f32) as i32,
+                    tip[2] + (a2.sin() * sc(28.0) as f32) as i32,
+                ];
+                branch(world, tip, tip2, 3, p.birch);
+                // Solid irregular clumps on tips (dense masses, not scatter).
+                let cr = sc(22.0) + (hash01(x, b, z, 47) * sc(10.0) as f32) as i32;
+                birch_clump(
                     world,
-                    [x, y0, z],
-                    [
-                        x + (a.cos() * r) as i32,
-                        y0 + sc(50.0),
-                        z + (a.sin() * r) as i32,
-                    ],
-                    4,
-                    p.birch,
+                    tip[0],
+                    tip[1] + sc(4.0),
+                    tip[2],
+                    cr,
+                    ids,
+                    x ^ (z + b),
+                );
+                let cr2 = sc(18.0) + (hash01(x, b, z, 48) * sc(8.0) as f32) as i32;
+                // Slight droop on outer clump — weeping birch feel from the ref.
+                birch_clump(
+                    world,
+                    tip2[0],
+                    tip2[1] - sc(6.0),
+                    tip2[2],
+                    cr2,
+                    ids,
+                    x ^ (z * 3 + b),
                 );
             }
-            // Original puff crown, ~12% tighter so tips don't float as far.
-            crown(
+            // Apex clump on the main leader so the tip isn't a bare pole.
+            birch_clump(
                 world,
-                x,
-                cy,
-                z,
-                sc(68.0) as f32,
-                sc(105.0) as f32,
-                sc(2400.0),
-                [p.leaves, p.vine],
+                top[0],
+                top[1] + sc(8.0),
+                top[2],
+                sc(26.0),
+                ids,
                 x ^ z,
-                22.0 * scale,
+            );
+            branch(
+                world,
+                [x, base + trunk_h * 70 / 100, z],
+                [top[0], top[1] + sc(6.0), top[2]],
+                4,
+                p.birch,
             );
         }
         TreeKind::Oak => {
             let h = sc(150.0);
             fill(world, [x - 10, base - 4, z - 10], [20, h, 20], p.log);
-            let cy = base + h + sc(60.0);
+            let cy = base + h + sc(50.0);
+            let ids = [p.vine, p.leaves];
             for b in 0..6 {
                 let a = b as f32 / 6.0 * std::f32::consts::TAU + hash01(x, b, z, 34);
-                let r = sc(80.0) as f32;
-                branch(
-                    world,
-                    [x, base + h - sc(20.0), z],
-                    [
-                        x + (a.cos() * r) as i32,
-                        cy + sc(10.0),
-                        z + (a.sin() * r) as i32,
-                    ],
-                    8,
-                    p.log,
-                );
+                let r = sc(70.0) as f32;
+                let tip = [
+                    x + (a.cos() * r) as i32,
+                    cy + sc(4.0),
+                    z + (a.sin() * r) as i32,
+                ];
+                branch(world, [x, base + h - sc(20.0), z], tip, 8, p.log);
+                // Tip cluster so oak limbs don't poke through the canopy.
+                let cr = sc(30.0) + (hash01(x, b, z, 41) * sc(10.0) as f32) as i32;
+                leaf_cluster(world, tip[0], tip[1], tip[2], cr, ids, x ^ (z + b * 9));
             }
+            leaf_cluster(world, x, cy, z, sc(40.0), ids, x ^ (z * 3));
+            // Light puff fill between clusters (kept under the tip balls).
             crown(
                 world,
                 x,
                 cy,
                 z,
-                sc(110.0) as f32,
-                sc(84.0) as f32,
-                sc(3200.0),
-                [p.vine, p.leaves],
+                sc(100.0) as f32,
+                sc(70.0) as f32,
+                sc(1800.0),
+                ids,
                 x ^ (z * 3),
                 8.0,
             );
