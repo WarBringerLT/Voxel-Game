@@ -9,10 +9,12 @@ use crate::batch::{BrickUploadBatch, GpuBrickHeader, GpuBrickRecord};
 use crate::limits::brick_payload_bytes;
 
 /// Open-addressing page table size (must match `march.wgsl`).
-pub const PAGE_TABLE_SIZE: usize = 16_384;
+/// Sized for ~0.5 load at the Stage 1 walkable 4× campus (~12–15 k bricks).
+pub const PAGE_TABLE_SIZE: usize = 32_768;
 
 /// Maximum resident bricks for Stage 1 (atlas buffers sized from this).
-pub const MAX_RESIDENT_BRICKS: u32 = 8_192;
+/// Raised so a ~4×-area walkable pad with soft hills stays fully resident.
+pub const MAX_RESIDENT_BRICKS: u32 = 16_384;
 
 /// Page-table mix — **must match** `mix3` in `voxel-march` `shaders/march.wgsl` (32-bit).
 ///

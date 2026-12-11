@@ -12,3 +12,4 @@ voxel-bricks = { path = "../voxel-bricks" }
 
 [dev-dependencies]
 voxel-bricks = { path = "../voxel-bricks" }
+voxel-upload = { path = "../voxel-upload" }

@@ -363,7 +363,8 @@ impl MarchRenderer {
         let forward = camera.forward();
         let right = camera.right();
         let up = camera.up();
-        let sun = Vec3::new(0.35, 0.85, 0.25).normalize();
+        // Golden-hour key: low warm sun for long field shadows (ART_DIRECTION).
+        let sun = Vec3::new(0.82, 0.28, 0.38).normalize();
         let grid = self.resident.column_grid();
         let aspect = aspect.max(0.01);
 
@@ -373,15 +374,15 @@ impl MarchRenderer {
             cam_up: [up.x, up.y, up.z, 0.0],
             camera_pos: [camera.eye[0], camera.eye[1], camera.eye[2], 0.0],
             sun_dir: [sun.x, sun.y, sun.z, 0.0],
-            sky_horizon: [0.84, 0.78, 0.62, 0.0],
-            sky_zenith: [0.45, 0.62, 0.92, 0.0],
+            sky_horizon: [0.90, 0.72, 0.48, 0.0],
+            sky_zenith: [0.38, 0.55, 0.88, 0.0],
             // Warm golden haze (#D6C78F) — ART_DIRECTION / SETTINGS default fog tint.
             fog_color: [0.839, 0.780, 0.561, 0.0],
             tan_half_fov_y: (self.fov_y * 0.5).tan(),
             aspect,
-            // ~2 m → ~8 m: haze owns far grazing grass before inch cubes sparkle into a grid.
-            fog_start: 80.0,
-            fog_end: 320.0,
+            // ~1.6 m → ~10 m: haze owns far grazing grass on the larger walkable pad.
+            fog_start: 64.0,
+            fog_end: 400.0,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
             debug_mode: u32::from(self.heatmap),

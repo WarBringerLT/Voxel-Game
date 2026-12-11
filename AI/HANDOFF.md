@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes VG-45 (#47, `9894cf6`) — menu → walkable one EventLoop.
-- **In flight:** marcher height/sky XZ skips + LOD ring2 (`cursor/marcher-height-sky-skip-0860`, VG-46).
+- **`main`** tip includes VG-46 (#48, `6fb76c1`) — height/sky XZ skips + LOD ring2.
+- **In flight:** walkable ~4× farm look + continuous tops (`cursor/walkable-farm-look-56d0`, VG-47).
 
 ## Read first (new agents)
 
@@ -14,7 +14,7 @@
 
 ## Next
 
-1. Land **VG-46** marcher sky/height skips; Windows 3060 verify ≥60 FPS grass + sky.  
+1. Land **VG-47** walkable 4× terrain + continuous grass; Windows 3060 verify farm look.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
@@ -22,7 +22,8 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `0860` | marcher sky/height skips | VG-46 — XZ macro jumps above column max; LOD 96/72 + 4× ring2 |
+| Cloud agent `56d0` | walkable farm look | VG-47 — 4× `walkable_test_01`, soft hills, flat-top shade |
+| Cloud agent `0860` | marcher sky/height skips | **Merged** #48 (`6fb76c1`) — VG-46 XZ sky skips + LOD ring2 |
 | Cloud agent `3ecf` | menu → walkable EventLoop | **Merged** #47 (`9894cf6`) — VG-45 single `app::run` |
 | Cloud agent `bae9` / `f504` | horizon FP framing | **Merged** #46 (`98acdd3`) — VG-44 cam basis rays |
 | Cloud agent `bae9` / `f504` | standing eye + grass look | **Merged** #45 (`9de3cf1`) — VG-43 |

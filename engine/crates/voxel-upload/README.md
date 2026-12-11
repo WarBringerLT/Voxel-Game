@@ -20,4 +20,4 @@ Walkable path: `batch_all_bricks` + `upload_initial` still works uncapped once; 
 - Leave-world debris draw (E09)
 - Streaming warm/cold eviction policy beyond slot reuse (S01)
 
-Constants `PAGE_TABLE_SIZE` / `MAX_RESIDENT_BRICKS` must stay in sync with `voxel-march` shaders.
+Constants `PAGE_TABLE_SIZE` (`32768`) / `MAX_RESIDENT_BRICKS` (`16384`) must stay in sync with `voxel-march` shaders.

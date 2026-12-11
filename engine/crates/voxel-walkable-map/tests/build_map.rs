@@ -1,4 +1,4 @@
-//! WP-C06 acceptance: timing, spawn, landmarks, block variety.
+//! WP-C06 / VG-47 acceptance: timing, spawn, landmarks, block variety, size.
 
 use std::time::{Duration, Instant};
 
@@ -19,8 +19,9 @@ fn stock_map_id_is_not_homestead() {
 fn build_under_time_budget() {
     let start = Instant::now();
     let _ = build_walkable_map(0);
+    // ~4× area vs original C06; keep headroom for loaded CI hosts.
     assert!(
-        start.elapsed() < Duration::from_millis(200),
+        start.elapsed() < Duration::from_millis(750),
         "debug build took {:?}",
         start.elapsed()
     );
@@ -53,12 +54,12 @@ fn landmarks_cover_required_features() {
     assert_eq!(w.get(l.hill_crest), grass);
     assert!(w.is_solid_at(l.wall_stone));
 
-    // Marker blocks (stair top post + hill crest marker placed in generator).
-    assert_eq!(w.get(VoxelPos::new(-55, 14, base_z_top())), marker);
+    // Marker on the stair post (base_x + width/2, y=14, top step z).
+    assert_eq!(w.get(VoxelPos::new(-114, 14, stair_marker_z())), marker);
     assert!(w.get(l.spawn_solid_under) == grass || w.get(l.spawn_solid_under) != AIR);
 }
 
-fn base_z_top() -> i32 {
+fn stair_marker_z() -> i32 {
     -40 + 12 * 3 - 1
 }
 
@@ -71,7 +72,8 @@ fn uses_at_least_three_block_types() {
     let stone = table.by_name("stone").unwrap().id;
 
     let mut seen = [false; 4];
-    probe_type(&map.world, VoxelPos::new(0, -1, 0), dirt, &mut seen, 0);
+    // Dirt under the soft-hill crest (solid-filled column).
+    probe_type(&map.world, VoxelPos::new(220, 11, 200), dirt, &mut seen, 0);
     probe_type(
         &map.world,
         map.meta.landmarks.spawn_solid_under,
@@ -86,9 +88,10 @@ fn uses_at_least_three_block_types() {
         &mut seen,
         2,
     );
+    // Seed-0 gravel pad (surface follows height; flat pad ⇒ y = 0).
     probe_type(
         &map.world,
-        VoxelPos::new(-20, 0, 15),
+        VoxelPos::new(-30, 0, 35),
         table.by_name("gravel").unwrap().id,
         &mut seen,
         3,
@@ -109,7 +112,49 @@ fn bounds_match_constants() {
     let map = build_walkable_map(0);
     assert_eq!(map.meta.bounds.min.x, MAP_BOUNDS_MIN[0]);
     assert_eq!(map.meta.bounds.max.x, MAP_BOUNDS_MAX[0]);
-    assert_eq!(PLAYFIELD_HALF_VOXELS, 192);
+    assert_eq!(PLAYFIELD_HALF_VOXELS, 384);
+    // ~4× the original C06 horizontal area (192² → 384²).
+    assert_eq!(
+        (PLAYFIELD_HALF_VOXELS * 2) * (PLAYFIELD_HALF_VOXELS * 2),
+        768 * 768
+    );
+}
+
+#[test]
+fn soft_hills_raise_surface_above_spawn_pad() {
+    let map = build_walkable_map(0);
+    let crest = map.meta.landmarks.hill_crest;
+    let spawn_y = map.world.max_solid_y(0, -20).expect("spawn column solid");
+    let crest_y = map
+        .world
+        .max_solid_y(crest.x, crest.z)
+        .expect("crest column solid");
+    assert_eq!(spawn_y, 0);
+    assert!(
+        crest_y >= 8,
+        "expected soft hill crest height ≥ 8, got {crest_y}"
+    );
+    // Dirt track sits on the surface (not a coplanar override below hills).
+    let track = VoxelPos::new(-30, 0, 35);
+    let gravel = voxel_blocks::BlockTable::builtin()
+        .by_name("gravel")
+        .unwrap()
+        .id;
+    assert_eq!(map.world.get(track), gravel);
+}
+
+#[test]
+fn resident_brick_budget_fits_stage1_atlas() {
+    let map = build_walkable_map(0);
+    let bricks = map.world.brick_count();
+    assert!(
+        bricks <= voxel_upload::MAX_RESIDENT_BRICKS as usize,
+        "walkable map bricks {bricks} exceed MAX_RESIDENT_BRICKS"
+    );
+    assert!(
+        bricks > 4771,
+        "expected larger than pre-VG-47 map (~4771), got {bricks}"
+    );
 }
 
 #[test]
@@ -123,7 +168,7 @@ fn deterministic_seed_only_moves_gravel() {
     assert_eq!(a.world.brick_count(), b.world.brick_count());
 
     let seeded = build_walkable_map(99);
-    let probe = VoxelPos::new(-30, 0, 10);
+    let probe = VoxelPos::new(-30, 0, 35);
     assert_eq!(a.world.get(probe), gravel);
     assert_eq!(seeded.world.get(probe), grass);
     assert_eq!(
