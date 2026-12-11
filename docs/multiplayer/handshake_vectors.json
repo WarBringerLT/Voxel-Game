@@ -1,0 +1,258 @@
+{
+  "about": "VXMP proto 1.0 handshake conformance vectors (WP-N01). Contract: PACKET_DESIGN.md 'Handshake wire format'. Each client_to_server entry is sent as the first bytes of a new connection to an empty server; `reply` names the server_to_client frame that must come back before the server closes, or null when the server closes without sending anything. A real server picks session_id at random; these vectors use the value below.",
+  "session_id": "0x1122334455667788",
+  "server_to_client": [
+    {
+      "name": "hello_ack_peer_1",
+      "fields": {
+        "opcode": "0x0002",
+        "session_id": "0x1122334455667788",
+        "seq": 1,
+        "peer_id": 1
+      },
+      "hex": "56584d5001000000110000000200000088776655443322110100000001"
+    },
+    {
+      "name": "hello_reject_version_mismatch",
+      "fields": {
+        "opcode": "0x0003",
+        "session_id": "0x0",
+        "seq": 0,
+        "reason": 1
+      },
+      "hex": "56584d500100000012000000030000000000000000000000000000000100"
+    },
+    {
+      "name": "hello_reject_server_full",
+      "fields": {
+        "opcode": "0x0003",
+        "session_id": "0x0",
+        "seq": 0,
+        "reason": 2
+      },
+      "hex": "56584d500100000012000000030000000000000000000000000000000200"
+    },
+    {
+      "name": "hello_reject_bad_username",
+      "fields": {
+        "opcode": "0x0003",
+        "session_id": "0x0",
+        "seq": 0,
+        "reason": 3
+      },
+      "hex": "56584d500100000012000000030000000000000000000000000000000300"
+    },
+    {
+      "name": "hello_reject_malformed",
+      "fields": {
+        "opcode": "0x0003",
+        "session_id": "0x0",
+        "seq": 0,
+        "reason": 4
+      },
+      "hex": "56584d500100000012000000030000000000000000000000000000000400"
+    },
+    {
+      "name": "hello_reject_frame_too_large",
+      "fields": {
+        "opcode": "0x0003",
+        "session_id": "0x0",
+        "seq": 0,
+        "reason": 5
+      },
+      "hex": "56584d500100000012000000030000000000000000000000000000000500"
+    },
+    {
+      "name": "hello_reject_unexpected_opcode",
+      "fields": {
+        "opcode": "0x0003",
+        "session_id": "0x0",
+        "seq": 0,
+        "reason": 6
+      },
+      "hex": "56584d500100000012000000030000000000000000000000000000000600"
+    }
+  ],
+  "client_to_server": [
+    {
+      "name": "hello_valid",
+      "note": "Hello, username Farmer01",
+      "hex": "56584d50010000001900000001000000000000000000000000000000084661726d65723031",
+      "reply": "hello_ack_peer_1"
+    },
+    {
+      "name": "hello_username_min_len",
+      "note": "4 characters",
+      "hex": "56584d500100000015000000010000000000000000000000000000000441626364",
+      "reply": "hello_ack_peer_1"
+    },
+    {
+      "name": "hello_username_max_len",
+      "note": "16 characters",
+      "hex": "56584d50010000002100000001000000000000000000000000000000104142434445464748494a303132333435",
+      "reply": "hello_ack_peer_1"
+    },
+    {
+      "name": "hello_digits_only",
+      "note": "digits are valid on their own",
+      "hex": "56584d500100000015000000010000000000000000000000000000000430303432",
+      "reply": "hello_ack_peer_1"
+    },
+    {
+      "name": "hello_newer_minor_trailing_bytes",
+      "note": "proto 1.1 sender may append fields; a 1.0 server ignores them",
+      "hex": "56584d50010001001d00000001000000000000000000000000000000084661726d65723031deadbeef",
+      "reply": "hello_ack_peer_1"
+    },
+    {
+      "name": "bad_magic",
+      "note": "magic VXMQ; no reply",
+      "hex": "56584d51010000001900000001000000000000000000000000000000084661726d65723031",
+      "reply": null
+    },
+    {
+      "name": "not_vxmp_http",
+      "note": "HTTP request; no reply",
+      "hex": "474554202f20485454502f312e310d0a0d0a",
+      "reply": null
+    },
+    {
+      "name": "wrong_proto_major",
+      "note": "proto 2.0",
+      "hex": "56584d50020000001900000001000000000000000000000000000000084661726d65723031",
+      "reply": "hello_reject_version_mismatch"
+    },
+    {
+      "name": "frame_len_below_header",
+      "note": "frame_len 15; 12-byte prefix only",
+      "hex": "56584d50010000000f000000",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "frame_len_over_max",
+      "note": "frame_len 262145; 12-byte prefix only",
+      "hex": "56584d500100000001000400",
+      "reply": "hello_reject_frame_too_large"
+    },
+    {
+      "name": "frame_len_u32_max",
+      "note": "frame_len 0xFFFFFFFF; 12-byte prefix only",
+      "hex": "56584d5001000000ffffffff",
+      "reply": "hello_reject_frame_too_large"
+    },
+    {
+      "name": "first_frame_client_ephemeral",
+      "note": "opcode 0x0004 before Hello",
+      "hex": "56584d500100000030000000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "reply": "hello_reject_unexpected_opcode"
+    },
+    {
+      "name": "first_frame_unknown_opcode",
+      "note": "opcode 0x7777",
+      "hex": "56584d50010000001000000077770000000000000000000000000000",
+      "reply": "hello_reject_unexpected_opcode"
+    },
+    {
+      "name": "hello_flag_zstd",
+      "note": "flags 0x0001 on Hello",
+      "hex": "56584d50010000001900000001000100000000000000000000000000084661726d65723031",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "hello_reserved_flag",
+      "note": "reserved flag bit 4",
+      "hex": "56584d50010000001900000001001000000000000000000000000000084661726d65723031",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "hello_zstd_and_lz4",
+      "note": "both compression flags",
+      "hex": "56584d50010000001900000001000300000000000000000000000000084661726d65723031",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "hello_nonzero_session_id",
+      "note": "session_id 1 before a session exists",
+      "hex": "56584d50010000001900000001000000010000000000000000000000084661726d65723031",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "hello_nonzero_seq",
+      "note": "seq 1 before a session exists",
+      "hex": "56584d50010000001900000001000000000000000000000001000000084661726d65723031",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "hello_empty_payload",
+      "note": "no username_len byte",
+      "hex": "56584d50010000001000000001000000000000000000000000000000",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "hello_truncated_username",
+      "note": "username_len 8 but 5 bytes follow",
+      "hex": "56584d50010000001600000001000000000000000000000000000000084661726d65",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "hello_trailing_bytes",
+      "note": "proto 1.0 sender with a byte after the username",
+      "hex": "56584d50010000001a00000001000000000000000000000000000000084661726d6572303100",
+      "reply": "hello_reject_malformed"
+    },
+    {
+      "name": "username_too_short",
+      "note": "3 characters",
+      "hex": "56584d5001000000140000000100000000000000000000000000000003616263",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_too_long",
+      "note": "17 characters",
+      "hex": "56584d50010000002200000001000000000000000000000000000000114142434445464748494a30313233343536",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_empty",
+      "note": "username_len 0",
+      "hex": "56584d5001000000110000000100000000000000000000000000000000",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_underscore",
+      "note": "ab_cd",
+      "hex": "56584d500100000016000000010000000000000000000000000000000561625f6364",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_space",
+      "note": "ab cd",
+      "hex": "56584d50010000001600000001000000000000000000000000000000056162206364",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_trailing_newline",
+      "note": "abcd\\n",
+      "hex": "56584d5001000000160000000100000000000000000000000000000005616263640a",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_nul",
+      "note": "abc\\0d",
+      "hex": "56584d50010000001600000001000000000000000000000000000000056162630064",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_utf8_letter",
+      "note": "Zoë12 as UTF-8",
+      "hex": "56584d50010000001700000001000000000000000000000000000000065a6fc3ab3132",
+      "reply": "hello_reject_bad_username"
+    },
+    {
+      "name": "username_fullwidth_digits",
+      "note": "１２３４ as UTF-8",
+      "hex": "56584d50010000001d000000010000000000000000000000000000000cefbc91efbc92efbc93efbc94",
+      "reply": "hello_reject_bad_username"
+    }
+  ]
+}

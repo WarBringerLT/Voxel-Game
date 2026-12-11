@@ -30,7 +30,7 @@ Before crypto handshake completes, frames are cleartext. After `CryptoReady`, ap
 |---|---|
 | Magic | ASCII `VXMP` |
 | Endianness | **Little-endian** |
-| Max `frame_len` | **256 KiB** cleartext control / encrypted frame; reject larger |
+| Max `frame_len` | **256 KiB** cleartext control / encrypted frame; reject larger. The limit is on the field's value: `16 ≤ frame_len ≤ 262144`, both inclusive |
 | Max assembled delta blob | **64 MiB** (reject / refuse join if host exceeds) |
 | Compression | **zstd** level 1–3 default for bulk; flag `FLAG_ZSTD=0x0001` |
 | Alt compression | `FLAG_LZ4=0x0002` optional if zstd unavailable on a tool path — **prefer zstd** in Rust+Python |
@@ -51,8 +51,8 @@ If both compress flags set → reject. Uncompressed if neither set (small contro
 
 | Opcode | Name | Dir | Encrypted? | Notes |
 |---:|---|---|---|---|
-| 0x0001 | `Hello` | C→S | no | username, proto |
-| 0x0002 | `HelloAck` | S→C | no | peer_id, server_ephemeral_pub |
+| 0x0001 | `Hello` | C→S | no | username; proto version is the frame header's |
+| 0x0002 | `HelloAck` | S→C | no | peer_id; `session_id` in the frame header; server_ephemeral_pub from WP-N01b |
 | 0x0003 | `HelloReject` | S→C | no | reason code |
 | 0x0004 | `ClientEphemeral` | C→S | no | client X25519 pub |
 | 0x0005 | `CryptoReady` | S→C | no | confirm; thereafter ENCRYPTED |
@@ -75,13 +75,145 @@ If both compress flags set → reject. Uncompressed if neither set (small contro
 
 Bump `proto_major` on incompatible layout; `proto_minor` for additive opcodes.
 
+## Handshake wire format (proto 1.0, byte-exact)
+
+Implemented in cleartext by **WP-N01** (`server/`). This section is the contract for the Rust client. Conformance vectors: [handshake_vectors.json](handshake_vectors.json) — the server tests replay every entry over TCP.
+
+### Frame bytes
+
+All integers are unsigned little-endian. There is no padding.
+
+| Offset | Size | Field | Value |
+|---:|---:|---|---|
+| 0 | 4 | `magic` | bytes `56 58 4D 50` (`VXMP`) |
+| 4 | 2 | `proto_major` | `1` |
+| 6 | 2 | `proto_minor` | `0` |
+| 8 | 4 | `frame_len` | bytes after this field = `16 + payload length` |
+| 12 | 2 | `opcode` | |
+| 14 | 2 | `flags` | |
+| 16 | 8 | `session_id` | |
+| 24 | 4 | `seq` | |
+| 28 | `frame_len − 16` | `payload` | |
+
+The largest frame on the wire is `12 + 262144` bytes. A receiver checks `frame_len` as soon as it has the first 12 bytes and never reads the body of a frame whose length is out of bounds.
+
+### Versions
+
+- A sender puts its own version in every frame.  
+- The first 8 bytes (`magic`, `proto_major`, `proto_minor`) keep this layout in every future version. A receiver that sees a different `proto_major` must not interpret anything after them: the server answers `HelloReject` `VERSION_MISMATCH`; the client reports a version mismatch.  
+- Equal major, different minor: accepted. A minor version extends a payload only by **appending** fields. A receiver ignores trailing payload bytes from a sender with a **higher** `proto_minor` and treats them as malformed from anyone else.
+
+### `session_id` and `seq` around the handshake
+
+- `Hello` and `HelloReject` carry `session_id = 0` and `seq = 0`.  
+- `HelloAck` assigns the session: its header carries the non-zero `session_id` and `seq = 1`. In each direction `seq` counts the frames sent with a non-zero `session_id`, starting at 1, so the client's first frame after `HelloAck` also has `seq = 1`.  
+- `session_id` names the **coop session, not the connection**: every player the server admits to a session receives the same value. The server draws it from a CSPRNG and never uses 0. WP-N01 draws one per server start; rotating it on `SessionEnd` belongs to WP-N02.  
+- The client stores the `session_id` from `HelloAck`, sends it in every later frame, and treats a server frame with a different value as a protocol error.
+
+### `Hello` (0x0001, C→S)
+
+Must be the first frame on the connection, with `flags = 0`.
+
+```
+username_len: u8              # 4..=16
+username:     u8[username_len]  # ASCII, every byte in A-Z a-z 0-9; no terminator
+```
+
+The payload has no version field (the frame header carries it) and, in proto 1.0, nothing after the username.
+
+### `HelloAck` (0x0002, S→C)
+
+```
+peer_id: u8                   # 1..=4, the lowest free player slot; 0 is never assigned
+```
+
+The connection stays open and the player holds that slot until the TCP connection closes; a freed `peer_id` is reused. WP-N01b appends `server_ephemeral_pub: [u8;32]` directly after `peer_id` (SECURITY handshake step 3); a WP-N01 server sends the one byte only.
+
+### `HelloReject` (0x0003, S→C)
+
+```
+reason: u16
+```
+
+| Reason | Name | Sent when | Join UI ([UX.md](UX.md)) |
+|---:|---|---|---|
+| 1 | `VERSION_MISMATCH` | `proto_major` is not the server's | version mismatch |
+| 2 | `SERVER_FULL` | four players are already connected | full |
+| 3 | `BAD_USERNAME` | username is not 4–16 bytes of `A-Z a-z 0-9` | bad user |
+| 4 | `MALFORMED` | `frame_len < 16`; reserved flag bit set; both compression flags set; `Hello` with non-zero `flags`, `session_id` or `seq`; payload empty, shorter than `1 + username_len`, or with trailing bytes | generic error |
+| 5 | `FRAME_TOO_LARGE` | `frame_len > 262144` | generic error |
+| 6 | `UNEXPECTED_OPCODE` | first frame is not `Hello` | generic error |
+
+The server closes the connection after `HelloReject`. A rejected connection never takes a player slot.
+
+### Server checks, in order
+
+The first failing check decides the outcome.
+
+1. Magic is not `VXMP` → close, **nothing sent** (the peer is not speaking this protocol).  
+2. `proto_major` → `VERSION_MISMATCH`.  
+3. `frame_len` bounds → `MALFORMED` / `FRAME_TOO_LARGE`. Decided before the body is read.  
+4. Reserved or conflicting flag bits → `MALFORMED`.  
+5. Opcode is not `Hello` → `UNEXPECTED_OPCODE`.  
+6. `Hello` header fields and payload shape → `MALFORMED`.  
+7. Username length and charset → `BAD_USERNAME`.  
+8. Four players connected → `SERVER_FULL`.  
+9. Otherwise → `HelloAck`.
+
+### Limits and close behaviour
+
+- **Hello deadline:** a connection that has not delivered a complete `Hello` within **10 s** of being accepted is closed without a reply.  
+- **Pending connections:** at most **16** connections may be waiting to complete `Hello`; further ones are closed at once without a reply. Pending connections are not players and do not count toward the four.  
+- **Reject delivery:** after `HelloReject` the server half-closes and discards input until the peer closes (at most 2 s or 1 MiB), so a TCP reset cannot destroy the reply. A client must read the reply before closing and must treat a connection that closes without a `HelloReject` as a generic connection failure.  
+- **After `HelloAck` (WP-N01 only):** no further opcode exists yet, so any frame from the client closes the connection without a reply and frees the slot. WP-N01b replaces this with `ClientEphemeral`.
+
+### Examples
+
+`Hello`, username `Farmer01`:
+
+```
+56 58 4d 50  01 00  00 00  19 00 00 00   # magic, 1.0, frame_len 25
+01 00  00 00                             # opcode Hello, flags 0
+00 00 00 00 00 00 00 00  00 00 00 00     # session_id 0, seq 0
+08 46 61 72 6d 65 72 30 31               # username_len 8, "Farmer01"
+```
+
+`HelloAck`, `peer_id` 1, `session_id` `0x1122334455667788`:
+
+```
+56 58 4d 50  01 00  00 00  11 00 00 00   # magic, 1.0, frame_len 17
+02 00  00 00                             # opcode HelloAck, flags 0
+88 77 66 55 44 33 22 11  01 00 00 00     # session_id, seq 1
+01                                       # peer_id 1
+```
+
+`HelloReject`, `BAD_USERNAME`:
+
+```
+56 58 4d 50  01 00  00 00  12 00 00 00   # magic, 1.0, frame_len 18
+03 00  00 00                             # opcode HelloReject, flags 0
+00 00 00 00 00 00 00 00  00 00 00 00     # session_id 0, seq 0
+03 00                                    # reason 3
+```
+
+### Open for later packages
+
+Not needed by WP-N01 and deliberately not decided here:
+
+- `WINDOW` in the replay rule below has no value yet (WP-N01b).  
+- `Ping` and `Pong` share opcode 0x00F0 (WP-N01b).  
+- The zstd fallback below needs a capability field that `Hello` does not have; add it by appending under a minor bump (WP-N04).  
+- “Unknown opcode → disconnect with reason” has no opcode to carry a reason once the handshake is over (WP-N02 / WP-N07).  
+- Duplicate usernames are accepted; `peer_id` is the identity. Whether names must be unique is the owner's call.  
+- A peer that vanishes without closing TCP keeps its slot until the OS notices; liveness needs `Ping` (WP-N01b / WP-N07).
+
 ## Inner payloads (logical)
 
 Exact serde can be `bincode`/custom; document fields:
 
-### Hello
+### Hello / HelloAck / HelloReject
 
-`username: [u8;≤16]` length-prefixed; charset enforced server-side.
+Byte-exact in [Handshake wire format](#handshake-wire-format-proto-10-byte-exact) above.
 
 ### TransferOffer (world sync)
 
@@ -139,7 +271,7 @@ Python: `zstandard` package. Rust: `zstd` crate. Negotiate: if peer Hello says n
 
 ## Sequencing & replay (cleartext layer)
 
-- Each direction maintains `seq` starting at 1 after session assign.  
+- Each direction maintains `seq` starting at 1 after session assign. Frames with `session_id = 0` carry `seq = 0`; `HelloAck` is the server's `seq = 1` (see Handshake wire format).  
 - Receiver rejects `seq <= last_seq` (replay) or `seq > last_seq + WINDOW` (gap — TCP usually prevents gaps; treat gap as protocol error → disconnect).  
 - Encrypted layer adds AEAD nonce derived from seq (SECURITY.md).
 

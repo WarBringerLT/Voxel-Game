@@ -14,6 +14,7 @@ TCP **:43933**, ≤4 players, host-authoritative — see [ARCHITECTURE.md](ARCHI
 | Malicious **host** | God-mode, steal credit | **None in host-auth** | Players must trust host |
 | Replay old packets | Dup inputs / confuse sync | Monotonic seq + AEAD nonce | — |
 | Oversized flood | DoS memory | Max frame / max blob / disconnect | Server CPU still burnable |
+| Idle or half-open connections | Exhaust sockets / hold player slots | 10 s `Hello` deadline; ≤16 connections awaiting `Hello`; they hold no player slot | An admitted peer that vanishes keeps its slot until TCP notices (needs `Ping`); anyone can keep the 16 pending places busy |
 | Mid-transfer drop | Corrupt world | Chunk hashes + resume | Must not apply partial blob |
 
 ## v1 crypto suite (**LOCKED recommendation**)
@@ -32,7 +33,7 @@ Libraries (implement later): Rust `x25519-dalek` + `chacha20poly1305` + `blake3`
 
 1. TCP connect.  
 2. `Hello` (clear) → username check.  
-3. `HelloAck` includes **server ephemeral X25519 public** + `peer_id` + random `session_id`.  
+3. `HelloAck` includes **server ephemeral X25519 public** + `peer_id` + random `session_id`. The `session_id` travels in the frame header and is shared by every peer of the coop session ([PACKET_DESIGN.md](PACKET_DESIGN.md#handshake-wire-format-proto-10-byte-exact)).  
 4. `ClientEphemeral` sends **client ephemeral public**.  
 5. Both compute shared secret → HKDF → `key_c2s`, `key_s2c` (and optional `key_host_broadcast` derivation on host path).  
 6. `CryptoReady` → all further frames set `FLAG_ENCRYPTED`.

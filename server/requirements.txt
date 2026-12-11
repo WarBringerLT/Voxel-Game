@@ -1,0 +1,5 @@
+# WP-N01 uses only the Python standard library (Python 3.10+), tests included,
+# so there is nothing to install yet. `pip install -r requirements.txt` is a no-op.
+#
+# Later packages add their third-party dependencies here, pinned with `==`
+# (WP-N01b: session crypto; WP-N04: zstd and BLAKE3).
