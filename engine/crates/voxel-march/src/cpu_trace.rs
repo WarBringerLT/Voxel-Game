@@ -170,12 +170,8 @@ where
     let mut last_normal = [0i32; 3];
     let mut lod_scale = LodScale::Fine;
 
-    // Height-map skip: jump onto the column max plane when starting above terrain.
-    if options.skips.height {
-        if let Some(t_jump) = height_entry_t(origin, dir, grid) {
-            t = t_jump;
-        }
-    }
+    // Height-map skip happens inside the loop: a plane jump is only legal
+    // while the ray is still over the column that owns the plane.
 
     let mut pos = [
         origin[0] + dir[0] * t,
@@ -193,9 +189,9 @@ where
         if dir[2] > 0.0 { 1 } else { -1 },
     ];
     let mut t_max = [
-        t_max_brick(pos[0], dir[0], brick[0]),
-        t_max_brick(pos[1], dir[1], brick[1]),
-        t_max_brick(pos[2], dir[2], brick[2]),
+        t_max_brick(origin[0], dir[0], brick[0]),
+        t_max_brick(origin[1], dir[1], brick[1]),
+        t_max_brick(origin[2], dir[2], brick[2]),
     ];
     let t_delta = [
         t_delta_brick(dir[0]),
@@ -208,7 +204,8 @@ where
         lod_scale = lod::select_lod(lod_scale, t, options.lod);
 
         if options.skips.height {
-            match height_air_action(origin, dir, t, brick, grid) {
+            let t_exit_xz = t_max[0].min(t_max[2]);
+            match height_air_action(origin, dir, t, t_exit_xz, brick, grid) {
                 HeightAirAction::None => {}
                 HeightAirAction::Miss => {
                     return TraceResult { hit: None, stats };
@@ -227,9 +224,9 @@ where
                         floor_div(pos[2], BRICK_SIZE as f32),
                     ];
                     t_max = [
-                        t_max_brick(pos[0], dir[0], brick[0]),
-                        t_max_brick(pos[1], dir[1], brick[1]),
-                        t_max_brick(pos[2], dir[2], brick[2]),
+                        t_max_brick(origin[0], dir[0], brick[0]),
+                        t_max_brick(origin[1], dir[1], brick[1]),
+                        t_max_brick(origin[2], dir[2], brick[2]),
                     ];
                     continue;
                 }
@@ -254,7 +251,7 @@ where
                     ];
                     // Keep brick.y / t_max.y in sync with the ray (Y moved with t).
                     brick[1] = floor_div(pos[1], BRICK_SIZE as f32);
-                    t_max[1] = t_max_brick(pos[1], dir[1], brick[1]);
+                    t_max[1] = t_max_brick(origin[1], dir[1], brick[1]);
                     if !t.is_finite() || t > 8192.0 {
                         break;
                     }
@@ -387,9 +384,9 @@ where
         if dir[2] > 0.0 { scale_i } else { -scale_i },
     ];
     let mut t_max = [
-        t_max_voxel_scaled(pos[0], dir[0], voxel[0], scale_i),
-        t_max_voxel_scaled(pos[1], dir[1], voxel[1], scale_i),
-        t_max_voxel_scaled(pos[2], dir[2], voxel[2], scale_i),
+        t_max_voxel_scaled(origin[0], dir[0], voxel[0], scale_i),
+        t_max_voxel_scaled(origin[1], dir[1], voxel[1], scale_i),
+        t_max_voxel_scaled(origin[2], dir[2], voxel[2], scale_i),
     ];
     let t_delta = [
         t_delta_voxel_scaled(dir[0], scale_i),
@@ -483,38 +480,13 @@ fn t_delta_voxel_scaled(dir: f32, scale: i32) -> f32 {
     (scale as f32 / dir).abs()
 }
 
-fn height_entry_t(origin: [f32; 3], dir: [f32; 3], grid: &ColumnSkipGrid) -> Option<f32> {
-    if dir[1].abs() < 1e-8 {
-        return None;
-    }
-    let bx = floor_div(origin[0], BRICK_SIZE as f32);
-    let bz = floor_div(origin[2], BRICK_SIZE as f32);
-    let col = grid.column(bx, bz);
-    if col.is_empty() {
-        return None;
-    }
-    let top = col.max_solid_y as f32 + 1.0;
-    if origin[1] <= top {
-        return None;
-    }
-    // Only jump when the ray heads toward/across the height plane.
-    if dir[1] >= 0.0 {
-        return None;
-    }
-    let t = (top - origin[1]) / dir[1];
-    if t > 0.0 && t.is_finite() {
-        Some(t)
-    } else {
-        None
-    }
-}
-
 /// Height-map air actions (video: jump empty space above column max).
 enum HeightAirAction {
     None,
     /// Pure +Y (or no XZ motion) above terrain → sky miss.
     Miss,
-    /// Jump down onto `max_solid_y + 1`.
+    /// Jump down onto `max_solid_y + 1` (only when that happens before the
+    /// ray leaves the current brick column in XZ).
     Jump(f32),
     /// Above max / empty column: advance only in XZ (no empty-Y crawl).
     SkipXz,
@@ -566,6 +538,7 @@ fn height_air_action(
     origin: [f32; 3],
     dir: [f32; 3],
     t: f32,
+    t_exit_xz: f32,
     brick: [i32; 3],
     grid: &ColumnSkipGrid,
 ) -> HeightAirAction {
@@ -592,7 +565,9 @@ fn height_air_action(
     if !col.is_empty() && dir[1] < -1e-8 {
         let top = col.max_solid_y as f32 + 1.0;
         let t_plane = (top - origin[1]) / dir[1];
-        if t_plane > t + 1e-4 && t_plane.is_finite() {
+        // The plane belongs to *this* column. If the ray leaves the column
+        // first, jumping would tunnel through taller neighbours (hills).
+        if t_plane > t + 1e-4 && t_plane.is_finite() && t_plane < t_exit_xz {
             return HeightAirAction::Jump(t_plane);
         }
     }

@@ -1,10 +1,12 @@
 const BRICK_SIZE: f32 = 8.0;
-const PAGE_TABLE_SIZE: u32 = 32768u;
+const PAGE_TABLE_SIZE: u32 = 65536u;
 const MAX_STEPS: u32 = 512u;
-const MAX_BRICK_SLOTS: u32 = 16384u;
+const MAX_BRICK_SLOTS: u32 = 32768u;
 const CELLS_WORDS_PER_BRICK: u32 = 256u;
 
-// Layout must match Rust `FrameUniforms` (vec4-backed fields, 208 bytes).
+// Layout must match Rust `FrameUniforms` (vec4-backed fields, 272 bytes).
+// Colours are **linear** RGB (the swapchain is sRGB; `grade.z` asks the shader
+// to encode itself when the target is a plain UNORM format).
 // Primary rays use camera basis (not inv_view_proj) so NDC Y maps to look
 // elevation without depending on mat4 uniform multiply conventions.
 struct FrameUniforms {
@@ -16,6 +18,15 @@ struct FrameUniforms {
     sky_horizon: vec4<f32>,
     sky_zenith: vec4<f32>,
     fog_color: vec4<f32>,
+    /// Direct sun radiance (rgb, linear, intensity baked in).
+    sun_color: vec4<f32>,
+    /// Hemispheric ambient: light from the sky dome (n.y = +1).
+    ambient_sky: vec4<f32>,
+    /// Hemispheric ambient: bounce from the ground (n.y = -1).
+    ambient_ground: vec4<f32>,
+    /// x = exposure, y = unused, z = 1 when the shader must sRGB-encode,
+    /// w = radians per pixel (pixel footprint for distance fades).
+    grade: vec4<f32>,
     tan_half_fov_y: f32,
     aspect: f32,
     fog_start: f32,
@@ -38,7 +49,11 @@ struct FrameUniforms {
     shadow_technique: u32,
     /// 0 = Off, 1 = Low, 2 = Medium, 3 = High
     shadow_quality: u32,
-    _pad_end: vec4<u32>,
+    /// Highest solid cube Y in the resident set.
+    world_max_y: i32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 struct BrickHeader {
@@ -52,10 +67,17 @@ struct BrickHeader {
 }
 
 struct TraceOut {
+    /// (normal.xyz, block_id); miss ⇒ `.w < 0`.
     hit: vec4<f32>,
     steps: u32,
-    /// Hit distance along the primary ray (cube units); unused on miss.
+    /// Entry distance of the hit face along the ray (cube units); unused on miss.
     t: f32,
+    /// xyz = fine cube that supplied the colour, w = LOD scale of the hit box.
+    cell: vec4<i32>,
+}
+
+fn trace_miss(steps: u32, t: f32) -> TraceOut {
+    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t, vec4<i32>(0, 0, 0, 1));
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -101,8 +123,9 @@ fn brick_slot(bp: vec3<i32>) -> i32 {
             return -1;
         }
         let slot = i32(entry - 1u);
-        let hdr = brick_headers[slot];
-        if (hdr.pos.x == bp.x && hdr.pos.y == bp.y && hdr.pos.z == bp.z) {
+        // Read only the position (not the whole 112-byte header) per probe.
+        let hp = brick_headers[slot].pos;
+        if (hp.x == bp.x && hp.y == bp.y && hp.z == bp.z) {
             return slot;
         }
         probe = (probe + 1u) & (PAGE_TABLE_SIZE - 1u);
@@ -221,29 +244,44 @@ fn select_lod(prev: i32, distance: f32) -> i32 {
 }
 
 fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3<i32>, scale: i32) -> vec4<f32> {
-    // Prefer the highest solid fine cell so LOD 2× surfaces keep grass_top (not dirt below).
-    var best = vec4<f32>(0.0, 0.0, 0.0, -1.0);
-    var best_y = -2147483648;
-    for (var dy = 0; dy < scale; dy++) {
+    // Highest solid fine cell wins so LOD surfaces keep grass_top (not dirt
+    // below). Scans the occupancy mask `scale` bits at a time (one x-row per
+    // read) instead of testing scale³ cells one by one.
+    let local = voxel - base;
+    if (scale == 1) {
+        let index = u32(local.x) + u32(local.z) * 8u + u32(local.y) * 64u;
+        if (mask_get(hdr, index)) {
+            let bid = cell_id(slot, index);
+            if (bid != 0u) {
+                return vec4<f32>(vec3<f32>(voxel), f32(bid));
+            }
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    let row_bits = (1u << u32(scale)) - 1u;
+    for (var dy = scale - 1; dy >= 0; dy--) {
+        let y = local.y + dy;
+        if (y < 0 || y >= 8) {
+            continue;
+        }
         for (var dz = 0; dz < scale; dz++) {
-            for (var dx = 0; dx < scale; dx++) {
-                let fine = voxel + vec3<i32>(dx, dy, dz);
-                let local = fine - base;
-                if (local.x < 0 || local.y < 0 || local.z < 0 || local.x >= 8 || local.y >= 8 || local.z >= 8) {
-                    continue;
-                }
-                let index = u32(local.x) + u32(local.z) * 8u + u32(local.y) * 64u;
-                if (mask_get(hdr, index)) {
-                    let bid = cell_id(slot, index);
-                    if (bid != 0u && fine.y >= best_y) {
-                        best_y = fine.y;
-                        best = vec4<f32>(f32(fine.x), f32(fine.y), f32(fine.z), f32(bid));
-                    }
+            let z = local.z + dz;
+            if (z < 0 || z >= 8) {
+                continue;
+            }
+            let w = mask_word(hdr, u32(y * 2 + (z >> 2u)));
+            let bits = (w >> u32((z & 3) * 8 + local.x)) & row_bits;
+            if (bits != 0u) {
+                let dx = i32(firstTrailingBit(bits));
+                let index = u32(local.x + dx) + u32(z) * 8u + u32(y) * 64u;
+                let bid = cell_id(slot, index);
+                if (bid != 0u) {
+                    return vec4<f32>(vec3<f32>(base + vec3<i32>(local.x + dx, y, z)), f32(bid));
                 }
             }
         }
     }
-    return best;
+    return vec4<f32>(0.0, 0.0, 0.0, -1.0);
 }
 
 fn smallest_axis(t: vec3<f32>) -> i32 {
@@ -351,9 +389,9 @@ fn march_brick(
     voxel = clamp(voxel, base, base + vec3<i32>(max_corner, max_corner, max_corner));
     let step = dir_sign(dir) * scale;
     var t_max = vec3<f32>(
-        t_max_voxel_scaled(pos.x, dir.x, voxel.x, scale),
-        t_max_voxel_scaled(pos.y, dir.y, voxel.y, scale),
-        t_max_voxel_scaled(pos.z, dir.z, voxel.z, scale),
+        t_max_voxel_scaled(origin.x, dir.x, voxel.x, scale),
+        t_max_voxel_scaled(origin.y, dir.y, voxel.y, scale),
+        t_max_voxel_scaled(origin.z, dir.z, voxel.z, scale),
     );
     let t_delta = vec3<f32>(
         t_delta_voxel_scaled(dir.x, scale),
@@ -373,20 +411,35 @@ fn march_brick(
         }
         let sample = sample_virtual_cell(slot, hdr, base, voxel, scale);
         if (sample.w >= 0.0) {
-            let axis = smallest_axis(t_max);
-            var normal = vec3<i32>(0, 0, 0);
-            if (axis == 0) {
-                normal.x = -clamp(step.x, -1, 1);
-            } else if (axis == 1) {
-                normal.y = -clamp(step.y, -1, 1);
-            } else {
-                normal.z = -clamp(step.z, -1, 1);
+            // Hit box = virtual cube with its top clipped to the highest solid
+            // fine cube inside it, so coarse rings keep the true ground height
+            // (no 1–3 cube step + shadow band at each LOD ring boundary).
+            let bmin = vec3<f32>(voxel);
+            let bsize = vec3<f32>(f32(scale), sample.y + 1.0 - f32(voxel.y), f32(scale));
+            var entry = box_hit(origin, dir, bmin, bsize);
+            if (entry.w > -0.5) {
+                if (entry.y < start_t - 1e-3) {
+                    // Ray began inside this box (height-plane jump / ring change):
+                    // it came down from above, so shade it as the top face.
+                    entry = vec4<f32>(0.0, 1.0, 0.0, start_t);
+                    if (dir.y > 0.0) {
+                        entry.y = -1.0;
+                    }
+                    return TraceOut(
+                        vec4<f32>(entry.x, entry.y, entry.z, sample.w),
+                        *steps,
+                        start_t,
+                        vec4<i32>(i32(sample.x), i32(sample.y), i32(sample.z), scale),
+                    );
+                }
+                let face = box_entry(origin, dir, bmin, bsize);
+                return TraceOut(
+                    vec4<f32>(face.xyz, sample.w),
+                    *steps,
+                    max(face.w, start_t),
+                    vec4<i32>(i32(sample.x), i32(sample.y), i32(sample.z), scale),
+                );
             }
-            return TraceOut(
-                vec4<f32>(f32(normal.x), f32(normal.y), f32(normal.z), sample.w),
-                *steps,
-                t,
-            );
         }
         let axis = smallest_axis(t_max);
         if (axis == 0) {
@@ -403,7 +456,55 @@ fn march_brick(
             t_max.z += t_delta.z;
         }
     }
-    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), *steps, t);
+    return trace_miss(*steps, t);
+}
+
+fn safe_inv(dir: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        select(1.0 / dir.x, 1e30, abs(dir.x) < 1e-8),
+        select(1.0 / dir.y, 1e30, abs(dir.y) < 1e-8),
+        select(1.0 / dir.z, 1e30, abs(dir.z) < 1e-8),
+    );
+}
+
+/// Slab test: x = 1 when the ray meets the box at t ≥ 0 (else w = -1),
+/// y = t_near, z = t_far.
+fn box_hit(origin: vec3<f32>, dir: vec3<f32>, bmin: vec3<f32>, size: vec3<f32>) -> vec4<f32> {
+    let inv = safe_inv(dir);
+    let t0 = (bmin - origin) * inv;
+    let t1 = (bmin + size - origin) * inv;
+    let tn = min(t0, t1);
+    let tf = max(t0, t1);
+    let t_near = max(max(tn.x, tn.y), tn.z);
+    let t_far = min(min(tf.x, tf.y), tf.z);
+    if (t_near > t_far || t_far < 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    return vec4<f32>(1.0, t_near, t_far, 1.0);
+}
+
+/// Ray / axis-aligned box entry: xyz = outward normal of the entered face,
+/// w = entry distance. Exact for any LOD scale (box = virtual cube).
+fn box_entry(origin: vec3<f32>, dir: vec3<f32>, bmin: vec3<f32>, size: vec3<f32>) -> vec4<f32> {
+    let inv = safe_inv(dir);
+    let t0 = (bmin - origin) * inv;
+    let t1 = (bmin + size - origin) * inv;
+    let tn = min(t0, t1);
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var t = tn.x;
+    if (tn.x >= tn.y && tn.x >= tn.z) {
+        n.x = -sign(dir.x);
+    } else if (tn.y >= tn.z) {
+        n.y = -sign(dir.y);
+        t = tn.y;
+    } else {
+        n.z = -sign(dir.z);
+        t = tn.z;
+    }
+    if (dot(n, n) < 0.5) {
+        n = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    return vec4<f32>(n, t);
 }
 
 fn reinit_brick_dda(
@@ -482,55 +583,50 @@ fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bo
     return t1 >= 0.0;
 }
 
-fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
+/// `max_steps` caps brick steps, `max_t` caps distance (cube units).
+/// `lod_init` is the starting LOD ring scale and `lod_t0` is added to `t` for
+/// ring selection (1 and 0 for primary rays; secondary rays start on the ring
+/// of the surface they leave so coarse cubes never self-shadow).
+fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lod_init: i32, lod_t0: f32) -> TraceOut {
     var steps = 0u;
     var t = 0.0;
-    var lod_scale = 1;
+    var lod_scale = lod_init;
 
-    // Downward entry: jump onto the height plane when starting in open air.
-    if (skip_height() && dir.y < -1e-8) {
-        let bp0 = floor_brick(origin);
-        let col0 = column_at(bp0.x, bp0.z);
-        if (col0.x <= col0.y) {
-            let top = f32(col0.y) + 1.0;
-            if (origin.y > top) {
-                let t_plane = (top - origin.y) / dir.y;
-                if (t_plane > 0.0) {
-                    t = t_plane;
-                }
-            }
-        }
-    }
-
+    // Height-plane jumps happen in the loop, and only while the ray is still
+    // over the column that owns the plane (else it tunnels through hills).
     var brick = reinit_brick_dda(origin, dir, t);
     let step = dir_sign(dir);
     var pos = origin + dir * t;
     var t_max = vec3<f32>(
-        t_max_brick(pos.x, dir.x, brick.x),
-        t_max_brick(pos.y, dir.y, brick.y),
-        t_max_brick(pos.z, dir.z, brick.z),
+        t_max_brick(origin.x, dir.x, brick.x),
+        t_max_brick(origin.y, dir.y, brick.y),
+        t_max_brick(origin.z, dir.z, brick.z),
     );
     let t_delta = vec3<f32>(t_delta_brick(dir.x), t_delta_brick(dir.y), t_delta_brick(dir.z));
 
     for (var s = 0u; s < MAX_STEPS; s++) {
-        if (s >= frame.max_steps) {
+        if (s >= max_steps) {
             break;
         }
         steps = steps + 1u;
-        lod_scale = select_lod(lod_scale, t);
+        lod_scale = select_lod(lod_scale, t + lod_t0);
+        // Climbing above the tallest resident column: nothing left to hit.
+        if (dir.y > 0.0 && origin.y + dir.y * t > f32(frame.world_max_y) + 1.0) {
+            return trace_miss(steps, t);
+        }
 
         // Height-map air jumps: above column max (or empty) → no empty-Y crawl.
         // Looking down jumps onto the plane; sky/level advances XZ only (video height map).
         if (skip_height()) {
             if (!column_in_grid(brick.x, brick.z)) {
                 if (!ray_may_enter_height_grid_xz(origin, dir, t)) {
-                    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
+                    return trace_miss(steps, t);
                 }
                 // May re-enter the map XZ — XZ-skip without Y crawl.
                 let axis_xz = select(2, 0, t_max.x < t_max.z);
                 let t_face = select(t_max.z, t_max.x, axis_xz == 0);
                 if (t_face >= 1e29) {
-                    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
+                    return trace_miss(steps, t);
                 }
                 if (axis_xz == 0) {
                     brick.x += step.x;
@@ -541,11 +637,11 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
                     t = t_max.z;
                     t_max.z += t_delta.z;
                 }
-                lod_scale = select_lod(lod_scale, t);
+                lod_scale = select_lod(lod_scale, t + lod_t0);
                 pos = origin + dir * t;
                 brick.y = i32(floor(pos.y / BRICK_SIZE));
-                t_max.y = t_max_brick(pos.y, dir.y, brick.y);
-                if (t > 8192.0) {
+                t_max.y = t_max_brick(origin.y, dir.y, brick.y);
+                if (t > max_t) {
                     break;
                 }
                 continue;
@@ -556,15 +652,16 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
                 if (col.x <= col.y && dir.y < -1e-8) {
                     let top = f32(col.y) + 1.0;
                     let t_plane = (top - origin.y) / dir.y;
-                    if (t_plane > t + 1e-4) {
+                    let t_exit_xz = min(t_max.x, t_max.z);
+                    if (t_plane > t + 1e-4 && t_plane < t_exit_xz) {
                         t = t_plane;
-                        lod_scale = select_lod(lod_scale, t);
+                        lod_scale = select_lod(lod_scale, t + lod_t0);
                         brick = reinit_brick_dda(origin, dir, t);
                         pos = origin + dir * t;
                         t_max = vec3<f32>(
-                            t_max_brick(pos.x, dir.x, brick.x),
-                            t_max_brick(pos.y, dir.y, brick.y),
-                            t_max_brick(pos.z, dir.z, brick.z),
+                            t_max_brick(origin.x, dir.x, brick.x),
+                            t_max_brick(origin.y, dir.y, brick.y),
+                            t_max_brick(origin.z, dir.z, brick.z),
                         );
                         handled = true;
                     }
@@ -574,7 +671,7 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
                     let axis_xz = select(2, 0, t_max.x < t_max.z);
                     let t_face = select(t_max.z, t_max.x, axis_xz == 0);
                     if (t_face >= 1e29) {
-                        return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
+                        return trace_miss(steps, t);
                     }
                     if (axis_xz == 0) {
                         brick.x += step.x;
@@ -585,11 +682,11 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
                         t = t_max.z;
                         t_max.z += t_delta.z;
                     }
-                    lod_scale = select_lod(lod_scale, t);
+                    lod_scale = select_lod(lod_scale, t + lod_t0);
                     pos = origin + dir * t;
                     brick.y = i32(floor(pos.y / BRICK_SIZE));
-                    t_max.y = t_max_brick(pos.y, dir.y, brick.y);
-                    if (t > 8192.0) {
+                    t_max.y = t_max_brick(origin.y, dir.y, brick.y);
+                    if (t > max_t) {
                         break;
                     }
                     continue;
@@ -606,22 +703,22 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
             if (skip_empty() && aabb_empty(hdr)) {
                 enter = false;
             } else if (skip_canopy() && !aabb_empty(hdr)) {
-                let bmin = vec3<f32>(
-                    f32(hdr.pos.x * i32(BRICK_SIZE) + i32(hdr.aabb_min.x)),
-                    f32(hdr.pos.y * i32(BRICK_SIZE) + i32(hdr.aabb_min.y)),
-                    f32(hdr.pos.z * i32(BRICK_SIZE) + i32(hdr.aabb_min.z)),
-                );
-                let bmax = vec3<f32>(
-                    f32(hdr.pos.x * i32(BRICK_SIZE) + i32(hdr.aabb_max.x) + 1),
-                    f32(hdr.pos.y * i32(BRICK_SIZE) + i32(hdr.aabb_max.y) + 1),
-                    f32(hdr.pos.z * i32(BRICK_SIZE) + i32(hdr.aabb_max.z) + 1),
-                );
+                // Snap the fine solid AABB out to this ring's virtual-cube grid:
+                // LOD boxes are 2–4 cubes tall, so a fine-clipped AABB lets rays
+                // slide over one box's top and hit the next box's *side*.
+                let base_c = hdr.pos.xyz * i32(BRICK_SIZE);
+                // (Y top stays exact: LOD hit boxes are clipped to the real top.)
+                let lo = (vec3<i32>(hdr.aabb_min.xyz) / lod_scale) * lod_scale;
+                var hi = ((vec3<i32>(hdr.aabb_max.xyz) + vec3<i32>(lod_scale)) / lod_scale) * lod_scale;
+                hi.y = i32(hdr.aabb_max.y) + 1;
+                let bmin = vec3<f32>(base_c + lo);
+                let bmax = vec3<f32>(base_c + hi);
                 let t_aabb = ray_aabb_enter(origin, dir, bmin, bmax, t);
                 if (t_aabb < 0.0) {
                     enter = false;
                 } else {
+                    // Keep this brick's ring: the AABB above was snapped to it.
                     start_t = t_aabb;
-                    lod_scale = select_lod(lod_scale, start_t);
                 }
             }
             if (enter) {
@@ -646,82 +743,349 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
             t = t_max.z;
             t_max.z += t_delta.z;
         }
-        if (t > 8192.0) {
+        if (t > max_t) {
             break;
         }
     }
-    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
+    return trace_miss(steps, t);
 }
 
-/// Cascaded heightfield / brick-mip sun visibility (WP-E10).
-/// Near / mid / far use 1 / 8 / 16 cube strides (brick-mip). Not cube DDA rays.
-fn cascade_lit(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
-    let technique = frame.shadow_technique;
-    // Ray taps = selectable stub (lit) until a later package budgets taps.
-    if (technique == 2u || technique == 1u || frame.shadow_quality == 0u) {
+// ---------------------------------------------------------------------------
+// Lighting (linear HDR → filmic tonemap). See `renderer.rs` for the defaults.
+// ---------------------------------------------------------------------------
+
+/// One resident-cube occupancy probe (page table + brick mask). Missing ⇒ air.
+fn solid_at(v: vec3<i32>) -> bool {
+    let bp = vec3<i32>(
+        i32(floor(f32(v.x) / BRICK_SIZE)),
+        i32(floor(f32(v.y) / BRICK_SIZE)),
+        i32(floor(f32(v.z) / BRICK_SIZE)),
+    );
+    let slot = brick_slot(bp);
+    if (slot < 0) {
+        return false;
+    }
+    let local = v - bp * i32(BRICK_SIZE);
+    let index = u32(local.x) + u32(local.z) * 8u + u32(local.y) * 64u;
+    return slot_mask_bit(slot, index);
+}
+
+/// One occupancy bit straight from the header's mask (no full-header copy).
+fn slot_mask_bit(slot: i32, index: u32) -> bool {
+    let word = index >> 5u;
+    let lane = word & 3u;
+    var w: u32;
+    switch (word >> 2u) {
+        case 0u: { w = brick_headers[slot].mask0[lane]; }
+        case 1u: { w = brick_headers[slot].mask1[lane]; }
+        case 2u: { w = brick_headers[slot].mask2[lane]; }
+        default: { w = brick_headers[slot].mask3[lane]; }
+    }
+    return ((w >> (index & 31u)) & 1u) == 1u;
+}
+
+fn hash31(p: vec3<i32>) -> f32 {
+    var h = u32(p.x) * 0x8DA6B343u ^ u32(p.y) * 0xD8163841u ^ u32(p.z) * 0xCB1AB31Fu;
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    h = h ^ (h >> 15u);
+    return f32(h & 0xFFFFu) / 65535.0;
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(0.1031, 0.1030));
+    let r = q + dot(q, q.yx + 33.33);
+    return fract((r.x + r.y) * r.x);
+}
+
+/// Classic per-face voxel AO: the 8 cubes in front of the hit face, blended
+/// bilinearly across the face. 1 = open, ~0.45 = inside corner.
+fn face_ao(cell: vec3<i32>, n: vec3<i32>, hit_pos: vec3<f32>) -> f32 {
+    var u = vec3<i32>(1, 0, 0);
+    var w = vec3<i32>(0, 0, 1);
+    var fu = 0.0;
+    var fw = 0.0;
+    let local = hit_pos - vec3<f32>(cell);
+    if (n.x != 0) {
+        u = vec3<i32>(0, 1, 0);
+        w = vec3<i32>(0, 0, 1);
+        fu = local.y;
+        fw = local.z;
+    } else if (n.y != 0) {
+        u = vec3<i32>(1, 0, 0);
+        w = vec3<i32>(0, 0, 1);
+        fu = local.x;
+        fw = local.z;
+    } else {
+        u = vec3<i32>(1, 0, 0);
+        w = vec3<i32>(0, 1, 0);
+        fu = local.x;
+        fw = local.y;
+    }
+    let f = cell + n;
+    let s_un = f32(solid_at(f - u));
+    let s_up = f32(solid_at(f + u));
+    let s_wn = f32(solid_at(f - w));
+    let s_wp = f32(solid_at(f + w));
+    let c_nn = f32(solid_at(f - u - w));
+    let c_pn = f32(solid_at(f + u - w));
+    let c_np = f32(solid_at(f - u + w));
+    let c_pp = f32(solid_at(f + u + w));
+    // Corner occlusion 0..3 (two sides ⇒ fully occluded corner).
+    let a00 = select(s_un + s_wn + c_nn, 3.0, s_un + s_wn > 1.5);
+    let a10 = select(s_up + s_wn + c_pn, 3.0, s_up + s_wn > 1.5);
+    let a01 = select(s_un + s_wp + c_np, 3.0, s_un + s_wp > 1.5);
+    let a11 = select(s_up + s_wp + c_pp, 3.0, s_up + s_wp > 1.5);
+    let su = smoothstep(0.0, 1.0, clamp(fu, 0.0, 1.0));
+    let sw = smoothstep(0.0, 1.0, clamp(fw, 0.0, 1.0));
+    let occ = mix(mix(a00, a10, su), mix(a01, a11, su), sw) / 3.0;
+    return 1.0 - 0.55 * occ;
+}
+
+/// Broad occlusion from the column max-Y grid (one storage read per tap, no
+/// page-table hashing): how far nearby columns rise above this point, in 8
+/// directions at two radii, weighted toward the surface normal. Darkens wall
+/// feet, valley floors, ground under canopies and between crop rows.
+fn macro_ao(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let dirs = array<vec2<f32>, 8>(
+        vec2<f32>(1.0, 0.0), vec2<f32>(0.7071, 0.7071), vec2<f32>(0.0, 1.0), vec2<f32>(-0.7071, 0.7071),
+        vec2<f32>(-1.0, 0.0), vec2<f32>(-0.7071, -0.7071), vec2<f32>(0.0, -1.0), vec2<f32>(0.7071, -0.7071),
+    );
+    let radii = array<f32, 2>(9.0, 22.0);
+    var occ = 0.0;
+    var total = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        let d = dirs[k];
+        // Up-facing surfaces see every direction; walls only their front half.
+        let w = max(n.y, 0.0) + max(dot(d, n.xz), 0.0);
+        if (w <= 0.0) {
+            continue;
+        }
+        for (var r = 0u; r < 2u; r++) {
+            let q = p.xz + d * radii[r];
+            let col = column_at(i32(floor(q.x / BRICK_SIZE)), i32(floor(q.y / BRICK_SIZE)));
+            if (col.x <= col.y) {
+                // Rise of the column top over this point, as a slope.
+                let rise = max((f32(col.y) + 1.0 - p.y) / radii[r], 0.0);
+                // Soft saturation: a tall canopy is still only partial cover.
+                occ += rise / (1.0 + rise) * w;
+            }
+            total += w;
+        }
+    }
+    if (total <= 0.0) {
         return 1.0;
     }
-    let dist = length(pos - frame.camera_pos.xyz);
-    var stride: f32;
-    var max_taps: u32;
-    if (dist < 64.0) {
-        stride = 1.0;
-        max_taps = 24u;
-    } else if (dist < 192.0) {
-        stride = BRICK_SIZE;
-        max_taps = 20u;
-    } else {
-        stride = BRICK_SIZE * 2.0;
-        max_taps = 16u;
-    }
-    if (frame.shadow_quality == 1u) {
-        max_taps = max_taps / 2u;
-    } else if (frame.shadow_quality == 3u) {
-        max_taps = max_taps + max_taps / 2u;
-    }
+    return 1.0 - 0.6 * (occ / total);
+}
 
-    var p = pos + sun * 0.35;
-    for (var i = 0u; i < max_taps; i++) {
-        // Above-max samples use column height only (no cube DDA through grass).
+/// Far cascade: column max-Y heightfield taps with a growing stride.
+fn heightfield_lit(pos: vec3<f32>, sun: vec3<f32>, taps: u32) -> f32 {
+    var p = pos + sun * 0.5;
+    var stride = BRICK_SIZE;
+    for (var i = 0u; i < taps; i++) {
         p = p + sun * stride;
+        stride = stride * 1.25;
         if (p.y > 4096.0) {
             break;
         }
-        let bx = i32(floor(p.x / BRICK_SIZE));
-        let bz = i32(floor(p.z / BRICK_SIZE));
-        let col = column_at(bx, bz);
-        // Occlude only when the sample is at/below column max solid/grass height.
-        if (col.x <= col.y && f32(col.y) + 0.05 > p.y) {
-            return 0.32;
+        let col = column_at(i32(floor(p.x / BRICK_SIZE)), i32(floor(p.z / BRICK_SIZE)));
+        if (col.x <= col.y && f32(col.y) + 1.0 > p.y) {
+            return 0.0;
         }
     }
     return 1.0;
 }
 
-fn shade(hit: vec4<f32>, pos: vec3<f32>, dist: f32) -> vec3<f32> {
-    let bid = u32(hit.w);
-    let albedo = block_colors[bid].rgb;
-    let raw_n = normalize(hit.xyz);
-    // Far-only flatten kills sparkle on grazing flats. Near tops keep enough
-    // normal so soft-hill steps and cliffs still read as height (not a pancake).
-    let dist_w = smoothstep(120.0, 360.0, dist);
-    let top_near = smoothstep(0.75, 0.99, max(raw_n.y, 0.0)) * 0.25;
-    let flatten = max(top_near * (0.35 + 0.65 * dist_w), dist_w);
-    var n = normalize(mix(raw_n, vec3<f32>(0.0, 1.0, 0.0), flatten));
-    let sun = normalize(frame.sun_dir.xyz);
-    let lambert = max(dot(n, sun), 0.0);
-    let ambient = mix(0.22, 0.32, flatten);
-    let diffuse = mix(0.78, 0.42, flatten);
-    let lit = cascade_lit(pos, sun);
-    // Mild side contact only — strong AO washed out hill faces in the 3060 capture.
-    let side = 1.0 - smoothstep(0.2, 0.9, max(raw_n.y, 0.0));
-    let ao = 1.0 - 0.10 * side;
-    return albedo * (ambient + diffuse * lambert * lit) * ao;
+/// Sun visibility (WP-E10 Cascades): near cascade = capped brick/cube DDA toward
+/// the sun through the same skips/LOD as primary rays; far cascade = column
+/// heightfield taps. Ray taps (1) is still a lit stub; Off (2) is lit.
+fn sun_visibility(pos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, cam_dist: f32, scale: i32) -> f32 {
+    let technique = frame.shadow_technique;
+    if (technique == 2u || technique == 1u || frame.shadow_quality == 0u) {
+        return 1.0;
+    }
+    // Reach ≈ 2.4× the tallest props (trees ~2.5 m) at golden-hour sun.
+    var steps = 96u;
+    var near_range = 2400.0;
+    var reach = 900.0;
+    if (frame.shadow_quality == 1u) {
+        steps = 48u;
+        near_range = 1200.0;
+        reach = 500.0;
+    } else if (frame.shadow_quality == 3u) {
+        steps = 160u;
+        near_range = 4800.0;
+        reach = 1600.0;
+    }
+    let origin = pos + n * 0.02 + sun * 0.02;
+    if (cam_dist < near_range) {
+        // Start on the hit's own LOD ring: the hit point lies on that ring's
+        // virtual-cube face, so the first cell above it is empty (no acne),
+        // and far pixels don't pay for fine-cube shadow marching.
+        let tr = trace_world(origin, sun, steps, reach, scale, cam_dist);
+        return select(1.0, 0.0, tr.hit.w >= 0.0);
+    }
+    return heightfield_lit(origin, sun, 20u);
 }
 
-fn sky_color(dir: vec3<f32>) -> vec3<f32> {
-    let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    return mix(frame.sky_horizon.xyz, frame.sky_zenith.xyz, t);
+fn sun_dir() -> vec3<f32> {
+    return normalize(frame.sun_dir.xyz);
+}
+
+/// Sky radiance (linear): horizon haze → zenith, plus sun glow + disk.
+fn sky_color(dir: vec3<f32>, with_disk: bool) -> vec3<f32> {
+    let sun = sun_dir();
+    let h = clamp(dir.y, 0.0, 1.0);
+    var col = mix(frame.sky_horizon.xyz, frame.sky_zenith.xyz, pow(h, 0.55));
+    // Below the horizon: fade into the ground haze so the world edge melts away.
+    let below = clamp(-dir.y * 6.0, 0.0, 1.0);
+    col = mix(col, frame.fog_color.xyz, below);
+    let mu = max(dot(dir, sun), 0.0);
+    let glow = 0.10 * pow(mu, 6.0) + 0.35 * pow(mu, 64.0);
+    col += frame.sun_color.xyz * glow * (1.0 - 0.6 * below);
+    if (with_disk) {
+        col += frame.sun_color.xyz * 6.0 * smoothstep(0.99955, 0.99975, mu);
+    }
+    return col;
+}
+
+/// Aerial-perspective haze toward `dir`: horizon tint + sun forward scatter.
+fn haze_color(dir: vec3<f32>) -> vec3<f32> {
+    let sun = sun_dir();
+    let mu = max(dot(dir, sun), 0.0);
+    return frame.fog_color.xyz + frame.sun_color.xyz * (0.06 * pow(mu, 4.0) + 0.12 * pow(mu, 24.0));
+}
+
+fn apply_haze(color: vec3<f32>, dir: vec3<f32>, t: f32) -> vec3<f32> {
+    // Exponential haze reaching ~95% at fog_end; nothing before fog_start.
+    let span = max(frame.fog_end - frame.fog_start, 1.0);
+    let f = 1.0 - exp(-3.0 * max(t - frame.fog_start, 0.0) / span);
+    return mix(color, haze_color(dir), clamp(f, 0.0, 1.0));
+}
+
+/// Hemispheric ambient for normal `n`.
+fn ambient(n: vec3<f32>) -> vec3<f32> {
+    return mix(frame.ambient_ground.xyz, frame.ambient_sky.xyz, n.y * 0.5 + 0.5);
+}
+
+fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let bid = u32(tr.hit.w);
+    var albedo = block_colors[bid].rgb;
+    let n = tr.hit.xyz;
+    let ni = vec3<i32>(i32(n.x), i32(n.y), i32(n.z));
+    let pos = origin + dir * tr.t;
+    let dist = tr.t;
+    let footprint = dist * frame.grade.w;
+    let scale = tr.cell.w;
+
+    // Per-cube albedo jitter (reads as texture up close, fades before it aliases).
+    let jitter_fade = 1.0 - smoothstep(0.35, 1.2, footprint / f32(scale));
+    let h1 = hash31(tr.cell.xyz);
+    let h2 = hash31(tr.cell.xyz + vec3<i32>(17, 59, 3));
+    albedo = albedo * (1.0 + (h1 - 0.5) * 0.32 * jitter_fade);
+    albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(1.0 + (h2 - 0.5) * 0.12, 1.0, 1.0 - (h2 - 0.5) * 0.12), jitter_fade);
+
+    let sun = sun_dir();
+    let ndl = max(dot(n, sun), 0.0);
+    var vis = 0.0;
+    if (ndl > 0.0) {
+        vis = sun_visibility(pos, n, sun, dist, scale);
+    }
+
+    var ao = 1.0;
+    if (scale == 1) {
+        let fine_fade = 1.0 - smoothstep(0.6, 2.5, footprint);
+        if (fine_fade > 0.0) {
+            // Hit cube in fine space: for scale 1 the hit box is the cube itself.
+            let hit_cell = vec3<i32>(
+                i32(floor(pos.x - n.x * 0.5)),
+                i32(floor(pos.y - n.y * 0.5)),
+                i32(floor(pos.z - n.z * 0.5)),
+            );
+            ao = mix(1.0, face_ao(hit_cell, ni, pos), fine_fade);
+        }
+    }
+    let broad = macro_ao(pos + n * 0.5, n);
+    ao = ao * broad;
+
+    // Sky/bounce light also loses a bit where the sun is blocked (fake GI tint).
+    let direct = frame.sun_color.xyz * ndl * vis;
+    let amb = ambient(n) * ao;
+    return albedo * (direct * mix(0.85, 1.0, ao) + amb);
+}
+
+/// Far-field backdrop: the world below the horizon continues as fogged farmland
+/// past the resident pad (rays that leave the height grid otherwise show sky).
+fn backdrop(origin: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+    if (dir.y >= -1e-4) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    let plane_y = 1.0;
+    if (origin.y <= plane_y) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    let t = (plane_y - origin.y) / dir.y;
+    let p = origin + dir * t;
+    let bx = i32(floor(p.x / BRICK_SIZE));
+    let bz = i32(floor(p.z / BRICK_SIZE));
+    let col = column_at(bx, bz);
+    if (col.x <= col.y) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    // ~30 × 20 m fields (inch cubes), each with its own crop, row direction
+    // and shade; dark hedgerow bands between them.
+    let field = vec2<f32>(1180.0, 790.0);
+    let q = p.xz / field;
+    let cell = floor(q);
+    let f = fract(q);
+    let r = hash21(cell);
+    let r2 = hash21(cell + vec2<f32>(7.0, 3.0));
+    var crop = vec3<f32>(0.10, 0.20, 0.035); // pasture
+    if (r < 0.30) {
+        crop = vec3<f32>(0.60, 0.36, 0.05); // ripe wheat
+    } else if (r < 0.45) {
+        crop = vec3<f32>(0.42, 0.27, 0.06); // stubble
+    } else if (r < 0.60) {
+        crop = vec3<f32>(0.075, 0.16, 0.03); // dark grass
+    } else if (r < 0.70) {
+        crop = vec3<f32>(0.16, 0.09, 0.04); // tilled
+    }
+    let rows = select(p.x, p.z, r2 > 0.5);
+    crop = crop * (0.92 + 0.08 * sin(rows * 0.35));
+    crop = crop * (0.9 + 0.2 * r2);
+    let edge = min(min(f.x, 1.0 - f.x) * field.x, min(f.y, 1.0 - f.y) * field.y);
+    let hedge = 1.0 - smoothstep(10.0, 30.0, edge);
+    crop = mix(crop, vec3<f32>(0.05, 0.09, 0.025), hedge * 0.6);
+    // Melt into the pad's own grass near the resident edge (no table seam).
+    let gmin = vec2<f32>(f32(frame.height_origin_bx), f32(frame.height_origin_bz)) * BRICK_SIZE;
+    let gmax = gmin + vec2<f32>(f32(frame.height_size_x), f32(frame.height_size_z)) * BRICK_SIZE;
+    let outside = max(max(gmin - p.xz, p.xz - gmax), vec2<f32>(0.0));
+    let edge_dist = length(outside);
+    crop = mix(block_colors[2u].rgb, crop, smoothstep(40.0, 600.0, edge_dist));
+    let sun = sun_dir();
+    let lit = crop * (frame.sun_color.xyz * max(sun.y, 0.0) + ambient(vec3<f32>(0.0, 1.0, 0.0)));
+    return vec4<f32>(lit, t);
+}
+
+/// Colour grade before the tonemap: pull saturation down a touch (ACES and
+/// linear lighting push the block palette toward neon).
+fn grade(c: vec3<f32>) -> vec3<f32> {
+    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return max(mix(vec3<f32>(luma), c, 0.9), vec3<f32>(0.0)) * frame.grade.x;
+}
+
+/// ACES filmic fit (Narkowicz 2015).
+fn tonemap(x: vec3<f32>) -> vec3<f32> {
+    let a = x * (2.51 * x + 0.03);
+    let b = x * (2.43 * x + 0.59) + 0.14;
+    return clamp(a / b, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
 fn heatmap_color(steps: u32) -> vec3<f32> {
@@ -757,19 +1121,30 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     );
     let origin = frame.camera_pos.xyz;
 
-    let traced = trace_world(origin, dir);
+    let traced = trace_world(origin, dir, frame.max_steps, 8192.0, 1, 0.0);
     var color: vec3<f32>;
     if (frame.debug_mode == 1u) {
         color = heatmap_color(traced.steps);
     } else if (traced.hit.w < 0.0) {
-        // Sky only — never fog with far-plane length (that painted solid beige).
-        color = sky_color(dir);
+        let far = backdrop(origin, dir);
+        if (far.w >= 0.0) {
+            color = apply_haze(far.xyz, dir, far.w);
+        } else {
+            color = sky_color(dir, true);
+        }
+        color = tonemap(grade(color));
     } else {
-        let hit_pos = origin + dir * traced.t;
-        color = shade(traced.hit, hit_pos, traced.t);
-        // Hit-distance haze (ENGINE Stage 1 minimum). Uses traced.t only — not far-plane.
-        let fog_t = smoothstep(frame.fog_start, frame.fog_end, traced.t);
-        color = mix(color, frame.fog_color.xyz, fog_t);
+        color = shade(traced, origin, dir);
+        color = apply_haze(color, dir, traced.t);
+        color = tonemap(grade(color));
+    }
+    // Tiny dither so the sky gradient doesn't band in 8-bit.
+    let d = hash21(in.clip.xy) - 0.5;
+    if (frame.grade.z > 0.5) {
+        color = linear_to_srgb(color) + d / 255.0;
+    } else {
+        // The sRGB target encodes for us; dither in the encoded domain ≈ linear/12.
+        color = max(color + d / 1024.0, vec3<f32>(0.0));
     }
     return vec4<f32>(color, 1.0);
 }

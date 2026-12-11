@@ -251,7 +251,7 @@ Settle → pile stamp is **WP-P01**. Acceptance: `E09_AIRBORNE_ACCEPTANCE` (1000
 | `DeviceLimitRequest` / `required_device_limits()` | Floors merged into `GpuContext` wgpu limits |
 | `batch_all_bricks` / `upload_channel` | Uncapped bootstrap + sim→render channel (walkable path) |
 
-`voxel-march` re-exports these for I01. Page-table size (`32768`) and `MAX_RESIDENT_BRICKS` (`16384`) must match `march.wgsl` (raised for the ~4× walkable campus).
+`voxel-march` re-exports these for I01. Page-table size (`65536`) and `MAX_RESIDENT_BRICKS` (`32768`) must match `march.wgsl` (raised for the walkable farm pad, ~22 k bricks).
 
 ## Streaming & world size
 

@@ -38,7 +38,7 @@ pub use cpu_trace::{
 };
 pub use fly::FlyCamera;
 pub use lod::{LodConfig, LodConfigError, LodScale, select_lod, snap_voxel};
-pub use renderer::{MarchHudCounters, MarchRenderer};
+pub use renderer::{MarchHudCounters, MarchRenderer, SceneLighting};
 pub use shadow::{CascadeSplits, ShadowQuality, ShadowTechnique, heightfield_cascade_lit};
 pub use skip::{BrickLocalAabb, ColumnSkip, ColumnSkipGrid, SkipFlags};
 pub use upload::{

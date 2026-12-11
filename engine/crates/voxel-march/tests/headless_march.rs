@@ -240,9 +240,11 @@ fn gpu_looking_down_puts_ground_in_lower_fov() {
     let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
     renderer.upload_initial(device, queue, batch_all_bricks(&test_map()));
 
-    // Over the slab, looking steeply down — sky/horizon toward the top of the
-    // frame, ground toward the bottom when NDC Y matches wgpu clip space.
-    let camera = CameraSnapshot::new([32.0, 28.0, 32.0], 0.0, -1.05);
+    // Over the slab, looking down — sky toward the top of the frame, ground
+    // toward the bottom when NDC Y matches wgpu clip space. Pitch keeps the top
+    // row ~6° above the horizon: below it the far-field farmland backdrop
+    // (not sky) is drawn, which would make both rows ground-coloured.
+    let camera = CameraSnapshot::new([32.0, 28.0, 32.0], 0.0, -0.5);
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("march_orient_encoder"),

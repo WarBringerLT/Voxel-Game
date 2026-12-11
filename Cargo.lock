@@ -1861,6 +1861,7 @@ dependencies = [
  "voxel-blocks",
  "voxel-bricks",
  "voxel-upload",
+ "voxel-walkable-map",
  "voxel_engine",
  "wgpu",
 ]
