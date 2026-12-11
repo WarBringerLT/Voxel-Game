@@ -214,4 +214,4 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Added `engine/crates/voxel-upload`: `UploadBudget` / `UploadQueue` (per-frame brick + MB caps), dirty coalesce, `UploadCounters`, `ResidentBricks` atlas mirror, `required_device_limits()` floors; page-table `mix3_page` matches WGSL (#30); `GpuBrickHeader` includes E07 AABBs (112 B).
 - `voxel_engine::gpu` merges those floors into wgpu `Limits` (clamped to the adapter). `voxel-march` re-exports the upload API and wraps residency with E07 column skips; walkable sim drains via the budgeted queue.
 - Tests: synthetic dirty storm respects caps; counters queryable; repeat edits do not grow resident unboundedly; page-hash vectors.
-- Branch: `cursor/wp-e05-budgeted-upload-bad4`
+- Branch: `cursor/wp-e05-budgeted-upload-bad4` · **Merged** #32 (`e6c72bf`)
