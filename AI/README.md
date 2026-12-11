@@ -18,7 +18,7 @@ Do **not** put secrets, personal saves, or large binaries here. Do **not** dupli
 
 ## Conventions (**required**)
 
-1. After a meaningful change (docs contract, new package, merged behaviour), append a dated entry to `CHANGELOG.md`.  
+1. After a meaningful change (docs contract, new package, merged behaviour), append a dated entry to the **bottom** of `CHANGELOG.md` (never insert at the top — parallel agents conflict).  
 2. When a decision locks, update `DECISIONS.md` **and** the canonical doc (VISION/PERFORMANCE/…).  
 3. Before ending a session, refresh `HANDOFF.md` (branch, PR, next WP ids).  
 4. Work packages in `docs/WORK_PACKAGES.md` own implementation; `AI/` only caches status.  

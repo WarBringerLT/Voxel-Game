@@ -13,7 +13,8 @@ Bite-sized, **parallel-safe** packages. Claim via PR + note in [`AI/HANDOFF.md`]
 | Gameplay A★ | WP-G*, WP-P*, WP-V* | `game/` sim | Python server internals |
 | MP server | WP-N01, N02 | `server/` | Voxel brick formats |
 | MP client/UI | WP-N03–N05, U-MP | `game/` net + menus | Authoritative sim on peer |
-| Content | WP-C*, WP-T* | `assets/` | Engine tracer |
+| Content | WP-C* | `assets/` (+ content crates under `engine/crates/` when needed) | Engine tracer |
+| Tools | WP-T* | `tools/` (Python under `tools/voxelize/`, `tools/blender/`; Rust tools under `tools/crates/`) | Engine tracer |
 
 Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully.
 
@@ -31,64 +32,115 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 
 ## Tier 1 — Engine (Rust + wgpu)
 
+### Walkable test build (owner milestone — before full Stage 1 exit)
+
+Owner ask (2026-12-11): engine/shell, gravity, physics, rendering, and a small map for testing — then polish and F3 metrics. Full Stage 1 exit (LOD, cascades, debris, `homestead_01`, WP-E11) comes **after** this milestone.
+
+```
+E01 ✓ → E02 ∥ E04 ∥ E12
+         ↘ E05-min + E06 ↘
+C01 ✓ → C06 ─────────────→ I01 (voxel_game walkable)
+P00 (player) ─────────────→ I01
+```
+
+**Exit of this milestone (WP-I01):** window open; procedural test map rendered by the primary marcher; player walks/jumps under gravity with voxel collision and first-person look; F3 overlay on by default; frames-and-exit mode for automated runs on the owner's 3060 PC with screenshots / frame stats.
+
 ### WP-E01 — Engine skeleton
-- **Docs:** REPO_LAYOUT, SETTINGS, engine/README  
-- **Scope:** Rust crate + wgpu device on NVIDIA path; tests harness  
-- **Done when:** builds; README build cmd  
+- **Status:** **COMPLETE** on `main` (`edc3cc5`, PR #8). Owner 3060 check passed 2026-12-11 (~16:14 UTC): `build_release.bat` OK, RTX 3060 selected over integrated Radeon, GPU self-test passed.
+- **Docs:** REPO_LAYOUT, SETTINGS, engine/README
+- **Owns:** root Cargo workspace; crate `voxel_engine` (`engine/`); thin exe crate `voxel_game` (`game/`); Vulkan-only wgpu device + NVIDIA-first adapter selection; headless GPU self-test
+- **Non-scope:** window/surface (E04); bricks (E02); shaders / `wgsl` feature (E06); raised device limits (E05)
+- **Done when:** `cargo build --release` produces `target/release/voxel_game`; README build cmd; `--require-nvidia` path documented
 - **Parallel-safe:** with WP-C01, WP-N01, WP-T01
 
 ### WP-E02 — 8³ bricks + edits
-- **Docs:** DATA, ENGINE  
-- **Done when:** mask + palette roundtrip tests  
-- **Parallel-safe:** with WP-E04, WP-S01
+- **Docs:** [DATA.md](architecture/DATA.md) brick encodings A/B/C; [ENGINE.md](architecture/ENGINE.md) bricks + axes
+- **Depends on:** E01 (workspace); C01 (block ids / solidity)
+- **Owns:** a leaf crate under `engine/crates/` for the brick world (name left to the implementing PR). CPU-side sparse brick map, occupancy mask, local palette / cell payload, revision + dirty tracking, solid queries and bulk writes used by the marcher, player collision, and test-map generator
+- **Non-scope:** GPU upload (E05); height map (E03); streaming residency (S01); disk formats for stock maps (C02)
+- **Exposes / consumes:** consumes `block_id` and solidity rules from `voxel-blocks` / DATA (occupancy vs `SOLID` — D35). Exposes world edit + query APIs to E06, P00, C06, I01 — **cite the merged E02 crate's public API**; do not invent type names here ahead of that merge
+- **Done when:**
+  - Unit tests: allocate brick on first solid write; occupancy mask matches solids; dense palette roundtrip; empty brick GC or omit-from-map; revision bumps on edit; dirty set enumerates edited bricks
+  - Negative cube coords use Euclidean brick/cell mapping ([ENGINE.md](architecture/ENGINE.md) "World axes")
+- **Parallel-safe:** with E04, E12, N*, T*
 
 ### WP-E03 — Height map
-- **Depends on:** E02 · **Done when:** incremental max-Y correct  
-- **Parallel-safe:** with E05 after E02
+- **Docs:** ENGINE, DATA (`height_map`), PERFORMANCE (height-map skip)
+- **Depends on:** E02
+- **Owns:** per-column max solid Y (1 sample per 1×1 cube column for starter); incremental update on edits
+- **Non-scope:** canopy min/max (later / E07); streaming mips
+- **Done when:** after a solid write/clear, queried max-Y for that column is correct; bulk edit test updates many columns
+- **Parallel-safe:** with E05 after E02 · **Not required for walkable I01**
 
 ### WP-E04 — Window + threads
-- **Docs:** SETTINGS, PERFORMANCE  
-- **Done when:** present + worker stubs join clean  
-- **Parallel-safe:** with E02
+- **Docs:** [SETTINGS.md](ux/SETTINGS.md) thread model + boot; PERFORMANCE present budget
+- **Depends on:** E01
+- **Owns:** OS window + wgpu surface; present path; thread / worker stubs that join clean on exit; fixed-step update loop; input (keyboard/mouse); hooks a later package fills for "render this frame" and "step player/world"; adapter re-selection that **drops adapters failing surface support before ranking** (E01 ranked without a surface)
+- **Non-scope:** splash/main menu UI chrome (U01); ray marcher (E06); player controller (P00)
+- **Exposes / consumes:** consumes `GpuContext` / adapter policy from E01. Exposes frame loop + input + render/player hooks to E06, P00, E12, I01 — **cite the merged E04 API**
+- **Open (recommend):** scripted input replay + frame capture flags on `voxel_game` so Cloud Agents can drive WASD/mouse and grab screenshots on the owner's 3060 PC unattended. If E04 lands these, I01/E06/E12 done-when may require a 3060 captured run; if not, I01 owns a minimal capture path
+- **Done when:** window presents clear color at vsync/default; surface-supported adapter selected; workers join on close; input events reachable from the update hook; CI or local smoke does not hang
+- **Parallel-safe:** with E02, E12, C06 authoring, N*
 
 ### WP-E05 — Budgeted GPU upload
-- **Docs:** PERFORMANCE (VRAM)  
-- **Done when:** capped bricks/MB/frame; HUD counts  
-- **Parallel-safe:** no
+- **Docs:** [PERFORMANCE.md](architecture/PERFORMANCE.md) VRAM + upload bucket; ENGINE GPU upload strategy
+- **Depends on:** E02, E04 (device/queue; surface optional for headless upload tests)
+- **Owns:** CPU→GPU brick page/atlas upload path; per-frame caps (bricks and MB); dirty-brick drain; HUD counters for dirty bricks / upload MB (may feed E12)
+- **Walkable minimum (required by E06/I01):** enough of this package (or an E06-owned interim) to get **all bricks of the small C06 test map** onto the GPU once (and again after test edits if any). Caps, staging rings, and eviction may be stubs.
+- **Deferred to post-walkable / full E05:** strict bricks/MB/frame caps under edit storms; double-buffer; warm-residency interplay with S01; production HUD wiring beyond counters E12 can read
+- **wgpu:** raise `device` limits above defaults as needed for the atlas/buffers (E01 left defaults). Do **not** add the `wgsl` feature here — E06 owns that
+- **Done when (full package):** capped upload respected under a synthetic dirty storm; counters visible or queryable; no unbounded VRAM growth on repeat edits
+- **Done when (walkable minimum):** C06 map bricks resident on GPU; E06 can march them
+- **Parallel-safe:** after E02; coordinate with E06 if E06 carries the interim upload
 
 ### WP-E06 — Primary ray marcher
-- **Done when:** fly cam + CPU hit tests  
-- **Parallel-safe:** no
+- **Docs:** [ENGINE.md](architecture/ENGINE.md) ray marching + Hit; PERFORMANCE primary visibility; axes/camera pose in ENGINE
+- **Depends on:** E02, E04; walkable-minimum E05 (or interim upload inside this PR); C01 colours
+- **Owns:** primary visibility into the E04 swapchain (or engine render hook): brick-grid DDA → masked cube DDA; palette tint / Lambert-enough shading for readable blocks; camera from P00 (FP) or a fly-cam stub for early screenshots; enable wgpu **`wgsl`** feature on `voxel_engine` (E01 shipped `std`+`vulkan` only)
+- **Non-scope:** empty-brick/height/canopy skips + step heatmap (E07); LOD rings (E08); cascades (E10); leave-world debris draw (E09)
+- **Exposes / consumes:** consumes brick queries from E02, GPU bricks from E05-min, camera eye+yaw+pitch from P00 (ENGINE heading). Exposes "draw world" to I01 via E04's render hook — **cite merged APIs**
+- **Done when:**
+  - Fly or walk cam sees C06 solids with distinct block colours from `blocks.toml`
+  - CPU reference hit test agrees with GPU on a fixture ray (or documented tolerance)
+  - On ref HW (or CI lavapipe for correctness-only): frames present without device loss
+  - Prefer: 3060 PC captured frames via E04/I01 automation when available
+- **Parallel-safe:** no (needs E02+E04); can parallel P00/C06 until glue in I01
 
-### WP-E07 — Skips + step heatmap
-- **Docs:** PERFORMANCE  
-- **Done when:** skips reduce steps; heatmap on  
-- **Parallel-safe:** with E08 after E06
+### WP-E07 — Skips + step heatmap · **After walkable**
+- **Docs:** PERFORMANCE · **Depends on:** E06 · **Done when:** skips reduce steps vs E06 baseline; heatmap toggle works · **Parallel-safe:** with E08 after E06
 
-### WP-E08 — LOD ring 1
-- **Done when:** 2× far / 1× near + hysteresis  
-- **Parallel-safe:** with E07/E09
+### WP-E08 — LOD ring 1 · **After walkable**
+- **Depends on:** E06 · **Done when:** 2× far / 1× near + hysteresis · **Parallel-safe:** with E07/E09
 
-### WP-E09 — Leave-world entity cubes
-- **Done when:** 1k airborne without per-frame brick dirty storm  
-- **Parallel-safe:** with E07/E08
+### WP-E09 — Leave-world entity cubes · **After walkable**
+- **Docs:** PHYSICS, PERFORMANCE, ENGINE entity table · **Depends on:** E06 (draw path), E02 · **Done when:** 1k airborne without per-frame brick dirty storm · **Parallel-safe:** with E07/E08
 
-### WP-E10 — Cascade shadow default
-- **Docs:** PERFORMANCE shadows, SETTINGS technique dropdown  
-- **Done when:** Cascades default works; Ray taps/Off selectable stubs  
-- **Parallel-safe:** after E06
+### WP-E10 — Cascade shadow default · **After walkable**
+- **Docs:** PERFORMANCE shadows, SETTINGS technique dropdown · **Depends on:** E06 · **Done when:** Cascades default works; Ray taps/Off selectable stubs · **Parallel-safe:** after E06
 
-### WP-E11 — 3060 acceptance scene
-- **Docs:** PERFORMANCE targets  
-- **Done when:** ≥60 FPS default on ref HW **or** gaps filed  
+### WP-E11 — 3060 acceptance scene · **Stage 1 EXIT (after walkable + fixture)**
+- **Docs:** PERFORMANCE targets, STAGE1_VERTICAL_SLICE · **Depends on:** E07, E08, E10, C02, E12, I01 (or successor New Game path)
+- **Done when:** ≥60 FPS typical farm view on ref HW **or** gaps filed; HUD shows ray steps / dirty / upload; `build_release.bat` green; captured 3060 evidence preferred
 - **Parallel-safe:** N/A
+
+### WP-E12 — F3 debug overlay
+- **Docs:** PERFORMANCE profiling hooks; owner request recorded in `AI/USER_REQUIREMENTS.md` when the implementing PR lands
+- **Depends on:** E04 (window/input/frame times). Can land before E06 with GPU% stubbed
+- **Owns:** a leaf crate under `engine/crates/` for the overlay; panel **on by default**, toggled with **F3**; shows at least FPS, low avg, high avg, GPU %, CPU %, RAM MB and %. Metric formulas and sampling live in the crate — this entry does not redefine them
+- **Non-scope:** settings menu page for overlay (U02 may link later); replacing E11 acceptance HUD requirements (ray steps / dirty / upload may appear here or beside it)
+- **Done when:** F3 toggles visibility; defaults on; values update while the walkable build runs; unit tests for toggle/state; optional 3060 screenshot with overlay visible
+- **Parallel-safe:** with E02, E04, P00, C06
 
 ---
 
 ## Tier 1b — Streaming
 
 ### WP-S01 — Chunk residency + hysteresis
-- **Docs:** STREAMING · **Depends on:** E02  
+- **Docs:** [STREAMING.md](architecture/STREAMING.md)
+- **Depends on:** E02 · **Not required for walkable I01** (test map stays fully resident)
+- **Owns:** hot/warm/cold residency rings + load/unload hysteresis around focus
+- **Non-scope:** async stock file I/O (S02); delta apply (S03)
+- **Done when:** entering R_load mounts; leaving R_unload + time gate unmounts; no thrash at the boundary in a unit test
 - **Parallel-safe:** with E04+
 
 ### WP-S02 — Async stock I/O
@@ -105,23 +157,64 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 
 ## Tier 1c — Content / tools
 
-### WP-C01 — Blocks table export · **Parallel-safe:** yes  
-### WP-T01 — Voxelize stub · **Parallel-safe:** yes  
-### WP-T02 — Blender stub · **Depends on:** T01  
-### WP-C02 — `homestead_01` stock fixture
-- **Docs:** WORLD_AND_SAVES, FARMING_SIM_LOOP  
-- **Scope:** house, grass field, lawnmower pad, **bunker silo**, within size envelope  
-- **Done when:** loadable by id  
-- **Parallel-safe:** with E04+  
+### WP-C01 — Blocks table export
+- **Status:** **COMPLETE** on `main` (`b1a0fa4`, PR #6)
+- **Owns:** `assets/blocks.toml`; crate `engine/crates/voxel-blocks`
+- **Docs:** BLOCKS.md, DATA.md · **Parallel-safe:** yes
+
+### WP-T01 — Voxelize stub
+- **Status:** **COMPLETE** on `main` (`fac0f62`, PR #7)
+- **Owns:** `tools/voxelize/`; `.vmodel` v1 encoding section in DATA.md
+- **Parallel-safe:** yes
+
+### WP-T02 — Blender stub
+- **Depends on:** T01 · **Docs:** DATA authoring pipeline; ENGINE "From Blender"
+- **Owns:** `tools/blender/` export that applies `(x,y,z)→(x,z,y)` before voxelize; one closed material-per-shell path
+- **Non-scope:** shipping Blender itself; large binary brick `.vmodel` version
+- **Done when:** a tiny Blender mesh exports to a `.vmodel` that `tools/voxelize` tests accept; README states the axis swap
+- **Parallel-safe:** after T01
+
+### WP-C06 — Procedural walkable test map
+- **Docs:** ENGINE axes/units; BLOCKS / `assets/blocks.toml`; PHYSICS collision solids
+- **Depends on:** E02, C01 · **Does not depend on** C02 / streaming
+- **Owns:** code-generated small map (engine or game helper — pick one crate and document it), **not** stock id `homestead_01`. Deterministic seed optional
+- **Contents (minimum):** flat ground; a slope or hill; 1-cube steps; a wall; an overhang/cave lip; ≥3 non-air block types from `blocks.toml` (e.g. dirt, grass_top, stone, marker_yellow). Big enough to walk for several seconds; small enough to generate in **≪ 1 s** on a laptop CPU
+- **Non-scope:** authored art; plot polygons; bunker silo A★ props; 1280² envelope
+- **Exposes:** a load/build function I01 calls after E02 world exists — **cite merged API**
+- **Done when:** unit test builds map under a time budget (e.g. <200 ms debug); world reports expected solid counts / known landmarks; player spawn cube is free air with solid underfoot
+- **Parallel-safe:** with E04, E06, P00 after E02
+
+### WP-C02 — `homestead_01` stock fixture · **After walkable**
+- **Docs:** WORLD_AND_SAVES, FARMING_SIM_LOOP, STAGE1_ASTAR_HANDOFF fixture guidance, art refs/07
+- **Depends on:** E02; practically E04 for interactive load · **Not on walkable critical path**
+- **Scope:** SE house + one barn; grass field objective; bunker silo; mower pad; asphalt stub; height flat near starter
+- **Non-scope:** full 1280² density; shipping-density foliage; plot purchase data beyond stubs
+- **Done when:** loadable by stock id `homestead_01`; envelope contract unchanged (1280²); Stage 1 may resident only a campus window
+- **Parallel-safe:** with E04+ once E02 exists
+
 ### WP-C03 — (parked) extra maps — do not start until multi-map unlocked
+
+### WP-I01 — Walkable test build (`voxel_game`)
+- **Docs:** this section; SETTINGS boot; ENGINE axes; PHYSICS player
+- **Depends on:** E04, E02, E06 (+ E05-min), P00, C06, E12 (overlay may ship same PR or immediately before)
+- **Owns:** wiring in `game/` (`voxel_game` exe): open window → build C06 map → upload/march → run P00 → present; **frames-and-exit** (or scripted) mode for automated runs; README "how to walk around"
+- **Non-scope:** Main Menu / New Game (U01); `homestead_01` (C02); MP; A★ gameplay
+- **Done when:**
+  - Manual: WASD + mouse look + jump on C06; F3 overlay visible by default
+  - Automated: process exits 0 after N frames (and/or captures screenshot + frame stats when E04 automation exists)
+  - Prefer evidence from owner's RTX 3060 PC (unattended build + screenshots allowed)
+- **Parallel-safe:** N/A integration
 
 ---
 
 ## Tier 2 — UX / saves
 
 ### WP-U01 — Splash → Main Menu
-- **Docs:** MENUS, SETTINGS · **Depends on:** E04  
-- **Parallel-safe:** with E05+, N03 shell
+- **Docs:** MENUS_AND_FLOW, SETTINGS · **Depends on:** E04  
+- **Owns:** in-process splash → Main Menu shell (New/Continue/Load/Settings stubs OK)
+- **Non-scope:** walkable I01 may ship first with a direct-into-world path; U01 replaces that for Stage 2
+- **Done when:** boot reaches Main Menu without a separate launcher process; Quit works
+- **Parallel-safe:** with E05+, N03 shell · **Not on walkable I01 critical path**
 
 ### WP-U02 — Settings + graphics knobs (incl. shadow technique, liters display)
 - **Parallel-safe:** with U03
@@ -133,7 +226,11 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 
 ### WP-U04 — Pause overlay · **Depends on:** U02, U03, G01
 
-### WP-U05 — Profile username create/change
+### WP-U05 — Profile username create/change + rename-on-taken
+- **Docs:** multiplayer/UX.md "Name already taken" (D27), SETTINGS Profile
+- **Depends on:** U01 (menus); N03 for live Join/Host · **Parallel-safe:** shell with U02
+- **Owns:** profile username create/change; **Disconnect** / **Change & Connect** rename prompt when HelloReject 7
+- **Done when:** colliding join shows the UX.md prompt; Change & Connect retries Hello with the new name
 
 ### WP-U06 — Minimap + full map on `M`
 - **Docs:** MAP_UI.md (FoW off v1; owned/unowned colours; whole **1280²** map; no atlas labels/fences/vehicles)  
@@ -145,7 +242,6 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 - **Docs:** MAP_UI.md, PLOTS.md, SHOPS_AND_UPGRADES.md  
 - **Done when:** click plot/POI → stats + Buy/Lease actions wired  
 - **Depends on:** U06, G07/G08
-- **Docs:** multiplayer/UX · **Parallel-safe:** with U02
 
 ---
 
@@ -197,7 +293,16 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 
 ## Tier 2/3 — Physics
 
-### WP-P01 — Debris CPU leave-world settle → piles  
+### WP-P00 — Player capsule + first-person camera (**walkable**)
+- **Docs:** [PHYSICS.md](architecture/PHYSICS.md) Player; [ENGINE.md](architecture/ENGINE.md) axes / heading / units (D05, D28–D30)
+- **Depends on:** E02 (solid queries), E04 (input + fixed step). Rendered view needs E06 but controller unit tests do not
+- **Owns:** player controller in `engine/` or `game/` (document choice): gravity, walk/sprint, jump (~1.2 m), auto-step 1 cube, swept capsule vs solids (no tunneling), grounded detection, first-person yaw/pitch camera at realistic eye height. Capsule ≈ 0.35 m radius × 1.7 m height → ~14 × 67 cubes
+- **Non-scope:** vehicles (V01); interact/reach ray beyond what camera already needs; debris; network prediction
+- **Exposes:** pose (eye position cubes + yaw + pitch) to E06/I01 each tick — **cite merged API**
+- **Done when:** unit tests cover fall onto floor, walk into wall, step up 1 cube, hit overhang head, jump clearance; manual/I01: WASD + mouse on C06
+- **Parallel-safe:** with E06, C06 after E02/E04
+
+### WP-P01 — Debris CPU leave-world settle → piles · **After walkable**
 ### WP-P02 — GPU flight plans  
 ### WP-P03 — Mass-cut → piles (not inventory-primary)  
 **Docs:** PHYSICS, PERFORMANCE · **Parallel-safe:** P02∥P03 after P01
@@ -209,32 +314,40 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 Docs lane: `docs/multiplayer/{PROTOCOL,PACKET_DESIGN,SECURITY,ARCHITECTURE,UX}.md`
 
 ### WP-N01 — Framing + Python Hello (cleartext)
-- **Docs:** PACKET_DESIGN, PROTOCOL, `server/README.md`  
-- **Scope:** TCP :43933, magic `VXMP`, LE frames, max sizes, Hello/Ack/Reject, username validate, max 4  
-- **Done when:** two clients/netcats complete Hello; oversized frame rejected  
-- **Parallel-safe:** **yes with all WP-E\***  
+- **Status:** **COMPLETE** on `main` (`8d31a9e`, PR #9)
+- **Docs:** PACKET_DESIGN ("Handshake wire format"), PROTOCOL, `server/README.md`
+- **Owns:** `server/vxmp_server/`; TCP :43933; vectors in `handshake_vectors.json`
 
 ### WP-N01b — Session crypto handshake
-- **Docs:** SECURITY (X25519 + ChaCha20-Poly1305 + seq replay)  
+- **Docs:** SECURITY (X25519 + ChaCha20-Poly1305 + seq replay); PACKET_DESIGN "Open for later packages"
 - **Depends on:** N01  
+- **Also owns from that open list:** replay `WINDOW` size; `Ping`/`Pong` sharing opcode `0x00F0`; liveness ping so vanished peers free slots
 - **Done when:** CryptoReady; encrypted Ping works; replayed seq dropped  
 - **Parallel-safe:** with E* / C*
 
+### WP-N01c — Unique usernames (server) — **COMPLETE** on `main` (`a534597`, PR #12)
+- **Lock:** D27 · **Docs:** PACKET_DESIGN username uniqueness; UX.md "Name already taken"
+- **Owns (done):** server `USERNAME_TAKEN` (reason 7); case-insensitive compare
+- **Client remaining:** rename prompt UI is **WP-U05** (full contract in UX.md)
+
 ### WP-N02 — Session relay (HostAnnounce / SessionInfo / peers)
 - **Depends on:** N01b  
+- **Also:** post-handshake disconnect-reason opcode (shared with N07 per PACKET_DESIGN open list)
 - **Done when:** host+1 peer listed encrypted  
 - **Parallel-safe:** with E* / G* until world sync
 
 ### WP-N03 — Rust client net module
-- **Docs:** PROTOCOL, PACKET_DESIGN, SECURITY  
-- **Depends on:** U01, N01b  
-- **Done when:** connect API; peer cannot inject world ops  
-- **Parallel-safe:** with G* if feature-flagged
+- **Docs:** PROTOCOL, PACKET_DESIGN ("Handshake wire format"), SECURITY  
+- **Depends on:** N01 (cleartext Hello can land before U01); crypto features need N01b  
+- **Owns:** leaf crate under `engine/crates/` (or `game/` net module — document choice) + small CLI client that completes Hello against `server/vxmp_server`
+- **Done when:** connect API; CLI Hello/Ack against local server; peer cannot inject world ops  
+- **Parallel-safe:** with G* / walkable E* if feature-flagged
 
 ### WP-N04 — Chunked delta transfer + integrity
 - **Docs:** PACKET_DESIGN Transfer*, SECURITY hashes  
 - **Depends on:** N03, U03  
 - **Scope:** TransferOffer/Chunk/Ack/Resume; zstd; BLAKE3 per-chunk + whole; backpressure; apply only after verify  
+- **Also from PACKET_DESIGN open list:** zstd capability field (append under Hello minor bump)
 - **Done when:** join applies stock+delta; corrupt chunk detected; mid-disconnect resume path stubbed  
 - **Parallel-safe:** after U03 delta format stable
 
@@ -283,14 +396,17 @@ Author ~10/15/4–5/3 tiers; use [art/MAP_IMAGE_GEN_PROMPT.md](art/MAP_IMAGE_GEN
 
 ---
 
-## Suggested first parallel wave after WP-D01
+## Suggested waves (walkable first)
 
 ```
-WP-E01 ─── WP-E02 ─── WP-E03
-   └────── WP-E04 ─── WP-E05 ─── WP-E06 ─── E07/E08/E09/E10
-WP-C01, WP-C02 (map)
-WP-N01 ─── WP-N01b ─── WP-N02   ← server lane (crypto), no engine wait
-WP-T01
-```
+Done on main: D01, E01, C01, T01, N01, CI
 
-Then: U01 + G01 + N03/N04/N06 when menus + saves exist.
+Walkable (owner "where's the game?" path)
+  E02 ∥ E04 ∥ E12 ∥ C06(after E02) ∥ P00(after E02+E04) ∥ N03(cleartext)
+       └─ E05-min + E06 → I01 → pixels + WASD on 3060
+
+Then Stage 1 exit spine
+  E03, S01, E05-full, E07, E08, E09, E10, C02, U01 → E11
+
+MP continues in parallel: N01b → N02 → N04… (see PACKET_DESIGN open list)
+```

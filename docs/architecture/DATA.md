@@ -12,6 +12,8 @@ How blocks, materials, and voxel models are identified and stored. Implementers 
 
 Never renumber shipped IDs; deprecate with a tombstone row instead.
 
+**Open point: tombstone row format.** No doc defines it and the `voxel-blocks` loader rejects unknown keys, so a tombstone cannot be written today. No Stage 1 package retires a block. Recommended when one does: keep the row with its `id` and `name`, and add `deprecated = true` plus an optional `replaced_by = <id>` that loaders use to map old cells forward. Adding a tombstone bumps `content_version`.
+
 ## Materials and colours
 
 Each block row:
@@ -21,12 +23,38 @@ Each block row:
 | `id` | u16 | Stable |
 | `name` | string | snake_case key |
 | `base_color` | RGBA8 sRGB | Display / albedo tint |
-| `roughness` | u8 | 0–255 |
-| `metalness` | u8 | usually 0 for organic |
-| `flags` | bitfield | `SOLID`, `CUTTABLE`, `GATHERABLE`, `PILEABLE`, `REPLACEABLE`, `FLUID` (future) |
+| `roughness` | u8 | 0–255. Optional in `blocks.toml`; default 255 (D33) |
+| `metalness` | u8 | usually 0 for organic. Optional in `blocks.toml`; default 0 (D33) |
+| `flags` | u8 bitfield | `SOLID`, `CUTTABLE`, `GATHERABLE`, `PILEABLE`, `REPLACEABLE`, `FLUID` (future). Bit positions below |
 | `mass_g` | u16 | per cube, for debris / piles |
 | `sell_price` | i32 | Stage 2+; 0 = not sellable |
-| `voxel_model` | optional ref | multi-cube prop; most terrain blocks are single-cube |
+| `voxel_model` | optional ref | multi-cube prop; most terrain blocks are single-cube. Not a `blocks.toml` key yet (open point below) |
+
+The file form of a row is in [BLOCKS.md](../content/BLOCKS.md) under "File format".
+
+### Flag bits (D31)
+
+`blocks.toml` stores flags by name. Wherever flags are stored as a number (GPU palette buffer, binary tables, network), they are one `u8` with these bits:
+
+| Bit | Value | Flag |
+|---:|---:|---|
+| 0 | `0x01` | `SOLID` |
+| 1 | `0x02` | `CUTTABLE` |
+| 2 | `0x04` | `GATHERABLE` |
+| 3 | `0x08` | `PILEABLE` |
+| 4 | `0x10` | `REPLACEABLE` |
+| 5 | `0x20` | `FLUID` (reserved; no starter block uses it) |
+| 6–7 | | Reserved, written as 0. A reader ignores them |
+
+These are the values `voxel_blocks::BlockFlags::bits()` already returns. A seventh flag takes bit 6; a ninth needs a wider type and a `content_version` bump. Bricks and saves store `block_id` only, never flags; flags always come from the table.
+
+### Occupancy and solidity (D36)
+
+- A cell is **occupied** when its `block_id` is not 0. The 512-bit brick mask and the ray marcher use occupancy.
+- A cell is **solid for collision** when its block has `SOLID`.
+- Every non-air starter block (IDs 1–29) has `SOLID`, so in Stage 1 the two sets are the same and collision may test occupancy. The package that adds the first occupied block without `SOLID` must switch collision queries to the flag in the same PR.
+
+**Open point: `voxel_model` reference.** DATA lists the field but no doc says what the reference is, and no starter block has one. Recommended: a model name string, resolved to `assets/models/<name>.vmodel`; add the key to `blocks.toml` and the loader together when the first block needs it.
 
 **Palette texture / buffer:** GPU gets an array indexed by `block_id` (or by compact palette index inside a brick — see below).
 
@@ -79,6 +107,8 @@ Blender mesh / volume  →  tools/blender  →  tools/voxelize  →  .vmodel
   assets/voxel-sources/                 assets/models/*.vmodel
 ```
 
+Axes, units and the Blender-to-engine mapping are in [ENGINE.md](ENGINE.md) under "Coordinate systems". `tools/voxelize` does no axis conversion; the mesh it reads must already be in engine axes.
+
 The extension is `.vmodel`. `.voxbrick` (named in an earlier draft of this diagram) is not used.
 
 ### On-disk model format (contract v1 — text/JSON or binary later)
@@ -113,7 +143,7 @@ What [`tools/voxelize`](../../tools/voxelize/README.md) writes and what a loader
 | `voxels` | array, at least one entry | Each entry is `{"p": [x, y, z], "block_id": n}` with exactly those two keys. `block_id` is 1..65535; air (0) is never stored. Each `p` appears at most once |
 
 - **Numbers:** JSON integers only, no fraction and no exponent (`2.0` and `2e0` are invalid). `size`, `origin` and `p` components fit i32; `block_id` fits u16.
-- **Space:** the cube grid of [ENGINE.md](ENGINE.md): one cube = 1 inch, +Y up. Voxel `p` fills the cube from `p` to `p + 1` on each axis. No doc defines yet which horizontal axis is forward; the tool passes X and Z through from the mesh unchanged.
+- **Space:** model space of [ENGINE.md](ENGINE.md) "Coordinate systems": one cube = 1 inch, +X right, +Y up, +Z forward, left-handed. Voxel `p` fills the cube from `p` to `p + 1` on each axis. The tool passes X, Y and Z through from the mesh unchanged.
 - **Blocks:** `block_id` values come from [`assets/blocks.toml`](../../assets/blocks.toml). The file carries no block names, colours or `content_version`. A loader that meets an ID it does not know follows the rule under Versioning below.
 - **`palette_override`:** has no encoding yet. v1 files do not carry it, and an absent key means no override. Define its encoding here before any tool writes it.
 - **Strictness:** any other key, a duplicate key, a duplicate `p`, or a value outside the rules above makes the file invalid. Readers reject invalid files; they do not repair them.
@@ -152,6 +182,8 @@ Real `.blend` / textures are **not** committed until licensed. Paths under `asse
 ## Versioning
 
 - Content tables: `content_version` in save header.
+- **Where `content_version` lives (D32).** The block table owns it: the top-level integer key `content_version` in [`assets/blocks.toml`](../../assets/blocks.toml), read through `BlockTable::content_version()`. A save copies the value it was written with into `meta.json` as `content_version` ([SAVES.md](../ux/SAVES.md)); `stock_map_content_version` in the same file is the stock map's own version, a different number. `.vmodel` v1 files do not carry it.
+- Bump it when a shipped row changes meaning or is tombstoned. Appending a row does not need a bump: a build that does not know the new ID handles it by the rule below.
 - Migrations: map old block IDs forward; never silently drop unknown IDs (keep as “mystery solid” stub).
 
 ## Related
