@@ -278,3 +278,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Post-#45 3060 capture still full-frame grass at pitch=−0.1 (0 sky pixels). CPU inv_view_proj unproject was correct (~70% sky expected on the finite pad); LH `CameraSnapshot::up` was `right×forward` (−Y when level).
 - Marcher primary rays now use uploaded cam_forward/right/up + tan(half_fov) (no inv_view_proj mat4). Demo keeps pitch 0 (no look-down). Logs `fwd_y`.
 - Branch: `cursor/fix-horizon-fp-framing-bae9`
+
+## 2026-12-11 — Fix menu → walkable EventLoop recreate crash
+
+- Cause: default boot ran splash/menu `app::run`, then `run_walkable` called `EventLoop::new()` again; winit allows one loop per process (`EventLoop can't be recreated` on Windows 3060 Continue).
+- Fix: `game/src/session.rs` boot session mode-switches Menu → Walkable inside one `app::run`. New Game / Continue no longer `request_exit`. `--walkable` / smokes still call `app::run` once.
+- Tests: menu play actions do not request exit; session routing contract. Docs: ENGINE one-loop invariant, game README, MENUS_AND_FLOW.
+- Branch: `cursor/fix-event-loop-menu-play-3ecf`

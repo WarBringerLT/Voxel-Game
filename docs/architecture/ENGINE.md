@@ -264,6 +264,8 @@ Brick bounds, LOD tint, height-map viz, upload HUD, **ray-step heatmap**, debris
 
 The game starts with `voxel_engine::app::run(config, simulation, make_renderer)`.
 
+**One EventLoop per process (LOCKED for boot UX):** winit allows only one `EventLoop` per process. `app::run` creates it; calling `app::run` again after return fails with `EventLoop can't be recreated`. Default boot (`game/src/session.rs`) keeps splash → Main Menu → New Game / Continue walkable inside **one** `app::run` via mode switch. `--walkable` / smoke flags also call `app::run` only once. Future ESC pause → Quit to Main Menu must stay in that same loop.
+
 | Thread | Name | Role |
 |---|---|---|
 | Main | (OS main) | Window, winit event loop, input, mouse capture / fullscreen |
