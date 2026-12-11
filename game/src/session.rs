@@ -12,9 +12,9 @@
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::mpsc::Sender;
-use std::sync::Mutex;
 
 use voxel_bricks::BrickMap;
 use voxel_engine::app::{
@@ -50,7 +50,8 @@ impl MarchView for SessionSnapshot {
 
 enum SessionMode {
     Menu(MenuSim),
-    Walkable(WalkablePlay),
+    /// Boxed so Menu/Walkable sizes stay close (clippy `large_enum_variant`).
+    Walkable(Box<WalkablePlay>),
 }
 
 struct WalkablePlay {
@@ -100,12 +101,12 @@ impl BootSim {
             world.is_solid_at(meta.landmarks.spawn_solid_under)
         );
 
-        self.mode = SessionMode::Walkable(WalkablePlay {
+        self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
             world,
             player,
             upload_queue: UploadQueue::with_default_budget(),
             logged_motion: false,
-        });
+        }));
     }
 }
 
@@ -185,11 +186,7 @@ impl Simulation for BootSim {
             SessionMode::Menu(menu) => SessionSnapshot::Menu(menu.snapshot()),
             SessionMode::Walkable(play) => {
                 let pose = play.player.camera_pose();
-                SessionSnapshot::Walkable(CameraSnapshot::from_pose(
-                    pose.eye,
-                    pose.yaw,
-                    pose.pitch,
-                ))
+                SessionSnapshot::Walkable(CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch))
             }
         }
     }
