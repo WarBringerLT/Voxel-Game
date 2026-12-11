@@ -1,65 +1,64 @@
 # Roadmap
 
-Spine: **A★ grass → mower → collector → bunker silo (£3000 @ 80%)**, then lease/buy machines, then bounded arable FS chains.
+Spine: **A★ grass → mower → collector → bunker silo (£3000 @ 80%)**, then **map/plots awareness**, lease/buy machines, plot purchases, config upgrades, then bounded arable FS chains.
 
 ```
-Stage 0   Docs (locks, research, Windows scripts, AI/)
+Stage 0   Docs (locks, research, Windows scripts, AI/, art, plots/map/shops)
 Stage 1   Engine vertical slice (Rust/wgpu, 3060 budgets)
-Stage 2   A★ SP + silo visual fill + £3000 one-shot + delta saves
+Stage 2   A★ SP + silo visual fill + £3000 + delta saves + minimap stub + scenery shells
 Stage 2b  Multiplayer ≤4 (TCP :43933) — overlap late Stage 2
-Stage 3   Lease-friendly shop + rake/collector depth
-Stage 4   Economy/skills; buy vs lease
+Stage 3   Full map M + plot buy + vehicle/attachment stores (lease-first)
+Stage 4   Mechanic config upgrades; buy vs lease clarity; skills light
 Stage 5   First arable slice (cultivate/sow/… carefully)
-Stage 6   Polish; optional ferment/compact depth
+Stage 6   Polish; optional FoW setting; mesh upgrade tiers; ferment/compact
 ```
 
 ## Locked decisions
 
-See [VISION.md](VISION.md). Includes silo **£3000 @ ≥80%** one-shot, **TCP-only** net, **homestead_01** default envelope **320×320 m**.
+See [VISION.md](VISION.md). Includes **640×640 m** `homestead_01`, minimap + **`M`**, plot tiers, shops/mechanic config upgrades.
 
 ## Remaining opens
 
-1. Exact art placement of house / field / silo inside the 320 m envelope.  
-2. Whether Stage 2 silo auto-clears stored liters after reward or keeps fill as trophy (default: **keep visual fill**, wallet already paid).  
-3. Lease fee numbers (placeholder until balance pass).
+1. Exact plot polygons / POI coords (image-gen prompts in [art/MAP_IMAGE_GEN_PROMPT.md](art/MAP_IMAGE_GEN_PROMPT.md)).  
+2. Silo fill after £3000 (default **keep**).  
+3. Balance pass on £/m² and lease fees.
 
 ---
 
 ## Stage 0 — Docs
 
-Contracts, `docs/research/`, `scripts/windows/`, `AI/` cache. **This PR.**
+Contracts, research, Windows bats, `AI/`, art direction, **plots / map UI / shops**. **This lane.**
 
 ## Stage 1 — Engine
 
-Rust+wgpu; 8³; march; skips; LOD; cascade shadows; leave-world debris; profiling on 3060.
+Rust+wgpu; 8³; march; skips; LOD; cascade shadows; leave-world debris; profiling on 3060; streaming fit for **640²**.
 
 ## Stage 2 — A★ single-player
 
-`homestead_01`; free lawnmower; piles/liters; **bunker silo visual fill**; field objective; **£3000 once at ≥80% dumped**; settings; delta saves.
+`homestead_01` scenery (roads, barns, store shells OK); free lawnmower; piles/liters; bunker silo visual fill; field objective; **£3000 @ ≥80%**; settings; delta saves; **minimap on**.
 
 ## Stage 2b — Multiplayer
 
-TCP-only Python server :43933; host-auth; shared wallet/objective.
+TCP-only Python server :43933; host-auth; shared wallet/objective/plot ownership.
 
-## Stage 3 — Machines / lease
+## Stage 3 — Map, plots, stores
 
-Rake-collector depth; **lease** offerings before full purchase prices; streaming around vehicles.
+**Full map `M`**; purchasable irregular plots; vehicle + attachment stores; lease flow; dirt/asphalt navigation.
 
-## Stage 4 — Economy / skills
+## Stage 4 — Upgrades / economy
 
-Buy vs lease clarity; skills; still **no** fertilize/lime requirement.
+Mechanic **config-only** upgrades (speed, torque, fuel capacity, efficiency); buy vs lease clarity; light skills.
 
 ## Stage 5 — First arable FS slice
 
-Introduce **cultivate → sow → (light fertilize?) → harvest** for **one** crop.  
-**Lime / heavy fertilize / full silage ferment** remain optional follow-ons (see research note).
+Cultivate → sow → harvest for **one** crop on owned plots. Lime / heavy fertilize / ferment still optional.
 
 ## Stage 6 — Polish
 
-Auto-quality, audio licenses, map detail, MP robustness, optional bunker compact/ferment.
+Auto-quality, audio licenses, map detail, optional FoW, MP robustness, optional bunker compact/ferment, mesh-visible upgrades.
 
 ## Explicit deferrals
 
-Do not schedule fertilize/lime/ferment into Stage 2 packages. See WP-G14 parked + [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md).
+Fertilize/lime/ferment not in Stage 2. FoW off until optional. Upgrade meshes deferred.
 
-[WORK_PACKAGES.md](WORK_PACKAGES.md) · [research/](research/)
+[WORK_PACKAGES.md](WORK_PACKAGES.md) · [research/](research/) · [gameplay/PLOTS.md](gameplay/PLOTS.md) · [ux/MAP_UI.md](ux/MAP_UI.md)

@@ -133,6 +133,17 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 ### WP-U04 — Pause overlay · **Depends on:** U02, U03, G01
 
 ### WP-U05 — Profile username create/change
+
+### WP-U06 — Minimap + full map on `M`
+- **Docs:** MAP_UI.md (FoW off v1; owned/unowned colours; whole 640² map)  
+- **Done when:** realtime minimap; `M` toggles full atlas map; player/vehicle/shop markers  
+- **Depends on:** U01, C05 atlas stub (or flat colour fallback)  
+- **Parallel-safe:** with G* after HUD shell exists
+
+### WP-U07 — Map plot/shop side panel
+- **Docs:** MAP_UI.md, PLOTS.md, SHOPS_AND_UPGRADES.md  
+- **Done when:** click plot/POI → stats + Buy/Lease actions wired  
+- **Depends on:** U06, G07/G08
 - **Docs:** multiplayer/UX · **Parallel-safe:** with U02
 
 ---
@@ -156,12 +167,30 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 - **Parallel-safe:** after G03
 
 ### WP-G05 — Unlock / lease rake-collector attachment
-- **Docs:** FARMING_SIM_LOOP lease→own  
+- **Docs:** FARMING_SIM_LOOP, SHOPS_AND_UPGRADES  
 - **Done when:** attachable; cut+collect into liters; lease stub acceptable before full shop  
 - **Parallel-safe:** after G04 or parallel with shop UI stub
 
 ### WP-G06 — A★ SP acceptance
 - **Done when:** house→mow→(piles|tank)→silo fill→**£3000 @ ≥80%**→save→continue
+
+### WP-G07 — Plot ownership + purchase
+- **Docs:** PLOTS.md, MAP_UI.md  
+- **Done when:** for-sale plots purchasable; wallet debit; save deltas; map colours update  
+- **Depends on:** G04 (wallet), U06, C02 plot data  
+- **Parallel-safe:** with V* / N* after wallet exists
+
+### WP-G08 — Vehicle + attachment store flows
+- **Docs:** SHOPS_AND_UPGRADES.md  
+- **Done when:** lease/buy from POIs; spawn on apron; catalog config-driven  
+- **Depends on:** G05 stub, U06 markers  
+- **Parallel-safe:** with G07
+
+### WP-G09 — Mechanic config-only upgrades
+- **Docs:** SHOPS_AND_UPGRADES.md  
+- **Done when:** install speed/torque/fuel_capacity/efficiency (and collector liters); no mesh change; persist on instance  
+- **Depends on:** G08  
+- **Parallel-safe:** Stage 4
 
 ---
 
@@ -235,8 +264,21 @@ Docs lane: `docs/multiplayer/{PROTOCOL,PACKET_DESIGN,SECURITY,ARCHITECTURE,UX}.m
 
 ## Tier 4–5
 
-### WP-G10 skills · WP-G11 field parcel · WP-G12 one crop · WP-G13 seasons  
+### WP-G10 skills  
+### WP-G11 — (absorbed) field parcels → see **WP-G07** / PLOTS.md  
+### WP-G12 one crop · WP-G13 seasons  
 ### WP-G14 fertilize/limestone — **PARKED**
+
+### WP-C04 — Roads + campus + store voxel shells on `homestead_01`
+- **Docs:** WORLD_AND_SAVES, SHOPS_AND_UPGRADES, ART_DIRECTION  
+- **Done when:** asphalt spine, dirt tracks, house/barn/sheds/silo/stores present as stock  
+
+### WP-C05 — Map atlas bake
+- **Docs:** MAP_UI.md  
+- **Done when:** top-down atlas for 640² feeds minimap/full map  
+
+### WP-C02 note — plot polygons
+Author ~10/15/4–5/3 tiers; use [art/MAP_IMAGE_GEN_PROMPT.md](art/MAP_IMAGE_GEN_PROMPT.md).
 
 ---
 

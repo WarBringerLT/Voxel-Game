@@ -78,20 +78,22 @@ Tractor third-person is a **core fantasy camera**, not a debug afterthought.
 
 ## Content motifs (homestead_01 target)
 
-Must read in the starter map / Stage 2–5 content:
+Must read in the starter map / Stage 2–5 content (**640×640 m** envelope):
 
-- **House** (cream + red roof) + **barn** (brown + red roof)  
-- **Red tractor** (and later implements)  
-- **Dirt double-track** paths  
-- Dense **wheat / gold crop** field (A★ mow target)  
+- **House** (cream + red roof) + **barn** (brown + red roof) + extra **sheds**  
+- **Red tractor** (and later implements) on asphalt apron  
+- **Asphalt** spine + **dirt double-track** field lanes (roads cut irregular plots)  
+- Dense **wheat / gold crop** + grass fields across tiered **plots**  
+- **Vehicle store**, **attachment store**, **mechanic** garage (commercial yard)  
+- **Bunker silo** (flat horizontal concrete) by A★ objective field  
 - **Sunflower** or similar tall gold block  
 - **Pumpkin patch** on dark soil  
 - **Wildflowers** in green meadow  
 - Landmark **trees** (birch, willow-like, tall poplars)  
 - Gentle **rolling hills** + strip fields fading into haze  
-- Fence lines around patches (simple posts/rails)
+- Fence lines around irregular parcels (simple posts/rails)
 
-Bunker silo remains gameplay-locked (flat horizontal concrete) — place it as a readable landmark near the field objective even if refs emphasize barn/house.
+Layout authorship aid: [MAP_IMAGE_GEN_PROMPT.md](MAP_IMAGE_GEN_PROMPT.md) (orthographic top-down prompts).
 
 ---
 
@@ -138,8 +140,9 @@ Defaults already golden-hour biased — [SETTINGS.md](../ux/SETTINGS.md).
 
 1. Exact sunflower vs canola as Stage 5 crop IDs (both read as “gold carpet”).  
 2. Whether Stage 2 grass field uses wheat-gold early or stays green scrub until crop unlock.  
-3. Willow / birch as props vs world voxels only.
+3. Willow / birch as props vs world voxels only.  
+4. Store facade voxel detail level vs simple coloured footprints for Stage 2 scenery.
 
 ## Related
 
-[VISION.md](../VISION.md) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [../content/BLOCKS.md](../content/BLOCKS.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md)
+[VISION.md](../VISION.md) · [MAP_IMAGE_GEN_PROMPT.md](MAP_IMAGE_GEN_PROMPT.md) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [../content/BLOCKS.md](../content/BLOCKS.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md) · [../ux/MAP_UI.md](../ux/MAP_UI.md)

@@ -2,6 +2,13 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Plots, map UI, shops/upgrades + map image-gen prompts
+
+- Docs: `PLOTS.md`, `MAP_UI.md`, `SHOPS_AND_UPGRADES.md`, `MAP_IMAGE_GEN_PROMPT.md` (store mirror under `/cursor/stores/self/docs/`).
+- Envelope **640×640 m** (was 320²); FoW off v1; plot tiers ~10/15/4–5/3; config-only upgrades.
+- Updated VISION D14/D17–19, ROADMAP, FARMING_SIM_LOOP, WORK_PACKAGES (G07–G09, U06–U07, C04–C05), ART_DIRECTION, BLOCKS asphalt/concrete/metal.
+- PR branch: `cursor/plots-map-shops-upgrades-82df`
+
 ## 2026-12-11 — AI lead: durable user requirements + concept analysis
 
 - Added `AI/USER_REQUIREMENTS.md` — owner needs/locks for post-summarization memory (includes art locks pointer).

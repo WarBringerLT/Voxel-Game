@@ -26,7 +26,8 @@ Short, high-signal. Prefer linking docs over essays — long memory lives in `US
 
 ## World / net
 
-- `homestead_01` default **320×320 m**; layout sketch in CONCEPT_LEAD §3C + `docs/architecture/WORLD_AND_SAVES.md`.
+- `homestead_01` default **640×640 m**; plots/shops/map UI in `docs/gameplay/PLOTS.md`, `SHOPS_AND_UPGRADES.md`, `docs/ux/MAP_UI.md`.
+- Layout image-gen: `docs/art/MAP_IMAGE_GEN_PROMPT.md` (+ store copy `docs/map-image-gen-prompt.md`).
 - Networking **TCP only**; Python relay :43933; voxel truth on **host Rust**.
 - Saves = stock id + deltas only; force-settle debris on save.
 - Research notes under `docs/research/` — summaries + links only.

@@ -2,51 +2,55 @@
 
 Saves **never duplicate** the stock map.
 
-## Stock map `homestead_01` (**LOCKED**)
+## Stock map `homestead_01` (**LOCKED** name)
 
-Sole Stage 2 map.
+Sole Stage 2+ map until multi-map unlock.
 
-### Default envelope (**LOCKED** proposed default)
+### Default envelope (**UPDATED** — plots/shops pass)
 
 | Axis | Default | Notes |
 |---|---|---|
-| Horizontal | **320 m × 320 m** playable | Midpoint of prior 256–384 m band; ~98 chunks/side at 3.25 m/chunk |
-| Vertical band | **48 m** useful solids | Headroom for house + silo walls |
-| Contents | House + barn, grass/gold **field objective**, lawnmower pad, **bunker silo**, dirt tracks | Art direction: [../art/ART_DIRECTION.md](../art/ART_DIRECTION.md) |
+| Horizontal | **640 m × 640 m** playable | Was 320² — too small for ~33 irregular plots + roads + stores; ~4× area |
+| Vertical band | **48 m** useful solids | Headroom for barns / silo |
+| Contents | House, barns/sheds, asphalt + dirt roads, **~10/15/4–5/3** tier plots, bunker silo, vehicle store, attachment store, mechanic | [../gameplay/PLOTS.md](../gameplay/PLOTS.md), [../gameplay/SHOPS_AND_UPGRADES.md](../gameplay/SHOPS_AND_UPGRADES.md), [../art/ART_DIRECTION.md](../art/ART_DIRECTION.md) |
 
-Chunking: [STREAMING.md](STREAMING.md). Budget fit: [PERFORMANCE.md](PERFORMANCE.md) 10–24 GB WS / 6 GB VRAM.
+Chunking: [STREAMING.md](STREAMING.md). Budget: [PERFORMANCE.md](PERFORMANCE.md) — 640² raises streaming pressure; keep rim cold; 10–24 GB WS still the target via aggressive LOD + atlas map UI (not a second full-res world).
 
-### Homestead layout sketch (art-aligned, meters, origin = map center, +Z north)
+### Why not 320 m
 
-| Landmark | Approx placement | Motif |
+Target sellable catalog ≈ **10 beginner + 15 mid + 4–5 large + 3 huge** plus campus/commercial footprints. At 320² those parcels collapse to toy strips or force dropping the shop yard. **640² (~41 ha)** is the new design default.
+
+### Homestead layout sketch (meters, origin = map center, +Z north)
+
+| Zone | Approx placement | Motif |
 |---|---|---|
-| Farmhouse (cream + red roof) | near spawn, SE of field | Player home |
-| Barn (brown + red roof) | adjacent west of house | Landmark / storage read |
-| Dirt double-track | N–S then toward silo | Tractor path |
-| Dense gold/grass **field objective** | center-north strip | A★ mow target |
-| Bunker silo | north edge of field | Dump + visual fill |
-| Lawnmower pad | by house | Free starter vehicle |
-| Meadow + wildflowers | south/west of track | Accent greens + red/blue flowers |
-| Pumpkin / dark soil patch | SE corner optional Stage 5 | Orange pops |
-| Birch / tall trees | field borders | Vertical landmarks + long shadows |
-| Gentle hills | map rim | Haze catches valleys |
+| Farm campus | SE quadrant | Cream house, brown barn, sheds, mower pad |
+| Starter **field objective** | N of campus | A★ grass/gold; owned at start |
+| Bunker silo | N edge of objective | Horizontal concrete bunker |
+| Asphalt spine | W–E / N–S ladder | Links campus ↔ commercial yard |
+| Dirt double-tracks | Into fields | Art-ref ruts; cut plot edges |
+| Commercial yard | W / SW on asphalt | Vehicle store, attachment store, mechanic |
+| Beginner plots | Near campus + dirt spurs | ~10 |
+| Mid plots | Mid ring | ~15 |
+| Large plots | Outer workable belt | ~4–5 |
+| Huge plots | N / NW rim inward of haze skirt | ~3 |
+| Tree / haze skirt | ≥40 m from edge | No buyable critical POIs |
 
-Exact authored coords TBD in WP-C02; keep readable from aerial + tractor third-person (refs 01, 04, 05).
+Exact polygons via WP-C02 + [../art/MAP_IMAGE_GEN_PROMPT.md](../art/MAP_IMAGE_GEN_PROMPT.md) layout refs.
 
 ### Field objective (save fields)
-
-Persist in deltas / sim:
 
 - `objective_grass_liters`  
 - `dumped_objective_liters`  
 - `silo_stored_liters`, `silo_capacity_liters`  
-- `silo_reward_paid` (bool) — £3000 one-shot  
+- `silo_reward_paid`  
+- Per-plot ownership flags (deltas only — boundaries stay stock)
 
-See [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md).
+See [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md) · [../gameplay/PLOTS.md](../gameplay/PLOTS.md).
 
 ## Save deltas
 
-Edits, piles, vehicles (tank liters), economy, objective/silo flags — **not** stock bricks, settings, or airborne debris (force-settle).
+Edits, piles, vehicles (tank liters, upgrades), economy, plot ownership, objective/silo flags — **not** stock bricks, plot polygons, settings, or airborne debris (force-settle).
 
 Load: stock by id → stream → apply deltas.
 
@@ -54,4 +58,4 @@ Coop: host slot is truth.
 
 ## Related
 
-[../ux/SAVES.md](../ux/SAVES.md) · [../multiplayer/ARCHITECTURE.md](../multiplayer/ARCHITECTURE.md)
+[../ux/SAVES.md](../ux/SAVES.md) · [../ux/MAP_UI.md](../ux/MAP_UI.md) · [../multiplayer/ARCHITECTURE.md](../multiplayer/ARCHITECTURE.md)
