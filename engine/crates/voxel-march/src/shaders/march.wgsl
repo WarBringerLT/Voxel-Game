@@ -5,13 +5,19 @@ const MAX_BRICK_SLOTS: u32 = 8192u;
 const CELLS_WORDS_PER_BRICK: u32 = 256u;
 
 // Layout must match Rust `FrameUniforms` (vec4-backed fields, 208 bytes).
+// Primary rays use camera basis (not inv_view_proj) so NDC Y maps to look
+// elevation without depending on mat4 uniform multiply conventions.
 struct FrameUniforms {
-    inv_view_proj: mat4x4<f32>,
+    cam_forward: vec4<f32>,
+    cam_right: vec4<f32>,
+    cam_up: vec4<f32>,
     camera_pos: vec4<f32>,
     sun_dir: vec4<f32>,
     sky_horizon: vec4<f32>,
     sky_zenith: vec4<f32>,
     fog_color: vec4<f32>,
+    tan_half_fov_y: f32,
+    aspect: f32,
     fog_start: f32,
     fog_end: f32,
     brick_count: u32,
@@ -32,7 +38,7 @@ struct FrameUniforms {
     shadow_technique: u32,
     /// 0 = Off, 1 = Low, 2 = Medium, 3 = High
     shadow_quality: u32,
-    _pad_end: vec2<u32>,
+    _pad_end: vec4<u32>,
 }
 
 struct BrickHeader {
@@ -593,15 +599,16 @@ fn heatmap_color(steps: u32) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    // UV comes from clip xy (`uv = pos * 0.5 + 0.5`) with wgpu Y-up, so NDC is
-    // `uv * 2 - 1` with **no** extra Y flip. A `1 - uv.y * 2` form assumes
-    // top-left UV and inverted first-person framing (ground in the upper FOV).
+    // UV from clip xy (`uv = pos * 0.5 + 0.5`) with wgpu Y-up → NDC `uv*2-1`
+    // (no extra Y flip). +ndc.y aims along cam_up (sky when pitch ≈ 0).
     let ndc = in.uv * 2.0 - 1.0;
-    let near = frame.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
-    let far = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
-    let p0 = near.xyz / near.w;
-    let p1 = far.xyz / far.w;
-    let dir = normalize(p1 - p0);
+    let half_v = frame.tan_half_fov_y;
+    let half_h = half_v * frame.aspect;
+    let dir = normalize(
+        frame.cam_forward.xyz
+            + frame.cam_right.xyz * (ndc.x * half_h)
+            + frame.cam_up.xyz * (ndc.y * half_v)
+    );
     let origin = frame.camera_pos.xyz;
 
     let traced = trace_world(origin, dir);

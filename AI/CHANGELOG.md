@@ -272,3 +272,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Demo: mild look (dy=40 → pitch≈−0.1), jump after capture window; physics log adds `eye_above_feet_m`.
 - Marcher: hit-distance warm haze (`traced.t` only), distant normal flatten, LOD virtual-cell prefers highest solid (surface grass).
 - Branch: `cursor/fix-standing-eye-grass-bae9`
+
+## 2026-12-11 — Horizon-level FP framing (VG-44)
+
+- Post-#45 3060 capture still full-frame grass at pitch=−0.1 (0 sky pixels). CPU inv_view_proj unproject was correct (~70% sky expected on the finite pad); LH `CameraSnapshot::up` was `right×forward` (−Y when level).
+- Marcher primary rays now use uploaded cam_forward/right/up + tan(half_fov) (no inv_view_proj mat4). Demo keeps pitch 0 (no look-down). Logs `fwd_y`.
+- Branch: `cursor/fix-horizon-fp-framing-bae9`

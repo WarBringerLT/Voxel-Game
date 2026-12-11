@@ -44,14 +44,31 @@ impl CameraSnapshot {
         Vec3::new(sy * cp, sp, cy * cp).normalize()
     }
 
-    /// Unit right; roll is always zero.
+    /// Unit right (horizontal); roll is always zero.
+    ///
+    /// Matches DirectX LH `normalize(cross(world_up, forward))`.
     pub fn right(self) -> Vec3 {
-        let (sy, cy) = self.yaw.sin_cos();
-        Vec3::new(cy, 0.0, -sy).normalize()
+        let forward = self.forward();
+        let mut right = Vec3::Y.cross(forward);
+        if right.length_squared() < 1e-8 {
+            // Looking straight up/down — fall back to yaw-only east.
+            let (sy, cy) = self.yaw.sin_cos();
+            right = Vec3::new(cy, 0.0, -sy);
+        }
+        right.normalize()
     }
 
+    /// Unit camera up for a left-handed +Z-forward frame: `forward × right`.
     pub fn up(self) -> Vec3 {
-        self.right().cross(self.forward()).normalize()
+        self.forward().cross(self.right()).normalize()
+    }
+
+    /// Primary-ray direction for a pixel in wgpu clip NDC (Y+ = up, matches
+    /// fullscreen-triangle UV → `uv * 2 - 1`).
+    pub fn primary_ray_dir(self, ndc_x: f32, ndc_y: f32, aspect: f32, fov_y_rad: f32) -> Vec3 {
+        let half_v = (fov_y_rad * 0.5).tan();
+        let half_h = half_v * aspect.max(0.01);
+        (self.forward() + self.right() * (ndc_x * half_h) + self.up() * (ndc_y * half_v)).normalize()
     }
 
     /// Left-handed view matrix (cube space).
@@ -98,5 +115,69 @@ impl MarchView for CameraSnapshot {
 impl MarchView for () {
     fn march_camera(&self) -> CameraSnapshot {
         CameraSnapshot::TEST_OVER_SLAB
+    }
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+
+    #[test]
+    fn lh_up_points_skyward_when_level() {
+        let cam = CameraSnapshot::new([0.0, 64.0, 0.0], 0.0, 0.0);
+        let up = cam.up();
+        assert!(
+            up.y > 0.9,
+            "level camera up must be +Y, got {up:?} (right×forward would be −Y)"
+        );
+        assert!(cam.forward().z > 0.9);
+        assert!(cam.right().x > 0.9);
+    }
+
+    #[test]
+    fn standing_pitch_zero_top_ray_looks_above_horizon() {
+        let cam = CameraSnapshot::new([0.0, 63.992, -20.0], 0.0, 0.0);
+        let aspect = 1920.0 / 1080.0;
+        let fov = 70.0_f32.to_radians();
+        let top = cam.primary_ray_dir(0.0, 1.0, aspect, fov);
+        let center = cam.primary_ray_dir(0.0, 0.0, aspect, fov);
+        let bottom = cam.primary_ray_dir(0.0, -1.0, aspect, fov);
+        assert!(
+            top.y > 0.3,
+            "top FOV must look well above horizon at pitch=0, elev={}",
+            top.y.asin().to_degrees()
+        );
+        assert!(
+            center.y.abs() < 0.05,
+            "center must be near level, elev={}",
+            center.y.asin().to_degrees()
+        );
+        assert!(
+            bottom.y < -0.3,
+            "bottom FOV must look below horizon, elev={}",
+            bottom.y.asin().to_degrees()
+        );
+        assert!(top.y > center.y && center.y > bottom.y);
+    }
+
+    #[test]
+    fn basis_ray_matches_inv_view_proj_unproject() {
+        let cam = CameraSnapshot::new([27.674, 63.992, 23.613], 0.025, -0.1);
+        let aspect = 1920.0 / 1080.0;
+        let fov = 70.0_f32.to_radians();
+        let inv = cam.view_projection(aspect, fov).inverse();
+        for (nx, ny) in [(0.0, 1.0), (0.0, 0.0), (0.0, -1.0), (0.5, 0.25), (-0.7, -0.5)] {
+            let near = inv * glam::Vec4::new(nx, ny, 0.0, 1.0);
+            let far = inv * glam::Vec4::new(nx, ny, 1.0, 1.0);
+            let p0 = near.truncate() / near.w;
+            let p1 = far.truncate() / far.w;
+            let from_inv = (p1 - p0).normalize();
+            let from_basis = cam.primary_ray_dir(nx, ny, aspect, fov);
+            let dot = from_inv.dot(from_basis);
+            assert!(
+                dot > 0.999,
+                "basis vs inv_view_proj mismatch at ndc=({nx},{ny}): {from_basis:?} vs {from_inv:?} dot={dot}"
+            );
+        }
     }
 }

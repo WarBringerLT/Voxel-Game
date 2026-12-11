@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip: walkable + E03/E05/E07–E10 + C02 + ground collision (#40) + FP NDC Y (#37).
-- **In flight:** standing eye framing + far-grass haze (VG-43 / `cursor/fix-standing-eye-grass-bae9`).
+- **`main`** tip includes VG-43 (#45, `9de3cf1`) — still bird's-eye on 3060; **VG-44** in flight.
+- **In flight:** horizon-level FP framing (`cursor/fix-horizon-fp-framing-bae9`).
 
 ## Read first (new agents)
 
@@ -14,7 +14,7 @@
 
 ## Next
 
-1. Land **standing FP framing + grass haze** (VG-43); Windows re-capture horizon-level walkable.  
+1. Land **VG-44** horizon FP (basis rays + pitch 0 demo); 3060 PNG must show sky/horizon.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
@@ -22,7 +22,8 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `bae9` / `f504` | standing eye + grass look | VG-43 — mild demo pitch, hit-distance fog, LOD surface colour |
+| Cloud agent `bae9` / `f504` | horizon FP framing | VG-44 — cam basis rays; fix LH up; pitch-0 demo |
+| Cloud agent `bae9` / `f504` | standing eye + grass look | **Merged** #45 (`9de3cf1`) — VG-43 insufficient on 3060 |
 | Cloud agent `cd6a` | WP-E03 | **Merged** #25 (`ea0b86f`) — height map in `voxel-bricks` |
 | Cloud agent `ae43` | WP-C02 | **Merged** #29 (`686d93a`) — `voxel-homestead` / `homestead_01` SE campus fixture |
 | Cloud agent `623a` / `ad98` | player ground collision | **Merged** #40 (`e267a5f`) — VG-41 fall-through fix |
