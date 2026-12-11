@@ -342,6 +342,12 @@ mod tests {
     use voxel_bricks::{BrickPos, VoxelPos};
 
     #[test]
+    fn gpu_brick_header_matches_wgsl_112_bytes() {
+        // pos(16) + mask(64) + aabb_min(16) + aabb_max(16) — synced since WP-E07.
+        assert_eq!(std::mem::size_of::<GpuBrickHeader>(), 112);
+    }
+
+    #[test]
     fn drain_and_resident_round_trip() {
         let mut map = BrickMap::new();
         map.set(VoxelPos::new(1, 0, 2), 3);

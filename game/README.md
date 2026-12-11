@@ -36,7 +36,7 @@ voxel_game [OPTIONS]
 | `--no-vsync` | Prefer Mailbox/Immediate when available |
 | `--stats <PATH>` | Write frame-time summary on exit |
 | `--capture <PATH>` | Write one presented frame as PPM (needs `--frames` or `--seconds`) |
-| `--demo-input` | Script WASD, look, jump, F3 tap (walkable / march paths) |
+| `--demo-input` | Script look-down + short WASD / jump / F3 (stays on walkable pad) |
 
 Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` for more log detail.
 
