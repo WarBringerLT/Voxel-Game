@@ -29,7 +29,9 @@ cd server
 python3 -m vxmp_server
 ```
 
-The server listens on `0.0.0.0:43933` and prints `VXMP server listening on 0.0.0.0:43933`. Stop it with Ctrl+C. Options: `--host`, `--port` (`0` picks a free port), `--log-level`. To let other machines join, allow inbound TCP 43933 through the firewall.
+The server listens on `0.0.0.0:43933` and prints `VXMP server listening on 0.0.0.0:43933`. Stop it with Ctrl+C (or SIGTERM on Linux). Options: `--host`, `--port` (`0` picks a free port), `--log-level`. To let other machines join, allow inbound TCP 43933 through the firewall.
+
+**Windows stop check:** automated Ctrl+C from a non-console session often never reaches the process (that is a delivery problem, not a hung server). To confirm a real console stop: open a Command Prompt or PowerShell window, `cd` to `server`, run `py -m vxmp_server --host 127.0.0.1 --port 43933`, wait until the listening line appears, press Ctrl+C in that same window, and check that the prompt returns with no traceback. The unit suite includes `tests.test_cli.CtrlC`, which presses a real console Ctrl+C when the runner can deliver one and skips when it cannot.
 
 ## Test
 

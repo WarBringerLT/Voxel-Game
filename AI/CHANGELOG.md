@@ -2,6 +2,11 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Server Ctrl+C stop checks
+
+- `tests.test_cli.CtrlC` presses a real console Ctrl+C when the runner can deliver one (skips when it cannot); README documents a manual Windows console stop check. Programmatic Ctrl+C on the play PC failed delivery; the asyncio path itself is unchanged.
+- Branch: `cursor/username-taken-reject-1fc1`
+
 ## 2026-12-11 — Unique usernames per server (D27)
 
 - Server refuses a `Hello` whose name a connected player holds (any letter case) with new `HelloReject` reason 7 `USERNAME_TAKEN`; a full server still answers `SERVER_FULL` first; of racing same-name Hellos exactly one is admitted.
