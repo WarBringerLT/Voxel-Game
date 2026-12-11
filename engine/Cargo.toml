@@ -16,3 +16,5 @@ wgpu = { version = "31", default-features = false, features = ["std", "vulkan"] 
 
 [dev-dependencies]
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+# Diagnostic branch only: used by examples/vulkan_concurrency_probe.rs. Same version wgpu-hal uses.
+ash = "0.38"
