@@ -1,6 +1,6 @@
 [package]
 name = "voxel-march"
-description = "WP-E06 primary ray marcher + WP-E07 skips + WP-E08 LOD (consumes WP-E05 voxel-upload)"
+description = "WP-E06 ray marcher + WP-E07 skips + WP-E08 LOD + WP-E10 cascades (consumes WP-E05 voxel-upload)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

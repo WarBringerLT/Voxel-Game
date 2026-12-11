@@ -77,7 +77,7 @@ If VRAM pressure: shrink warm GPU residency first, then cascade resolution, then
 3. Fits RTX 3060 VRAM; avoids the video’s grass shadow-ray crawl.
 
 **Alternate (Settings → Shadow technique):** `Cascades (default)` | `Budgeted ray taps` | `Off`  
-Ray taps use strict step caps + coarser LOD sooner — quality option for players who can pay.
+Ray taps use strict step caps + coarser LOD sooner — quality option for players who can pay. **WP-E10** ships Cascades working and Ray taps/Off as **selectable stubs** (`ShadowTechnique` in `voxel-march`; `--shadow` / F5 until WP-U02). Cascades sample the interim column max-Y heightfield with near/mid/far brick-mip strides (not cube DDA through stalks).
 
 Shadow **quality** dropdown still scales cascade resolution / tap count.
 

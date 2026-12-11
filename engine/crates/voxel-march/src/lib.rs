@@ -1,4 +1,5 @@
-//! WP-E06 primary ray marcher + WP-E07 skips / heatmap + WP-E08 LOD ring 1 (GPU bricks from [`voxel_upload`] / WP-E05).
+//! WP-E06 primary ray marcher + WP-E07 skips / heatmap + WP-E08 LOD ring 1 + WP-E10 cascades
+//! (GPU bricks from [`voxel_upload`] / WP-E05).
 //!
 //! # Integration (WP-P00 / WP-I01)
 //!
@@ -9,13 +10,14 @@
 //! | World → GPU | [`UploadQueue`], [`upload_channel`], [`batch_all_bricks`] | Sim enqueues dirty; budgeted batches → render. |
 //! | Render | [`MarchRenderer`] | `Renderer` impl; factory on `vx-render`; draws into [`RenderTarget`]. |
 //! | Fly stub | [`FlyCamera`] | WASD + mouse until P00. |
-//! | HUD / E12 | [`MarchHudCounters`] | Resident bricks, dirty pending, upload MB, heatmap flag. |
+//! | HUD / E12 | [`MarchHudCounters`] | Resident bricks, dirty pending, upload MB, heatmap flag, shadow technique. |
 //! | Skips / E07 | [`SkipFlags`], [`ColumnSkipGrid`] | Empty-brick + height + canopy AABB; F4 step heatmap. |
 //! | LOD / E08 | [`LodConfig`], [`LodScale`], [`select_lod`] | Near 1× / far 2× virtual cubes + hysteresis. |
+//! | Shadows / E10 | [`ShadowTechnique`], [`ShadowQuality`] | Cascades default; Ray taps/Off stubs; F5 / `--shadow`. |
 //! | Tests | [`cpu_trace`] | CPU brick/cube DDA reference + step A/B vs baseline. |
 //!
 //! Coordinates and units match [`voxel_bricks`] and `docs/architecture/ENGINE.md`.
-//! Deferred: LOD rings 2–3 (4× / heightfield), cascades (E10).
+//! Deferred: LOD rings 2–3 (4× / heightfield), leave-world debris (E09).
 //! Height samples here are interim until WP-E03 owns a shared height map.
 
 #![forbid(unsafe_code)]
@@ -25,6 +27,7 @@ mod cpu_trace;
 mod fly;
 mod lod;
 mod renderer;
+mod shadow;
 mod skip;
 mod upload;
 
@@ -36,6 +39,7 @@ pub use cpu_trace::{
 pub use fly::FlyCamera;
 pub use lod::{LodConfig, LodConfigError, LodScale, select_lod, snap_voxel};
 pub use renderer::{MarchHudCounters, MarchRenderer};
+pub use shadow::{CascadeSplits, ShadowQuality, ShadowTechnique, heightfield_cascade_lit};
 pub use skip::{BrickLocalAabb, ColumnSkip, ColumnSkipGrid, SkipFlags};
 pub use upload::{
     BrickGpuUpdate, BrickUploadBatch, DeviceLimitRequest, GpuBrickRecord, MAX_RESIDENT_BRICKS,
