@@ -1,8 +1,9 @@
-//! Procedural walkable test map (WP-C06).
+//! Procedural walkable test map (WP-C06 / VG-47 farm look).
 //!
-//! Builds a small [`BrickMap`] suitable for WP-I01 / WP-P00: flat ground, a
-//! terraced hill, 1-voxel steps, a stone wall, an overhang, and several block
-//! types from `assets/blocks.toml`. **Not** stock id [`STOCK_MAP_ID`].
+//! Builds a Stage 1 [`BrickMap`] for WP-I01 / WP-P00: soft-hill grass pad (~4×
+//! the original C06 area), dirt track at terrain height, 1-voxel steps, a stone
+//! wall, an overhang, and block types from `assets/blocks.toml`. **Not** stock
+//! id `homestead_01` (that crate owns the full 1280² envelope).
 //!
 //! # Example
 //!
@@ -29,8 +30,10 @@ pub use generate::{
 pub const STOCK_MAP_ID: &str = "walkable_test_01";
 
 /// Half-extent of the horizontal playfield on X and Z (voxels). Full span is `2 ×` this.
-pub const PLAYFIELD_HALF_VOXELS: i32 = 192;
+///
+/// Linear ~2× the original C06 half-extent (192 → 384) ⇒ ~**4× area**.
+pub const PLAYFIELD_HALF_VOXELS: i32 = 384;
 
 /// Inclusive-min / exclusive-max bounds of every solid placed by [`build_walkable_map`].
-pub const MAP_BOUNDS_MIN: [i32; 3] = [-PLAYFIELD_HALF_VOXELS, -8, -PLAYFIELD_HALF_VOXELS];
-pub const MAP_BOUNDS_MAX: [i32; 3] = [PLAYFIELD_HALF_VOXELS, 24, PLAYFIELD_HALF_VOXELS];
+pub const MAP_BOUNDS_MIN: [i32; 3] = [-PLAYFIELD_HALF_VOXELS, -2, -PLAYFIELD_HALF_VOXELS];
+pub const MAP_BOUNDS_MAX: [i32; 3] = [PLAYFIELD_HALF_VOXELS, 32, PLAYFIELD_HALF_VOXELS];

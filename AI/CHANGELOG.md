@@ -292,3 +292,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Fix: above-max / empty columns use **XZ macro jumps** (miss when the ray cannot re-enter the height grid); pure +Y sky misses in 1 brick step. LOD defaults 96/72 + derived ring2 4×.
 - CPU A/B (flat pad, eye ≈64): sky +Y 512→1; pitch-up 512→29; ground vs sky 3 vs 29.
 - Branch: `cursor/marcher-height-sky-skip-0860`
+
+## 2026-12-11 — Walkable 4× farm look + continuous tops (VG-47)
+
+- `walkable_test_01`: half-extent 192→**384** (~**4×** horizontal area); soft concentric hills; dirt track stamped at `max_solid_y` (not coplanar patch).
+- Atlas: `MAX_RESIDENT_BRICKS` 8192→**16384**, page table 16384→**32768** (CPU + `march.wgsl`).
+- Shading: flatten normals on cube **tops** (sides keep cliffs); side AO + grazing edge fade; lower golden-hour sun + warmer haze range.
+- Scope held: no wheat/tractor/buildings in this PR (FPS budget / multi-PR). Release build ~33 ms / ~10k bricks.
+- Branch: `cursor/walkable-farm-look-56d0`
