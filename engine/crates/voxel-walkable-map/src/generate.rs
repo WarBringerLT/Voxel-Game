@@ -1193,23 +1193,24 @@ enum TreeKind {
     Conifer,
 }
 
-/// Solid ellipsoid crown (Minecraft / classic voxel tree): every horizontal
-/// slice is a filled disc with continuous Y steps — opaque, no pancake gaps,
-/// no bubble scatter. `rx`/`rz` are horizontal radii; `ry` is vertical.
-fn solid_crown(
-    world: &mut BrickMap,
-    cx: i32,
-    cy: i32,
-    cz: i32,
-    rx: i32,
-    ry: i32,
-    rz: i32,
+/// Radii + leaf ids for [`solid_crown`] (keeps the helper under clippy's arg limit).
+struct SolidCrownSpec {
+    /// Horizontal X, vertical Y, horizontal Z radii in cubes.
+    radii: [i32; 3],
     ids: [u16; 2],
     seed: i32,
-) {
-    let rx = rx.max(4) as f32;
-    let ry = ry.max(4) as f32;
-    let rz = rz.max(4) as f32;
+}
+
+/// Solid ellipsoid crown (Minecraft / classic voxel tree): every horizontal
+/// slice is a filled disc with continuous Y steps — opaque, no pancake gaps,
+/// no bubble scatter.
+fn solid_crown(world: &mut BrickMap, center: [i32; 3], spec: SolidCrownSpec) {
+    let [cx, cy, cz] = center;
+    let rx = spec.radii[0].max(4) as f32;
+    let ry = spec.radii[1].max(4) as f32;
+    let rz = spec.radii[2].max(4) as f32;
+    let seed = spec.seed;
+    let ids = spec.ids;
     let y0 = -ry as i32;
     let y1 = ry as i32;
     for dy in y0..=y1 {
@@ -1239,7 +1240,15 @@ fn leaf_cluster(
     seed: i32,
 ) {
     let r = radius.max(4);
-    solid_crown(world, cx, cy, cz, r, r, r, ids, seed);
+    solid_crown(
+        world,
+        [cx, cy, cz],
+        SolidCrownSpec {
+            radii: [r, r, r],
+            ids,
+            seed,
+        },
+    );
 }
 
 /// Irregular solid leaf clump for birch (reference-style): stamped cubes in a
