@@ -657,16 +657,13 @@ impl BrickMap {
     /// stored max and need a selective rescan.
     fn update_height_after_fill(&mut self, region: VoxelBox, id: BlockId) {
         if self.solid.is_solid(id) {
-            let top = region.max.y - 1;
-            let mut z = region.min.z;
-            while z < region.max.z {
-                let mut x = region.min.x;
-                while x < region.max.x {
-                    self.height.raise(ColumnPos::new(x, z), top);
-                    x += 1;
-                }
-                z += 1;
-            }
+            self.height.raise_rect(
+                region.min.x,
+                region.max.x,
+                region.min.z,
+                region.max.z,
+                region.max.y - 1,
+            );
             return;
         }
         self.refresh_height_columns_cleared_in(region);
