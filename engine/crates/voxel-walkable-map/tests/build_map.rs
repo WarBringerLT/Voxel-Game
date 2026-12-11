@@ -124,10 +124,7 @@ fn bounds_match_constants() {
 fn soft_hills_raise_surface_above_spawn_pad() {
     let map = build_walkable_map(0);
     let crest = map.meta.landmarks.hill_crest;
-    let spawn_y = map
-        .world
-        .max_solid_y(0, -20)
-        .expect("spawn column solid");
+    let spawn_y = map.world.max_solid_y(0, -20).expect("spawn column solid");
     let crest_y = map
         .world
         .max_solid_y(crest.x, crest.z)
