@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes #58–#60 (canopy/crop, birch/oak puff fix, marcher skip wins).
-- **In flight:** #61 birch redesign (`cursor/birch-leaf-clusters-6883` @ `885818b`) — skeleton forks + cut-in clumps; owner approved look; merge when CI green.
+- **`main`** tip includes #58–#61 (canopy/crop, birch/oak puff fix, marcher skip wins, birch Junopii redesign).
+- **In flight:** none from this agent.
 
 ## Read first (new agents)
 
@@ -14,7 +14,7 @@
 
 ## Next
 
-1. Merge VG-50 marcher skip wins; re-verify 3060 farm FPS.  
+1. Re-verify 3060 farm FPS after #60/#61.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
@@ -22,8 +22,8 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `0eaa` | VG-50 marcher skip wins | branch `cursor/marcher-skip-wins-0eaa` — up-facing heightfield early, off-map jump, far macro-AO skip |
-| Cloud agent `6883` | birch redesign (#61) | **Open** — skeleton forks + cut-in clumps (`885818b`); owner OK; wait CI then merge |
+| Cloud agent `0eaa` | VG-50 marcher skip wins | **Merged** #60 (`97eff82`) — up-facing heightfield early, off-map jump, far macro-AO skip |
+| Cloud agent `6883` | birch redesign (#61) | **Merged** #61 (`681f203`) — junopii-style forks + cut-in clumps; SolidCrownSpec clippy |
 | Cloud agent `6883` | birch/oak bubble fix | **Merged** #59 (`11c3564`) — original puffs ~12% tighter; spruce untouched |
 | Cloud agent `6883` | VG-49 canopy + wheat hollow | **Merged** #58 (`204d74f`) |
 | Claude session `018Y` | farm map v2 + atlas scale-up | branch `claude/bigger-farm-map` — designed 117 × 78 m farm, slope walking, 4× fine LOD, growable atlas; **needs 3060 perf + load-time check** |
