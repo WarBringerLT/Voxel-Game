@@ -2,9 +2,8 @@
 
 ## Current
 
-- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog (#30) + demo-camera fix (#34).
-- **WP-E05 (full)** claimed below (budgeted GPU upload caps).
-- Next after E05: Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.
+- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog (#30) + demo-camera (#34) + **WP-E05** budgeted upload (#32).
+- Next: Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.
 
 ## Read first (new agents)
 
@@ -15,16 +14,15 @@
 
 ## Next
 
-1. Land **WP-E05** full budgeted upload (`voxel-upload`).  
-2. Rest of Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.  
-3. MP: N01b session crypto; N03 Hello client is on `main`.
+1. Rest of Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.  
+2. MP: N01b session crypto; N03 Hello client is on `main`.
 
 ## Claims
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Cloud agent `bad4` | WP-E05 (full) | **Merged** #32 (`e6c72bf`) — `engine/crates/voxel-upload` |
 | Cloud agent `1af5` | walkable camera miss | **Merged** #34 (`232573f`) — demo off-map + look-down; VG-38 |
-| Cloud agent `bad4` | WP-E05 (full) | `engine/crates/voxel-upload`; branch `cursor/wp-e05-budgeted-upload-bad4` |
 | Cloud agent `814b` | WP-E07 | **Merged** #28 |
 | Cloud agent `a314` | blank walkable render | **Merged** #30 (`8ca7e9ef`) — page-table hash + far-plane fog |
 | Cloud agent `9acf` | WP-S01 | **Merged** #24 (`6fea59b`, `voxel-stream`) |
