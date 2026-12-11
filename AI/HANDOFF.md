@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes grass/shadow/respawn (#57) + solid crowns (#56); locked look baseline.
-- **In flight:** VG-49 canopy tighten + wheat hollow (`cursor/canopy-crop-hollow-6883`).
+- **`main`** tip includes #58 canopy/crop hollow (`204d74f`); owner: birch/oak looked like bubbles.
+- **In flight:** restore original birch/oak puffs, lightly compacted (`cursor/fix-birch-oak-bubbles-6883`).
 
 ## Read first (new agents)
 
@@ -14,7 +14,7 @@
 
 ## Next
 
-1. Merge canopy/crop hollow opt; re-verify 3060 FPS on farm views.  
+1. Land birch/oak original-compact fix; re-verify 3060 farm look.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
@@ -22,7 +22,8 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `6883` | VG-49 canopy + wheat hollow | branch `cursor/canopy-crop-hollow-6883` — tighter crowns, hollow wheat interiors, far shadow 4× |
+| Cloud agent `6883` | birch/oak bubble fix | branch `cursor/fix-birch-oak-bubbles-6883` — original puffs ~12% tighter; spruce untouched; rustfmt from #58 |
+| Cloud agent `6883` | VG-49 canopy + wheat hollow | **Merged** #58 (`204d74f`) |
 | Claude session `018Y` | farm map v2 + atlas scale-up | branch `claude/bigger-farm-map` — designed 117 × 78 m farm, slope walking, 4× fine LOD, growable atlas; **needs 3060 perf + load-time check** |
 | Claude session `018Y` | rendering overhaul ("looks flat") | **Merged** #51 |
 | Cloud agent `56d0` | farm height / sawtooth fix | follow-up — peaks ≈1–1.4 m; dial back flatten/sun/fog |

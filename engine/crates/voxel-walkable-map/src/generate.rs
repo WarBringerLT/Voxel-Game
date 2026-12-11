@@ -1193,27 +1193,9 @@ enum TreeKind {
     Conifer,
 }
 
-/// Solid ellipsoid of leaves (stacked crossed slabs): rays and shadow rays
-/// stop at a crown's edge instead of threading through gaps between puffs
-/// (the main per-pixel cost of trees).
-fn crown_core(world: &mut BrickMap, cx: i32, cy: i32, cz: i32, rx: f32, ry: f32, id: u16) {
-    let ryi = ry as i32;
-    let mut dy = -ryi;
-    while dy <= ryi {
-        let t = dy as f32 / ry.max(1.0);
-        let w = (rx * (1.0 - t * t).max(0.0).sqrt()) as i32;
-        if w > 0 {
-            let w2 = (w as f32 * 0.72) as i32;
-            fill(world, [cx - w2, cy + dy, cz - w], [2 * w2, 4, 2 * w], id);
-            fill(world, [cx - w, cy + dy, cz - w2], [2 * w, 4, 2 * w2], id);
-        }
-        dy += 4;
-    }
-}
-
-/// Leaf puffs (2–4 cube clumps) tight on the shell of an ellipsoid crown.
-/// Centres stay inside ~0.88 of the crown radius and droop is mild so spikes
-/// do not float in open air (also fewer empty mid-air bricks for the marcher).
+/// Leaf puffs (3–5 cube clumps) scattered through an ellipsoid crown.
+/// Same as the original deciduous look; radius is capped a bit so tips stay
+/// closer to the tree (less floating air) without turning into a solid bubble.
 #[allow(clippy::too_many_arguments)]
 fn crown(
     world: &mut BrickMap,
@@ -1231,16 +1213,17 @@ fn crown(
         let u = hash01(cx, i, cz, seed as u32);
         let v = hash01(cx, i, cz, seed as u32 + 1);
         let w = hash01(cx, i, cz, seed as u32 + 2);
+        // Uniform in the ellipsoid, biased to the outer shell (leaves are
+        // on the outside of a crown).
         let a = u * std::f32::consts::TAU;
         let cos_t = v * 2.0 - 1.0;
         let sin_t = (1.0 - cos_t * cos_t).sqrt();
-        // Shell band hugging the solid core (not the far outer ellipsoid).
-        let r = 0.58 + 0.30 * w;
+        let r = w.powf(0.35).min(0.90);
         let px = cx + (a.cos() * sin_t * r * rx) as i32;
         let pz = cz + (a.sin() * sin_t * r * rx) as i32;
         let side = (sin_t * r).powi(2);
         let py = cy + (cos_t * r * ry) as i32 - (side * droop) as i32;
-        let s = 2 + (hash01(cx, i, cz, seed as u32 + 3) * 3.0) as i32;
+        let s = 3 + (hash01(cx, i, cz, seed as u32 + 3) * 3.0) as i32;
         let leaf = if hash01(cx, i, cz, seed as u32 + 4) < 0.55 {
             ids[0]
         } else {
@@ -1311,27 +1294,18 @@ fn plant_tree(
                     p.birch,
                 );
             }
-            // Core + shell radii matched so puffs sit on the core surface.
-            crown_core(
-                world,
-                x,
-                cy - sc(8.0),
-                z,
-                sc(62.0) as f32,
-                sc(100.0) as f32,
-                p.vine,
-            );
+            // Original puff crown, ~12% tighter so tips don't float as far.
             crown(
                 world,
                 x,
                 cy,
                 z,
                 sc(68.0) as f32,
-                sc(108.0) as f32,
-                sc(1200.0),
+                sc(105.0) as f32,
+                sc(2400.0),
                 [p.leaves, p.vine],
                 x ^ z,
-                8.0 * scale,
+                22.0 * scale,
             );
         }
         TreeKind::Oak => {
@@ -1340,7 +1314,7 @@ fn plant_tree(
             let cy = base + h + sc(60.0);
             for b in 0..6 {
                 let a = b as f32 / 6.0 * std::f32::consts::TAU + hash01(x, b, z, 34);
-                let r = sc(70.0) as f32;
+                let r = sc(80.0) as f32;
                 branch(
                     world,
                     [x, base + h - sc(20.0), z],
@@ -1353,18 +1327,17 @@ fn plant_tree(
                     p.log,
                 );
             }
-            crown_core(world, x, cy, z, sc(96.0) as f32, sc(74.0) as f32, p.vine);
             crown(
                 world,
                 x,
                 cy,
                 z,
-                sc(104.0) as f32,
-                sc(80.0) as f32,
-                sc(1500.0),
+                sc(110.0) as f32,
+                sc(84.0) as f32,
+                sc(3200.0),
                 [p.vine, p.leaves],
                 x ^ (z * 3),
-                4.0,
+                8.0,
             );
         }
         TreeKind::Conifer => {

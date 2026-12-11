@@ -208,10 +208,12 @@ fn wheat_interior_is_hollow_under_the_head() {
                 continue;
             }
             let head_lo = *head_ys.iter().min().unwrap();
-            let gaps = (top + 1..head_lo).filter(|&y| {
-                let b = map.world.get(VoxelPos::new(x, y, z));
-                b != stem && b != head
-            }).count();
+            let gaps = (top + 1..head_lo)
+                .filter(|&y| {
+                    let b = map.world.get(VoxelPos::new(x, y, z));
+                    b != stem && b != head
+                })
+                .count();
             if gaps >= 8 {
                 hollow += 1;
             } else if stem_ys.len() >= 12 {
