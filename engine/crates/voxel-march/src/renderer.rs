@@ -363,8 +363,9 @@ impl MarchRenderer {
         let forward = camera.forward();
         let right = camera.right();
         let up = camera.up();
-        // Golden-hour key: low warm sun for long field shadows (ART_DIRECTION).
-        let sun = Vec3::new(0.82, 0.28, 0.38).normalize();
+        // Warm key with enough elevation to avoid cascade striping on flats
+        // (VG-47's 0.28 sun-Y made long shadows + sawtooth banding on the 3060).
+        let sun = Vec3::new(0.62, 0.48, 0.35).normalize();
         let grid = self.resident.column_grid();
         let aspect = aspect.max(0.01);
 
@@ -374,15 +375,15 @@ impl MarchRenderer {
             cam_up: [up.x, up.y, up.z, 0.0],
             camera_pos: [camera.eye[0], camera.eye[1], camera.eye[2], 0.0],
             sun_dir: [sun.x, sun.y, sun.z, 0.0],
-            sky_horizon: [0.90, 0.72, 0.48, 0.0],
-            sky_zenith: [0.38, 0.55, 0.88, 0.0],
+            sky_horizon: [0.88, 0.74, 0.52, 0.0],
+            sky_zenith: [0.40, 0.58, 0.90, 0.0],
             // Warm golden haze (#D6C78F) — ART_DIRECTION / SETTINGS default fog tint.
             fog_color: [0.839, 0.780, 0.561, 0.0],
             tan_half_fov_y: (self.fov_y * 0.5).tan(),
             aspect,
-            // ~1.6 m → ~10 m: haze owns far grazing grass on the larger walkable pad.
-            fog_start: 64.0,
-            fog_end: 400.0,
+            // Keep near ground readable; haze owns the far pad edge (~3.5 m → ~12 m).
+            fog_start: 140.0,
+            fog_end: 480.0,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
             debug_mode: u32::from(self.heatmap),

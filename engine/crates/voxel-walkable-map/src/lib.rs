@@ -36,4 +36,5 @@ pub const PLAYFIELD_HALF_VOXELS: i32 = 384;
 
 /// Inclusive-min / exclusive-max bounds of every solid placed by [`build_walkable_map`].
 pub const MAP_BOUNDS_MIN: [i32; 3] = [-PLAYFIELD_HALF_VOXELS, -2, -PLAYFIELD_HALF_VOXELS];
-pub const MAP_BOUNDS_MAX: [i32; 3] = [PLAYFIELD_HALF_VOXELS, 32, PLAYFIELD_HALF_VOXELS];
+/// Max Y clears metre-scale soft hills (peaks ≈56) and the tall wall/overhang.
+pub const MAP_BOUNDS_MAX: [i32; 3] = [PLAYFIELD_HALF_VOXELS, 80, PLAYFIELD_HALF_VOXELS];

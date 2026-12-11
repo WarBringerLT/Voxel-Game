@@ -702,25 +702,21 @@ fn shade(hit: vec4<f32>, pos: vec3<f32>, dist: f32) -> vec3<f32> {
     let bid = u32(hit.w);
     let albedo = block_colors[bid].rgb;
     let raw_n = normalize(hit.xyz);
-    // Flat cube tops must read continuous (only sides reveal hills/holes/cliffs).
-    // Distance flatten still kills far grazing sparkle on leftover side hits.
-    let top_w = smoothstep(0.15, 0.85, max(raw_n.y, 0.0));
-    let dist_w = smoothstep(36.0, 180.0, dist);
-    let flatten = max(top_w, dist_w);
+    // Far-only flatten kills sparkle on grazing flats. Near tops keep enough
+    // normal so soft-hill steps and cliffs still read as height (not a pancake).
+    let dist_w = smoothstep(120.0, 360.0, dist);
+    let top_near = smoothstep(0.75, 0.99, max(raw_n.y, 0.0)) * 0.25;
+    let flatten = max(top_near * (0.35 + 0.65 * dist_w), dist_w);
     var n = normalize(mix(raw_n, vec3<f32>(0.0, 1.0, 0.0), flatten));
     let sun = normalize(frame.sun_dir.xyz);
     let lambert = max(dot(n, sun), 0.0);
-    let ambient = mix(0.20, 0.34, flatten);
-    let diffuse = mix(0.80, 0.38, flatten);
+    let ambient = mix(0.22, 0.32, flatten);
+    let diffuse = mix(0.78, 0.42, flatten);
     let lit = cascade_lit(pos, sun);
-    // Soft contact darkening on exposed sides (cliffs / holes); tops stay even.
-    let side = 1.0 - top_w;
-    let ao = 1.0 - 0.22 * side;
-    // Grazing edge fade: reduces inch-cube outlines when looking across flats.
-    let view = normalize(frame.camera_pos.xyz - pos);
-    let graze = 1.0 - smoothstep(0.02, 0.22, abs(dot(raw_n, view)));
-    let edge_fade = 1.0 - 0.12 * graze * (0.35 + 0.65 * flatten);
-    return albedo * (ambient + diffuse * lambert * lit) * ao * edge_fade;
+    // Mild side contact only — strong AO washed out hill faces in the 3060 capture.
+    let side = 1.0 - smoothstep(0.2, 0.9, max(raw_n.y, 0.0));
+    let ao = 1.0 - 0.10 * side;
+    return albedo * (ambient + diffuse * lambert * lit) * ao;
 }
 
 fn sky_color(dir: vec3<f32>) -> vec3<f32> {

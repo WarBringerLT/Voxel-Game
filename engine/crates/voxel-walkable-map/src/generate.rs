@@ -72,14 +72,16 @@ pub fn build_walkable_map(seed: u64) -> WalkableMap {
         yaw_radians: 0.0,
     };
 
+    // Crest ≈ 1.4 m (56 inch-voxels) — readable from standing eye (~1.6 m).
     let landmarks = Landmarks {
         spawn_air: VoxelPos::new(0, 1, -20),
         spawn_solid_under: VoxelPos::new(0, 0, -20),
         stair_top: VoxelPos::new(-114, 13, -7),
-        hill_crest: VoxelPos::new(220, 12, 200),
-        wall_stone: VoxelPos::new(200, 4, 0),
-        overhang_solid: VoxelPos::new(-241, 10, 160),
-        overhang_air_below: VoxelPos::new(-241, 8, 160),
+        hill_crest: VoxelPos::new(40, 48, 160),
+        wall_stone: VoxelPos::new(200, 20, 0),
+        // Far west lip — kept clear of soft-hill footprints.
+        overhang_solid: VoxelPos::new(-321, 40, 40),
+        overhang_air_below: VoxelPos::new(-321, 30, 40),
     };
 
     WalkableMap {
@@ -106,70 +108,60 @@ fn lay_base_crust(world: &mut BrickMap, bounds: VoxelBox, grass: u16) {
 }
 
 /// Soft hills via concentric filled tiers (solid columns; grass only on exposed tops).
+///
+/// Peaks are **metre-scale in inch voxels** (≈40–56 ≈ 1.0–1.4 m). The VG-47 first
+/// pass used peaks of 4–12 (≤30 cm), which read as a flat floor from standing eye.
 fn place_soft_hills(world: &mut BrickMap, dirt: u16, grass: u16, stone: u16) {
-    // Keep a flat beginner pad around spawn (matches I01 feet at y=1).
-    // Mounds sit outside that pad so soft height reads immediately when looking out.
+    // Hill dead ahead of spawn (+Z) so pitch-0 demo sees rising ground / sides.
+    place_mound(
+        world,
+        Mound {
+            cx: 40,
+            cz: 160,
+            radius: 85,
+            peak: 48,
+        },
+        dirt,
+        grass,
+    );
     place_mound(
         world,
         Mound {
             cx: 220,
-            cz: 200,
-            radius: 130,
-            peak: 12,
-        },
-        dirt,
-        grass,
-    );
-    place_mound(
-        world,
-        Mound {
-            cx: -220,
-            cz: 240,
-            radius: 110,
-            peak: 9,
-        },
-        dirt,
-        grass,
-    );
-    place_mound(
-        world,
-        Mound {
-            cx: 160,
-            cz: -260,
-            radius: 100,
-            peak: 8,
-        },
-        dirt,
-        grass,
-    );
-    place_mound(
-        world,
-        Mound {
-            cx: -180,
-            cz: -200,
+            cz: 220,
             radius: 90,
-            peak: 7,
+            peak: 56,
         },
         dirt,
         grass,
     );
-    // Low rolling rise east of spawn — gentle, not a cliff terrace.
     place_mound(
         world,
         Mound {
-            cx: 120,
-            cz: 40,
-            radius: 64,
-            peak: 4,
+            cx: -200,
+            cz: 200,
+            radius: 75,
+            peak: 40,
+        },
+        dirt,
+        grass,
+    );
+    place_mound(
+        world,
+        Mound {
+            cx: 140,
+            cz: -220,
+            radius: 70,
+            peak: 36,
         },
         dirt,
         grass,
     );
 
-    // Exposed stone band on the NE crest face (readable cliff / side voxels).
+    // Exposed stone cliff on the north hill face (readable side voxels).
     world
         .fill(
-            VoxelBox::from_min_size(VoxelPos::new(190, 1, 140), [8, 11, 50]),
+            VoxelBox::from_min_size(VoxelPos::new(10, 1, 130), [10, 36, 40]),
             stone,
         )
         .expect("hill stone face");
@@ -183,7 +175,7 @@ struct Mound {
 }
 
 fn mound_radius(m: &Mound, tier: i32) -> i32 {
-    let t = tier as f32 / m.peak as f32;
+    let t = (tier as f32 / m.peak as f32).clamp(0.0, 0.999);
     ((m.radius as f32) * (1.0 - t).sqrt()).round() as i32
 }
 
@@ -201,66 +193,84 @@ fn clamp_mound_rect(m: &Mound, r: i32) -> Option<(i32, i32, i32, i32)> {
 }
 
 fn place_mound(world: &mut BrickMap, m: Mound, dirt: u16, grass: u16) {
-    // Concentric tiers ≈ (1 − d²) falloff. One dirt fill per tier, then grass on
-    // the exposed frame (four strips) so centres stay dirt under the next rise.
-    for tier in 0..m.peak {
+    // Y slabs of 2: fewer fill calls, still solid-filled columns. Soft falloff
+    // ≈ (1 − d²) via concentric rects; grass only on exposed frames / crest.
+    const Y_STEP: i32 = 2;
+    let mut tier = 0;
+    while tier < m.peak {
         let r = mound_radius(&m, tier);
         if r <= 0 {
-            continue;
+            break;
         }
         let Some((x0, z0, x1, z1)) = clamp_mound_rect(&m, r) else {
+            tier += Y_STEP;
             continue;
         };
-        let y = tier + 1;
-        let region = VoxelBox::new(VoxelPos::new(x0, y, z0), VoxelPos::new(x1, y + 1, z1));
+        let y0 = tier + 1;
+        let y1 = (tier + Y_STEP).min(m.peak) + 1;
+        let region = VoxelBox::new(VoxelPos::new(x0, y0, z0), VoxelPos::new(x1, y1, z1));
         world.fill(region, dirt).expect("mound dirt");
 
-        let r_inner = if tier + 1 < m.peak {
-            mound_radius(&m, tier + 1).max(0)
+        let top_y = y1 - 1;
+        let next_tier = tier + Y_STEP;
+        let r_inner = if next_tier < m.peak {
+            mound_radius(&m, next_tier).max(0)
         } else {
             0
         };
         if r_inner <= 0 {
-            world.fill(region, grass).expect("mound crest grass");
-            continue;
+            let top = VoxelBox::new(
+                VoxelPos::new(x0, top_y, z0),
+                VoxelPos::new(x1, top_y + 1, z1),
+            );
+            world.fill(top, grass).expect("mound crest grass");
+        } else if let Some((ix0, iz0, ix1, iz1)) = clamp_mound_rect(&m, r_inner) {
+            if iz0 > z0 {
+                world
+                    .fill(
+                        VoxelBox::new(
+                            VoxelPos::new(x0, top_y, z0),
+                            VoxelPos::new(x1, top_y + 1, iz0),
+                        ),
+                        grass,
+                    )
+                    .expect("mound grass S");
+            }
+            if z1 > iz1 {
+                world
+                    .fill(
+                        VoxelBox::new(
+                            VoxelPos::new(x0, top_y, iz1),
+                            VoxelPos::new(x1, top_y + 1, z1),
+                        ),
+                        grass,
+                    )
+                    .expect("mound grass N");
+            }
+            if ix0 > x0 {
+                world
+                    .fill(
+                        VoxelBox::new(
+                            VoxelPos::new(x0, top_y, iz0),
+                            VoxelPos::new(ix0, top_y + 1, iz1),
+                        ),
+                        grass,
+                    )
+                    .expect("mound grass W");
+            }
+            if x1 > ix1 {
+                world
+                    .fill(
+                        VoxelBox::new(
+                            VoxelPos::new(ix1, top_y, iz0),
+                            VoxelPos::new(x1, top_y + 1, iz1),
+                        ),
+                        grass,
+                    )
+                    .expect("mound grass E");
+            }
         }
-        let Some((ix0, iz0, ix1, iz1)) = clamp_mound_rect(&m, r_inner) else {
-            world.fill(region, grass).expect("mound grass");
-            continue;
-        };
-        // Frame between outer and inner rects (top / bottom / left / right).
-        if iz0 > z0 {
-            world
-                .fill(
-                    VoxelBox::new(VoxelPos::new(x0, y, z0), VoxelPos::new(x1, y + 1, iz0)),
-                    grass,
-                )
-                .expect("mound grass S");
-        }
-        if z1 > iz1 {
-            world
-                .fill(
-                    VoxelBox::new(VoxelPos::new(x0, y, iz1), VoxelPos::new(x1, y + 1, z1)),
-                    grass,
-                )
-                .expect("mound grass N");
-        }
-        if ix0 > x0 {
-            world
-                .fill(
-                    VoxelBox::new(VoxelPos::new(x0, y, iz0), VoxelPos::new(ix0, y + 1, iz1)),
-                    grass,
-                )
-                .expect("mound grass W");
-        }
-        if x1 > ix1 {
-            world
-                .fill(
-                    VoxelBox::new(VoxelPos::new(ix1, y, iz0), VoxelPos::new(x1, y + 1, iz1)),
-                    grass,
-                )
-                .expect("mound grass E");
-        }
+        tier += Y_STEP;
     }
 }
 
@@ -336,24 +346,26 @@ fn build_staircase(world: &mut BrickMap, dirt: u16, grass: u16, stone: u16, mark
 }
 
 fn build_stone_wall(world: &mut BrickMap, stone: u16) {
+    // ~1 m tall landmark wall (was 8 voxels / 20 cm — invisible as height).
     world
         .fill(
-            VoxelBox::from_min_size(VoxelPos::new(200, 1, -160), [4, 8, 280]),
+            VoxelBox::from_min_size(VoxelPos::new(200, 1, -160), [4, 40, 280]),
             stone,
         )
         .expect("wall");
 }
 
 fn build_overhang(world: &mut BrickMap, stone: u16) {
+    // Parked on the west edge so soft hills never backfill the air pocket.
     world
         .fill(
-            VoxelBox::from_min_size(VoxelPos::new(-250, 1, 152), [4, 10, 4]),
+            VoxelBox::from_min_size(VoxelPos::new(-330, 1, 32), [4, 40, 4]),
             stone,
         )
         .expect("overhang pillar");
     world
         .fill(
-            VoxelBox::from_min_size(VoxelPos::new(-280, 10, 144), [40, 2, 28]),
+            VoxelBox::from_min_size(VoxelPos::new(-360, 40, 24), [40, 4, 28]),
             stone,
         )
         .expect("overhang ceiling");

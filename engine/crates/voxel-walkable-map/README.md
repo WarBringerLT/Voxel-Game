@@ -36,7 +36,7 @@ Inclusive min, exclusive max — same convention as [`VoxelBox`](../../voxel-bri
 | Axis | Min | Max | Span | ≈ metres |
 |---|---|---|---|---|
 | X (east) | `-384` | `384` | `768` | `19.5` |
-| Y (up) | `-2` | `32` | `34` | `0.86` |
+| Y (up) | `-2` | `80` | `82` | `2.08` |
 | Z (north) | `-384` | `384` | `768` | `19.5` |
 
 Horizontal area is **~4×** the original C06 pad (`192² → 384²` half-extents). Map origin `(0, 0, 0)` is the **centre** of the playfield (not the 1280 m homestead envelope).
@@ -46,11 +46,11 @@ Horizontal area is **~4×** the original C06 pad (`192² → 384²` half-extents
 | Feature | Location (approx.) |
 |---|---|
 | Flat spawn pad | near `(0, −20)`, surface `y = 0` |
-| Soft hills | several mounds; NE crest ≈ `(220, 12, 200)` |
+| Soft hills | metre-scale mounds (peaks ≈36–56); crest ahead ≈ `(40, 48, 160)` |
 | Dirt track | double-rut gravel following surface height |
 | 1-cube steps | `x ≈ −120`, rising toward `+Z` |
-| Stone wall | `x ≈ 200`, tall N–S run |
-| Overhang / cave lip | `x ≈ −240`, `z ≈ 160`, ceiling `y = 10` |
+| Stone wall | `x ≈ 200`, ~40 voxels tall (~1 m) |
+| Overhang / cave lip | `x ≈ −240`, `z ≈ 160`, ceiling `y ≈ 40` |
 
 Block ids come from `assets/blocks.toml` via `voxel-blocks` (`dirt`, `grass_top`, `stone`, `gravel`, `marker_yellow`).
 

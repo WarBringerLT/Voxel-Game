@@ -300,3 +300,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Shading: flatten normals on cube **tops** (sides keep cliffs); side AO + grazing edge fade; lower golden-hour sun + warmer haze range.
 - Scope held: no wheat/tractor/buildings in this PR (FPS budget / multi-PR). Release build ~33 ms / ~10k bricks.
 - Branch: `cursor/walkable-farm-look-56d0`
+
+## 2026-12-11 — Fix farm look pancake / sawtooth (VG-47 follow-up)
+
+- 3060 capture after #49: world read flat + concentric sawtooth. Root cause: hill peaks were 4–12 voxels (≤30 cm) at inch scale; aggressive top-flatten + fog@64 + sun-Y 0.28 washed height and banded cascades.
+- Content: metre-scale mounds (peaks ≈36–56), hill ahead of spawn, ~1 m stone wall/overhang.
+- Shade: far-only flatten; milder AO; sun elevation raised; fog 140→480.
+- Branch: `cursor/fix-farm-height-look-56d0`
