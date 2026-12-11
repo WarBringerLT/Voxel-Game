@@ -459,7 +459,8 @@ fn run_walkable(cli: Cli) -> ExitCode {
     let (upload_tx, upload_rx) = upload_channel();
 
     let spawn = meta.spawn;
-    let mut player = PlayerController::with_default_config(spawn.position_voxels, spawn.yaw_radians);
+    let mut player =
+        PlayerController::with_default_config(spawn.position_voxels, spawn.yaw_radians);
     player.snap_to_world(&world);
     log::info!(
         "walkable spawn grounded={} feet_y={:.3} solid_under={}",
@@ -509,7 +510,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
             if step.tick == 1
                 || step.tick == 60
                 || step.tick == 120
-                || (step.tick > 0 && step.tick % 300 == 0)
+                || (step.tick > 0 && step.tick.is_multiple_of(300))
             {
                 let pose = self.player.camera_pose();
                 let feet = self.player.feet_position();

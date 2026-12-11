@@ -58,10 +58,7 @@ fn stay_grounded_on_flat_for_many_ticks() {
             player.is_grounded(),
             "lost grounded at tick {i}, feet y={y}"
         );
-        assert!(
-            (y - 1.0).abs() <= 0.05,
-            "sank/rose at tick {i}: feet y={y}"
-        );
+        assert!((y - 1.0).abs() <= 0.05, "sank/rose at tick {i}: feet y={y}");
         assert!(
             y >= 1.0 - 1e-3,
             "fell through floor at tick {i}: feet y={y}"
@@ -98,7 +95,10 @@ fn walk_into_wall_stops_before_penetration() {
         max_feet_z
     );
     assert!(!map.box_hits_solid(config.collider_at_feet(player.feet_position())));
-    assert!(player.is_grounded(), "walking into wall should stay grounded");
+    assert!(
+        player.is_grounded(),
+        "walking into wall should stay grounded"
+    );
 }
 
 #[test]
@@ -283,8 +283,7 @@ fn walkable_map_spawn_stays_grounded() {
     let config = PlayerConfig::realistic_scale();
     let spawn = map.meta.spawn.position_voxels;
     assert!(
-        map.world
-            .is_solid_at(map.meta.landmarks.spawn_solid_under),
+        map.world.is_solid_at(map.meta.landmarks.spawn_solid_under),
         "spawn must have solid under feet"
     );
     assert!(
