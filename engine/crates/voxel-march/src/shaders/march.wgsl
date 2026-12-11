@@ -1039,12 +1039,20 @@ fn sun_visibility(pos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, cam_dist: f32, s
         near_range = 4800.0;
         reach = 1600.0;
     }
-    let origin = pos + n * 0.02 + sun * 0.02;
+    // Up-facing ground: start the shadow ray just above the grass layer and on
+    // the 2× ring so it doesn't crawl through tufts (they're sub-pixel shadow
+    // noise anyway). This is most of the shadow cost in open views.
+    var origin = pos + n * 0.02 + sun * 0.02;
+    var lod0 = scale;
+    if (n.y > 0.5) {
+        origin = origin + sun * (5.0 / max(sun.y, 0.2));
+        lod0 = max(scale, 2);
+    }
     if (cam_dist < near_range) {
         // Start on the hit's own LOD ring: the hit point lies on that ring's
         // virtual-cube face, so the first cell above it is empty (no acne),
         // and far pixels don't pay for fine-cube shadow marching.
-        let tr = trace_world(origin, sun, steps, reach, scale, cam_dist);
+        let tr = trace_world(origin, sun, steps, reach, lod0, select(cam_dist, max(cam_dist, frame.lod_enter), n.y > 0.5));
         return select(1.0, 0.0, tr.hit.w >= 0.0);
     }
     return heightfield_lit(origin, sun, 20u);

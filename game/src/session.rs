@@ -63,6 +63,8 @@ struct WalkablePlay {
     player: PlayerController,
     upload_queue: UploadQueue,
     logged_motion: bool,
+    spawn: ([f32; 3], f32),
+    bounds: voxel_bricks::VoxelBox,
 }
 
 struct BootSim {
@@ -111,6 +113,8 @@ impl Simulation for BootSim {
                         player: loaded.player,
                         upload_queue: UploadQueue::with_default_budget(),
                         logged_motion: false,
+                        spawn: loaded.spawn,
+                        bounds: loaded.bounds,
                     }));
                 }
             }
@@ -123,6 +127,20 @@ impl Simulation for BootSim {
                 );
                 let input = player_input_from_step(step);
                 play.player.fixed_update(step.dt, &input, &play.world);
+                // Walked off the map edge / fell below it: back to spawn (the
+                // void under the map is also very expensive to ray-march).
+                let feet = play.player.feet_position();
+                let b = play.bounds;
+                let out = feet[0] < b.min.x as f32
+                    || feet[0] >= b.max.x as f32
+                    || feet[2] < b.min.z as f32
+                    || feet[2] >= b.max.z as f32
+                    || feet[1] < b.min.y as f32;
+                if out {
+                    log::info!("left the map at {feet:?}: respawning");
+                    play.player = PlayerController::with_default_config(play.spawn.0, play.spawn.1);
+                    play.player.snap_to_world(&play.world);
+                }
                 play.upload_queue.enqueue_dirty(&mut play.world);
                 let batch = play.upload_queue.take_budgeted();
                 if !batch.is_empty() {

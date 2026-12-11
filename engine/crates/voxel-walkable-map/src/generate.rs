@@ -644,9 +644,9 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
             }
         },
         Surface::Wood => {
-            if h(10) < 0.5 {
+            if h(10) < 0.18 {
                 c.tuft(p.vine, 1 + (h(11) * 4.0) as i32);
-            } else if h(10) < 0.502 {
+            } else if h(10) < 0.182 {
                 c.flower(p, 2 + (h(12) * 4.0) as i32, h(13));
             }
         }
@@ -655,9 +655,9 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
             let r = h(14);
             if r < 0.007 {
                 c.flower(p, 3 + (h(15) * 7.0) as i32, h(16));
-            } else if r < 0.75 {
+            } else if r < 0.3 {
                 let id = if h(17) < 0.55 { p.scrub } else { p.vine };
-                c.tuft(id, 2 + (h(18) * 7.0) as i32);
+                c.tuft(id, 2 + (h(18) * 5.0) as i32);
             }
         }
         Surface::Plot { kind, edge, rows_x } => {
@@ -699,16 +699,16 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                     let r = h(25);
                     if r < 0.002 {
                         c.flower(p, 4 + (h(26) * 5.0) as i32, h(27));
-                    } else if r < 0.8 {
+                    } else if r < 0.35 {
                         let id = if h(28) < 0.6 { p.scrub } else { p.vine };
-                        c.tuft(id, 3 + (h(29) * 6.0) as i32);
+                        c.tuft(id, 2 + (h(29) * 5.0) as i32);
                     }
                 }
                 PlotKind::Meadow => {
                     let r = h(30);
                     if r < 0.005 {
                         c.flower(p, 2 + (h(31) * 6.0) as i32, h(32));
-                    } else if r < 0.45 {
+                    } else if r < 0.18 {
                         let id = if h(33) < 0.55 { p.scrub } else { p.vine };
                         c.tuft(id, 1 + (h(34) * 4.0) as i32);
                     }
