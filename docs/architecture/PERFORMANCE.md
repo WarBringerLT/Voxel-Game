@@ -119,6 +119,15 @@ Instrument steps on the 3060 reference.
 
 Baseline vs skips: `cargo test -p voxel-march skips_reduce_steps_vs_baseline_above_flat_ground -- --nocapture`.
 
+### WP-E08 LOD ring 1 (landed in `voxel-march`)
+
+| Knob | Default | Role |
+|---|---|---|
+| `ring1_enter` | 256 cubes | Promote to 2× virtual cubes |
+| `ring1_exit` | 192 cubes | Demote to 1× (hysteresis band) |
+
+Far 2× sampling OR-merges 2³ fine cells and steps DDA by 2 — fewer voxel steps past the near ring. CPU: `TraceOptions::with_lod` / `lod_near_is_fine_far_is_coarse_and_cuts_voxel_steps`.
+
 ---
 
 ## Debris leave-world + GPU plans + piles

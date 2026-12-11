@@ -160,6 +160,8 @@ Acceleration (mandatory for Stage 1+ benchmarks): empty-brick skip, height-map s
 
 **WP-E07** wires the first three into `voxel-march` (GPU `march.wgsl` + CPU `trace_brick_map_stats`). Height/canopy samples are an interim column grid on the resident set until WP-E03 owns a shared height map; F4 enables the ray-step heatmap debug view.
 
+**WP-E08** adds LOD ring 1 (2× virtual cubes beyond a distance threshold with enter/exit hysteresis). Rings 2–3 remain later.
+
 ### Hit result
 
 ```
@@ -184,6 +186,13 @@ View-dependent; authoritative world always fine.
 | 3 | 8× / heightfield | Horizon |
 
 Radii from **render distance** setting; hysteresis + optional blend to avoid video-style pop/giant cubes. Promote coarser ring when fine cube subtends ≈ **one pixel**.
+
+### WP-E08 ring 1 (`voxel-march`)
+
+- Near rays sample **1×** cubes; beyond `LodConfig::ring1_enter` the marcher promotes to **2×** virtual cells (OR of the 2³ fine neighbourhood; DDA step 2).
+- Hysteresis: demote only when distance falls below `ring1_exit` (`exit < enter`) so the ring edge does not thrash.
+- Defaults: enter **256** / exit **192** cubes (~6.5 m / ~4.9 m); `LodConfig::OFF` or `lod_enter ≤ 0` disables.
+- Rings 2–3 (4× / heightfield) and optional LOD tint / blend are out of scope for E08.
 
 ## Lighting, fog, shadows
 

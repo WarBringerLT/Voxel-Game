@@ -215,3 +215,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `voxel_engine::gpu` merges those floors into wgpu `Limits` (clamped to the adapter). `voxel-march` re-exports the upload API and wraps residency with E07 column skips; walkable sim drains via the budgeted queue.
 - Tests: synthetic dirty storm respects caps; counters queryable; repeat edits do not grow resident unboundedly; page-hash vectors.
 - Branch: `cursor/wp-e05-budgeted-upload-bad4` · **Merged** #32 (`e6c72bf`)
+
+## 2026-12-11 — WP-E08 LOD ring 1
+
+- `voxel-march`: near 1× / far 2× virtual cubes with enter/exit hysteresis (`LodConfig`, GPU `lod_enter`/`lod_exit`); CPU `TraceOptions::with_lod` + step A/B test.
+- Docs: ENGINE / PERFORMANCE / WORK_PACKAGES / HANDOFF claim `8acc`.
+- Branch: `cursor/wp-e08-lod-ring1-8acc`

@@ -24,7 +24,10 @@ struct FrameUniforms {
     height_origin_bz: i32,
     height_size_x: u32,
     height_size_z: u32,
-    _pad_end: vec2<u32>,
+    /// Promote to 2× when ray t ≥ enter; 0 disables LOD (WP-E08).
+    lod_enter: f32,
+    /// Demote to 1× when ray t < exit (`exit < enter`).
+    lod_exit: f32,
 }
 
 struct BrickHeader {
@@ -151,20 +154,64 @@ fn t_delta_brick(dir: f32) -> f32 {
     return abs(BRICK_SIZE / dir);
 }
 
-fn t_max_voxel(origin: f32, dir: f32, voxel: i32) -> f32 {
+fn t_max_voxel_scaled(origin: f32, dir: f32, voxel: i32, scale: i32) -> f32 {
     if (abs(dir) < 1e-8) {
         return 1e30;
     }
     let vf = f32(voxel);
-    let next = select(vf, vf + 1.0, dir > 0.0);
+    let next = select(vf, vf + f32(scale), dir > 0.0);
     return (next - origin) / dir;
 }
 
-fn t_delta_voxel(dir: f32) -> f32 {
+fn t_delta_voxel_scaled(dir: f32, scale: i32) -> f32 {
     if (abs(dir) < 1e-8) {
         return 1e30;
     }
-    return abs(1.0 / dir);
+    return abs(f32(scale) / dir);
+}
+
+fn snap_voxel(v: i32, scale: i32) -> i32 {
+    // Floor-divide toward −∞ for negative world cubes.
+    if (v >= 0) {
+        return (v / scale) * scale;
+    }
+    return ((v - scale + 1) / scale) * scale;
+}
+
+fn select_lod(prev: i32, distance: f32) -> i32 {
+    if (frame.lod_enter <= 0.0) {
+        return 1;
+    }
+    let d = max(distance, 0.0);
+    if (prev == 1 && d >= frame.lod_enter) {
+        return 2;
+    }
+    if (prev == 2 && d < frame.lod_exit) {
+        return 1;
+    }
+    return prev;
+}
+
+fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3<i32>, scale: i32) -> vec4<f32> {
+    for (var dy = 0; dy < scale; dy++) {
+        for (var dz = 0; dz < scale; dz++) {
+            for (var dx = 0; dx < scale; dx++) {
+                let fine = voxel + vec3<i32>(dx, dy, dz);
+                let local = fine - base;
+                if (local.x < 0 || local.y < 0 || local.z < 0 || local.x >= 8 || local.y >= 8 || local.z >= 8) {
+                    continue;
+                }
+                let index = u32(local.x) + u32(local.z) * 8u + u32(local.y) * 64u;
+                if (mask_get(hdr, index)) {
+                    let bid = cell_id(slot, index);
+                    if (bid != 0u) {
+                        return vec4<f32>(f32(fine.x), f32(fine.y), f32(fine.z), f32(bid));
+                    }
+                }
+            }
+        }
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, -1.0);
 }
 
 fn smallest_axis(t: vec3<f32>) -> i32 {
@@ -255,43 +302,54 @@ fn march_brick(
     slot: i32,
     hdr: BrickHeader,
     start_t: f32,
+    scale: i32,
     steps: ptr<function, u32>,
 ) -> vec4<f32> {
     var t = max(start_t, 0.0);
     var pos = origin + dir * t;
-    var voxel = vec3<i32>(i32(floor(pos.x)), i32(floor(pos.y)), i32(floor(pos.z)));
+    var voxel = vec3<i32>(
+        snap_voxel(i32(floor(pos.x)), scale),
+        snap_voxel(i32(floor(pos.y)), scale),
+        snap_voxel(i32(floor(pos.z)), scale),
+    );
     let bp = hdr.pos.xyz;
     let base = bp * i32(BRICK_SIZE);
-    voxel = clamp(voxel, base, base + vec3<i32>(7, 7, 7));
-    let step = dir_sign(dir);
+    let max_corner = i32(BRICK_SIZE) - scale;
+    voxel = clamp(voxel, base, base + vec3<i32>(max_corner, max_corner, max_corner));
+    let step = dir_sign(dir) * scale;
     var t_max = vec3<f32>(
-        t_max_voxel(pos.x, dir.x, voxel.x),
-        t_max_voxel(pos.y, dir.y, voxel.y),
-        t_max_voxel(pos.z, dir.z, voxel.z),
+        t_max_voxel_scaled(pos.x, dir.x, voxel.x, scale),
+        t_max_voxel_scaled(pos.y, dir.y, voxel.y, scale),
+        t_max_voxel_scaled(pos.z, dir.z, voxel.z, scale),
     );
-    let t_delta = vec3<f32>(t_delta_voxel(dir.x), t_delta_voxel(dir.y), t_delta_voxel(dir.z));
+    let t_delta = vec3<f32>(
+        t_delta_voxel_scaled(dir.x, scale),
+        t_delta_voxel_scaled(dir.y, scale),
+        t_delta_voxel_scaled(dir.z, scale),
+    );
 
-    for (var i = 0u; i < 64u; i++) {
+    let max_iters = 64u / max(u32(scale), 1u);
+    for (var i = 0u; i < max_iters; i++) {
         *steps = *steps + 1u;
         let local = voxel - base;
-        if (local.x < 0 || local.y < 0 || local.z < 0 || local.x >= 8 || local.y >= 8 || local.z >= 8) {
+        if (local.x < 0 || local.y < 0 || local.z < 0
+            || local.x + scale > i32(BRICK_SIZE)
+            || local.y + scale > i32(BRICK_SIZE)
+            || local.z + scale > i32(BRICK_SIZE)) {
             break;
         }
-        let index = u32(local.x) + u32(local.z) * 8u + u32(local.y) * 64u;
-        if (mask_get(hdr, index)) {
-            let bid = cell_id(slot, index);
-            if (bid != 0u) {
-                let axis = smallest_axis(t_max);
-                var normal = vec3<i32>(0, 0, 0);
-                if (axis == 0) {
-                    normal.x = -step.x;
-                } else if (axis == 1) {
-                    normal.y = -step.y;
-                } else {
-                    normal.z = -step.z;
-                }
-                return vec4<f32>(f32(normal.x), f32(normal.y), f32(normal.z), f32(bid));
+        let sample = sample_virtual_cell(slot, hdr, base, voxel, scale);
+        if (sample.w >= 0.0) {
+            let axis = smallest_axis(t_max);
+            var normal = vec3<i32>(0, 0, 0);
+            if (axis == 0) {
+                normal.x = -clamp(step.x, -1, 1);
+            } else if (axis == 1) {
+                normal.y = -clamp(step.y, -1, 1);
+            } else {
+                normal.z = -clamp(step.z, -1, 1);
             }
+            return vec4<f32>(f32(normal.x), f32(normal.y), f32(normal.z), sample.w);
         }
         let axis = smallest_axis(t_max);
         if (axis == 0) {
@@ -323,6 +381,7 @@ fn reinit_brick_dda(
 fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
     var steps = 0u;
     var t = 0.0;
+    var lod_scale = 1;
 
     if (skip_height() && dir.y < -1e-8) {
         let bp0 = floor_brick(origin);
@@ -353,6 +412,7 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
             break;
         }
         steps = steps + 1u;
+        lod_scale = select_lod(lod_scale, t);
 
         if (skip_height() && dir.y < -1e-8) {
             let col = column_at(brick.x, brick.z);
@@ -363,6 +423,7 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
                     let t_plane = (top - origin.y) / dir.y;
                     if (t_plane > t + 1e-4) {
                         t = t_plane;
+                        lod_scale = select_lod(lod_scale, t);
                         brick = reinit_brick_dda(origin, dir, t);
                         pos = origin + dir * t;
                         t_max = vec3<f32>(
@@ -399,10 +460,11 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
                     enter = false;
                 } else {
                     start_t = t_aabb;
+                    lod_scale = select_lod(lod_scale, start_t);
                 }
             }
             if (enter) {
-                let hit = march_brick(origin, dir, slot, hdr, start_t, &steps);
+                let hit = march_brick(origin, dir, slot, hdr, start_t, lod_scale, &steps);
                 if (hit.w >= 0.0) {
                     return TraceOut(hit, steps);
                 }

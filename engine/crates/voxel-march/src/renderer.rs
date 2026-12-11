@@ -8,6 +8,7 @@ use voxel_engine::app::{Frame, RenderTarget, Renderer, SimView, SurfaceInfo};
 
 use crate::camera::{CameraSnapshot, MarchView};
 use crate::cpu_trace::MAX_TRACE_STEPS;
+use crate::lod::LodConfig;
 use crate::skip::SkipFlags;
 use crate::upload::{
     BrickUploadBatch, GpuBrickHeader, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks,
@@ -36,8 +37,10 @@ struct FrameUniforms {
     height_origin_bz: i32,
     height_size_x: u32,
     height_size_z: u32,
-    /// WGSL uniform struct size rounds to 16-byte multiple (192).
-    _pad: [u32; 2],
+    /// WP-E08: promote to 2× beyond enter; 0 disables.
+    lod_enter: f32,
+    /// Demote to 1× inside exit (`exit < enter`).
+    lod_exit: f32,
 }
 
 /// Last-frame counters for E12 / acceptance HUD (WP-E05 + E06).
@@ -53,7 +56,7 @@ pub struct MarchHudCounters {
     pub heatmap_enabled: u32,
 }
 
-/// Primary ray marcher + brick upload (WP-E05-min / WP-E06) + skips (WP-E07).
+/// Primary ray marcher + brick upload (WP-E05-min / WP-E06) + skips (WP-E07) + LOD (WP-E08).
 pub struct MarchRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -71,6 +74,7 @@ pub struct MarchRenderer {
     fov_y: f32,
     heatmap: bool,
     skips: SkipFlags,
+    lod: LodConfig,
 }
 
 impl MarchRenderer {
@@ -204,6 +208,7 @@ impl MarchRenderer {
             fov_y: 70.0_f32.to_radians(),
             heatmap: false,
             skips: SkipFlags::ALL,
+            lod: LodConfig::default(),
         }
     }
 
@@ -228,6 +233,15 @@ impl MarchRenderer {
 
     pub fn skip_flags(&self) -> SkipFlags {
         self.skips
+    }
+
+    /// WP-E08 LOD ring radii (validated or `LodConfig::OFF`).
+    pub fn set_lod_config(&mut self, lod: LodConfig) {
+        self.lod = lod.validated().unwrap_or(LodConfig::OFF);
+    }
+
+    pub fn lod_config(&self) -> LodConfig {
+        self.lod
     }
 
     /// Applies any pending upload batches (call at start of each frame).
@@ -324,7 +338,8 @@ impl MarchRenderer {
             height_origin_bz: grid.origin_bz,
             height_size_x: grid.size_x,
             height_size_z: grid.size_z,
-            _pad: [0; 2],
+            lod_enter: self.lod.gpu_radii().0,
+            lod_exit: self.lod.gpu_radii().1,
         };
         target
             .queue
