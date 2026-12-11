@@ -8,10 +8,8 @@ use crate::username::Username;
 
 /// `HelloReject` reason codes from PACKET_DESIGN.md.
 ///
-/// Unknown codes (including a future “username taken” reason that is not on `main` yet)
-/// map to [`RejectReason::Unknown`] so the Join screen can show a generic error without
-/// panicking. When that server PR lands, add a named variant here and keep `Unknown` for
-/// anything else.
+/// Unknown wire codes map to [`RejectReason::Unknown`] so the Join screen can show a
+/// generic error without panicking when the server grows new reasons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RejectReason {
     VersionMismatch,
@@ -20,6 +18,8 @@ pub enum RejectReason {
     Malformed,
     FrameTooLarge,
     UnexpectedOpcode,
+    /// A connected player already holds this username (case-insensitive). Join UI: rename.
+    UsernameTaken,
     /// Wire code we do not recognise yet (forward-compatible).
     Unknown(u16),
 }
@@ -33,6 +33,7 @@ impl RejectReason {
             4 => Self::Malformed,
             5 => Self::FrameTooLarge,
             6 => Self::UnexpectedOpcode,
+            7 => Self::UsernameTaken,
             other => Self::Unknown(other),
         }
     }
@@ -45,6 +46,7 @@ impl RejectReason {
             Self::Malformed => 4,
             Self::FrameTooLarge => 5,
             Self::UnexpectedOpcode => 6,
+            Self::UsernameTaken => 7,
             Self::Unknown(code) => code,
         }
     }
@@ -59,6 +61,7 @@ impl fmt::Display for RejectReason {
             Self::Malformed => f.write_str("MALFORMED"),
             Self::FrameTooLarge => f.write_str("FRAME_TOO_LARGE"),
             Self::UnexpectedOpcode => f.write_str("UNEXPECTED_OPCODE"),
+            Self::UsernameTaken => f.write_str("USERNAME_TAKEN"),
             Self::Unknown(code) => write!(f, "UNKNOWN({code})"),
         }
     }
@@ -201,8 +204,9 @@ mod tests {
 
     #[test]
     fn unknown_reason_code_is_forward_compatible() {
-        assert_eq!(RejectReason::from_u16(7), RejectReason::Unknown(7));
+        assert_eq!(RejectReason::from_u16(7), RejectReason::UsernameTaken);
         assert_eq!(RejectReason::from_u16(0), RejectReason::Unknown(0));
+        assert_eq!(RejectReason::from_u16(99), RejectReason::Unknown(99));
         assert_eq!(RejectReason::Unknown(42).as_u16(), 42);
     }
 }
