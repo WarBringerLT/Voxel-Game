@@ -1,23 +1,42 @@
 # Working notes
 
+Short, high-signal. Prefer linking docs over essays — long memory lives in `USER_REQUIREMENTS.md` + `CONCEPT_LEAD.md`.
+
 ## Art look (LOCKED)
 
 - Canonical: `docs/art/ART_DIRECTION.md` + `docs/art/refs/*.png` (store originals stay intact under Project `media/art-refs/`).
 - Golden-hour haze, long shadows, godrays; dense gold crops; red tractor; cream house + brown barn; dirt tracks; FP + TP tractor cameras.
 - Dense wheat/flowers = perf stress → leave-world cuts, cascades, haze LOD.
-- On PR #2, also mirror under `AI/USER_REQUIREMENTS.md` art locks section.
+- Mirrored in `AI/USER_REQUIREMENTS.md` art locks section.
 
 ## Perf / engine
 
 - Cost driver = **ray steps** + **edit/GPU sync**, not total cubes.
-- Never animate debris inside world bricks.
-- 3060 6GB: prefer cascade shadows; keep warm GPU residency bounded.
+- Never animate debris inside world bricks (leave-world → piles / GPU plans).
+- 3060 6GB: cascade shadows default; warm GPU residency bounded; keep ≥1 GB VRAM headroom.
+- Brick **8³**; chunk = 16³ bricks; LOD when fine cube ≈ 1 px.
+
+## Gameplay / economy
+
 - Capacity UI = **liters** first.
-- Bunker silo = flat concrete **horizontal** silo (naming).
-- Field objective ≥80% dumped → **£3000 once**; visual fill separate.
-- Networking **TCP only**.
-- `homestead_01` default **320×320 m**.
-- Server is Python relay v1; voxel truth stays on host Rust sim.
+- Bunker silo = flat concrete **horizontal** silo.
+- Field objective ≥80% dumped → **£3000 once**; visual fill is a **separate** meter.
+- Lease early → buy later; placeholders in CONCEPT_LEAD §3B until balance pass.
+- Stage 2: any grass liters to silo count toward objective (provenance later).
+
+## World / net
+
+- `homestead_01` default **320×320 m**; layout sketch in CONCEPT_LEAD §3C + `docs/architecture/WORLD_AND_SAVES.md`.
+- Networking **TCP only**; Python relay :43933; voxel truth on **host Rust**.
+- Saves = stock id + deltas only; force-settle debris on save.
 - Research notes under `docs/research/` — summaries + links only.
 - MP frames: magic **VXMP**, zstd chunks, BLAKE3; crypto X25519+ChaCha20-Poly1305; session crypto ≠ login auth.
 - Host can still cheat under host-auth — by design for v1 friends.
+- v1 server-mediated session keys (relay can read); see `docs/multiplayer/SECURITY.md`.
+
+## Windows play PC (DESKTOP-6D5VA75)
+
+- Clone: `D:\Programming\Voxel-Game`
+- Rust: stable 1.100.x MSVC via rustup; VS Community 2026 + WinSDK present
+- Bats: `scripts\windows\pull_latest.bat`, `build_release.bat` (clear fail until Cargo)
+- Until PR #1 merges, bats live on `cursor/voxel-farm-design-docs-82df`
