@@ -59,4 +59,42 @@ IDs 30–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **l
 
 ## Authoring note
 
-Future `blocks.toml` must keep **IDs identical**. Docs source of truth until WP-C01.
+Machine table since WP-C01: [`assets/blocks.toml`](../../assets/blocks.toml), loaded by the `voxel-blocks` crate (`engine/crates/voxel-blocks/`). It is the source of truth for code and tools and must keep **IDs identical** to this table. Change both together: `cargo test --manifest-path engine/crates/voxel-blocks/Cargo.toml` fails if they differ.
+
+## File format (`assets/blocks.toml`)
+
+TOML 1.0, readable by any TOML parser (Python `tomllib` included). Key names are the row fields in [DATA.md](../architecture/DATA.md).
+
+Top level:
+
+| Key | Type | Notes |
+|---|---|---|
+| `content_version` | integer | Content table version; bump when a shipped row changes meaning |
+| `blocks` | array of tables | One table per block, written in ascending `id` order |
+
+Each table in `blocks`:
+
+| Key | Type | Required | Notes |
+|---|---|---|---|
+| `id` | integer, 0–65535 | yes | Unique; append-only |
+| `name` | string | yes | snake_case; unique |
+| `base_color` | string | yes, except air | sRGB `"#RRGGBB"` (alpha 255) or `"#RRGGBBAA"`; air (`id = 0`) omits it |
+| `flags` | array of strings | yes | Any of `SOLID`, `CUTTABLE`, `GATHERABLE`, `PILEABLE`, `REPLACEABLE`, `FLUID`; may be empty |
+| `mass_g` | integer, 0–65535 | yes | Grams per cube |
+| `sell_price` | integer (32-bit signed) | yes | 0 = not sellable |
+| `roughness` | integer, 0–255 | no | Default 255 |
+| `metalness` | integer, 0–255 | no | Default 0 |
+
+The Rust loader rejects unknown keys, duplicate `id` or `name`, and unknown flag names. `voxel_model` (DATA.md) is not a key yet.
+
+```toml
+content_version = 1
+
+blocks = [
+  { id = 0, name = "air", flags = [], mass_g = 0, sell_price = 0 },
+  { id = 1, name = "dirt", base_color = "#6B4423", flags = ["SOLID", "REPLACEABLE"], mass_g = 1200, sell_price = 0 },
+  { id = 2, name = "grass_top", base_color = "#3F7D3A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE", "REPLACEABLE"], mass_g = 200, sell_price = 1 },
+]
+```
+
+Colour does not identify a block (`dirt` and `barn_plank` share `#6B4423`); tools map by `name` or `id`.

@@ -1,0 +1,10 @@
+[package]
+name = "voxel-blocks"
+version = "0.1.0"
+edition = "2021"
+description = "Voxel-Game block table (IDs, colours, flags) loaded from blocks.toml"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }

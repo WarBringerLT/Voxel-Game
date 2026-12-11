@@ -2,6 +2,12 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — WP-C01 block table
+
+- Added `assets/blocks.toml` (30 rows, IDs 0–29, `content_version = 1`) and crate `engine/crates/voxel-blocks` (loader, validation, lookups by id/name).
+- Tests fail if `blocks.toml` drifts from `docs/content/BLOCKS.md` or the ART_DIRECTION hero palette.
+- Branch: `cursor/wp-c01-blocks-table-a0ba`
+
 ## 2026-12-11 — Stage 1 → A★ handoff pack
 
 - Added `AI/STAGE1_ASTAR_HANDOFF.md` (agent operating brief) + `docs/STAGE1_VERTICAL_SLICE.md` (Stage 1 contract).

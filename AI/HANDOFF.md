@@ -23,6 +23,7 @@
 | Agent / human | WP | Notes |
 |---|---|---|
 | _(none yet)_ | | Stage 1 code not started |
+| Cloud agent `a0ba` | WP-C01 | `assets/blocks.toml` + `engine/crates/voxel-blocks`; branch `cursor/wp-c01-blocks-table-a0ba` |
 
 ## Do not
 
