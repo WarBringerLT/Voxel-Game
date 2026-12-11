@@ -1,0 +1,152 @@
+//! [`PlayerController`] fixed-step integration.
+
+use crate::collision::{
+    CollisionResult, is_grounded, move_and_collide, move_horizontal_with_step, snap_to_support,
+};
+use crate::config::PlayerConfig;
+use crate::input::PlayerInput;
+use crate::pose::CameraPose;
+use crate::world::SolidWorld;
+
+/// Capsule player with gravity, walk/sprint, jump, auto-step, and FP look.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerController {
+    feet: [f32; 3],
+    velocity: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    grounded: bool,
+    config: PlayerConfig,
+}
+
+impl PlayerController {
+    pub fn new(feet: [f32; 3], yaw: f32, config: PlayerConfig) -> Self {
+        Self {
+            feet,
+            velocity: [0.0; 3],
+            yaw,
+            pitch: 0.0,
+            grounded: false,
+            config,
+        }
+    }
+
+    pub fn with_default_config(feet: [f32; 3], yaw: f32) -> Self {
+        Self::new(feet, yaw, PlayerConfig::default())
+    }
+
+    pub fn config(&self) -> &PlayerConfig {
+        &self.config
+    }
+
+    pub fn feet_position(&self) -> [f32; 3] {
+        self.feet
+    }
+
+    pub fn velocity(&self) -> [f32; 3] {
+        self.velocity
+    }
+
+    pub fn is_grounded(&self) -> bool {
+        self.grounded
+    }
+
+    pub fn yaw(&self) -> f32 {
+        self.yaw
+    }
+
+    pub fn pitch(&self) -> f32 {
+        self.pitch
+    }
+
+    /// Eye position and look angles for the renderer snapshot.
+    pub fn camera_pose(&self) -> CameraPose {
+        CameraPose {
+            eye: [
+                self.feet[0],
+                self.feet[1] + self.config.eye_height,
+                self.feet[2],
+            ],
+            yaw: self.yaw,
+            pitch: self.pitch,
+        }
+    }
+
+    /// Advance one fixed step (typically `dt = 1/60`).
+    pub fn fixed_update(&mut self, dt: f32, input: &PlayerInput, world: &impl SolidWorld) {
+        self.apply_look(input);
+        self.apply_horizontal_velocity(input);
+        self.apply_jump(input);
+        self.velocity[1] -= self.config.gravity * dt;
+
+        let horizontal = [self.velocity[0] * dt, 0.0, self.velocity[2] * dt];
+        move_horizontal_with_step(
+            &mut self.feet,
+            &self.config,
+            world,
+            horizontal[0],
+            horizontal[2],
+        );
+
+        let max_step = 1.25;
+        let vertical = (self.velocity[1] * dt).clamp(-max_step, max_step);
+        let result = move_and_collide(&mut self.feet, &self.config, world, [0.0, vertical, 0.0]);
+        self.apply_vertical_velocity_result(result);
+        if self.velocity[1] <= 0.0 {
+            snap_to_support(&mut self.feet, &self.config, world);
+        }
+        self.grounded = is_grounded(&self.feet, &self.config, world);
+        if self.grounded && self.velocity[1] < 0.0 {
+            self.velocity[1] = 0.0;
+        }
+    }
+
+    fn apply_look(&mut self, input: &PlayerInput) {
+        let (dx, dy) = input.look_delta;
+        self.yaw += dx * self.config.mouse_yaw_sensitivity;
+        self.pitch -= dy * self.config.mouse_pitch_sensitivity;
+        self.pitch = self
+            .pitch
+            .clamp(self.config.pitch_min, self.config.pitch_max);
+    }
+
+    fn apply_horizontal_velocity(&mut self, input: &PlayerInput) {
+        let (mx, mz) = input.move_planar();
+        if mx == 0.0 && mz == 0.0 {
+            self.velocity[0] = 0.0;
+            self.velocity[2] = 0.0;
+            return;
+        }
+        let speed = if input.sprint {
+            self.config.sprint_speed
+        } else {
+            self.config.walk_speed
+        };
+        let (sy, cy) = self.yaw.sin_cos();
+        let forward = [sy, 0.0, cy];
+        let right = [cy, 0.0, -sy];
+        let wish = [
+            forward[0] * mz + right[0] * mx,
+            0.0,
+            forward[2] * mz + right[2] * mx,
+        ];
+        self.velocity[0] = wish[0] * speed;
+        self.velocity[2] = wish[2] * speed;
+    }
+
+    fn apply_jump(&mut self, input: &PlayerInput) {
+        if input.jump && self.grounded {
+            self.velocity[1] = self.config.jump_velocity();
+            self.grounded = false;
+        }
+    }
+
+    fn apply_vertical_velocity_result(&mut self, result: CollisionResult) {
+        if result.hit_floor && self.velocity[1] < 0.0 {
+            self.velocity[1] = 0.0;
+        }
+        if result.hit_ceiling && self.velocity[1] > 0.0 {
+            self.velocity[1] = 0.0;
+        }
+    }
+}

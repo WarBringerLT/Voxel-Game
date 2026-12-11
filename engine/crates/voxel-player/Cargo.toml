@@ -1,0 +1,13 @@
+[package]
+name = "voxel-player"
+description = "First-person player capsule controller: gravity, walk/jump, voxel collision, camera pose (WP-P00)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+voxel-bricks = { path = "../voxel-bricks" }
+
+[dev-dependencies]
+voxel-blocks = { path = "../voxel-blocks" }
