@@ -42,6 +42,9 @@ fn stage_step(stage: BuildStage) -> usize {
 pub struct Loaded {
     pub world: BrickMap,
     pub player: PlayerController,
+    /// Respawn pose (feet, yaw) and playable XZ / min-Y bounds.
+    pub spawn: ([f32; 3], f32),
+    pub bounds: voxel_bricks::VoxelBox,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -109,7 +112,12 @@ impl Loading {
                     player.is_grounded(),
                     player.feet_position()[1]
                 );
-                let _ = tx.send(Loaded { world, player });
+                let _ = tx.send(Loaded {
+                    world,
+                    player,
+                    spawn: (spawn.position_voxels, spawn.yaw_radians),
+                    bounds: meta.bounds,
+                });
             })
             .expect("spawn loader thread");
         Self {
