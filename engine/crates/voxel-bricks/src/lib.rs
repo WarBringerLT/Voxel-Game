@@ -5,7 +5,7 @@
 //!
 //! | Caller | Package | Entry points |
 //! |---|---|---|
-//! | Ray-marched renderer | WP-E05 / E06 | [`BrickMap::brick`], [`BrickMap::is_brick_empty`], [`BrickMap::drain_dirty`], [`Brick::revision`], [`Brick::mask`] |
+//! | Ray-marched renderer | WP-E05 / E06 | [`BrickMap::brick`], [`BrickMap::is_brick_empty`], [`BrickMap::drain_dirty`], [`Brick::revision`], [`Brick::mask`], [`BrickMap::max_solid_y`] |
 //! | Player / gravity | physics | [`BrickMap::is_solid_at`], [`BrickMap::box_hits_solid`] |
 //! | Test map generator | WP-C02 | [`BrickMap::fill`], [`BrickMap::write_box`], [`BrickMap::set`] |
 //!
@@ -57,6 +57,7 @@
 
 pub mod brick;
 pub mod coords;
+pub mod height;
 pub mod solid;
 pub mod world;
 
@@ -68,6 +69,7 @@ pub use coords::{
     brick_local_in_chunk, meters_to_voxels, voxel_index_in_brick, voxel_local_in_brick,
     voxels_to_meters,
 };
+pub use height::{ColumnPos, HeightMap};
 pub use solid::SolidTable;
 pub use voxel_blocks::{AIR, BlockId};
 pub use world::{BrickMap, DirtyBrick, EditError, MAX_CHUNKS_PER_EDIT};

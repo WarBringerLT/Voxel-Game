@@ -1,6 +1,6 @@
 [package]
 name = "voxel-bricks"
-description = "Voxel-Game sparse 8x8x8 brick storage: voxel reads, edits, dirty-brick tracking and solid queries (WP-E02)"
+description = "Voxel-Game sparse 8x8x8 brick storage: voxel reads, edits, dirty-brick tracking, solid queries and per-column height map (WP-E02/E03)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

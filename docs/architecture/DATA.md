@@ -101,6 +101,8 @@ Streaming groups bricks into **chunks** (16³ bricks); see [STREAMING.md](STREAM
 
 Height map resolution: 1 sample per 1×1 cube column for starter; may downsample to 2×2 for huge maps later (document mip rule before changing).
 
+**Runtime (WP-E03):** `voxel_bricks::BrickMap` owns a sparse `HeightMap` of max **solid** Y per column (solidity from `SolidTable`). Empty columns are omitted. Edits (`set` / `fill` / `write_box`) keep samples current; canopy min/max is a separate optional map (not implemented).
+
 ## Voxel models (props, tools, vehicle hulls)
 
 ### Authoring pipeline

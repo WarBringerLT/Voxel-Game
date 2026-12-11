@@ -257,3 +257,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `assets/maps/homestead_01/README.md` documents the stock id; Stage 1 does not fill full-map density.
 - Tests: stock id load, envelope/residency, spawn air+underfoot, landmark block probes.
 - Branch: `cursor/wp-c02-homestead-fixture-ae43` · **Merged** #29 (`686d93a`)
+
+## 2026-12-11 — WP-E03 height map
+
+- `voxel-bricks`: sparse `HeightMap` / `ColumnPos` — max solid Y per 1×1 column; `BrickMap::max_solid_y` / `height_map`; incremental on `set`, refresh on `fill` / `write_box`; `set_solid_table` rebuilds samples.
+- Height samples stored in 8×8 brick-XZ tiles so solid `fill` raises are O(tiles) hash traffic (keeps walkable map debug budget).
+- Existing BrickMap APIs for marcher/player unchanged. Unit + API tests cover single-column write/clear and bulk multi-column updates.
+- Docs: ENGINE Brick map API, DATA `height_map` runtime note, WORK_PACKAGES E03 status, HANDOFF claim.
+- Branch: `cursor/wp-e03-height-map-cd6a`

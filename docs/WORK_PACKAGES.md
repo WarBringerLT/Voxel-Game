@@ -69,9 +69,10 @@ P00 (player) ─────────────→ I01
 ### WP-E03 — Height map
 - **Docs:** ENGINE, DATA (`height_map`), PERFORMANCE (height-map skip)
 - **Depends on:** E02
-- **Owns:** per-column max solid Y (1 sample per 1×1 cube column for starter); incremental update on edits
+- **Owns:** per-column max solid Y (1 sample per 1×1 cube column for starter); incremental update on edits — in crate `voxel-bricks` (`HeightMap` / `ColumnPos` / `BrickMap::max_solid_y`)
 - **Non-scope:** canopy min/max (later / E07); streaming mips
 - **Done when:** after a solid write/clear, queried max-Y for that column is correct; bulk edit test updates many columns
+- **Status:** in flight (`cursor/wp-e03-height-map-cd6a`)
 - **Parallel-safe:** with E05 after E02 · **Not required for walkable I01**
 
 ### WP-E04 — Window + threads
@@ -111,8 +112,8 @@ P00 (player) ─────────────→ I01
 
 ### WP-E07 — Skips + step heatmap · **After walkable**
 - **Docs:** PERFORMANCE · **Depends on:** E06
-- **Owns:** empty-brick / height / canopy skips in `voxel-march` (GPU + CPU reference); F4 ray-step heatmap; interim column height/canopy grid until E03 owns `HeightMap`
-- **Non-scope:** LOD rings (E08); cascades (E10); debris (E09); authoritative shared height-map crate (E03 — rebase if it lands)
+- **Owns:** empty-brick / height / canopy skips in `voxel-march` (GPU + CPU reference); F4 ray-step heatmap; interim column height/canopy grid (authoritative `BrickMap::HeightMap` is WP-E03)
+- **Non-scope:** LOD rings (E08); cascades (E10); debris (E09); wiring skips to E03 `HeightMap` (follow-up)
 - **Done when:** skips reduce steps vs E06 baseline (CPU A/B test); heatmap toggle works · **Parallel-safe:** with E08 after E06
 - **Status:** **COMPLETE** on `main` (PR #28)
 
