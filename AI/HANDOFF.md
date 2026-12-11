@@ -2,9 +2,8 @@
 
 ## Current
 
-- **`main`** tip: walkable wave + **WP-I01** merged (`004907f`); **WP-S01** chunk residency merged (`6fea59b`).
+- **`main`** tip: walkable wave + **WP-I01** merged (`004907f`); **WP-S01** chunk residency merged (`6fea59b`); **WP-U01** splash → Main Menu merged (`0e6e772`, PR #26).
 - Owner 3060 check for E01 **passed** (2026-12-11 ~16:14 UTC); full walkable visual pass on 3060 **pending**.
-- **In flight:** WP-U01 splash → Main Menu (`cursor/wp-u01-splash-main-menu-6fba`, PR #26).
 
 ## Read first (new agents)
 
@@ -15,9 +14,8 @@
 
 ## Next
 
-1. Land **WP-U01** (splash → Main Menu; walkable via New Game / `--walkable`).  
-2. Rest of Stage 1 exit spine (E03/E07–E10/C02/E11).  
-3. MP: N01b session crypto; N03 Hello client is on `main`.
+1. Rest of Stage 1 exit spine (E03/E07–E10/C02/E11); S02 after S01.  
+2. MP: N01b session crypto; N03 Hello client is on `main`.
 
 ## Claims
 
@@ -34,7 +32,7 @@
 | Cloud agent `8464` | CI | **Merged** `b87f2b4` |
 | _(PR #12)_ | D27 unique usernames | **Merged** `a534597` |
 | Cloud agent `7095` | WP-I01 | **Merged** #23 (`004907f`) |
-| Cloud agent `6fba` | WP-U01 | `cursor/wp-u01-splash-main-menu-6fba` · PR #26 |
+| Cloud agent `6fba` | WP-U01 | **Merged** #26 (`0e6e772`) |
 
 ## Do not
 

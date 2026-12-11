@@ -182,7 +182,7 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Added `engine/crates/voxel-stream`: hot/warm/cold rings, `R_load` mount / `R_unload` + time-gate unmount, multi-focus union; Chebyshev chunk distance.
 - Unit tests: enter load mounts; leave unload + hold unmounts; no thrash oscillating in the hysteresis band; vehicle+player union.
 - Docs: STREAMING.md defaults/API; WORK_PACKAGES S01 owns crate; HANDOFF claim `9acf`.
-- Branch: `cursor/wp-s01-chunk-residency-9acf`
+- Branch: `cursor/wp-s01-chunk-residency-9acf` · **Merged** PR #24 (`6fea59b`)
 
 ## 2026-12-11 — WP-U01 splash → Main Menu
 
@@ -190,4 +190,3 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - New Game / Continue open the WP-I01 walkable test build in the same process; `--walkable` skips the menu for unattended/CI walkable smokes.
 - Menu text reuses `voxel-perf-hud` `PanelRenderer::encode_text_block` (shared 5×7 atlas; no second UI stack).
 - Branch: `cursor/wp-u01-splash-main-menu-6fba`
-
