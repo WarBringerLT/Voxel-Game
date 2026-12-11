@@ -2,9 +2,9 @@
 
 ## Current
 
-- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog fix (`8ca7e9ef`, PR #30).
-- Post-#30 3060 re-capture was still sky-only: **demo camera walked off the ~10 m pad** (not another marcher bug). Fix in flight: `cursor/fix-walkable-demo-camera-1af5`.
-- After that merges: Windows worker re-captures walkable with `--demo-input` again.
+- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog (#30) + demo-camera fix (#34).
+- **WP-E05 (full)** claimed below (budgeted GPU upload caps).
+- Next after E05: Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.
 
 ## Read first (new agents)
 
@@ -15,7 +15,7 @@
 
 ## Next
 
-1. Land **walkable demo-camera** fix; Windows re-capture `--walkable --demo-input --capture`.  
+1. Land **WP-E05** full budgeted upload (`voxel-upload`).  
 2. Rest of Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.  
 3. MP: N01b session crypto; N03 Hello client is on `main`.
 
@@ -23,7 +23,8 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `1af5` | walkable camera miss | `cursor/fix-walkable-demo-camera-1af5` — demo off-map + look-down; VG-38 |
+| Cloud agent `1af5` | walkable camera miss | **Merged** #34 (`232573f`) — demo off-map + look-down; VG-38 |
+| Cloud agent `bad4` | WP-E05 (full) | `engine/crates/voxel-upload`; branch `cursor/wp-e05-budgeted-upload-bad4` |
 | Cloud agent `814b` | WP-E07 | **Merged** #28 |
 | Cloud agent `a314` | blank walkable render | **Merged** #30 (`8ca7e9ef`) — page-table hash + far-plane fog |
 | Cloud agent `9acf` | WP-S01 | **Merged** #24 (`6fea59b`, `voxel-stream`) |

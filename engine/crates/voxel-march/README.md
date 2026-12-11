@@ -1,6 +1,6 @@
-# voxel-march (WP-E05-min + WP-E06 + WP-E07)
+# voxel-march (WP-E06 + WP-E07)
 
-Budgeted upload **stub** (walkable minimum), primary **ray marcher**, and **skips + step heatmap**.
+Primary **ray marcher** into the E04 swapchain, plus **skips + step heatmap**. Brick upload / budgets live in [`voxel-upload`](../voxel-upload) (WP-E05); this crate re-exports that API and wraps residency with E07 column skips.
 
 ## Skips (WP-E07)
 
@@ -23,9 +23,13 @@ use voxel_bricks::BrickMap;
 use voxel_engine::app::{self, SurfaceInfo};
 use voxel_march::{
     batch_all_bricks, upload_channel, CameraSnapshot, FlyCamera, MarchRenderer, MarchView,
+    UploadQueue,
 };
 
+// Snapshot returns CameraSnapshot; fixed_update integrates camera + UploadQueue.
+
 let (tx, rx) = upload_channel();
+let mut upload_q = UploadQueue::with_default_budget();
 let initial = batch_all_bricks(&brick_map);
 app::run(config, sim, move |surface: &SurfaceInfo<'_>| {
     let mut r = MarchRenderer::new(surface, rx, BlockTable::builtin());
@@ -36,4 +40,4 @@ app::run(config, sim, move |surface: &SurfaceInfo<'_>| {
 
 See crate-root rustdoc for [`MarchView`], [`MarchHudCounters`], [`SkipFlags`], and CPU [`trace_brick_map`].
 
-**Non-scope here:** LOD rings (E08), cascades (E10), debris (E09), strict per-frame upload caps (full WP-E05).
+**Non-scope here:** LOD rings (E08), cascades (E10), debris (E09). Upload caps: `voxel-upload`.

@@ -150,7 +150,7 @@ Occupancy mask: 512 bits, word `y` = XZ layer at local height `y`, bit `index & 
 
 Working-set sketch for a 1280×1280 m map at inch scale: ~50 400² surface columns. A 1-brick-thick constant dirt skin is ~4×10⁷ bricks × ~24 B header ≈ **~1 GB** of map overhead with **0 B** cell payload; mixed Palette terrain is the driver (544 B/brick). Stay inside the 10–24 GB band by streaming cold chunks (WP-S01) — do not keep the whole fine volume resident.
 
-Seams left for later packages (not built here): authoritative height map crate (E03 — E07 uses an interim column grid), full budgeted upload caps (E05), chunk residency / mount (S01), leave-world debris (E09), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints.
+Seams left for later packages (not built here): authoritative height map crate (E03 — E07 uses an interim column grid), chunk residency / mount (S01), leave-world debris (E09), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints. Budgeted GPU upload + page table: WP-E05 (`voxel-upload`).
 
 ## Ray tracing / marching
 
@@ -207,6 +207,19 @@ Radii from **render distance** setting; hysteresis + optional blend to avoid vid
 3. Page table + brick atlas/buffer on GPU.  
 4. Double-buffer / async; never stall render on whole-world sync.  
 5. Crowd debris → GPU flight plans (PERFORMANCE / PHYSICS).
+
+### Budgeted upload API (crate `voxel-upload`, WP-E05)
+
+| Type | Role |
+|---|---|
+| `UploadBudget { max_bricks, max_bytes }` | Per-frame caps (default 256 bricks **or** 1 MiB) |
+| `UploadQueue` | `enqueue_dirty(&mut BrickMap)` then `take_budgeted()` → `BrickUploadBatch` |
+| `UploadCounters` | `dirty_pending`, last-frame bricks/bytes, lifetime totals |
+| `ResidentBricks` | CPU mirror of GPU atlas slots; upsert reuses; remove frees |
+| `DeviceLimitRequest` / `required_device_limits()` | Floors merged into `GpuContext` wgpu limits |
+| `batch_all_bricks` / `upload_channel` | Uncapped bootstrap + sim→render channel (walkable path) |
+
+`voxel-march` re-exports these for I01. Page-table size (`16384`) and `MAX_RESIDENT_BRICKS` (`8192`) must match `march.wgsl`.
 
 ## Streaming & world size
 
