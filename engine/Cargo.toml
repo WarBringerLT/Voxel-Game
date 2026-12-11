@@ -12,7 +12,7 @@ pollster = "1"
 thiserror = "2"
 # Vulkan is the only compiled backend: the stack lock is "Rust + wgpu (Vulkan)"
 # (docs/ux/SETTINGS.md), so DX12/GL/Metal are left out on purpose.
-wgpu = { version = "31", default-features = false, features = ["std", "vulkan"] }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
 # Window, event loop and input (WP-E04). X11 only on Linux: that is what the
 # dev VM and CI run under Xvfb, and the play target is Windows. A Wayland
 # desktop runs it through XWayland.

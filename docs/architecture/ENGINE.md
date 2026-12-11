@@ -233,8 +233,8 @@ One `GpuContext` per process, shared (`Send + Sync`). Surface and device come fr
 
 | Caller | Trait / type | Contract |
 |---|---|---|
-| Ray marcher (WP-E06) | `Renderer` + `Frame` / `RenderTarget` | Factory runs on the render thread with `SurfaceInfo` (device, queue, format, size). Each frame: record into `frame.target.encoder` drawing to `frame.target.view`; do **not** present. Use `SimView` (`previous`/`current`/`alpha`) for camera interpolation. |
-| Player controller (WP-P00) | Crate `voxel-player`: `PlayerController::fixed_update` + `CameraPose` snapshot | Wire from `Simulation::fixed_update` (`step.dt` = `1/60` s). Map `InputState` → `PlayerInput`; pass `&BrickMap` as `SolidWorld`. Renderer reads `camera_pose()` (eye in cubes + yaw + pitch). |
+| Ray marcher (WP-E06) | `Renderer` + `Frame` / `RenderTarget` | Factory runs on the render thread with `SurfaceInfo` (device, queue, format, size). Each frame: record into `frame.target.encoder` drawing to `frame.target.view`; do **not** present. Use `SimView` (`previous`/`current`/`alpha`) for camera interpolation. Crate **`voxel-march`**: [`CameraSnapshot`] + [`MarchView`]; sim sends [`BrickUploadBatch`](../../engine/crates/voxel-march/README.md) via channel; [`MarchRenderer`] implements `Renderer`. I01 maps P00 [`CameraPose`](../../engine/crates/voxel-player/README.md) → `CameraSnapshot` (same eye/yaw/pitch contract). |
+| Player controller (WP-P00) | Crate `voxel-player`: `PlayerController::fixed_update` + `CameraPose` snapshot | Wire from `Simulation::fixed_update` (`step.dt` = `1/60` s). Map `InputState` → `PlayerInput`; pass `&BrickMap` as `SolidWorld`. Renderer reads pose via `MarchView` (eye in cubes + yaw + pitch). |
 | Game exe / overlay (WP-E12, WP-I01) | `app::run`, `AppHandle`, `ClearRenderer` | Wire sim + renderer; `AppHandle` for capture/exit/vsync/fullscreen; F3 is `KeyCode::F3` on `InputState`. Until E06, `ClearRenderer` proves present. |
 
 Unattended runs: `--frames` / `--seconds`, optional `--demo-input`, `--capture` (PPM of a presented frame), `--stats` (frame-time summary). Scripted input shares the same `InputCollector` as the window.

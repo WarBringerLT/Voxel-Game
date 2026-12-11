@@ -1,0 +1,253 @@
+//! Headless march: upload a slab, render one frame, read back centre pixel.
+
+use std::env;
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::PathBuf;
+use std::sync::{OnceLock, mpsc};
+use std::time::Duration;
+
+use voxel_blocks::BlockTable;
+use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
+use voxel_engine::app::{RenderTarget, SurfaceInfo};
+use voxel_engine::gpu::{AdapterSelectError, GpuConfig, GpuContext, GpuError};
+use voxel_march::{
+    CameraSnapshot, MarchRenderer, batch_all_bricks, trace_camera_center, upload_channel,
+};
+
+const WIDTH: u32 = 320;
+const HEIGHT: u32 = 240;
+
+fn gpu_required() -> bool {
+    env::var("VOXEL_REQUIRE_GPU").is_ok_and(|v| v == "1")
+}
+
+fn vulkan_missing(error: &GpuError) -> bool {
+    match error {
+        GpuError::AdapterSelect(AdapterSelectError::NoAdapters) => true,
+        other => {
+            let msg = other.to_string();
+            msg.contains("Vulkan could not be initialised") || msg.contains("no Vulkan adapter")
+        }
+    }
+}
+
+fn shared_context() -> Option<&'static GpuContext> {
+    static CTX: OnceLock<Result<GpuContext, String>> = OnceLock::new();
+    let result = CTX.get_or_init(|| match GpuContext::new(&GpuConfig::default()) {
+        Ok(ctx) => Ok(ctx),
+        Err(error) if vulkan_missing(&error) => Err(error.to_string()),
+        Err(error) => panic!("GPU context creation failed: {error}"),
+    });
+    match result {
+        Ok(ctx) => Some(ctx),
+        Err(error) => {
+            if gpu_required() {
+                panic!("GPU required but unavailable: {error}");
+            }
+            eprintln!("SKIPPED headless_march: {error} (set VOXEL_REQUIRE_GPU=1 to fail instead)");
+            None
+        }
+    }
+}
+
+fn test_map() -> BrickMap {
+    let mut map = BrickMap::new();
+    map.fill(
+        VoxelBox::from_min_size(VoxelPos::new(0, 0, 0), [64, 6, 64]),
+        2,
+    )
+    .expect("fill");
+    map.fill(
+        VoxelBox::from_min_size(VoxelPos::new(8, 6, 8), [8, 8, 8]),
+        5,
+    )
+    .expect("pillar");
+    map
+}
+
+#[test]
+fn cpu_trace_finds_ground_block() {
+    let map = test_map();
+    let cam = CameraSnapshot::TEST_OVER_SLAB;
+    let hit = trace_camera_center(&map, cam, WIDTH as f32 / HEIGHT as f32).expect("hit");
+    assert_eq!(hit.block_id, 2);
+}
+
+#[test]
+fn gpu_render_centre_pixel_not_sky() {
+    let Some(ctx) = shared_context() else {
+        return;
+    };
+    let device = ctx.device();
+    let queue = ctx.queue();
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("march_test_target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let (_tx, rx) = upload_channel();
+    let surface = SurfaceInfo {
+        gpu: ctx,
+        device,
+        queue,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
+    renderer.upload_initial(queue, batch_all_bricks(&test_map()));
+
+    let camera = CameraSnapshot::TEST_OVER_SLAB;
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("march_test_encoder"),
+    });
+    renderer.poll_uploads(queue);
+    renderer.draw(
+        &mut RenderTarget {
+            device,
+            queue,
+            encoder: &mut encoder,
+            view: &view,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        camera,
+        WIDTH as f32 / HEIGHT as f32,
+    );
+
+    // wgpu requires copy row pitch aligned to 256 bytes.
+    const COPY_ROW_PITCH: u32 = 256;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("march_readback"),
+        size: u64::from(COPY_ROW_PITCH),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: WIDTH / 2,
+                y: HEIGHT / 2,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(COPY_ROW_PITCH),
+                rows_per_image: Some(1),
+            },
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+
+    let (done_tx, done_rx) = mpsc::channel();
+    readback.map_async(wgpu::MapMode::Read, .., move |r| {
+        done_tx.send(r).ok();
+    });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        })
+        .expect("poll");
+    done_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("map callback")
+        .expect("map ok");
+
+    let data = readback.get_mapped_range(..).expect("mapped range");
+    let rgba = [data[0], data[1], data[2], data[3]];
+    drop(data);
+    readback.unmap();
+
+    // Sky zenith is ~ (0.45, 0.62, 0.92); ground dirt (#6B4423) should differ.
+    assert!(
+        rgba[2] < 200 || rgba[0] > 100,
+        "expected terrain-ish centre pixel, got {rgba:?}"
+    );
+
+    if let Ok(path) = env::var("VOXEL_MARCH_PNG") {
+        // Optional full-frame capture for debugging.
+        save_full_frame(ctx, queue, &texture, PathBuf::from(path));
+    }
+}
+
+fn save_full_frame(ctx: &GpuContext, queue: &wgpu::Queue, texture: &wgpu::Texture, path: PathBuf) {
+    use std::sync::mpsc;
+    let device = ctx.device();
+    let bytes_per_row = WIDTH * 4;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(bytes_per_row * HEIGHT),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(HEIGHT),
+            },
+        },
+        wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let (tx, rx) = mpsc::channel();
+    readback.map_async(wgpu::MapMode::Read, .., move |r| {
+        tx.send(r).ok();
+    });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        })
+        .ok();
+    rx.recv_timeout(Duration::from_secs(30)).ok();
+    let data = readback.get_mapped_range(..).expect("mapped");
+    let file = File::create(&path).unwrap();
+    let mut encoder = png::Encoder::new(BufWriter::new(file), WIDTH, HEIGHT);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&data).unwrap();
+}

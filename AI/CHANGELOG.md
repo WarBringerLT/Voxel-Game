@@ -2,6 +2,11 @@
 
 Append-only. **Newest entries at the bottom** (avoids every parallel worker conflicting on the first heading).
 
+## 2026-12-11 — WP-E05-min / WP-E06 ray marcher (`voxel-march`)
+
+- New crate `engine/crates/voxel-march`: walkable-minimum GPU brick upload (page table + expanded cells), primary WGSL ray marcher into E04 `RenderTarget`, `CameraSnapshot` / `MarchView` for P00, upload channel for I01, CPU `trace_brick_map` for tests.
+- `voxel_engine` enables wgpu `wgsl`. `voxel_game --march-smoke` flies over a tiny test map with F3 overlay.
+
 ## 2026-12-11 — WP-E04 window + threads
 
 - `voxel_engine::app`: winit window, wgpu surface present, fixed 60 Hz sim, input (keyboard/mouse + capture), stream/asset worker pools, `Simulation` / `Renderer` hooks, clear-colour presenter until E06.
