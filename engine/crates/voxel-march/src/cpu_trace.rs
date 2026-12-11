@@ -210,7 +210,7 @@ where
                 HeightAirAction::Miss => {
                     return TraceResult { hit: None, stats };
                 }
-                HeightAirAction::Jump(new_t) => {
+                HeightAirAction::Jump(new_t) | HeightAirAction::EnterGrid(new_t) => {
                     t = new_t;
                     lod_scale = lod::select_lod(lod_scale, t, options.lod);
                     pos = [
@@ -488,6 +488,8 @@ enum HeightAirAction {
     /// Jump down onto `max_solid_y + 1` (only when that happens before the
     /// ray leaves the current brick column in XZ).
     Jump(f32),
+    /// Outside the resident pad: jump absolute `t` to the height-grid XZ entry.
+    EnterGrid(f32),
     /// Above max / empty column: advance only in XZ (no empty-Y crawl).
     SkipXz,
 }
@@ -500,13 +502,14 @@ fn height_grid_xz_bounds(grid: &ColumnSkipGrid) -> (f32, f32, f32, f32) {
     (xmin, xmax, zmin, zmax)
 }
 
-/// True when the ray can still intersect the height-grid XZ rectangle at some t' ≥ t.
-fn ray_may_enter_height_grid_xz(
+/// Relative `[t_enter, t_exit]` along the ray from the current point to the
+/// height-grid XZ slab. Miss ⇒ `enter > exit`.
+fn height_grid_xz_interval(
     origin: [f32; 3],
     dir: [f32; 3],
     t: f32,
     grid: &ColumnSkipGrid,
-) -> bool {
+) -> (f32, f32) {
     let (xmin, xmax, zmin, zmax) = height_grid_xz_bounds(grid);
     let ox = origin[0] + dir[0] * t;
     let oz = origin[2] + dir[2] * t;
@@ -515,7 +518,7 @@ fn ray_may_enter_height_grid_xz(
     for (o, d, mn, mx) in [(ox, dir[0], xmin, xmax), (oz, dir[2], zmin, zmax)] {
         if d.abs() < 1e-8 {
             if o < mn || o > mx {
-                return false;
+                return (1.0, 0.0);
             }
             continue;
         }
@@ -528,10 +531,10 @@ fn ray_may_enter_height_grid_xz(
         t0 = t0.max(a);
         t1 = t1.min(b);
         if t0 > t1 {
-            return false;
+            return (1.0, 0.0);
         }
     }
-    t1 >= 0.0
+    (t0, t1)
 }
 
 fn height_air_action(
@@ -546,11 +549,14 @@ fn height_air_action(
     let iz = brick[2] - grid.origin_bz;
     let outside = ix < 0 || iz < 0 || ix as u32 >= grid.size_x || iz as u32 >= grid.size_z;
     if outside {
-        // Past coverage: miss unless the ray can still re-enter the grid XZ.
-        if ray_may_enter_height_grid_xz(origin, dir, t, grid) {
-            return HeightAirAction::SkipXz;
+        let (enter, exit) = height_grid_xz_interval(origin, dir, t, grid);
+        if exit < 0.0 || enter > exit {
+            return HeightAirAction::Miss;
         }
-        return HeightAirAction::Miss;
+        if enter > 1e-3 {
+            return HeightAirAction::EnterGrid(t + enter + 1e-3);
+        }
+        return HeightAirAction::SkipXz;
     }
     let col = grid.column(brick[0], brick[2]);
     let above = if col.is_empty() {
@@ -950,6 +956,36 @@ mod tests {
             skipped.stats.total(),
             baseline.stats.brick_steps,
             skipped.stats.brick_steps
+        );
+    }
+
+    /// Off-map air should jump to the height-grid entry, not crawl empty bricks.
+    #[test]
+    fn off_map_ray_jumps_to_height_grid_entry() {
+        let map = flat_grass_pad();
+        // Start well south of the pad, aimed down onto its centre grass.
+        let eye = [0.0f32, 20.0, -400.0];
+        let target = [0.0f32, 1.0, 0.0];
+        let mut dir = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        dir = [dir[0] / len, dir[1] / len, dir[2] / len];
+        let baseline = trace_brick_map_stats(&map, eye, dir, TraceOptions::baseline());
+        let skipped = trace_brick_map_stats(&map, eye, dir, TraceOptions::with_skips());
+        assert!(skipped.hit.is_some(), "should reach the grass pad");
+        assert!(
+            skipped.stats.brick_steps < baseline.stats.brick_steps,
+            "off-map approach must beat baseline crawl: baseline={} skipped={}",
+            baseline.stats.brick_steps,
+            skipped.stats.brick_steps
+        );
+        assert!(
+            skipped.stats.brick_steps < 64,
+            "off-map approach must jump to the pad, got {} brick steps",
+            skipped.stats.brick_steps
+        );
+        eprintln!(
+            "off-map approach: baseline {} → skips {} (hit)",
+            baseline.stats.brick_steps, skipped.stats.brick_steps
         );
     }
 

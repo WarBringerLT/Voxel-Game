@@ -1,5 +1,7 @@
 const BRICK_SIZE: f32 = 8.0;
 const MAX_STEPS: u32 = 512u;
+/// Coarse air-skip tiles (must match `voxel_march::skip::TILE_BRICKS`).
+const TILE_BRICKS: u32 = 8u;
 // One byte per cube, four per word; slots split over four 2^18-brick parts
 // (128 MiB each: the portable per-binding storage limit).
 const CELLS_WORDS_PER_BRICK: u32 = 128u;
@@ -592,16 +594,17 @@ fn tile_skip_t(origin: vec3<f32>, dir: vec3<f32>, brick: vec3<i32>, t: f32) -> f
     if (ix < 0 || iz < 0) {
         return t;
     }
-    let tx = u32(ix) / 8u;
-    let tz = u32(iz) / 8u;
+    let tx = u32(ix) / TILE_BRICKS;
+    let tz = u32(iz) / TILE_BRICKS;
     if (tx >= frame.tiles_x || tz >= frame.tiles_z) {
         return t;
     }
     let base = frame.height_size_x * frame.height_size_z * 2u;
     let top = f32(column_skips[base + tz * frame.tiles_x + tx]) + 1.0;
-    let tile_cubes = 8.0 * BRICK_SIZE;
-    let x0 = f32(frame.height_origin_bx + i32(tx) * 8) * BRICK_SIZE;
-    let z0 = f32(frame.height_origin_bz + i32(tz) * 8) * BRICK_SIZE;
+    let tile_bricks_f = f32(TILE_BRICKS);
+    let tile_cubes = tile_bricks_f * BRICK_SIZE;
+    let x0 = f32(frame.height_origin_bx + i32(tx * TILE_BRICKS)) * BRICK_SIZE;
+    let z0 = f32(frame.height_origin_bz + i32(tz * TILE_BRICKS)) * BRICK_SIZE;
     var t_exit = 1e30;
     if (abs(dir.x) > 1e-8) {
         let xe = select(x0, x0 + tile_cubes, dir.x > 0.0);
@@ -631,7 +634,11 @@ fn column_above_terrain(brick: vec3<i32>, col: vec2<i32>) -> bool {
     return brick.y > max_by;
 }
 
-fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bool {
+/// XZ slab hit against the resident height grid, relative to the current `t`.
+/// Returns (t_enter, t_exit) in ray parameter space from the current point
+/// (`t_enter`/`t_exit` are offsets along the ray from `t`, not absolute). Miss
+/// ⇒ `t_enter > t_exit`.
+fn height_grid_xz_interval(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> vec2<f32> {
     let xmin = f32(frame.height_origin_bx) * BRICK_SIZE;
     let xmax = f32(frame.height_origin_bx + i32(frame.height_size_x)) * BRICK_SIZE;
     let zmin = f32(frame.height_origin_bz) * BRICK_SIZE;
@@ -640,10 +647,9 @@ fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bo
     let oz = origin.z + dir.z * t;
     var t0 = 0.0;
     var t1 = 1e30;
-    // X slab
     if (abs(dir.x) < 1e-8) {
         if (ox < xmin || ox > xmax) {
-            return false;
+            return vec2<f32>(1.0, 0.0);
         }
     } else {
         let inv = 1.0 / dir.x;
@@ -657,13 +663,12 @@ fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bo
         t0 = max(t0, a);
         t1 = min(t1, b);
         if (t0 > t1) {
-            return false;
+            return vec2<f32>(1.0, 0.0);
         }
     }
-    // Z slab
     if (abs(dir.z) < 1e-8) {
         if (oz < zmin || oz > zmax) {
-            return false;
+            return vec2<f32>(1.0, 0.0);
         }
     } else {
         let inv = 1.0 / dir.z;
@@ -677,10 +682,15 @@ fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bo
         t0 = max(t0, a);
         t1 = min(t1, b);
         if (t0 > t1) {
-            return false;
+            return vec2<f32>(1.0, 0.0);
         }
     }
-    return t1 >= 0.0;
+    return vec2<f32>(t0, t1);
+}
+
+fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bool {
+    let iv = height_grid_xz_interval(origin, dir, t);
+    return iv.y >= 0.0 && iv.x <= iv.y;
 }
 
 /// `max_steps` caps brick steps, `max_t` caps distance (cube units).
@@ -719,10 +729,28 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lo
         // Looking down jumps onto the plane; sky/level advances XZ only (video height map).
         if (skip_height()) {
             if (!column_in_grid(brick.x, brick.z)) {
-                if (!ray_may_enter_height_grid_xz(origin, dir, t)) {
+                let iv = height_grid_xz_interval(origin, dir, t);
+                if (iv.y < 0.0 || iv.x > iv.y) {
                     return trace_miss(steps, t);
                 }
-                // May re-enter the map XZ — XZ-skip without Y crawl.
+                // Outside the resident pad: jump straight to the XZ entry instead
+                // of crawling empty bricks through leave-world / off-map air.
+                if (iv.x > 1e-3) {
+                    t = t + iv.x + 1e-3;
+                    lod_scale = select_lod(lod_scale, t + lod_t0);
+                    brick = reinit_brick_dda(origin, dir, t);
+                    pos = origin + dir * t;
+                    t_max = vec3<f32>(
+                        t_max_brick(origin.x, dir.x, brick.x),
+                        t_max_brick(origin.y, dir.y, brick.y),
+                        t_max_brick(origin.z, dir.z, brick.z),
+                    );
+                    if (t > max_t) {
+                        break;
+                    }
+                    continue;
+                }
+                // Already overlapping the slab — advance one XZ brick face.
                 let axis_xz = select(2, 0, t_max.x < t_max.z);
                 let t_face = select(t_max.z, t_max.x, axis_xz == 0);
                 if (t_face >= 1e29) {
@@ -1020,46 +1048,59 @@ fn heightfield_lit(pos: vec3<f32>, sun: vec3<f32>, taps: u32) -> f32 {
 
 /// Sun visibility (WP-E10 Cascades): near cascade = capped brick/cube DDA toward
 /// the sun through the same skips/LOD as primary rays; far cascade = column
-/// heightfield taps. Ray taps (1) is still a lit stub; Off (2) is lit.
+/// heightfield taps (PERFORMANCE.md grass-column max). Ray taps (1) is still a
+/// lit stub; Off (2) is lit.
 fn sun_visibility(pos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, cam_dist: f32, scale: i32) -> f32 {
     let technique = frame.shadow_technique;
     if (technique == 2u || technique == 1u || frame.shadow_quality == 0u) {
         return 1.0;
     }
     // Reach ≈ 2.4× the tallest props (trees ~2.5 m) at golden-hour sun.
+    // Medium default: tighter near DDA band so open farmland pays heightfield.
     var steps = 96u;
-    var near_range = 2400.0;
-    var reach = 900.0;
+    var near_range = 1600.0;
+    var reach = 720.0;
+    var hf_taps = 24u;
     if (frame.shadow_quality == 1u) {
-        steps = 48u;
-        near_range = 1200.0;
-        reach = 500.0;
+        steps = 32u;
+        near_range = 640.0;
+        reach = 360.0;
+        hf_taps = 12u;
+    } else if (frame.shadow_quality == 2u) {
+        steps = 40u;
+        near_range = 768.0;
+        reach = 420.0;
+        hf_taps = 20u;
     } else if (frame.shadow_quality == 3u) {
-        steps = 160u;
-        near_range = 4800.0;
-        reach = 1600.0;
+        steps = 128u;
+        near_range = 2400.0;
+        reach = 1200.0;
+        hf_taps = 32u;
     }
-    // Up-facing ground / crop tops: start the shadow ray just above the grass
-    // layer and on a coarse LOD ring so it doesn't crawl through tufts (video
-    // grass-column max: sub-pixel flora is noise for shadows). Farther hits
-    // start on 4× so open farmland pays heightfield-class cost early.
+    // Up-facing ground / crop tops: start just above the grass/crop layer on
+    // the 4× LOD ring (video grass-column max — stalks are noise for shadows)
+    // and switch to column-max heightfield much earlier than walls/trees.
     var origin = pos + n * 0.02 + sun * 0.02;
     var lod0 = scale;
+    var dda_limit = near_range;
     if (n.y > 0.5) {
         origin = origin + sun * (5.0 / max(sun.y, 0.2));
+        lod0 = max(scale, 4);
+        // Contact shadows on ground stay brick-DDA only in a short band;
+        // beyond that the column max-Y field matches the cascade contract.
+        let ground_hf = select(96.0, max(frame.lod_enter * 0.25, 96.0), frame.lod_enter > 0.0);
+        dda_limit = min(near_range, ground_hf);
+    } else if (frame.lod_enter > 0.0 && cam_dist >= frame.lod_enter) {
+        // Side faces at mid range: start on 2× so trunks/walls don't pay fine DDA.
         lod0 = max(scale, 2);
-        if (frame.lod_enter > 0.0 && cam_dist >= frame.lod_enter * 2.0) {
-            lod0 = max(lod0, 4);
-        }
     }
-    if (cam_dist < near_range) {
-        // Start on the hit's own LOD ring: the hit point lies on that ring's
-        // virtual-cube face, so the first cell above it is empty (no acne),
-        // and far pixels don't pay for fine-cube shadow marching.
-        let tr = trace_world(origin, sun, steps, reach, lod0, select(cam_dist, max(cam_dist, frame.lod_enter), n.y > 0.5));
+    if (cam_dist < dda_limit) {
+        // Hit-ring start: first cell above the face is empty (no acne).
+        let lod_t0 = select(cam_dist, max(cam_dist, frame.lod_enter), n.y > 0.5);
+        let tr = trace_world(origin, sun, steps, reach, lod0, lod_t0);
         return select(1.0, 0.0, tr.hit.w >= 0.0);
     }
-    return heightfield_lit(origin, sun, 20u);
+    return heightfield_lit(origin, sun, hf_taps);
 }
 
 fn sun_dir() -> vec3<f32> {
@@ -1164,8 +1205,11 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     if (fine_fade > 0.0 && !n_ramp) {
         ao = mix(1.0, face_ao(hit_cell, ni, pos), fine_fade);
     }
-    let broad = macro_ao(pos + n * 0.5, n_shade);
-    ao = ao * broad;
+    // Macro AO is a near/mid contact cue; far pixels already sit under haze and
+    // coarse LOD, so skip the 16 column taps once the footprint is large.
+    if (footprint < 1.75) {
+        ao = ao * macro_ao(pos + n * 0.5, n_shade);
+    }
 
     let direct = frame.sun_color.xyz * ndl * vis;
     let amb = ambient(n_shade) * ao;
