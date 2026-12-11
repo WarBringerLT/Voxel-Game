@@ -47,9 +47,13 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 - **Parallel-safe:** with E05 after E02
 
 ### WP-E04 — Window + threads
-- **Docs:** SETTINGS, PERFORMANCE  
-- **Done when:** present + worker stubs join clean  
-- **Parallel-safe:** with E02
+- **Docs:** [SETTINGS.md](ux/SETTINGS.md) thread model + boot; PERFORMANCE present budget; ENGINE "Window, threads and frame hooks"
+- **Depends on:** E01
+- **Owns:** OS window + wgpu surface; present path; thread / worker stubs that join clean on exit; fixed-step update loop (60 Hz); input (keyboard/mouse + capture); render/sim hooks; adapter selection that drops adapters failing surface support before NVIDIA-first ranking; unattended `--frames`/`--seconds`/`--capture`/`--stats`/`--demo-input`
+- **Non-scope:** splash/main menu UI chrome (U01); ray marcher (E06); player controller (P00); F3 overlay chrome (E12)
+- **Exposes / consumes:** consumes `GpuContext` / adapter policy from E01. Exposes `app::run`, `Simulation`, `Renderer`, `InputState`, `AppHandle` to E06, P00, E12, I01 — see ENGINE.md and rustdoc
+- **Done when:** window presents clear colour; surface-supported adapter selected; workers join on close; input reachable from the update hook; CI smoke (`--frames`) does not hang
+- **Parallel-safe:** with E02, E12, C06 authoring, N*
 
 ### WP-E05 — Budgeted GPU upload
 - **Docs:** PERFORMANCE (VRAM)  

@@ -176,9 +176,9 @@ Canonical: FARMING_SIM_LOOP.md. WPs: G01–G06, P01–P03, V01–V02, U03.
 
 ## 9. First PRs (suggested)
 
-1. **E01** — Cargo workspace + wgpu NVIDIA device + empty present + README build  
+1. **E01** — Cargo workspace + wgpu NVIDIA device + README build (**no window** — present is E04)  
 2. **C01** — `blocks` data from BLOCKS.md  
-3. **E02+E04** — bricks + window/threads  
+3. **E02 ∥ E04** — bricks + window/threads/present  
 4. **C02** — minimal homestead fixture (campus + field + silo)  
 5. Continue waves through **E11**
 

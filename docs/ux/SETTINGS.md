@@ -21,6 +21,8 @@ Warm: pipelines, audio, settings, stock map catalog, optional username load.
 | Asset | Decode later | Sim mutations |
 | Net (coop) | Client socket I/O | Own voxel truth |
 
+**Simulation rate (WP-E04):** fixed **60 Hz** (`1/60` s per tick). Render presents as fast as the swapchain allows; camera/motion interpolate between the last two sim snapshots. See [ENGINE.md](../architecture/ENGINE.md) “Window, threads and frame hooks”.
+
 ## Stack (**LOCKED**)
 
 | Pick | Why |

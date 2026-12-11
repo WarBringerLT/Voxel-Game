@@ -2,34 +2,30 @@
 
 ## Current
 
-- **`main`** tip includes Stage 0 + map-v1 (PR #4 merged @ `18eada9`).  
-- Branch: `cursor/stage1-astar-handoff-82df` — Stage 1 → A★ handoff pack.  
-- Tracker: **VG-5** should go **For Review** when PR opens; **VG-4** done (merged).
+- **`main`** tip: Stage 0 + E01 + C01 + T01 + N01 + CI (see `git log origin/main`).
+- Branch: `cursor/wp-e04-window-threads-ffbb` — **WP-E04** window + threads + present + hooks.
+- Depends on WP-E01 serialise bring-up (`cursor/wp-e01-serialize-gpu-bringup-d5f2` / PR #11) when not yet on `main`.
 
 ## Read first (new agents)
 
 1. [STAGE1_ASTAR_HANDOFF.md](STAGE1_ASTAR_HANDOFF.md)  
 2. [../docs/STAGE1_VERTICAL_SLICE.md](../docs/STAGE1_VERTICAL_SLICE.md)  
-3. [USER_REQUIREMENTS.md](USER_REQUIREMENTS.md) · [DECISIONS.md](DECISIONS.md)
-
-## Next (after handoff PR merges)
-
-1. Owner ack: **start Stage 1 coding** (WP-E01).  
-2. First code PR: engine skeleton + wgpu NVIDIA path.  
-3. Claim WPs here to avoid lane collisions.
+3. [USER_REQUIREMENTS.md](USER_REQUIREMENTS.md) · [DECISIONS.md](DECISIONS.md)  
+4. Claim a WP in the table below before coding.
 
 ## Claims
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| _(none yet)_ | | Stage 1 code not started |
-| Cloud agent `d5f2` | WP-E01 | Root Cargo workspace + `engine/` GPU bring-up + thin `game/` exe; merged as `edc3cc5`. Owner's exe check passed on the 3060 PC (`build_release.bat`, then `voxel_game.exe --require-nvidia`: RTX 3060 selected, self-test passed). Open: parallel GPU tests failed intermittently there; fix on branch `cursor/wp-e01-serialize-gpu-bringup-d5f2`, waiting for a test run on the 3060 PC |
-| Cloud agent `a0ba` | WP-C01 | `assets/blocks.toml` + `engine/crates/voxel-blocks`; branch `cursor/wp-c01-blocks-table-a0ba` |
-| Cloud agent `18b3` | WP-T01 | `tools/voxelize/` + `.vmodel` v1 encoding in DATA.md; branch `cursor/wp-t01-voxelize-stub-18b3` |
-| Cloud agent `1fc1` | WP-N01 | `server/vxmp_server/` + byte-exact handshake in PACKET_DESIGN.md; branch `cursor/wp-n01-python-tcp-hello-1fc1`; next is WP-N01b |
+| Cloud agent `d5f2` | WP-E01 | Merged `edc3cc5`. Serialise bring-up fix: PR #11 / `cursor/wp-e01-serialize-gpu-bringup-d5f2` |
+| Cloud agent (this) | WP-E04 | Window + threads + present + input + hooks; branch `cursor/wp-e04-window-threads-ffbb` |
+| Cloud agent `a0ba` | WP-C01 | merged |
+| Cloud agent `18b3` | WP-T01 | merged |
+| Cloud agent `1fc1` | WP-N01 | merged; next N01b / N03 |
 
 ## Do not
 
 - Start G* before E06 + C02 + U01  
 - Shrink `homestead_01` envelope below **1280²**  
-- Introduce Bevy/Unity as the product stack
+- Introduce Bevy/Unity as the product stack  
+- Call `wgpu::Instance::new` / `enumerate_adapters` outside `voxel_engine::gpu`

@@ -119,6 +119,39 @@ Stock maps + chunk residency: [STREAMING.md](STREAMING.md), [WORLD_AND_SAVES.md]
 
 Brick bounds, LOD tint, height-map viz, upload HUD, **ray-step heatmap**, debris mode.
 
+## Window, threads and frame hooks (WP-E04)
+
+The game starts with `voxel_engine::app::run(config, simulation, make_renderer)`.
+
+| Thread | Name | Role |
+|---|---|---|
+| Main | (OS main) | Window, winit event loop, input, mouse capture / fullscreen |
+| Render | `vx-render` | Surface acquire → [`Renderer::render`] → submit → present |
+| Sim | `vx-sim` | Fixed-step [`Simulation::fixed_update`] at **60 Hz** |
+| Stream | `vx-stream-N` | Worker pool (jobs later; WP-S*) |
+| Asset | `vx-asset` | Worker pool (decode later) |
+| Net | — | Not started here (WP-N03) |
+
+One `GpuContext` per process, shared (`Send + Sync`). Surface and device come from the same Vulkan instance via `GpuContext::new_for_window` (adapters that cannot present are dropped before NVIDIA-first ranking). Bring-up is serialised — see `engine/README.md`.
+
+### Hooks for parallel packages
+
+| Caller | Trait / type | Contract |
+|---|---|---|
+| Ray marcher (WP-E06) | `Renderer` + `Frame` / `RenderTarget` | Factory runs on the render thread with `SurfaceInfo` (device, queue, format, size). Each frame: record into `frame.target.encoder` drawing to `frame.target.view`; do **not** present. Use `SimView` (`previous`/`current`/`alpha`) for camera interpolation. |
+| Player controller (WP-P00) | `Simulation::fixed_update` + `StepContext` | `step.dt` is `1/60` s; `step.input` is that tick's `InputState` (held keys, edges, mouse delta while captured). Prefer taking `&InputState` + `dt` in gameplay functions so they test without a window. |
+| Game exe / overlay (WP-E12, WP-I01) | `app::run`, `AppHandle`, `ClearRenderer` | Wire sim + renderer; `AppHandle` for capture/exit/vsync/fullscreen; F3 is `KeyCode::F3` on `InputState`. Until E06, `ClearRenderer` proves present. |
+
+Unattended runs: `--frames` / `--seconds`, optional `--demo-input`, `--capture` (PPM of a presented frame), `--stats` (frame-time summary). Scripted input shares the same `InputCollector` as the window.
+
+### Settings → present (defaults)
+
+| Setting | Default | Engine |
+|---|---|---|
+| Resolution | 1920×1080 | Window inner size / surface |
+| VSync | On | `PresentMode::Fifo` (off → Mailbox, else Immediate, else Fifo) |
+| Fullscreen | Off | Borderless on current monitor |
+
 ## Related packages
 
 `WP-E*` / `WP-S*` in [../WORK_PACKAGES.md](../WORK_PACKAGES.md).

@@ -16,16 +16,24 @@ cargo test --workspace
 cargo run --release -p voxel_game -- --require-nvidia
 ```
 
+Unattended / CI (virtual display on Linux):
+
+```
+xvfb-run -a cargo run --release -p voxel_game -- --frames 60 --stats /tmp/stats.txt --capture /tmp/frame.ppm
+```
+
 On Windows, `scripts\windows\build_release.bat` runs the release build and prints the path of `voxel_game.exe`.
 
-## What exists (WP-E01)
+## What exists (WP-E01 + WP-E04)
 
 | Item | Where |
 |---|---|
-| Vulkan-only wgpu instance, device and queue, no window | `src/gpu/mod.rs` (`GpuContext`) |
-| Adapter selection: discrete NVIDIA, then other discrete, integrated, virtual, unknown, software | `src/gpu/adapter.rs` (`select_adapter`) |
+| Vulkan-only wgpu instance, device and queue | `src/gpu/mod.rs` (`GpuContext`) |
+| Adapter selection: discrete NVIDIA first; with a window, only surface-capable adapters | `src/gpu/adapter.rs`, `src/gpu/surface.rs` |
 | Headless self-test: clear an offscreen texture and read it back | `src/gpu/self_test.rs` |
 | Process-wide bring-up lock | `src/gpu/mod.rs` (`BRING_UP`) |
+| Window, present, fixed-step sim, input, worker pools | `src/app/`, `src/input.rs`, `src/threads.rs` |
+| Clear-colour presenter until the marcher lands | `src/app/clear.rs` |
 | Tests | Unit tests beside the code; GPU tests in `tests/gpu_smoke.rs` |
 
 Every enumerated adapter and the selected one are logged at `info`. A selection that is not a discrete NVIDIA GPU logs a warning; `AdapterPolicy::require_nvidia_discrete` (the game's `--require-nvidia`) turns that into an error.
@@ -36,9 +44,18 @@ Only the Vulkan backend is compiled in (`wgpu` features in `Cargo.toml`), so the
 
 **Create and enumerate Vulkan only through `voxel_engine::gpu`.** Do not call `wgpu::Instance::new`, `enumerate_adapters` or `request_adapter` anywhere else in the engine, the game or a tool that links the engine.
 
-`GpuContext::new` and `gpu::list_adapters` hold one process-wide lock from instance creation to device creation, so two bring-ups never overlap. The lock is not re-entrant: do not call either function from code that is already inside one of them.
+`GpuContext::new`, `GpuContext::new_for_window` and `gpu::list_adapters` hold one process-wide lock from instance creation to device creation (including surface create + presentability filter), so two bring-ups never overlap. The lock is not re-entrant: do not call those functions from code that is already inside one of them.
 
 Reason, measured on the reference laptop (RTX 3060 + Radeon iGPU, NVIDIA driver 621.47, AMD driver 26.5.2, 2026-12-11): when two threads brought Vulkan up at the same moment, one of them saw no adapters in roughly one run in three. One bring-up at a time never failed there. The game needs one `GpuContext` per process; share it (it is `Send + Sync`) instead of creating another.
+
+## Frame hooks (callers)
+
+See rustdoc on `voxel_engine::app` and `docs/architecture/ENGINE.md` § Window, threads and frame hooks.
+
+- **WP-E06** implements `Renderer` (draw into `Frame.target`).
+- **WP-P00** implements / drives `Simulation::fixed_update` with `StepContext.input`.
+- **WP-E12** reads `KeyCode::F3` and draws into `RenderTarget` after the marcher.
+- **WP-I01** wires them in `voxel_game` and drives unattended `--seconds` / `--capture` runs.
 
 ## GPU tests
 
@@ -48,6 +65,6 @@ The GPU tests run in parallel on purpose, and `contexts_open_from_several_thread
 
 ## Not here yet
 
-Bricks (WP-E02), window and thread model (WP-E04), GPU upload (WP-E05), ray marcher (WP-E06) and later packages. `GpuContext` has no surface; WP-E04 should drop adapters that fail `Adapter::is_surface_supported` before ranking.
+Bricks (WP-E02), GPU upload (WP-E05), ray marcher (WP-E06) and later packages.
 
 Leaf crates live in [`crates/`](crates/README.md).

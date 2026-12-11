@@ -3,8 +3,9 @@
 //! # One bring-up at a time
 //!
 //! All Vulkan instance creation and adapter enumeration in this process must
-//! go through this module. [`GpuContext::new`] and [`list_adapters`] hold a
-//! process-wide lock for their whole duration, so two bring-ups never overlap.
+//! go through this module. [`GpuContext::new`], [`GpuContext::new_for_window`]
+//! and [`list_adapters`] hold a process-wide lock for their whole duration, so
+//! two bring-ups never overlap.
 //! Do not call `wgpu::Instance::new` or `enumerate_adapters` anywhere else.
 //!
 //! Why: on the reference laptop (RTX 3060 + Radeon iGPU, NVIDIA 621.47, AMD
@@ -14,11 +15,15 @@
 
 mod adapter;
 pub mod self_test;
+mod surface;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use adapter::{
     AdapterPolicy, AdapterSelectError, AdapterSummary, NVIDIA_VENDOR_ID, select_adapter,
+};
+pub use surface::{
+    PresentableSelectError, choose_present_mode, choose_surface_format, select_presentable_adapter,
 };
 
 /// Vulkan only, per the stack lock in `docs/ux/SETTINGS.md`.
@@ -49,6 +54,10 @@ pub enum GpuError {
     VulkanInitFailed,
     #[error(transparent)]
     AdapterSelect(#[from] AdapterSelectError),
+    #[error("could not create a Vulkan surface for the window: {0}")]
+    CreateSurface(#[from] wgpu::CreateSurfaceError),
+    #[error("no Vulkan adapter can present to the window; adapters found: {available:?}")]
+    NoPresentableAdapter { available: Vec<String> },
     #[error("could not open a device on {adapter}: {source}")]
     RequestDevice {
         adapter: String,
@@ -68,10 +77,23 @@ impl GpuError {
     }
 }
 
+impl From<PresentableSelectError> for GpuError {
+    fn from(error: PresentableSelectError) -> Self {
+        match error {
+            PresentableSelectError::NoneCanPresent { available } => {
+                Self::NoPresentableAdapter { available }
+            }
+            PresentableSelectError::Select(error) => Self::AdapterSelect(error),
+        }
+    }
+}
+
 /// An open wgpu device and the adapter it was opened on.
 ///
-/// There is no surface yet (the window is WP-E04). When one exists, drop
-/// adapters that fail [`wgpu::Adapter::is_surface_supported`] before ranking.
+/// A process needs exactly one. [`GpuContext::new`] opens it without a window
+/// (headless checks and tests). [`GpuContext::new_for_window`] also creates
+/// the window's surface, on the same Vulkan instance, and only considers
+/// adapters that can present to it.
 #[derive(Debug)]
 pub struct GpuContext {
     instance: wgpu::Instance,
@@ -103,6 +125,60 @@ impl GpuContext {
             .nth(index)
             .expect("selected index comes from this list");
 
+        Self::open_device(instance, adapter, index, summary)
+    }
+
+    /// Like [`GpuContext::new`], for a window: creates the surface for
+    /// `window`, drops the adapters that cannot present to it, then ranks the
+    /// rest the same way (discrete NVIDIA first) and opens a device.
+    ///
+    /// The surface is created inside the same bring-up, on the instance the
+    /// device comes from, so the whole sequence runs under the process-wide
+    /// lock. Call it on the thread that owns the window (the main thread).
+    ///
+    /// `window` is usually an `Arc<winit::window::Window>`; the returned
+    /// surface keeps it alive. The surface is not configured yet.
+    pub fn new_for_window(
+        config: &GpuConfig,
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<(Self, wgpu::Surface<'static>), GpuError> {
+        let _serial = bring_up_lock();
+
+        let (instance, adapters) = instance_and_adapters()?;
+        let surface = instance.create_surface(window)?;
+        let summaries = summarize(&adapters);
+        let can_present: Vec<bool> = adapters
+            .iter()
+            .map(|adapter| adapter.is_surface_supported(&surface))
+            .collect();
+
+        log::info!("Vulkan adapters found: {}", summaries.len());
+        for (index, summary) in summaries.iter().enumerate() {
+            if can_present[index] {
+                log::info!("  [{index}] {summary}");
+            } else {
+                log::warn!("  [{index}] {summary} (skipped: cannot present to the window)");
+            }
+        }
+
+        let index = select_presentable_adapter(&summaries, &can_present, &config.adapter)?;
+        let summary = summaries[index].clone();
+        let adapter = adapters
+            .into_iter()
+            .nth(index)
+            .expect("selected index comes from this list");
+
+        let context = Self::open_device(instance, adapter, index, summary)?;
+        Ok((context, surface))
+    }
+
+    /// Callers must hold [`BRING_UP`].
+    fn open_device(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        index: usize,
+        summary: AdapterSummary,
+    ) -> Result<Self, GpuError> {
         log::info!("Selected adapter [{index}]: {summary}");
         if !summary.is_nvidia_discrete() {
             log::warn!(
