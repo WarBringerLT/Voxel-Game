@@ -273,7 +273,8 @@ const FARMYARD: Yard = Yard {
     x1: 2040,
     z0: -1360,
     z1: -640,
-    y: 22,
+    // Same level as the roads so the driveway has no steps either.
+    y: 24,
 };
 /// Farmhouse / barn / machine-shed footprints `(x0, x1, z0, z1)`.
 const HOUSE: (i32, i32, i32, i32) = (1080, 1420, -1000, -740);
@@ -466,9 +467,11 @@ impl Fields {
         let long = 22.0 * (fx * 0.0011 + 0.7).sin() * (fz * 0.0015 - 0.4).cos();
         let detail = 12.0 * (fx * 0.0027 - fz * 0.0021 + 1.3).sin()
             + 6.0 * (fx * 0.0013 + fz * 0.0041).cos();
+        // Carriageways are dead level (no 1-cube steps to slice the asphalt);
+        // the land eases back into its swells beyond the verge.
         let near_road = self.road_d(x, z).min(self.drive_d(x, z)) as f32;
-        let keep = smoothstep(110.0, 250.0, near_road);
-        let h = 24.0 + long + detail * keep;
+        let keep = smoothstep(118.0, 300.0, near_road);
+        let h = 24.0 + (long + detail) * keep;
         let t = smoothstep(0.0, 300.0, FARMYARD.outside(x, z));
         (FARMYARD.y as f32 * (1.0 - t) + h * t).round() as i32
     }
