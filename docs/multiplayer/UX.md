@@ -31,7 +31,7 @@ After username OK:
 | **Join a server** | Fields: **IP**, **Port** (default **43933** prefilled) → Connect |
 | **Back** | Main Menu |
 
-Host flow shows local IP hint when possible. Join shows connection errors plainly (timeout, full, bad user, version mismatch).
+Host flow shows local IP hint when possible. Join shows connection errors plainly (timeout, full, bad user, version mismatch). Full, bad user and version mismatch come from `HelloReject` reason codes 2, 3 and 1 ([PACKET_DESIGN.md](PACKET_DESIGN.md#handshake-wire-format-proto-10-byte-exact)); any other reason, or a connection that closes without a reply, shows a generic connection error.
 
 ## In-session
 

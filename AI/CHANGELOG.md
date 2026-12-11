@@ -2,6 +2,12 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — WP-N01 Python TCP hello
+
+- Added `server/vxmp_server/` (Python 3.10+, stdlib only): `VXMP` framing on TCP :43933, `Hello` / `HelloAck` / `HelloReject`, username check, max 4 players.
+- `docs/multiplayer/PACKET_DESIGN.md` now fixes the handshake bytes (payloads, reject reason codes, `session_id` / `seq`, limits), with vectors in `handshake_vectors.json`; the Rust client (WP-N03) reads that section.
+- Branch: `cursor/wp-n01-python-tcp-hello-1fc1`
+
 ## 2026-12-11 — WP-E01 engine skeleton + Cargo workspace
 
 - Root Cargo workspace (`engine`, `game`, `engine/crates/*`, `tools/crates/*`), committed `Cargo.lock`, `rust-toolchain.toml` (stable), `rust-version` 1.87. How to add a crate: `docs/architecture/REPO_LAYOUT.md`.

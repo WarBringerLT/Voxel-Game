@@ -20,8 +20,10 @@ TCP connect :43933
       Join: JoinRequest → TransferOffer/Chunks (delta) → EntitySnapshot → play
 ```
 
-- Max **4** clients.  
-- Username: 4–16 chars, `^[A-Za-z0-9]+$` — **no password/auth**.  
+- Max **4** clients. The host is one of the four. A connection counts once its `Hello` is accepted and until its TCP connection closes.  
+- Username: 4–16 chars, `^[A-Za-z0-9]+$` — **no password/auth**. Checked per ASCII byte; a trailing newline or a non-ASCII letter or digit is invalid.  
+- `Hello` / `HelloAck` / `HelloReject` are byte-exact in [PACKET_DESIGN.md](PACKET_DESIGN.md#handshake-wire-format-proto-10-byte-exact), with reject reason codes, the 10 s `Hello` deadline and test vectors ([handshake_vectors.json](handshake_vectors.json)).  
+- **Implemented so far:** WP-N01 covers the first two lifecycle lines in cleartext. `HelloAck` does not yet carry the X25519 key, and the server closes a connection that sends anything after `HelloAck`; `ClientEphemeral` onward is WP-N01b.  
 - Stock map agreed (`homestead_01`); **never** send full stock voxels — **deltas only**.
 
 ## Message classes
@@ -58,6 +60,7 @@ Live play uses small `DeltaLive` ops; if desync suspected, host starts a new tra
 - Bind TCP `0.0.0.0:43933`.  
 - Terminate sessions; run handshake + **server-mediated** crypto (SECURITY).  
 - Enforce max frame size, max players, username charset.  
+- Close connections that send a bad magic or no complete `Hello` within 10 s; cap connections still awaiting `Hello` at 16.  
 - Relay / route; **do not** author voxels.  
 - Host Rust sim remains world authority.
 
