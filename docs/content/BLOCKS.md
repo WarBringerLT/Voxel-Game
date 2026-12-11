@@ -1,0 +1,59 @@
+# Starter block palette
+
+Machine-facing table. Colours align with [../art/ART_DIRECTION.md](../art/ART_DIRECTION.md). Flags match [DATA.md](../architecture/DATA.md). Prices are placeholders.
+
+**License:** colours/names are original placeholders — not copied from third-party packs. Ref images are look-targets only.
+
+## Legend
+
+- **S** SOLID · **C** CUTTABLE · **G** GATHERABLE · **P** PILEABLE · **R** REPLACEABLE
+
+Gatherable A★ materials should also be **P**.
+
+## Palette (IDs stable — append only)
+
+| ID | Name | Colour | Flags | Mass g | Sell | Notes |
+|---:|---|---|---|---:|---:|---|
+| 0 | air | — | — | 0 | 0 | Implicit empty |
+| 1 | dirt | `#6B4423` | S R | 1200 | 0 | Ground |
+| 2 | grass_top | `#3F7D3A` | S C G P R | 200 | 1 | Meadow / early field |
+| 3 | scrub | `#4B631C` | S C G P | 250 | 2 | Wild brush |
+| 4 | wood_log | `#8B5A2B` | S C G P | 800 | 4 | Trunks |
+| 5 | leaves | `#8DA135` | S C G P | 80 | 1 | Canopy / willow |
+| 6 | stone | `#7A7A7A` | S | 2000 | 0 | Non-cuttable early |
+| 7 | gravel | `#9A9080` | S R G | 1400 | 0 | Path bed |
+| 8 | sand | `#C2B280` | S R | 1300 | 0 | Optional banks |
+| 9 | bedrock | `#2A2A32` | S | 9999 | 0 | World floor |
+| 10 | barn_plank | `#6B4423` | S | 900 | 0 | Barn planks (art lock) |
+| 11 | metal_gray | `#8C9299` | S | 2200 | 0 | Pads / silo accents |
+| 12 | crop_wheat_young | `#A3C96B` | S C G P | 100 | 0 | Stage 5 |
+| 13 | crop_wheat_ripe | `#F2D45C` | S C G P | 120 | 5 | Gold carpet ripe |
+| 14 | soil_tilled | `#5A3A22` | S R | 1200 | 0 | Pumpkin patch soil |
+| 15 | marker_yellow | `#E0C040` | S | 100 | 0 | Tutorial/debug |
+| 16 | dirt_track | `#6B5A45` | S R | 1300 | 0 | Double-rut dirt |
+| 17 | house_cream | `#F0E6D4` | S | 900 | 0 | Farmhouse walls |
+| 18 | roof_tile_red | `#C43C2C` | S | 1100 | 0 | House/barn roofs |
+| 19 | tractor_red | `#D10000` | S | 2000 | 0 | Vehicle hull voxels |
+| 20 | crop_gold | `#EBB400` | S C G P | 120 | 3 | Dense wheat/canola field |
+| 21 | flower_red | `#E02020` | S C G P | 40 | 1 | Wildflower |
+| 22 | flower_blue | `#3A6FDB` | S C G P | 40 | 1 | Wildflower |
+| 23 | pumpkin_orange | `#E07020` | S C G P | 400 | 4 | Multi-cube pumpkins |
+| 24 | vine_green | `#4E6B32` | S C G P | 60 | 0 | Pumpkin vines/leaves |
+| 25 | birch_bark | `#E8E4DC` | S | 800 | 0 | Landmark trunks |
+| 26 | fence_wood | `#5A4030` | S | 700 | 0 | Posts/rails |
+
+IDs 27–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
+
+## Material guidance
+
+- Flat palette; golden-hour warmth from **lighting/fog** ([ART_DIRECTION](../art/ART_DIRECTION.md)).
+- Dense `crop_gold` / grass = look target; cut via leave-world debris.
+- Buildings/tractor = multi-cube models referencing these IDs.
+
+## Depot / sellables (Stage 2)
+
+`grass_top`, `scrub`, `crop_gold`, `wood_log`, `leaves`, flowers; wheat/pumpkins when unlocked.
+
+## Authoring note
+
+Future `blocks.toml` must keep **IDs identical**. Docs source of truth until WP-C01.

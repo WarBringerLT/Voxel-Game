@@ -1,0 +1,148 @@
+# Performance bible
+
+**Frame time is dominated by ray steps and edit/GPU sync churn — not by “how many cubes exist.”**
+
+## Reference hardware (**LOCKED**)
+
+| Part | Spec |
+|---|---|
+| GPU | **NVIDIA RTX 3060 Laptop 6 GB** |
+| CPU | **AMD Ryzen 5 5600H** |
+| System RAM | **64 GB DDR4** available; game **working set target 10–24 GB** |
+| VRAM | **6 GB** — stay conscious; brick atlas + cascades + flight plans must fit with headroom |
+
+### FPS targets (1080p, default settings, this laptop)
+
+| Scenario | Target |
+|---|---|
+| Typical farm play (LOD on) | **≥ 60 FPS** |
+| Comfortable headroom / light scenes | **~100 FPS** aspirational |
+| Worst acceptable dip (dense grass + mower + moderate debris) | **≥ 57 FPS** before auto-quality |
+
+Cross-links: [ENGINE.md](ENGINE.md) · [STREAMING.md](STREAMING.md) · [PHYSICS.md](PHYSICS.md) · [../ux/SETTINGS.md](../ux/SETTINGS.md)
+
+---
+
+## Locked brick size: **8³**
+
+| Choice | Value | Why |
+|---|---|---|
+| Brick edge | **8 cubes** (~20.3 cm) | Sparse brickmap / video-style LOD; thin grass skip; 512-bit mask |
+| Rejected 16³/32³ | — | Nearly-empty large bricks punish shadow/camera steps |
+
+LOD: coarsen when a fine cube subtends ≈ **one pixel**.
+
+---
+
+## Memory / VRAM budgets (3060 6 GB)
+
+| Pool | Soft budget | Notes |
+|---|---|---|
+| CPU working set | **10–24 GB** | Stock streaming + deltas + audio; do not require >24 GB |
+| GPU brick atlas / page table | ≤ **2.5 GB** | Resident hot/warm only |
+| Shadow cascades (default) | ≤ **256 MB** | e.g. 3 × 1024² depth or R8 occupancy |
+| Debris / flight plan buffers | ≤ **256 MB** | Cap instances |
+| Framebuffers / HI-Z / UI | ≤ **500 MB** | Render scale helps |
+| Headroom | ≥ **1 GB VRAM** | Driver / spikes |
+
+If VRAM pressure: shrink warm GPU residency first, then cascade resolution, then render scale.
+
+### RAM working-set guidance
+
+- Prefer memory-mapped / pooled chunk caches inside the 10–24 GB band.  
+- Do not keep entire `homestead_01` fine bricks in RAM if streaming can cold-store them.  
+- 64 GB machine is for comfort (browser/IDE/agents), not a license to ignore the 24 GB game cap.
+
+---
+
+## Video pain → engineered response
+
+| Pain | Fix |
+|---|---|
+| Dense field 20–30 FPS | LOD + render distance + skips |
+| Airborne still in world (~70 syncs/cube) | **Leave-world** debris |
+| Shadow rays crawl thin grass | **Default cascaded heightfield/brick-mip shadows** (not uncapped world shadow rays) |
+| 4M airborne → 2 FPS | GPU flight plans + **ground piles** |
+| LOD pop | Hysteresis + blend |
+| Blame “cube count” | Profile **ray steps**, dirty bricks, upload MB |
+
+---
+
+## Shadows (**LOCKED** default)
+
+**Default: Cascaded heightfield / brick-mip shadow maps**
+
+1. Build cheap cascades from **max-height / brick occupancy mips** (not per-blade ray walks).  
+2. Sample in the primary marcher for sun visibility.  
+3. Fits RTX 3060 VRAM; avoids the video’s grass shadow-ray crawl.
+
+**Alternate (Settings → Shadow technique):** `Cascades (default)` | `Budgeted ray taps` | `Off`  
+Ray taps use strict step caps + coarser LOD sooner — quality option for players who can pay.
+
+Shadow **quality** dropdown still scales cascade resolution / tap count.
+
+---
+
+## Cost model & frame budgets (16.6 ms @ 60)
+
+```
+frame_ms ≈ present
+         + pixels × primary_steps × step_cost
+         + shadow_cost (cascades ≪ uncapped rays)
+         + sim + upload + ui
+```
+
+| Bucket | Soft cap |
+|---|---|
+| Primary visibility | ≤ 8.0 ms |
+| Shadows / sunbeams | ≤ 3.0 ms |
+| Sim | ≤ 2.0 ms |
+| Debris CPU tier | ≤ 1.0 ms else GPU plan |
+| GPU upload | ≤ 1.5 ms (capped bricks/MB) |
+| UI | ≤ 0.5 ms |
+
+---
+
+## Ray-step budget
+
+Empty-brick skip → height-map skip → canopy skip → LOD rings → `max_primary_steps` hard cap.  
+Details unchanged in spirit from prior PERFORMANCE; instrument steps on the 3060 reference.
+
+---
+
+## Debris leave-world + GPU plans + piles
+
+Forbidden: animate via per-frame world rewrite.  
+Required: entity/GPU plan while flying; **pile** on rest; force-settle on save.  
+Crowd → GPU plans; field-scale → mass piles ([PHYSICS.md](PHYSICS.md)).
+
+---
+
+## Dense foliage (art direction)
+
+Owner refs show **carpet-density** wheat/flowers at inch scale ([../art/ART_DIRECTION.md](../art/ART_DIRECTION.md)). On the 3060 this is the stress case (tractor-in-field FPS pain class).
+
+| Rule | Why |
+|---|---|
+| Cut never keeps motion in world bricks | Avoid 70× syncs/cube |
+| Canopy min/max + brick AABB | Rays skip thin stalk bricks when possible |
+| Cascades for shadows (not uncapped stalk rays) | Golden-hour long shadows without crawl |
+| Haze owns far field | LOD can coarsen gold carpets early |
+| Auto-quality: sunbeams → fog quality before nuking near crop read | Preserve fantasy |
+| Mass mow → GPU plans + piles | Full-field cut |
+
+Instrument `primary_steps` in dense gold fields as a named benchmark scene (WP-E11).
+
+---
+
+## Profiling hooks (Stage 1+)
+
+HUD: primary/shadow costs, bricks resident/uploaded, debris mode, VRAM estimate, working-set MB, ray-step heatmap.
+
+Auto-quality if FPS &lt; 57 for &gt;1 s: shadow quality → sunbeams → render distance → clouds → render scale.
+
+---
+
+## Related packages
+
+`WP-E07`–`WP-E11`, `WP-P02`–`P03`, `WP-S*` — [../WORK_PACKAGES.md](../WORK_PACKAGES.md).

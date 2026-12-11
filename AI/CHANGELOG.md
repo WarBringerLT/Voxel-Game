@@ -1,0 +1,36 @@
+# AI changelog
+
+Append-only. Newest entries at the top.
+
+## 2026-12-11 — Art direction from owner refs
+
+- Added `docs/art/ART_DIRECTION.md` + `docs/art/refs/` (6 PNGs copied; store originals intact).
+- Locked golden-hour haze, dense inch foliage, house+barn+red tractor, gold/green/red palette.
+- Updated VISION, WORLD_AND_SAVES layout sketch, BLOCKS (append IDs), PERFORMANCE dense-foliage, SETTINGS fog/sunbeams defaults.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
+
+## 2026-12-11 — Deep multiplayer packet/crypto design
+
+- Added `docs/multiplayer/PACKET_DESIGN.md` (magic `VXMP`, opcodes, zstd, chunked delta transfer, seq).
+- Added `docs/multiplayer/SECURITY.md` (X25519 + ChaCha20-Poly1305, replay, BLAKE3, honest host-cheat residual, session crypto ≠ auth).
+- Updated PROTOCOL/ARCHITECTURE; WP-N01b/N04/N07 split for crypto + transfer + hardening.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
+
+## 2026-12-11 — Silo £3000 @ 80%, TCP-only, research, Windows scripts
+
+- Locked: bunker silo **visual fill**; field objective; **one-shot £3000** at ≥80% dumped; **TCP only** net; `homestead_01` default **320×320 m**.
+- ROADMAP/FARMING_SIM_LOOP: lease early → buy later; defer cultivate/sow/fertilize/lime/ferment.
+- Added `docs/research/` (voxel, FS silo/lease, wgpu/3060) — summaries + links only.
+- Added `scripts/windows/` (`pull_latest.bat`, `build_release.bat`, README) for local PC workflow; build fails clearly until Cargo exists.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
+
+## 2026-12-11 — Stage 0 docs: locks + MP + AI cache
+
+- Locked: Rust+wgpu; RTX 3060 6GB / 5600H / 10–24 GB working set; A★ lawnmower→rake/collector→bunker silo (liters); one map `homestead_01`; cascade shadows; 4p host-auth MP, Python server :43933.
+- Added `docs/multiplayer/*`, `AI/*`, `server/` scaffold README.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
+
+## 2026-12-11 — Stage 0 docs scaffold + perf expansion
+
+- Initial docs tree, 8³ bricks, PERFORMANCE/STREAMING/WORLD_AND_SAVES/SETTINGS, A★ piles-first.
+- PR #1 opened on `cursor/voxel-farm-design-docs-82df`.

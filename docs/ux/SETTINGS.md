@@ -1,0 +1,90 @@
+# Settings & boot threading
+
+English UI (**LOCKED**). Real widgets: sliders, dropdowns, buttons, toggles.
+
+## Boot: in-process splash (**LOCKED**)
+
+```
+Process start → splash (same process) → threads + wgpu/NVIDIA device → Main Menu
+```
+
+Warm: pipelines, audio, settings, stock map catalog, optional username load.
+
+## Thread model (**LOCKED**)
+
+| Thread | Work | Must not |
+|---|---|---|
+| Main / UI | Menus, input, present coord | Heavy I/O |
+| Render | Ray march, uploads, cascades | Block on disk |
+| Sim | Player, vehicles, cuts, piles | GPU waits |
+| Stream workers | Chunk + delta prep | Touch live GPU mem |
+| Asset | Decode later | Sim mutations |
+| Net (coop) | Client socket I/O | Own voxel truth |
+
+## Stack (**LOCKED**)
+
+| Pick | Why |
+|---|---|
+| **Rust + wgpu** (Vulkan) | GPU-first brick buffers, compute flight plans, explicit uploads; agents implement docs contracts in our engine |
+| **RTX 3060 6GB** reference | Budgets in [PERFORMANCE.md](../architecture/PERFORMANCE.md) |
+
+Escape hatch (ash/raw Vulkan) only if wgpu blocks a critical path — do not dual-maintain early.
+
+## Default graphics preset (reference laptop + art direction)
+
+Defaults bias **golden-hour pastoral** look ([../art/ART_DIRECTION.md](../art/ART_DIRECTION.md)).
+
+| Setting | Default | Art intent |
+|---|---|---|
+| Resolution | 1920×1080 | |
+| Render scale | 100% | |
+| Render distance | Medium (LOD rings fit 3060) | Haze owns far hills |
+| Fog quality | **High** (warm gold/cream tint `#D6C78F`) | Volumetric haze |
+| Fog colour bias | Golden-hour warm | Not cool grey |
+| **Shadow technique** | **Cascades** | Long readable shadows |
+| Shadow quality | Medium | Soft length without 3060 melt |
+| Sunbeams | **Medium** | Godrays through haze |
+| Clouds | Low | Soft wisps when sky clear |
+| Time-of-day bias | Golden-hour default | Optional midday later |
+| Debris quality | Medium | Dense crop cuts |
+| VSync | On | |
+
+Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM conscious).
+
+## Settings → engine knobs
+
+### Video
+
+| Control | Type | Maps to |
+|---|---|---|
+| Resolution | dropdown | Swapchain |
+| Fullscreen | dropdown | Window |
+| VSync | toggle | Present |
+| Render scale | slider 50–100% | Internal pixels |
+| Render distance | slider/dropdown | LOD + stream radii |
+| LOD bias | slider | Ring enter shift |
+| Fog quality | Low/Med/High | Warm haze density / noise |
+| Fog tint | advanced / preset | Golden `#D6C78F` default vs neutral |
+| **Shadow technique** | Cascades / Ray taps / Off | PERFORMANCE shadow section |
+| Shadow quality | Off/Low/Med/High | Cascade res; long-shadow read |
+| Sunbeams | Off/Low/Med/High | Godray budget through haze |
+| Time of day | slider/preset | Golden-hour default |
+| Clouds quality | Off/Low/Med/High | Sky budget |
+| Max ray steps | advanced | Hard cap |
+| Debris quality | dropdown | Crowd / GPU plan density |
+
+### Audio / Gameplay / Controls / Accessibility / System
+
+As before: volumes; invert Y, sensitivity, **capacity display liters (default) / show kg secondary**; rebinds; UI scale; English-only language; Show FPS; Quit Desktop.
+
+### Profile
+
+- Username (multiplayer): view/change — [../multiplayer/UX.md](../multiplayer/UX.md)
+
+## Persistence
+
+`settings.json` + `profile.json` (username) in OS config dir — not inside save slots.
+
+## Related
+
+- [PERFORMANCE.md](../architecture/PERFORMANCE.md) · [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) · [../multiplayer/UX.md](../multiplayer/UX.md)

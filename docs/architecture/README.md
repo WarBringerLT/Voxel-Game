@@ -1,0 +1,13 @@
+# Architecture docs
+
+| Doc | Covers |
+|---|---|
+| [ENGINE.md](ENGINE.md) | 8³ bricks, rays, LOD, upload |
+| [PERFORMANCE.md](PERFORMANCE.md) | 3060 budgets, shadows, ray steps |
+| [STREAMING.md](STREAMING.md) | Chunks, residency |
+| [WORLD_AND_SAVES.md](WORLD_AND_SAVES.md) | `homestead_01`, deltas |
+| [DATA.md](DATA.md) | IDs, encodings |
+| [PHYSICS.md](PHYSICS.md) | Debris, piles, vehicles |
+| [REPO_LAYOUT.md](REPO_LAYOUT.md) | Tree + lanes |
+
+MP: [../multiplayer/](../multiplayer/).
