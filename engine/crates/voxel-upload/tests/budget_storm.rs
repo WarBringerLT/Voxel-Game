@@ -172,9 +172,13 @@ fn uncapped_drain_still_works_for_walkable_path() {
 
 #[test]
 fn device_limit_request_covers_atlas() {
+    // The atlas is bound as several buffers (headers, page table, four cell
+    // parts); the request must cover the largest single one, not the total.
     let req = required_device_limits();
-    assert!(req.max_storage_buffer_binding_size >= atlas_total_bytes());
-    assert!(req.max_buffer_size >= atlas_total_bytes());
+    let part = (voxel_upload::ATLAS_PART_BRICKS * voxel_upload::CELL_WORDS_PER_BRICK * 4) as u64;
+    assert!(req.max_storage_buffer_binding_size >= part);
+    assert!(req.max_buffer_size >= part);
+    assert!(atlas_total_bytes() >= part);
 }
 
 #[test]

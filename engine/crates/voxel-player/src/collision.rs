@@ -52,7 +52,9 @@ pub fn move_and_collide(
     }
 }
 
-/// Try horizontal motion, including a one-cube step up when blocked.
+/// Try horizontal motion; when blocked, step up to `config.step_height`, move,
+/// then settle back down onto the real surface (stairs, voxel slopes, kerbs).
+/// Returns true when the full planar move was applied.
 pub fn move_horizontal_with_step(
     feet: &mut [f32; 3],
     config: &PlayerConfig,
@@ -79,20 +81,46 @@ pub fn move_horizontal_with_step(
         return false;
     }
 
+    // Lift as far as the head room allows (up to step height), sweep, then
+    // drop back onto whatever is under the body.
     let mut raised = start;
-    raised[1] += config.step_height;
-    if overlaps_solid(&raised, config, world) {
+    let lift = sweep_axis_segmented(&mut raised, config, world, 1, config.step_height);
+    if lift <= SKIN {
         *feet = trial;
         return false;
     }
     apply_planar_sweep(&mut raised, config, world, delta_x, delta_z);
-    if planar_move_complete(start, raised, delta_x, delta_z) {
-        *feet = raised;
-        return true;
-    }
+    sweep_axis_segmented(&mut raised, config, world, 1, -lift);
 
+    // Keep whichever attempt got further (a slope may still stop a stride
+    // part-way, but never worse than sliding along it).
+    let progress = |p: &[f32; 3]| {
+        let dx = p[0] - start[0];
+        let dz = p[2] - start[2];
+        dx * delta_x + dz * delta_z
+    };
+    if progress(&raised) > progress(&trial) + SKIN {
+        *feet = raised;
+        return planar_move_complete(start, raised, delta_x, delta_z);
+    }
     *feet = trial;
     false
+}
+
+/// Ground-follow when walking downhill: drop onto support up to `max_drop`
+/// below the feet instead of leaving the ground for a frame.
+pub fn stick_to_ground(
+    feet: &mut [f32; 3],
+    config: &PlayerConfig,
+    world: &impl SolidWorld,
+    max_drop: f32,
+) {
+    let mut probe = *feet;
+    let moved = sweep_axis_segmented(&mut probe, config, world, 1, -max_drop);
+    if moved > -max_drop + SKIN {
+        // Hit support within range.
+        *feet = probe;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

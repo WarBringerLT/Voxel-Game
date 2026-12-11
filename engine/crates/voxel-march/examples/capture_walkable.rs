@@ -40,25 +40,25 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
         }
     }
     vec![
-        // Aerial scout over the SW corner, looking NE across the pad.
+        // Aerial over the farmyard looking north-west across the plots.
         (
             "aerial",
-            CameraSnapshot::new([-380.0, 260.0, -170.0], 1.15, -0.42),
+            CameraSnapshot::new([2000.0, 1100.0, -1500.0], -0.75, -0.5),
         ),
-        // Standing eye (~1.6 m) at spawn, level, toward the north hill.
+        // Standing eye (~1.6 m) at spawn in the farmyard, looking north.
         (
             "standing",
-            CameraSnapshot::new([0.0, 65.0, -20.0], 0.0, -0.05),
+            CameraSnapshot::new([1150.0, 87.0, -690.0], 0.0, -0.04),
         ),
-        // Low crop-height look across the field toward the farmyard.
-        (
-            "crop",
-            CameraSnapshot::new([-260.0, 40.0, 40.0], 1.45, -0.08),
-        ),
-        // Third-person-ish over the hill toward the farmyard.
+        // Third-person over the yard toward the house, barn and tractor.
         (
             "farmyard",
-            CameraSnapshot::new([-60.0, 150.0, -340.0], 0.35, -0.3),
+            CameraSnapshot::new([1000.0, 300.0, -500.0], 2.35, -0.35),
+        ),
+        // Low along the main road, west.
+        (
+            "road",
+            CameraSnapshot::new([400.0, 110.0, -440.0], -1.45, -0.08),
         ),
     ]
 }

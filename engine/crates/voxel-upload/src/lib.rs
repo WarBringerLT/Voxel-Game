@@ -30,4 +30,7 @@ pub use limits::{
     DeviceLimitRequest, atlas_cells_bytes, atlas_headers_bytes, atlas_page_table_bytes,
     atlas_total_bytes, brick_payload_bytes, required_device_limits,
 };
-pub use resident::{MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks, mix3_page, page_hash};
+pub use resident::{
+    ATLAS_PART_BRICKS, CELL_WORDS_PER_BRICK, MAX_PAGE_PROBES, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE,
+    ResidentBricks, ResidentDirty, mix3_page, page_hash,
+};

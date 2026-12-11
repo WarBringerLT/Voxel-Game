@@ -14,7 +14,8 @@ pub struct PlayerConfig {
     pub capsule_height: f32,
     /// Eye height above feet (~1.6 m).
     pub eye_height: f32,
-    /// Maximum upward step in voxel units (one cube).
+    /// Maximum auto-step (and downhill ground-follow) in voxel units (~25 cm:
+    /// a stair riser / kerb; voxel slopes and terraces walk smoothly).
     pub step_height: f32,
     /// Apex height of a jump from flat ground (~1.2 m).
     pub jump_height: f32,
@@ -51,7 +52,7 @@ impl PlayerConfig {
             capsule_radius,
             capsule_height,
             eye_height,
-            step_height: 1.0,
+            step_height: meters_to_voxels(0.25).round(),
             jump_height,
             walk_speed: meters_to_voxels(4.5),
             sprint_speed: meters_to_voxels(7.0),

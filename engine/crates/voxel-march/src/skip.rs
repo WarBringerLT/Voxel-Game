@@ -138,7 +138,12 @@ impl ColumnSkip {
     }
 }
 
-/// Dense height/canopy grid over brick columns covering the resident set.
+/// Brick columns per side of a coarse skip tile (8 × 8 bricks = 64 × 64 cubes).
+pub const TILE_BRICKS: i32 = 8;
+
+/// Dense height/canopy grid over brick columns covering the resident set,
+/// plus a coarse max-Y tile mip so long rays can cross open air 64 cubes at a
+/// time instead of one brick column at a time.
 #[derive(Debug, Clone)]
 pub struct ColumnSkipGrid {
     pub origin_bx: i32,
@@ -146,6 +151,10 @@ pub struct ColumnSkipGrid {
     pub size_x: u32,
     pub size_z: u32,
     columns: Vec<ColumnSkip>,
+    pub tiles_x: u32,
+    pub tiles_z: u32,
+    /// Max solid Y per tile (`i32::MIN` when empty).
+    tiles: Vec<i32>,
 }
 
 impl ColumnSkipGrid {
@@ -156,6 +165,60 @@ impl ColumnSkipGrid {
             size_x: 1,
             size_z: 1,
             columns: vec![ColumnSkip::EMPTY],
+            tiles_x: 1,
+            tiles_z: 1,
+            tiles: vec![i32::MIN],
+        }
+    }
+
+    /// True when brick column `(bx, bz)` lies inside the grid.
+    pub fn contains(&self, bx: i32, bz: i32) -> bool {
+        let ix = bx - self.origin_bx;
+        let iz = bz - self.origin_bz;
+        ix >= 0 && iz >= 0 && (ix as u32) < self.size_x && (iz as u32) < self.size_z
+    }
+
+    /// Recomputes one column from the bricks stacked in it (incremental path).
+    /// Caller must ensure [`Self::contains`].
+    pub fn set_column<'a>(
+        &mut self,
+        bx: i32,
+        bz: i32,
+        stack: impl IntoIterator<Item = (BrickPos, &'a BrickMask)>,
+    ) {
+        let mut col = ColumnSkip::EMPTY;
+        for (pos, mask) in stack {
+            fold_brick(&mut col, pos, mask);
+        }
+        let ix = (bx - self.origin_bx) as u32;
+        let iz = (bz - self.origin_bz) as u32;
+        self.columns[(iz * self.size_x + ix) as usize] = col;
+        self.refresh_tile(ix / TILE_BRICKS as u32, iz / TILE_BRICKS as u32);
+    }
+
+    fn refresh_tile(&mut self, tx: u32, tz: u32) {
+        let mut top = i32::MIN;
+        let x0 = tx * TILE_BRICKS as u32;
+        let z0 = tz * TILE_BRICKS as u32;
+        for iz in z0..(z0 + TILE_BRICKS as u32).min(self.size_z) {
+            for ix in x0..(x0 + TILE_BRICKS as u32).min(self.size_x) {
+                let c = self.columns[(iz * self.size_x + ix) as usize];
+                if !c.is_empty() {
+                    top = top.max(c.max_solid_y);
+                }
+            }
+        }
+        self.tiles[(tz * self.tiles_x + tx) as usize] = top;
+    }
+
+    fn rebuild_tiles(&mut self) {
+        self.tiles_x = self.size_x.div_ceil(TILE_BRICKS as u32);
+        self.tiles_z = self.size_z.div_ceil(TILE_BRICKS as u32);
+        self.tiles = vec![i32::MIN; (self.tiles_x * self.tiles_z) as usize];
+        for tz in 0..self.tiles_z {
+            for tx in 0..self.tiles_x {
+                self.refresh_tile(tx, tz);
+            }
         }
     }
 
@@ -185,33 +248,23 @@ impl ColumnSkipGrid {
         let mut columns = vec![ColumnSkip::EMPTY; (size_x * size_z) as usize];
 
         for (pos, mask) in list.drain(..) {
-            let aabb = BrickLocalAabb::from_mask(mask);
-            if aabb.is_empty() {
-                continue;
-            }
             let ix = (pos.x - min_bx) as u32;
             let iz = (pos.z - min_bz) as u32;
-            let col = &mut columns[(iz * size_x + ix) as usize];
-            let y0 = pos.y * BRICK_SIZE + aabb.min[1] as i32;
-            let y1 = pos.y * BRICK_SIZE + aabb.max[1] as i32;
-            col.include_y(y0);
-            col.include_y(y1);
-            // Also fold every occupied layer so canopy min/max stay tight.
-            for y in aabb.min[1]..=aabb.max[1] {
-                let word = mask.words()[y as usize];
-                if word != 0 {
-                    col.include_y(pos.y * BRICK_SIZE + y as i32);
-                }
-            }
+            fold_brick(&mut columns[(iz * size_x + ix) as usize], pos, mask);
         }
 
-        Self {
+        let mut grid = Self {
             origin_bx: min_bx,
             origin_bz: min_bz,
             size_x,
             size_z,
             columns,
-        }
+            tiles_x: 1,
+            tiles_z: 1,
+            tiles: Vec::new(),
+        };
+        grid.rebuild_tiles();
+        grid
     }
 
     pub fn column(&self, bx: i32, bz: i32) -> ColumnSkip {
@@ -237,15 +290,31 @@ impl ColumnSkipGrid {
         &self.columns
     }
 
-    /// GPU storage: two i32s per column (min, max).
+    /// Max solid Y per coarse tile (`i32::MIN` = empty), row-major.
+    pub fn tiles(&self) -> &[i32] {
+        &self.tiles
+    }
+
+    /// GPU storage: two i32s per column (min, max), then one i32 per tile.
     pub fn gpu_words(&self) -> Vec<i32> {
-        let mut out = Vec::with_capacity(self.columns.len() * 2);
+        let mut out = Vec::with_capacity(self.columns.len() * 2 + self.tiles.len());
         for c in &self.columns {
             out.push(c.min_solid_y);
             out.push(c.max_solid_y);
         }
+        out.extend_from_slice(&self.tiles);
         out
     }
+}
+
+/// Folds one brick's occupied layers into a column's min/max solid Y.
+fn fold_brick(col: &mut ColumnSkip, pos: BrickPos, mask: &BrickMask) {
+    let aabb = BrickLocalAabb::from_mask(mask);
+    if aabb.is_empty() {
+        return;
+    }
+    col.include_y(pos.y * BRICK_SIZE + aabb.min[1] as i32);
+    col.include_y(pos.y * BRICK_SIZE + aabb.max[1] as i32);
 }
 
 #[cfg(test)]

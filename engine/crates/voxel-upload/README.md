@@ -20,4 +20,4 @@ Walkable path: `batch_all_bricks` + `upload_initial` still works uncapped once; 
 - Leave-world debris draw (E09)
 - Streaming warm/cold eviction policy beyond slot reuse (S01)
 
-Constants `PAGE_TABLE_SIZE` (`65536`) / `MAX_RESIDENT_BRICKS` (`32768`) must stay in sync with `voxel-march` shaders.
+The resident atlas grows on demand: `PAGE_TABLE_SIZE` (`65536`) is the minimum page table (it doubles to keep load ≤ 0.5 and every probe run ≤ `MAX_PAGE_PROBES` = 64, which the shader matches); `MAX_RESIDENT_BRICKS` (`1 << 20`) is the ceiling. GPU cells are one byte per cube (block ids < 256), split into four `ATLAS_PART_BRICKS` (2^18 bricks = 128 MiB) storage bindings — the portable per-binding limit. Edits upload only dirty slots.

@@ -17,3 +17,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.87"
 publish = false
+
+# World generation and the brick store are hot loops (millions of cubes);
+# optimise them even in dev/test builds so `cargo test` stays quick.
+[profile.dev.package.voxel-bricks]
+opt-level = 3
+
+[profile.dev.package.voxel-walkable-map]
+opt-level = 3

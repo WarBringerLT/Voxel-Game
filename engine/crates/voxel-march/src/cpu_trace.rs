@@ -568,7 +568,9 @@ fn height_air_action(
         // The plane belongs to *this* column. If the ray leaves the column
         // first, jumping would tunnel through taller neighbours (hills).
         if t_plane > t + 1e-4 && t_plane.is_finite() && t_plane < t_exit_xz {
-            return HeightAirAction::Jump(t_plane);
+            // Just below the plane (a top on a brick boundary would otherwise
+            // re-init into the empty brick above and skip the column).
+            return HeightAirAction::Jump(t_plane + 1e-3);
         }
     }
     // Sky / empty / level air: skip whole empty vertical stacks via XZ faces.

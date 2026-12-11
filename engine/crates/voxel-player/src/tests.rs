@@ -300,15 +300,93 @@ fn walkable_map_spawn_stays_grounded() {
     let mut player = PlayerController::new(spawn, map.meta.spawn.yaw_radians, config);
     player.snap_to_world(&map.world);
     assert!(player.is_grounded());
-    assert!((player.feet_position()[1] - 1.0).abs() <= 0.05);
+    let ground = spawn[1];
+    assert!((player.feet_position()[1] - ground).abs() <= 0.05);
 
     for i in 0..180 {
         player.fixed_update(1.0 / 60.0, &PlayerInput::default(), &map.world);
         let y = player.feet_position()[1];
         assert!(
-            player.is_grounded() && y >= 0.95,
+            player.is_grounded() && y >= ground - 0.05,
             "walkable fall-through at tick {i}: grounded={} y={y}",
             player.is_grounded()
         );
     }
+}
+
+/// Ramp rising `rise` cubes every `run` cubes along +Z (solid underneath).
+fn ramp(map: &mut BrickMap, rise: i32, run: i32, len: i32) {
+    solid_floor(map, [-400, 0, -400], [400, 1, 0]);
+    let mut z = 0;
+    let mut y = 1;
+    while z < len {
+        solid_floor(map, [-400, 0, z], [400, y, z + run]);
+        z += run;
+        y += rise;
+    }
+    // Plateau at the top.
+    solid_floor(map, [-400, 0, len], [400, y - rise, len + 400]);
+}
+
+fn walk_forward(player: &mut PlayerController, map: &BrickMap, yaw: f32, ticks: u32) {
+    let input = PlayerInput {
+        move_z: 1.0,
+        ..PlayerInput::default()
+    };
+    player.set_look(yaw, 0.0);
+    tick(player, map, input, ticks);
+}
+
+#[test]
+fn walks_up_a_45_degree_voxel_slope() {
+    let mut map = BrickMap::new();
+    ramp(&mut map, 1, 1, 60);
+    let config = PlayerConfig::realistic_scale();
+    let mut player = PlayerController::new([0.0, 1.0, -30.0], 0.0, config);
+    player.snap_to_world(&map);
+    walk_forward(&mut player, &map, 0.0, 60);
+    let [_, y, z] = player.feet_position();
+    assert!(z > 40.0, "stalled on the slope at z={z} (hit a wall)");
+    assert!(y > 30.0, "did not climb: feet y={y}");
+}
+
+#[test]
+fn walks_up_two_cube_terraces_and_diagonally() {
+    let mut map = BrickMap::new();
+    // 2-cube risers every 2 cubes (the old soft-hill terrace profile).
+    ramp(&mut map, 2, 2, 60);
+    let config = PlayerConfig::realistic_scale();
+    let mut player = PlayerController::new([0.0, 1.0, -30.0], 0.0, config);
+    player.snap_to_world(&map);
+    // Diagonal (NE) stride hits X and Z faces in the same tick.
+    walk_forward(&mut player, &map, std::f32::consts::FRAC_PI_4, 90);
+    let [_, y, z] = player.feet_position();
+    assert!(z > 40.0, "stalled on terraces at z={z}");
+    assert!(y > 40.0, "did not climb terraces: feet y={y}");
+}
+
+#[test]
+fn stays_grounded_walking_down_a_slope() {
+    let mut map = BrickMap::new();
+    ramp(&mut map, 1, 1, 60);
+    let config = PlayerConfig::realistic_scale();
+    // Start on the plateau, walk south (downhill).
+    let mut player = PlayerController::new([0.0, 61.0, 90.0], std::f32::consts::PI, config);
+    player.snap_to_world(&map);
+    let input = PlayerInput {
+        move_z: 1.0,
+        ..PlayerInput::default()
+    };
+    let mut airborne = 0;
+    for _ in 0..90 {
+        player.fixed_update(1.0 / 60.0, &input, &map);
+        if !player.is_grounded() {
+            airborne += 1;
+        }
+    }
+    assert!(
+        player.feet_position()[2] < 10.0,
+        "did not get down the slope"
+    );
+    assert!(airborne < 10, "bounced off the slope for {airborne} ticks");
 }

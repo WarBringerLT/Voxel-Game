@@ -13,9 +13,9 @@ pub const fn brick_header_bytes() -> u64 {
     112
 }
 
-/// Packed cell atlas: two `u16` per `u32` word → `BRICK_VOXELS/2` words × 4 B.
+/// Packed cell atlas: one byte per cube (four per `u32` word).
 pub const fn atlas_cells_bytes() -> u64 {
-    MAX_RESIDENT_BRICKS as u64 * (BRICK_VOXELS as u64 / 2) * 4
+    MAX_RESIDENT_BRICKS as u64 * BRICK_VOXELS as u64
 }
 
 pub const fn atlas_headers_bytes() -> u64 {
@@ -50,8 +50,11 @@ const fn max_u64(a: u64, b: u64) -> u64 {
 
 /// Storage/buffer sizes required for the resident brick atlas (WP-E05).
 pub const fn required_device_limits() -> DeviceLimitRequest {
+    // Cells are split into 128 MiB parts, so the largest single binding is a
+    // part (or the headers), not the whole atlas.
+    let part = crate::resident::ATLAS_PART_BRICKS as u64 * BRICK_VOXELS as u64;
     let largest = max_u64(
-        atlas_cells_bytes(),
+        part,
         max_u64(atlas_headers_bytes(), atlas_page_table_bytes()),
     );
     let needed = largest.saturating_mul(ATLAS_LIMIT_HEADROOM);
@@ -72,8 +75,17 @@ mod tests {
     #[test]
     fn atlas_fits_inside_requested_limits() {
         let req = required_device_limits();
-        assert!(req.max_storage_buffer_binding_size >= atlas_cells_bytes());
-        assert!(req.max_buffer_size >= atlas_cells_bytes());
-        assert!(atlas_total_bytes() < req.max_storage_buffer_binding_size);
+        // Cells are split into parts; each part (and the headers / page
+        // table) must fit one binding, and stay within the portable 128 MiB.
+        let part = crate::resident::ATLAS_PART_BRICKS as u64 * BRICK_VOXELS as u64;
+        assert!(part <= 128 << 20);
+        assert!(req.max_storage_buffer_binding_size >= part);
+        assert!(req.max_storage_buffer_binding_size >= atlas_headers_bytes());
+        assert!(req.max_buffer_size >= part);
+        assert_eq!(
+            atlas_cells_bytes(),
+            part * 4,
+            "four cell parts cover the ceiling"
+        );
     }
 }

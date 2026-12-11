@@ -21,6 +21,9 @@ Short, high-signal. Prefer linking docs over essays — long memory lives in `US
 - 3060 6GB: cascade shadows default; warm GPU residency bounded; keep ≥1 GB VRAM headroom.
 - Brick **8³**; chunk = 16³ bricks; LOD when fine cube ≈ 1 px.
 - Marcher DDA: always compute `t_max` from the **ray origin** (never from a re-init point); LOD hit boxes are clipped to the true fine top. Colours are linear in the shader.
+- Atlas: growable, 8-bit cells in 4 × 128 MiB bindings, ≤ 64 page probes (CPU grows the table to guarantee it). Never rely on one storage binding > 128 MiB (lavapipe and some drivers cap there).
+- Height-plane jumps must land *below* the plane (a top on a brick boundary re-inits into the empty brick above).
+- Walkable farm map ≈ 0.9 M bricks / ~0.55 GB GPU; trees are the brick hog (big sparse crowns).
 - Look-dev without the 3060: `voxel-march --example capture_walkable` on Mesa lavapipe (`mesa-vulkan-drivers`).
 - Perf overlay: `engine/crates/voxel-perf-hud` (F3, on by default after E04). GPU util only via NVML; else n/a.
 - Bring Vulkan up only through `voxel_engine::gpu` (one process-wide lock). Two bring-ups at once lost all adapters on the 3060 laptop about one run in three: `engine/README.md`.

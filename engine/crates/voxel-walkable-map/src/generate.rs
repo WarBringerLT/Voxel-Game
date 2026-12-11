@@ -1,9 +1,29 @@
-//! Terrain and landmark placement for [`super::STOCK_MAP_ID`].
+//! Farm map generation for [`super::STOCK_MAP_ID`].
+//!
+//! A designed farm layout (the art reference `docs/art/refs/07-homestead-map-v1.png`
+//! sets the mood, not the geometry): smooth asphalt roads sized for farm
+//! machinery, dirt farm tracks with sunken wheel ruts, plots of wheat /
+//! stubble / pasture / meadow between them with wildflower margins, a
+//! woodland border, birch avenues and the starter farmyard (house, barn,
+//! machine shed, tractor) in the south-east.
+//!
+//! The ground is built brick by brick from per-column rules through the bulk
+//! insert path; trees and buildings are stamped on top with ordinary fills.
+//! Units are inch cubes (`voxel_bricks::VOXEL_SIZE_M`), everything real-scale.
 
 use voxel_blocks::BlockTable;
-use voxel_bricks::{AIR, BrickMap, SolidTable, VoxelBox, VoxelPos};
+use voxel_bricks::{
+    AIR, BRICK_VOXELS, BlockId, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos,
+};
 
-use crate::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, PLAYFIELD_HALF_VOXELS, STOCK_MAP_ID};
+use crate::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, MAP_SIZE_X, MAP_SIZE_Z, STOCK_MAP_ID};
+
+/// Cubes per brick column.
+const CELL: i32 = 8;
+const MAP_W: i32 = MAP_SIZE_X;
+const MAP_D: i32 = MAP_SIZE_Z;
+const X0: i32 = -MAP_W / 2;
+const Z0: i32 = -MAP_D / 2;
 
 /// World volume plus metadata for I01 / P00.
 #[derive(Debug, Clone)]
@@ -35,92 +55,18 @@ pub struct SpawnPose {
 pub struct Landmarks {
     pub spawn_air: VoxelPos,
     pub spawn_solid_under: VoxelPos,
-    pub stair_top: VoxelPos,
-    pub hill_crest: VoxelPos,
-    pub wall_stone: VoxelPos,
-    pub overhang_solid: VoxelPos,
-    pub overhang_air_below: VoxelPos,
-}
-
-/// Builds the walkable test map. `seed` offsets the dirt track / gravel layout.
-pub fn build_walkable_map(seed: u64) -> WalkableMap {
-    let table = BlockTable::builtin();
-    let id = |name: &str| table.by_name(name).unwrap_or_else(|| panic!("{name}")).id;
-    let p = Palette {
-        dirt: id("dirt"),
-        grass: id("grass_top"),
-        scrub: id("scrub"),
-        stone: id("stone"),
-        gravel: id("gravel"),
-        marker: id("marker_yellow"),
-        track: id("dirt_track"),
-        soil: id("soil_tilled"),
-        wheat_head: id("crop_wheat_ripe"),
-        wheat_stem: id("crop_gold"),
-        flower_red: id("flower_red"),
-        flower_blue: id("flower_blue"),
-        vine: id("vine_green"),
-        leaves: id("leaves"),
-        log: id("wood_log"),
-        birch: id("birch_bark"),
-        house: id("house_cream"),
-        roof: id("roof_tile_red"),
-        plank: id("barn_plank"),
-        fence: id("fence_wood"),
-        glass: id("metal_store"),
-        tractor: id("tractor_red"),
-        tyre: id("asphalt"),
-        metal: id("metal_gray"),
-    };
-
-    let solid = SolidTable::from_block_table(table);
-    let mut world = BrickMap::with_solid(solid);
-
-    let bounds = VoxelBox::new(
-        VoxelPos::from_array(MAP_BOUNDS_MIN),
-        VoxelPos::from_array(MAP_BOUNDS_MAX),
-    );
-
-    // Flat grass skin; smooth hills are solid columns with grass on every
-    // exposed face (no brown terrace stripes).
-    lay_base_crust(&mut world, bounds, p.grass);
-    place_soft_hills(&mut world, &p);
-    lay_dirt_track(&mut world, &p, seed);
-    build_staircase(&mut world, p.dirt, p.grass, p.stone, p.marker);
-    build_stone_wall(&mut world, p.stone);
-    build_overhang(&mut world, p.stone);
-    plant_wheat_field(&mut world, &p);
-    build_farmhouse(&mut world, &p);
-    build_barn(&mut world, &p);
-    park_tractor(&mut world, &p);
-    plant_trees(&mut world, &p);
-
-    let spawn = SpawnPose {
-        position_voxels: [0.0, 1.0, -20.0],
-        yaw_radians: 0.0,
-    };
-
-    // Crest ≈ 1.2 m (48 inch-voxels) — readable from standing eye (~1.6 m).
-    let landmarks = Landmarks {
-        spawn_air: VoxelPos::new(0, 1, -20),
-        spawn_solid_under: VoxelPos::new(0, 0, -20),
-        stair_top: VoxelPos::new(-114, 13, -7),
-        hill_crest: VoxelPos::new(40, 48, 160),
-        wall_stone: VoxelPos::new(200, 20, 0),
-        // Far west lip — kept clear of soft-hill footprints.
-        overhang_solid: VoxelPos::new(-321, 40, 40),
-        overhang_air_below: VoxelPos::new(-321, 30, 40),
-    };
-
-    WalkableMap {
-        world,
-        meta: WalkableMapMeta {
-            stock_map_id: STOCK_MAP_ID,
-            bounds,
-            spawn,
-            landmarks,
-        },
-    }
+    /// A cube in the farmhouse wall.
+    pub house_wall: VoxelPos,
+    /// A cube in the barn wall.
+    pub barn_wall: VoxelPos,
+    /// A cube in the tractor body.
+    pub tractor_body: VoxelPos,
+    /// Top asphalt cube of a road.
+    pub road_surface: VoxelPos,
+    /// Floor cube of a sunken dirt-track rut.
+    pub track_rut: VoxelPos,
+    /// A tree trunk cube.
+    pub tree_trunk: VoxelPos,
 }
 
 /// Block ids used by the generator (resolved once from `blocks.toml`).
@@ -130,7 +76,6 @@ struct Palette {
     scrub: u16,
     stone: u16,
     gravel: u16,
-    marker: u16,
     track: u16,
     soil: u16,
     wheat_head: u16,
@@ -149,9 +94,62 @@ struct Palette {
     tractor: u16,
     tyre: u16,
     metal: u16,
+    asphalt: u16,
+    concrete: u16,
+    shed_metal: u16,
 }
 
-/// Deterministic per-cell hash in `0..1` (layout is seed-independent).
+impl Palette {
+    fn load(table: &BlockTable) -> Self {
+        let id = |name: &str| table.by_name(name).unwrap_or_else(|| panic!("{name}")).id;
+        Self {
+            dirt: id("dirt"),
+            grass: id("grass_top"),
+            scrub: id("scrub"),
+            stone: id("stone"),
+            gravel: id("gravel"),
+            track: id("dirt_track"),
+            soil: id("soil_tilled"),
+            wheat_head: id("crop_wheat_ripe"),
+            wheat_stem: id("crop_gold"),
+            flower_red: id("flower_red"),
+            flower_blue: id("flower_blue"),
+            vine: id("vine_green"),
+            leaves: id("leaves"),
+            log: id("wood_log"),
+            birch: id("birch_bark"),
+            house: id("house_cream"),
+            roof: id("roof_tile_red"),
+            plank: id("barn_plank"),
+            fence: id("fence_wood"),
+            glass: id("metal_store"),
+            tractor: id("tractor_red"),
+            tyre: id("asphalt"),
+            metal: id("metal_gray"),
+            asphalt: id("asphalt"),
+            concrete: id("concrete_silo"),
+            shed_metal: id("metal_store"),
+        }
+    }
+
+    /// Plants the player walks through (movement ignores them; they still
+    /// render and are cuttable).
+    fn flora(&self) -> [u16; 8] {
+        [
+            self.scrub,
+            self.vine,
+            self.flower_red,
+            self.flower_blue,
+            self.wheat_head,
+            self.wheat_stem,
+            self.leaves,
+            // crop_wheat_young (id 12) is also a crop; keep it walk-through.
+            12,
+        ]
+    }
+}
+
+/// Deterministic per-cell hash in `0..1`.
 fn hash01(x: i32, y: i32, z: i32, salt: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8DA6_B343)
         ^ (y as u32).wrapping_mul(0xD816_3841)
@@ -163,268 +161,624 @@ fn hash01(x: i32, y: i32, z: i32, salt: u32) -> f32 {
     (h & 0xFFFF) as f32 / 65535.0
 }
 
-fn fill(world: &mut BrickMap, min: [i32; 3], size: [i32; 3], id: u16, what: &str) {
+fn fill(world: &mut BrickMap, min: [i32; 3], size: [i32; 3], id: u16) {
     if size.iter().any(|&s| s <= 0) {
         return;
     }
     world
         .fill(VoxelBox::from_min_size(VoxelPos::from_array(min), size), id)
-        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        .expect("fill within edit limits");
 }
 
-fn in_pad(x: i32, z: i32) -> bool {
-    let half = PLAYFIELD_HALF_VOXELS;
-    (-half..half).contains(&x) && (-half..half).contains(&z)
+// ---------------------------------------------------------------------------
+// Layout: roads, tracks, plots, terrain
+// ---------------------------------------------------------------------------
+
+/// Woodland belt depth around the map edge (cubes).
+const BORDER: i32 = 220;
+/// Asphalt half-widths: main roads 5 m, farm driveway 4 m.
+const ROAD_HALF: u8 = 100;
+const DRIVE_HALF: u8 = 80;
+/// Gravel verge beyond the asphalt.
+const VERGE: u8 = 16;
+/// Dirt farm tracks: 3.5 m between grass verges (two wheel ruts ~1.8 m apart).
+const TRACK_HALF: u8 = 70;
+/// Rut floors sit this many cubes below the crown.
+const RUT_DEPTH: i32 = 3;
+/// Grass / wildflower strip between a plot and its road, track or hedge.
+const MARGIN: i32 = 60;
+
+// Centrelines (smooth, gently curving).
+fn main_road_z(x: f32) -> f32 {
+    -330.0 + 170.0 * (x * 0.0011 + 0.4).sin()
+}
+fn north_road_x(z: f32) -> f32 {
+    520.0 + 150.0 * (z * 0.0014 - 0.3).sin()
+}
+fn drive_x(z: f32) -> f32 {
+    1560.0 + 30.0 * (z * 0.004).sin()
+}
+fn track_a_x(z: f32) -> f32 {
+    -950.0 + 90.0 * (z * 0.0016).sin()
+}
+fn track_b_z(x: f32) -> f32 {
+    720.0 + 80.0 * (x * 0.0012 + 1.0).sin()
+}
+fn track_c_x(z: f32) -> f32 {
+    -250.0 + 70.0 * (z * 0.002 + 0.5).sin()
+}
+fn track_d_z(x: f32) -> f32 {
+    -1010.0 + 60.0 * (x * 0.0015).sin()
 }
 
-fn lay_base_crust(world: &mut BrickMap, bounds: VoxelBox, grass: u16) {
-    // Single grass skin on brick Y=0 for the flat pad (keeps ~4× area inside the
-    // Stage 1 atlas). Hills add solid-filled columns under raised tops.
-    let surface = VoxelBox::new(
-        VoxelPos::new(bounds.min.x, 0, bounds.min.z),
-        VoxelPos::new(bounds.max.x, 1, bounds.max.z),
-    );
-    world
-        .fill(surface, grass)
-        .expect("ground grass fits budget");
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlotKind {
+    Wheat,
+    Stubble,
+    Pasture,
+    Meadow,
 }
 
-struct Mound {
-    cx: i32,
-    cz: i32,
-    radius: i32,
-    peak: i32,
+/// What a column's surface is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Surface {
+    Wood,
+    /// Asphalt; `paint` = centre-line dash.
+    Asphalt {
+        paint: bool,
+    },
+    Verge,
+    /// Dirt track at chamfer distance `d` from its centreline.
+    Track {
+        d: u8,
+    },
+    Yard,
+    /// Grass / wildflower strip around plots.
+    Margin,
+    /// Inside a plot, `edge` cubes in from its margin; `rows_x` = furrows run
+    /// along X.
+    Plot {
+        kind: PlotKind,
+        edge: i32,
+        rows_x: bool,
+    },
 }
 
-impl Mound {
-    /// Raised surface Y at (x, z): smooth cosine bell, ≤ 1 cube rise per column
-    /// for these radii/peaks, so the player (step height 1) can walk up it.
-    fn top(&self, x: i32, z: i32) -> i32 {
-        let dx = (x - self.cx) as f32;
-        let dz = (z - self.cz) as f32;
-        let d = (dx * dx + dz * dz).sqrt() / self.radius as f32;
-        if d >= 1.0 {
-            return 0;
-        }
-        let bell = 0.5 + 0.5 * (std::f32::consts::PI * d).cos();
-        (self.peak as f32 * bell).round() as i32
+#[derive(Debug, Clone, Copy)]
+struct Yard {
+    x0: i32,
+    x1: i32,
+    z0: i32,
+    z1: i32,
+    /// Ground level of the flattened yard.
+    y: i32,
+}
+
+impl Yard {
+    fn contains(&self, x: i32, z: i32) -> bool {
+        (self.x0..self.x1).contains(&x) && (self.z0..self.z1).contains(&z)
+    }
+
+    /// Distance (cubes) outside the yard rectangle; 0 inside.
+    fn outside(&self, x: i32, z: i32) -> f32 {
+        let dx = (self.x0 - x).max(x - self.x1 + 1).max(0) as f32;
+        let dz = (self.z0 - z).max(z - self.z1 + 1).max(0) as f32;
+        (dx * dx + dz * dz).sqrt()
     }
 }
 
-const MOUNDS: [Mound; 3] = [
-    // Hill dead ahead of spawn (+Z) so pitch-0 demo sees rising ground / sides.
-    Mound {
-        cx: 40,
-        cz: 160,
-        radius: 85,
-        peak: 48,
-    },
-    Mound {
-        cx: 220,
-        cz: 230,
-        radius: 100,
-        peak: 56,
-    },
-    Mound {
-        cx: -200,
-        cz: 200,
-        radius: 80,
-        peak: 40,
-    },
-];
+/// SE starter farmyard (house + barn + machine shed + tractor).
+const FARMYARD: Yard = Yard {
+    x0: 1000,
+    x1: 2040,
+    z0: -1360,
+    z1: -640,
+    y: 22,
+};
+/// Farmhouse / barn / machine-shed footprints `(x0, x1, z0, z1)`.
+const HOUSE: (i32, i32, i32, i32) = (1080, 1420, -1000, -740);
+const BARN: (i32, i32, i32, i32) = (1700, 1940, -1260, -800);
+const SHED: (i32, i32, i32, i32) = (1080, 1600, -1340, -1120);
 
-fn terrain_top(x: i32, z: i32) -> i32 {
-    MOUNDS.iter().map(|m| m.top(x, z)).max().unwrap_or(0)
+/// Chamfer distance fields (cubes from each centreline, capped at 255).
+struct Fields {
+    road_ew: Vec<u8>,
+    road_ns: Vec<u8>,
+    drive: Vec<u8>,
+    track: Vec<u8>,
 }
 
-/// Smooth soft hills: one solid column per (x, z). Grass covers every voxel
-/// that can be seen from the side (down to the lowest neighbour), dirt below.
-fn place_soft_hills(world: &mut BrickMap, p: &Palette) {
-    for m in &MOUNDS {
-        let half = PLAYFIELD_HALF_VOXELS;
-        let x0 = (m.cx - m.radius).max(-half);
-        let x1 = (m.cx + m.radius).min(half);
-        let z0 = (m.cz - m.radius).max(-half);
-        let z1 = (m.cz + m.radius).min(half);
-        for z in z0..z1 {
-            for x in x0..x1 {
-                let top = terrain_top(x, z);
-                if top <= 0 || m.top(x, z) < top {
-                    // Flat pad, or another mound owns this column.
-                    continue;
-                }
-                let lowest = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                    .iter()
-                    .map(|(ox, oz)| terrain_top(x + ox, z + oz))
-                    .min()
-                    .unwrap_or(0);
-                let skin = (top - lowest).clamp(1, 6);
-                fill(world, [x, 1, z], [1, top - skin, 1], p.dirt, "hill dirt");
-                fill(
-                    world,
-                    [x, 1 + top - skin, z],
-                    [1, skin, 1],
-                    p.grass,
-                    "hill grass",
-                );
+/// Marks every cube along `curve(t)` for `t` in `t0..t1` (step ½ cube).
+fn rasterise(seeds: &mut [bool], t0: f32, t1: f32, curve: impl Fn(f32) -> (f32, f32)) {
+    let mut t = t0;
+    while t <= t1 {
+        let (x, z) = curve(t);
+        let (ix, iz) = (x.round() as i32 - X0, z.round() as i32 - Z0);
+        if (0..MAP_W).contains(&ix) && (0..MAP_D).contains(&iz) {
+            seeds[(iz * MAP_W + ix) as usize] = true;
+        }
+        t += 0.5;
+    }
+}
+
+/// Two-pass 3-4 chamfer distance (cubes, capped at 255) to `seeds`.
+fn chamfer(seeds: &[bool]) -> Vec<u8> {
+    let w = MAP_W as usize;
+    let h = MAP_D as usize;
+    const INF: u16 = 255 * 3;
+    let mut d: Vec<u16> = seeds.iter().map(|&s| if s { 0 } else { INF }).collect();
+    for z in 0..h {
+        for x in 0..w {
+            let i = z * w + x;
+            let mut v = d[i];
+            if x > 0 {
+                v = v.min(d[i - 1] + 3);
             }
+            if z > 0 {
+                v = v.min(d[i - w] + 3);
+                if x > 0 {
+                    v = v.min(d[i - w - 1] + 4);
+                }
+                if x + 1 < w {
+                    v = v.min(d[i - w + 1] + 4);
+                }
+            }
+            d[i] = v;
+        }
+    }
+    for z in (0..h).rev() {
+        for x in (0..w).rev() {
+            let i = z * w + x;
+            let mut v = d[i];
+            if x + 1 < w {
+                v = v.min(d[i + 1] + 3);
+            }
+            if z + 1 < h {
+                v = v.min(d[i + w] + 3);
+                if x + 1 < w {
+                    v = v.min(d[i + w + 1] + 4);
+                }
+                if x > 0 {
+                    v = v.min(d[i + w - 1] + 4);
+                }
+            }
+            d[i] = v;
+        }
+    }
+    d.into_iter().map(|v| (v / 3).min(255) as u8).collect()
+}
+
+impl Fields {
+    fn build() -> Self {
+        let n = (MAP_W * MAP_D) as usize;
+        let (xa, xb) = (X0 as f32 - 50.0, (X0 + MAP_W) as f32 + 50.0);
+        let (za, zb) = (Z0 as f32 - 50.0, (Z0 + MAP_D) as f32 + 50.0);
+        let road_z = |x: f32| main_road_z(x);
+
+        let mut s = vec![false; n];
+        rasterise(&mut s, xa, xb, |x| (x, main_road_z(x)));
+        let road_ew = chamfer(&s);
+
+        let mut s = vec![false; n];
+        let junction = road_z(north_road_x(0.0));
+        rasterise(&mut s, junction - 20.0, zb, |z| (north_road_x(z), z));
+        let road_ns = chamfer(&s);
+
+        let mut s = vec![false; n];
+        let top = road_z(drive_x(0.0));
+        rasterise(&mut s, FARMYARD.z1 as f32 - 140.0, top, |z| (drive_x(z), z));
+        let drive = chamfer(&s);
+
+        let mut s = vec![false; n];
+        // A: north from the main road to the woodland.
+        rasterise(&mut s, road_z(track_a_x(0.0)), zb, |z| (track_a_x(z), z));
+        // B: west edge to the north road, then on to the east edge.
+        rasterise(&mut s, xa, xb, |x| (x, track_b_z(x)));
+        // C: south from the main road.
+        rasterise(&mut s, za, road_z(track_c_x(0.0)), |z| (track_c_x(z), z));
+        // D: west edge to the farmyard drive.
+        rasterise(&mut s, xa, drive_x(-1000.0), |x| (x, track_d_z(x)));
+        let track = chamfer(&s);
+
+        Self {
+            road_ew,
+            road_ns,
+            drive,
+            track,
         }
     }
 
-    // Weathered stone outcrop on the east flank of the spawn hill.
-    fill(
-        world,
-        [96, 1, 142],
-        [12, 30, 22],
-        p.stone,
-        "hill stone face",
-    );
-    fill(world, [100, 31, 146], [6, 4, 12], p.stone, "outcrop cap");
+    fn idx(x: i32, z: i32) -> usize {
+        let lx = (x - X0).clamp(0, MAP_W - 1);
+        let lz = (z - Z0).clamp(0, MAP_D - 1);
+        (lz * MAP_W + lx) as usize
+    }
+
+    fn road_d(&self, x: i32, z: i32) -> u8 {
+        let i = Self::idx(x, z);
+        self.road_ew[i].min(self.road_ns[i])
+    }
+
+    fn drive_d(&self, x: i32, z: i32) -> u8 {
+        self.drive[Self::idx(x, z)]
+    }
+
+    fn track_d(&self, x: i32, z: i32) -> u8 {
+        self.track[Self::idx(x, z)]
+    }
+
+    /// Cubes inside the woodland belt's inner edge (negative = in the belt).
+    fn border(x: i32, z: i32) -> i32 {
+        let e = (x - X0)
+            .min(X0 + MAP_W - 1 - x)
+            .min(z - Z0)
+            .min(Z0 + MAP_D - 1 - z);
+        e - BORDER
+    }
+
+    fn surface(&self, x: i32, z: i32) -> Surface {
+        if Self::border(x, z) < 0 {
+            return Surface::Wood;
+        }
+        let i = Self::idx(x, z);
+        let (ew, ns) = (self.road_ew[i], self.road_ns[i]);
+        if ew <= ROAD_HALF || ns <= ROAD_HALF {
+            let paint = if ew <= ns {
+                ew <= 2 && x.div_euclid(110) % 2 == 0
+            } else {
+                ns <= 2 && z.div_euclid(110) % 2 == 0
+            };
+            return Surface::Asphalt { paint };
+        }
+        let drive = self.drive[i];
+        if drive <= DRIVE_HALF {
+            return Surface::Asphalt { paint: false };
+        }
+        if ew.min(ns) <= ROAD_HALF + VERGE || drive <= DRIVE_HALF + VERGE {
+            return Surface::Verge;
+        }
+        let track = self.track[i];
+        if track <= TRACK_HALF {
+            return Surface::Track { d: track };
+        }
+        if FARMYARD.contains(x, z) {
+            return Surface::Yard;
+        }
+        let edge = (ew.min(ns) as i32 - (ROAD_HALF + VERGE) as i32)
+            .min(drive as i32 - (DRIVE_HALF + VERGE) as i32)
+            .min(track as i32 - TRACK_HALF as i32)
+            .min(Self::border(x, z))
+            .min(FARMYARD.outside(x, z) as i32)
+            - MARGIN;
+        if edge < 0 {
+            return Surface::Margin;
+        }
+        let (kind, rows_x) = plot_at(x, z);
+        Surface::Plot { kind, edge, rows_x }
+    }
+
+    /// Natural ground: long, low swells (walkable everywhere). Near roads only
+    /// the longest swell remains (no cross-fall on the carriageway); the yard
+    /// is flattened.
+    fn terrain(&self, x: i32, z: i32) -> i32 {
+        let fx = x as f32;
+        let fz = z as f32;
+        let long = 22.0 * (fx * 0.0011 + 0.7).sin() * (fz * 0.0015 - 0.4).cos();
+        let detail = 12.0 * (fx * 0.0027 - fz * 0.0021 + 1.3).sin()
+            + 6.0 * (fx * 0.0013 + fz * 0.0041).cos();
+        let near_road = self.road_d(x, z).min(self.drive_d(x, z)) as f32;
+        let keep = smoothstep(110.0, 250.0, near_road);
+        let h = 24.0 + long + detail * keep;
+        let t = smoothstep(0.0, 300.0, FARMYARD.outside(x, z));
+        (FARMYARD.y as f32 * (1.0 - t) + h * t).round() as i32
+    }
+
+    /// Top solid cube of the column (ruts cut in).
+    fn ground_top(&self, x: i32, z: i32) -> i32 {
+        let h = self.terrain(x, z);
+        match self.surface(x, z) {
+            Surface::Track { d } if rut_zone(d) == Rut::Floor => h - RUT_DEPTH,
+            _ => h,
+        }
+    }
 }
 
-/// Farm double-track: two worn dirt ruts with a grassy crown between them and
-/// tufted shoulders, following the terrain surface (FS-style dirt tracks).
-///
-/// Only adds or recolours solids — removing a top voxel forces a full column
-/// rescan in `BrickMap`, which made this pass dominate build time.
-fn lay_dirt_track(world: &mut BrickMap, p: &Palette, seed: u64) {
-    let offset = if seed == 0 {
-        0
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Which plot `(x, z)` sits in (by side of each road / track) and its crop.
+fn plot_at(x: i32, z: i32) -> (PlotKind, bool) {
+    let (fx, fz) = (x as f32, z as f32);
+    let north = fz > main_road_z(fx);
+    let key: u32 = if north {
+        1 + u32::from(fx > north_road_x(fz)) * 2
+            + u32::from(fx > track_a_x(fz)) * 4
+            + u32::from(fz > track_b_z(fx)) * 8
     } else {
-        ((seed % 40) as i32) - 20
+        16 + u32::from(fx > track_c_x(fz)) * 2
+            + u32::from(fz > track_d_z(fx)) * 4
+            + u32::from(fx > drive_x(fz)) * 8
     };
-    let path = |i: i32| -> (f32, f32) {
-        let t = i as f32 / 520.0;
-        let x = -280.0 + offset as f32 + i as f32 * 1.05 + (t * std::f32::consts::PI).sin() * 18.0;
-        let z = -300.0 + i as f32 * 1.15 + (t * 2.1).cos() * 22.0;
-        (x, z)
+    let kind = match key {
+        // North of the main road (seen from the farmyard): mostly wheat.
+        1 | 13 | 7 => PlotKind::Wheat,
+        5 => PlotKind::Stubble,
+        3 => PlotKind::Wheat,
+        15 => PlotKind::Meadow,
+        11 | 9 => PlotKind::Pasture,
+        // South of the road.
+        16 => PlotKind::Meadow,
+        20 | 22 => PlotKind::Wheat,
+        18 => PlotKind::Stubble,
+        30 | 28 | 26 | 24 => PlotKind::Pasture,
+        _ => PlotKind::Wheat,
     };
-    let mut done = std::collections::HashSet::new();
-    for i in 0..560_i32 {
-        let (x, z) = path(i);
-        let (nx, nz) = path(i + 1);
-        let (dx, dz) = (nx - x, nz - z);
-        let len = (dx * dx + dz * dz).sqrt().max(1e-3);
-        // Perpendicular to the path.
-        let (px, pz) = (-dz / len, dx / len);
-        for o in -27_i32..=27 {
-            let cx = (x + px * o as f32).round() as i32;
-            let cz = (z + pz * o as f32).round() as i32;
-            if !in_pad(cx, cz) || !done.insert((cx, cz)) {
-                continue;
+    (kind, hash01(key as i32, 0, 0, 90) < 0.5)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rut {
+    Crown,
+    Floor,
+    Shoulder,
+}
+
+/// Cross-section of a dirt track by distance from its centreline: grassy
+/// crown, two wheel ruts (tractor gauge ~1.8 m), packed shoulders.
+fn rut_zone(d: u8) -> Rut {
+    match d {
+        0..=24 => Rut::Crown,
+        25..=47 => Rut::Floor,
+        _ => Rut::Shoulder,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ground columns (bulk, brick by brick)
+// ---------------------------------------------------------------------------
+
+/// One column's cubes: solid ground `[bottom, top]`, then flora above.
+#[derive(Debug, Clone, Copy)]
+struct Column {
+    top: i32,
+    bottom: i32,
+    surface: u16,
+    under: u16,
+    /// Non-solid flora: `stem_h` cubes of `stem`, then `head_h` of `head`.
+    stem: u16,
+    stem_h: i32,
+    head: u16,
+    head_h: i32,
+}
+
+impl Column {
+    fn highest(&self) -> i32 {
+        self.top + self.stem_h + self.head_h
+    }
+
+    fn at(&self, y: i32) -> BlockId {
+        if y < self.bottom {
+            AIR
+        } else if y < self.top {
+            self.under
+        } else if y == self.top {
+            self.surface
+        } else if y <= self.top + self.stem_h {
+            self.stem
+        } else if y <= self.top + self.stem_h + self.head_h {
+            self.head
+        } else {
+            AIR
+        }
+    }
+
+    fn tuft(&mut self, id: u16, h: i32) {
+        self.stem = id;
+        self.stem_h = h;
+    }
+
+    fn flower(&mut self, p: &Palette, stem_h: i32, pick: f32) {
+        self.stem = p.vine;
+        self.stem_h = stem_h;
+        self.head = if pick < 0.45 {
+            p.flower_red
+        } else if pick < 0.8 {
+            p.flower_blue
+        } else {
+            p.wheat_head
+        };
+        self.head_h = 2;
+    }
+}
+
+fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i32) -> Column {
+    // Ground shell just deep enough that no side face shows a gap.
+    let bottom = top - (top - lowest_neighbour).clamp(0, 14);
+    let mut c = Column {
+        top,
+        bottom,
+        surface: p.grass,
+        under: p.dirt,
+        stem: AIR,
+        stem_h: 0,
+        head: AIR,
+        head_h: 0,
+    };
+    let h = |salt| hash01(x, 0, z, salt);
+
+    match f.surface(x, z) {
+        Surface::Asphalt { paint } => {
+            c.surface = if paint { p.house } else { p.asphalt };
+            c.under = p.gravel;
+        }
+        Surface::Verge => {
+            c.surface = p.gravel;
+            if h(1) < 0.08 {
+                c.tuft(p.scrub, 1 + (h(2) * 2.0) as i32);
             }
-            let Some(y) = world.max_solid_y(cx, cz) else {
-                continue;
-            };
-            let a = o.abs();
-            // Keep the spawn pad flat: the player capsule (~14 cubes radius)
-            // must settle on the crust, not on a crown tuft.
-            let near_spawn = (cx * cx + (cz + 20) * (cz + 20)) < 40 * 40;
-            if (16..=24).contains(&a) {
-                world.set(VoxelPos::new(cx, y, cz), p.track);
-            } else if near_spawn {
-                continue;
-            } else if a <= 15 {
-                if hash01(cx, y, cz, 61) < 0.22 {
-                    world.set(VoxelPos::new(cx, y + 1, cz), p.grass);
+        }
+        Surface::Yard => {
+            c.surface = if h(3) < 0.88 { p.gravel } else { p.track };
+        }
+        Surface::Track { d } => match rut_zone(d) {
+            Rut::Floor => {
+                // Dark, wet-looking wheel rut; its walls show dirt.
+                c.surface = if h(4) < 0.75 { p.dirt } else { p.track };
+            }
+            Rut::Shoulder => {
+                c.surface = p.track;
+                if h(5) < 0.12 + 0.02 * (d as f32 - 48.0) {
+                    c.tuft(p.scrub, 1 + (h(6) * 3.0) as i32);
                 }
-            } else if hash01(cx, y, cz, 62) < 0.3 {
-                let tuft = if hash01(cx, y, cz, 63) < 0.6 {
-                    p.grass
-                } else {
-                    p.scrub
-                };
-                world.set(VoxelPos::new(cx, y + 1, cz), tuft);
+            }
+            Rut::Crown => {
+                if h(7) < 0.7 {
+                    let id = if h(8) < 0.5 { p.scrub } else { p.vine };
+                    c.tuft(id, 1 + (h(9) * 4.0) as i32);
+                }
+            }
+        },
+        Surface::Wood => {
+            if h(10) < 0.5 {
+                c.tuft(p.vine, 1 + (h(11) * 4.0) as i32);
+            } else if h(10) < 0.53 {
+                c.flower(p, 2 + (h(12) * 4.0) as i32, h(13));
+            }
+        }
+        Surface::Margin => {
+            // Wildflower strip: long grass and plenty of blooms.
+            let r = h(14);
+            if r < 0.12 {
+                c.flower(p, 3 + (h(15) * 7.0) as i32, h(16));
+            } else if r < 0.75 {
+                let id = if h(17) < 0.55 { p.scrub } else { p.vine };
+                c.tuft(id, 2 + (h(18) * 7.0) as i32);
+            }
+        }
+        Surface::Plot { kind, edge, rows_x } => {
+            // Drill rows every 7 cubes that wander gently (perfectly straight
+            // furrows alias into lines when a view ray runs along one).
+            let (along, other) = if rows_x { (z, x) } else { (x, z) };
+            let along = along + (2.0 * (other as f32 * 0.013).sin()).round() as i32;
+            let furrow = along.rem_euclid(7) == 0;
+            match kind {
+                PlotKind::Wheat => {
+                    c.surface = if furrow { p.dirt } else { p.soil };
+                    // Thinner, shorter crop at the headland; rows leave
+                    // furrows so the soil and depth read between stalks.
+                    let rim = smoothstep(0.0, 40.0, edge as f32);
+                    if !furrow && h(19) < 0.55 + 0.17 * rim {
+                        let wave = (x as f32 * 0.021 + z as f32 * 0.013).sin() * 2.0
+                            + (x as f32 * 0.007 - z as f32 * 0.019).sin() * 1.5;
+                        let full = 30.0 + wave + h(20) * 5.0;
+                        let total = (full * (0.6 + 0.4 * rim)).round() as i32;
+                        c.head_h = 5 + (h(21) * 2.0) as i32;
+                        c.stem_h = (total - c.head_h).max(1);
+                        c.stem = p.wheat_stem;
+                        c.head = if h(22) < 0.45 {
+                            p.wheat_head
+                        } else {
+                            p.wheat_stem
+                        };
+                    }
+                }
+                PlotKind::Stubble => {
+                    c.surface = if furrow { p.dirt } else { p.soil };
+                    if along.rem_euclid(7) == 3 && h(23) < 0.7 {
+                        c.tuft(p.wheat_stem, 2 + (h(24) * 3.0) as i32);
+                    } else if h(23) < 0.04 {
+                        c.tuft(p.wheat_head, 1);
+                    }
+                }
+                PlotKind::Pasture => {
+                    let r = h(25);
+                    if r < 0.03 {
+                        c.flower(p, 4 + (h(26) * 5.0) as i32, h(27));
+                    } else if r < 0.8 {
+                        let id = if h(28) < 0.6 { p.scrub } else { p.vine };
+                        c.tuft(id, 3 + (h(29) * 6.0) as i32);
+                    }
+                }
+                PlotKind::Meadow => {
+                    let r = h(30);
+                    if r < 0.09 {
+                        c.flower(p, 2 + (h(31) * 6.0) as i32, h(32));
+                    } else if r < 0.45 {
+                        let id = if h(33) < 0.55 { p.scrub } else { p.vine };
+                        c.tuft(id, 1 + (h(34) * 4.0) as i32);
+                    }
+                }
             }
         }
     }
-    // Seed-0 decorative gravel pad (bulk fill on the flat pad — fast path).
-    if seed == 0 {
-        fill(world, [-40, 0, 30], [24, 1, 20], p.gravel, "gravel pad");
+    c
+}
+
+/// Builds every ground brick of the map through the bulk insert path.
+fn lay_ground(world: &mut BrickMap, f: &Fields, p: &Palette) {
+    const APRON: usize = 10;
+    let mut tops = [[0i32; APRON]; APRON];
+    let mut cols = [[None::<Column>; 8]; 8];
+    let mut cells = vec![[AIR; BRICK_VOXELS]; 0];
+    for bz in Z0 / CELL..(Z0 + MAP_D) / CELL {
+        for bx in X0 / CELL..(X0 + MAP_W) / CELL {
+            let x0 = bx * CELL;
+            let z0 = bz * CELL;
+            for (iz, row) in tops.iter_mut().enumerate() {
+                for (ix, t) in row.iter_mut().enumerate() {
+                    *t = f.ground_top(x0 + ix as i32 - 1, z0 + iz as i32 - 1);
+                }
+            }
+            let mut lo = i32::MAX;
+            let mut hi = i32::MIN;
+            for lz in 0..8usize {
+                for lx in 0..8usize {
+                    let top = tops[lz + 1][lx + 1];
+                    let lowest = top
+                        .min(tops[lz][lx + 1])
+                        .min(tops[lz + 2][lx + 1])
+                        .min(tops[lz + 1][lx])
+                        .min(tops[lz + 1][lx + 2]);
+                    let c = column(f, p, x0 + lx as i32, z0 + lz as i32, top, lowest);
+                    lo = lo.min(c.bottom);
+                    hi = hi.max(c.highest());
+                    cols[lz][lx] = Some(c);
+                }
+            }
+            let by0 = lo.div_euclid(CELL);
+            let by1 = hi.div_euclid(CELL);
+            cells.clear();
+            cells.resize((by1 - by0 + 1) as usize, [AIR; BRICK_VOXELS]);
+            for (lz, row) in cols.iter().enumerate() {
+                for (lx, col) in row.iter().enumerate() {
+                    let c = col.expect("column");
+                    for y in c.bottom..=c.highest() {
+                        let id = c.at(y);
+                        if id == AIR {
+                            continue;
+                        }
+                        let by = y.div_euclid(CELL);
+                        let ly = y.rem_euclid(CELL) as u32;
+                        let index = voxel_bricks::voxel_index_in_brick([lx as u32, ly, lz as u32]);
+                        cells[(by - by0) as usize][index] = id;
+                    }
+                }
+            }
+            for (i, brick) in cells.iter().enumerate() {
+                world.insert_brick_cells(BrickPos::new(bx, by0 + i as i32, bz), brick);
+            }
+        }
     }
 }
 
-/// Ripe wheat carpet on tilled soil, with a wildflower margin (ART_DIRECTION
-/// golden field). Stalks are single cubes wide; heads are the top few cubes.
-fn plant_wheat_field(world: &mut BrickMap, p: &Palette) {
-    const X0: i32 = -20;
-    const X1: i32 = 196;
-    const Z0: i32 = -372;
-    const Z1: i32 = -190;
-    const MARGIN: i32 = 10;
-
-    // Tilled soil under the crop.
-    fill(
-        world,
-        [X0, 0, Z0],
-        [X1 - X0, 1, Z1 - Z0],
-        p.soil,
-        "field soil",
-    );
-    for z in Z0..Z1 {
-        for x in X0..X1 {
-            if hash01(x, 0, z, 11) > 0.86 {
-                continue; // gaps let soil / shadow read between stalks
-            }
-            // Gentle wind-swept undulation + per-stalk jitter.
-            let wave = ((x as f32) * 0.045 + (z as f32) * 0.03).sin() * 2.5
-                + ((x as f32) * 0.013 - (z as f32) * 0.05).sin() * 2.0;
-            let h = (26.0 + wave + hash01(x, 1, z, 12) * 5.0).round() as i32;
-            let head = 4 + (hash01(x, 2, z, 13) * 3.0) as i32;
-            let head_id = if hash01(x, 3, z, 14) < 0.4 {
-                p.wheat_head
-            } else {
-                p.wheat_stem
-            };
-            fill(
-                world,
-                [x, 1, z],
-                [1, h - head, 1],
-                p.wheat_stem,
-                "wheat stem",
-            );
-            fill(
-                world,
-                [x, 1 + h - head, z],
-                [1, head, 1],
-                head_id,
-                "wheat head",
-            );
-        }
-    }
-
-    // Wildflower / long-grass margin around the field.
-    for z in (Z0 - MARGIN)..(Z1 + MARGIN) {
-        for x in (X0 - MARGIN)..(X1 + MARGIN) {
-            let inside = (X0..X1).contains(&x) && (Z0..Z1).contains(&z);
-            if inside || !in_pad(x, z) || hash01(x, 4, z, 21) > 0.7 {
-                continue;
-            }
-            let h = 2 + (hash01(x, 5, z, 22) * 9.0) as i32;
-            let r = hash01(x, 6, z, 23);
-            let blade = if r < 0.5 {
-                p.grass
-            } else if r < 0.8 {
-                p.scrub
-            } else {
-                p.vine
-            };
-            fill(world, [x, 1, z], [1, h, 1], blade, "margin grass");
-            let f = hash01(x, 7, z, 24);
-            if f < 0.14 {
-                let flower = if f < 0.09 {
-                    p.flower_red
-                } else {
-                    p.flower_blue
-                };
-                fill(world, [x, 1 + h, z], [1, 2, 1], flower, "margin flower");
-            }
-        }
-    }
-}
+// ---------------------------------------------------------------------------
+// Buildings
+// ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-/// Gable roof along X: `x0..x1` × `z0..z1`, eaves at `y`, `rise` cubes tall.
+/// Gable roof (ridge along X) over `x0..x1` × `z0..z1`, eaves at `y`.
 fn gable_roof(
     world: &mut BrickMap,
     x0: i32,
@@ -436,370 +790,748 @@ fn gable_roof(
     roof: u16,
     gable: u16,
 ) {
-    let over = 8;
+    let over = 14;
     let half = (z1 - z0) / 2;
+    let strip = ((half + over) / rise.max(1)).max(2) + 2;
     for step in 0..=rise {
-        // Two roof strips per level, stepping toward the ridge.
         let inset = step * (half + over) / rise.max(1);
         let za = z0 - over + inset;
         let zb = z1 + over - inset;
         let yy = y + step;
-        if zb - za <= 2 {
+        if zb - za <= 2 * strip {
             fill(
                 world,
                 [x0 - over, yy, za],
-                [x1 - x0 + 2 * over, 3, (zb - za).max(2)],
+                [x1 - x0 + 2 * over, 4, (zb - za).max(2)],
                 roof,
-                "ridge",
             );
             break;
         }
-        let strip = ((half + over) / rise.max(1)).max(2) + 1;
         fill(
             world,
             [x0 - over, yy, za],
-            [x1 - x0 + 2 * over, 3, strip],
+            [x1 - x0 + 2 * over, 4, strip],
             roof,
-            "roof south",
         );
         fill(
             world,
             [x0 - over, yy, zb - strip],
-            [x1 - x0 + 2 * over, 3, strip],
+            [x1 - x0 + 2 * over, 4, strip],
             roof,
-            "roof north",
         );
         // Gable-end walls under the roof.
         let gz0 = (za + strip).max(z0);
         let gz1 = (zb - strip).min(z1);
         if gz1 > gz0 {
-            fill(world, [x0, yy, gz0], [3, 1, gz1 - gz0], gable, "gable west");
-            fill(
+            fill(world, [x0, yy, gz0], [4, 1, gz1 - gz0], gable);
+            fill(world, [x1 - 4, yy, gz0], [4, 1, gz1 - gz0], gable);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Four walls `thick` cubes thick from `y0` up `h` cubes.
+fn shell(
+    world: &mut BrickMap,
+    x0: i32,
+    x1: i32,
+    z0: i32,
+    z1: i32,
+    y0: i32,
+    h: i32,
+    thick: i32,
+    id: u16,
+) {
+    fill(world, [x0, y0, z0], [x1 - x0, h, thick], id);
+    fill(world, [x0, y0, z1 - thick], [x1 - x0, h, thick], id);
+    fill(world, [x0, y0, z0], [thick, h, z1 - z0], id);
+    fill(world, [x1 - thick, y0, z0], [thick, h, z1 - z0], id);
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Window in a wall on the ±Z face at `face_z` (glass recessed, cream frame).
+fn window_z(
+    world: &mut BrickMap,
+    p: &Palette,
+    x: i32,
+    y: i32,
+    face_z: i32,
+    inward: i32,
+    w: i32,
+    h: i32,
+) {
+    fill(world, [x - 3, y - 3, face_z], [w + 6, h + 6, 1], p.house);
+    fill(world, [x, y, face_z], [w, h, 1], AIR);
+    fill(world, [x, y, face_z + inward], [w, h, 1], p.glass);
+    // Glazing bars.
+    fill(
+        world,
+        [x + w / 2 - 1, y, face_z + inward],
+        [2, h, 1],
+        p.house,
+    );
+    fill(
+        world,
+        [x, y + h / 2 - 1, face_z + inward],
+        [w, 2, 1],
+        p.house,
+    );
+    // Sill.
+    fill(
+        world,
+        [x - 5, y - 5, face_z - inward.signum()],
+        [w + 10, 3, 1],
+        p.house,
+    );
+}
+
+/// Two-storey cream farmhouse, red tile roof, windows, porch and chimney.
+fn build_farmhouse(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
+    let (x0, x1, z0, z1) = (HOUSE.0, HOUSE.1, HOUSE.2, HOUSE.3);
+    let h = 220;
+    fill(
+        world,
+        [x0 - 10, y0 - 6, z0 - 10],
+        [x1 - x0 + 20, 7, z1 - z0 + 20],
+        p.stone,
+    );
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.house);
+    // Storey band.
+    fill(
+        world,
+        [x0 - 1, y0 + 108, z0 - 1],
+        [x1 - x0 + 2, 4, z1 - z0 + 2],
+        p.house,
+    );
+    for &(face, inward) in &[(z0, 1), (z1 - 1, -1)] {
+        for i in 0..5 {
+            let wx = x0 + 30 + i * 66;
+            window_z(world, p, wx, y0 + 40, face, inward, 34, 50);
+            window_z(world, p, wx, y0 + 140, face, inward, 34, 50);
+        }
+    }
+    // Front door + porch roof (north side faces the yard).
+    let door_x = x0 + 165;
+    fill(world, [door_x - 4, y0 + 1, z1 - 1], [44, 96, 1], p.house);
+    fill(world, [door_x, y0 + 1, z1 - 4], [36, 88, 4], AIR);
+    fill(world, [door_x, y0 + 1, z1 - 4], [36, 88, 1], p.plank);
+    fill(world, [door_x - 30, y0 + 100, z1], [96, 5, 50], p.roof);
+    fill(world, [door_x - 28, y0 + 1, z1 + 44], [5, 100, 5], p.plank);
+    fill(world, [door_x + 59, y0 + 1, z1 + 44], [5, 100, 5], p.plank);
+    fill(world, [door_x - 30, y0 - 2, z1], [96, 3, 50], p.stone);
+    // Floor, roof, chimney.
+    fill(
+        world,
+        [x0 + 4, y0 + 1, z0 + 4],
+        [x1 - x0 - 8, 1, z1 - z0 - 8],
+        p.plank,
+    );
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 150, p.roof, p.house);
+    fill(
+        world,
+        [x1 - 80, y0 + 1 + h + 60, z0 + 70],
+        [26, 130, 26],
+        p.stone,
+    );
+    fill(
+        world,
+        [x1 - 84, y0 + 1 + h + 186, z0 + 66],
+        [34, 6, 34],
+        p.stone,
+    );
+    VoxelPos::new(x0, y0 + 50, z0 + 100)
+}
+
+/// Big plank barn with battens, X-braced doors and a red roof.
+fn build_barn(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
+    let (x0, x1, z0, z1) = (BARN.0, BARN.1, BARN.2, BARN.3);
+    let h = 250;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.plank);
+    for x in (x0 + 8..x1 - 8).step_by(16) {
+        fill(world, [x, y0 + 1, z0 - 1], [3, h, 1], p.fence);
+        fill(world, [x, y0 + 1, z1], [3, h, 1], p.fence);
+    }
+    for z in (z0 + 8..z1 - 8).step_by(16) {
+        fill(world, [x0 - 1, y0 + 1, z], [1, h, 3], p.fence);
+        fill(world, [x1, y0 + 1, z], [1, h, 3], p.fence);
+    }
+    // Big west doors facing the yard, white trim + X braces.
+    let (dz0, dz1) = (z0 + 120, z1 - 120);
+    let dh = 190;
+    fill(
+        world,
+        [x0 - 2, y0 + 1, dz0 - 6],
+        [3, dh + 6, dz1 - dz0 + 12],
+        p.house,
+    );
+    fill(world, [x0 - 2, y0 + 1, dz0], [7, dh, dz1 - dz0], AIR);
+    fill(world, [x0 + 2, y0 + 1, dz0], [2, dh, dz1 - dz0], p.plank);
+    let mid = (dz0 + dz1) / 2;
+    fill(world, [x0, y0 + 1, mid - 2], [2, dh, 4], p.house);
+    for (a, b) in [(dz0, mid), (mid, dz1)] {
+        for i in 0..dh {
+            let t = i as f32 / dh as f32;
+            let za = a + (t * (b - a - 5) as f32) as i32;
+            let zb = b - 5 - (t * (b - a - 5) as f32) as i32;
+            fill(world, [x0, y0 + 1 + i, za], [2, 1, 5], p.house);
+            fill(world, [x0, y0 + 1 + i, zb], [2, 1, 5], p.house);
+        }
+    }
+    // Hay-loft door + vent.
+    fill(world, [x0 - 1, y0 + 210, mid - 30], [2, 34, 60], p.house);
+    fill(world, [x0 - 1, y0 + 214, mid - 26], [2, 26, 52], p.fence);
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 170, p.roof, p.plank);
+    VoxelPos::new(x1 - 2, y0 + 60, z0 + 40)
+}
+
+/// Red farm tractor (~4.6 × 2.4 × 2.9 m): round lugged tyres, yellow-less
+/// classic red body with grille, lights, fenders, cab pillars and exhaust.
+/// Nose points toward +X.
+fn park_tractor(world: &mut BrickMap, p: &Palette, x: i32, y: i32, z: i32) -> VoxelPos {
+    let wheel = |world: &mut BrickMap, cx: i32, cy: i32, z0: i32, r: i32, width: i32| {
+        // Voxel disc per slice: tyre with lugs, steel rim, hub.
+        for dz in 0..width {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 > r * r {
+                        continue;
+                    }
+                    let d = (d2 as f32).sqrt();
+                    let rim = r as f32 * 0.62;
+                    let id = if d > rim {
+                        // Chevron lugs: every few degrees the outer ring stands proud.
+                        let ang = (dy as f32).atan2(dx as f32);
+                        let lug =
+                            ((ang * 9.0 + dz as f32 * 0.25).sin() > 0.3) || d < r as f32 - 2.0;
+                        if !lug {
+                            continue;
+                        }
+                        p.tyre
+                    } else if d > rim - 3.0 || dz == 0 || dz == width - 1 {
+                        p.metal
+                    } else if d < 5.0 {
+                        p.tractor
+                    } else {
+                        continue;
+                    };
+                    world.set(VoxelPos::new(cx + dx, cy + dy, z0 + dz), id);
+                }
+            }
+        }
+    };
+    let (rear_r, front_r) = (36, 22);
+    let rear_x = x + 40;
+    let front_x = x + 150;
+    // Track width ~2 m: wheels outside the body.
+    let body_z0 = z - 26;
+    let body_z1 = z + 26;
+    wheel(world, rear_x, y + rear_r, body_z0 - 30, rear_r, 26);
+    wheel(world, rear_x, y + rear_r, body_z1 + 4, rear_r, 26);
+    wheel(world, front_x, y + front_r, body_z0 - 20, front_r, 16);
+    wheel(world, front_x, y + front_r, body_z1 + 4, front_r, 16);
+    // Axles.
+    fill(
+        world,
+        [rear_x - 3, y + rear_r - 3, body_z0 - 30],
+        [6, 6, body_z1 - body_z0 + 60],
+        p.metal,
+    );
+    fill(
+        world,
+        [front_x - 3, y + front_r - 3, body_z0 - 20],
+        [6, 6, body_z1 - body_z0 + 40],
+        p.metal,
+    );
+    // Chassis + engine block.
+    fill(
+        world,
+        [x + 10, y + 26, body_z0 + 6],
+        [170, 18, body_z1 - body_z0 - 12],
+        p.metal,
+    );
+    // Bonnet (tapers toward the nose) and grille.
+    for i in 0..110 {
+        let narrow = i / 22;
+        fill(
+            world,
+            [x + 80 + i, y + 44, body_z0 + 4 + narrow],
+            [1, 40 - narrow, body_z1 - body_z0 - 8 - 2 * narrow],
+            p.tractor,
+        );
+    }
+    fill(
+        world,
+        [x + 189, y + 30, body_z0 + 10],
+        [3, 46, body_z1 - body_z0 - 20],
+        p.metal,
+    );
+    for k in 0..6 {
+        fill(
+            world,
+            [x + 191, y + 34 + k * 7, body_z0 + 10],
+            [1, 2, body_z1 - body_z0 - 20],
+            p.tyre,
+        );
+    }
+    // Headlights + front weights.
+    fill(world, [x + 186, y + 70, body_z0 + 6], [5, 8, 8], p.house);
+    fill(world, [x + 186, y + 70, body_z1 - 14], [5, 8, 8], p.house);
+    fill(
+        world,
+        [x + 192, y + 18, body_z0 + 2],
+        [14, 20, body_z1 - body_z0 - 4],
+        p.metal,
+    );
+    // Rear fenders over the big wheels.
+    for side in [body_z0 - 32, body_z1 + 2] {
+        for i in 0..=20 {
+            let a = std::f32::consts::PI * i as f32 / 20.0;
+            let fx = rear_x + ((rear_r + 6) as f32 * a.cos()) as i32;
+            let fy = y + rear_r + ((rear_r + 6) as f32 * a.sin()) as i32;
+            fill(world, [fx - 4, fy, side], [8, 4, 30], p.tractor);
+        }
+    }
+    // Cab: floor, corner pillars, glass, roof with overhang.
+    let (cx0, cx1) = (x + 8, x + 80);
+    let cy0 = y + 60;
+    let cy1 = y + 118;
+    fill(
+        world,
+        [cx0, cy0 - 6, body_z0 - 2],
+        [cx1 - cx0, 6, body_z1 - body_z0 + 4],
+        p.tractor,
+    );
+    for (px, pz) in [
+        (cx0, body_z0 - 2),
+        (cx1 - 4, body_z0 - 2),
+        (cx0, body_z1 - 2),
+        (cx1 - 4, body_z1 - 2),
+    ] {
+        fill(world, [px, cy0, pz], [4, cy1 - cy0, 4], p.tyre);
+    }
+    fill(
+        world,
+        [cx0 + 4, cy0, body_z0 - 1],
+        [cx1 - cx0 - 8, cy1 - cy0, 1],
+        p.glass,
+    );
+    fill(
+        world,
+        [cx0 + 4, cy0, body_z1],
+        [cx1 - cx0 - 8, cy1 - cy0, 1],
+        p.glass,
+    );
+    fill(
+        world,
+        [cx1 - 1, cy0, body_z0 + 2],
+        [1, cy1 - cy0, body_z1 - body_z0 - 4],
+        p.glass,
+    );
+    fill(
+        world,
+        [cx0, cy0, body_z0 + 2],
+        [1, cy1 - cy0, body_z1 - body_z0 - 4],
+        p.glass,
+    );
+    fill(
+        world,
+        [cx0 - 6, cy1, body_z0 - 8],
+        [cx1 - cx0 + 12, 5, body_z1 - body_z0 + 16],
+        p.tractor,
+    );
+    fill(
+        world,
+        [cx0 - 6, cy1 + 5, body_z0 - 8],
+        [cx1 - cx0 + 12, 2, body_z1 - body_z0 + 16],
+        p.house,
+    );
+    // Seat + steering wheel inside.
+    fill(world, [cx0 + 14, cy0, z - 8], [16, 12, 16], p.tyre);
+    fill(world, [cx0 + 14, cy0 + 12, z - 8], [4, 18, 16], p.tyre);
+    fill(world, [cx0 + 48, cy0 + 22, z - 7], [2, 12, 14], p.tyre);
+    // Exhaust stack + steps.
+    fill(world, [x + 150, y + 84, body_z0 + 12], [4, 50, 4], p.tyre);
+    fill(world, [x + 18, y + 30, body_z0 - 6], [24, 3, 6], p.metal);
+    // Three-point hitch at the back.
+    fill(world, [x - 10, y + 22, z - 18], [18, 6, 36], p.metal);
+    VoxelPos::new(x + 120, y + 60, z)
+}
+// ---------------------------------------------------------------------------
+// Trees
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+enum TreeKind {
+    Birch,
+    Oak,
+    Conifer,
+}
+
+/// Leaf puffs (3–5 cube clumps) scattered through an ellipsoid crown.
+#[allow(clippy::too_many_arguments)]
+fn crown(
+    world: &mut BrickMap,
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    rx: f32,
+    ry: f32,
+    puffs: i32,
+    ids: [u16; 2],
+    seed: i32,
+    droop: f32,
+) {
+    for i in 0..puffs {
+        let u = hash01(cx, i, cz, seed as u32);
+        let v = hash01(cx, i, cz, seed as u32 + 1);
+        let w = hash01(cx, i, cz, seed as u32 + 2);
+        // Uniform in the ellipsoid, biased to the outer shell (leaves are
+        // on the outside of a crown).
+        let a = u * std::f32::consts::TAU;
+        let cos_t = v * 2.0 - 1.0;
+        let sin_t = (1.0 - cos_t * cos_t).sqrt();
+        let r = w.powf(0.35);
+        let px = cx + (a.cos() * sin_t * r * rx) as i32;
+        let pz = cz + (a.sin() * sin_t * r * rx) as i32;
+        let side = (sin_t * r).powi(2);
+        let py = cy + (cos_t * r * ry) as i32 - (side * droop) as i32;
+        let s = 3 + (hash01(cx, i, cz, seed as u32 + 3) * 3.0) as i32;
+        let leaf = if hash01(cx, i, cz, seed as u32 + 4) < 0.55 {
+            ids[0]
+        } else {
+            ids[1]
+        };
+        fill(world, [px - s / 2, py - s / 2, pz - s / 2], [s, s, s], leaf);
+    }
+}
+
+fn branch(world: &mut BrickMap, from: [i32; 3], to: [i32; 3], thick: i32, id: u16) {
+    let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let n = d.iter().map(|v| v.abs()).max().unwrap_or(1).max(1);
+    for i in (0..=n).step_by(2) {
+        let t = i as f32 / n as f32;
+        let p = [
+            from[0] + (d[0] as f32 * t) as i32,
+            from[1] + (d[1] as f32 * t) as i32,
+            from[2] + (d[2] as f32 * t) as i32,
+        ];
+        fill(
+            world,
+            [p[0] - thick / 2, p[1], p[2] - thick / 2],
+            [thick, 3, thick],
+            id,
+        );
+    }
+}
+
+fn plant_tree(
+    world: &mut BrickMap,
+    p: &Palette,
+    kind: TreeKind,
+    x: i32,
+    base: i32,
+    z: i32,
+    scale: f32,
+) {
+    let sc = |v: f32| (v * scale) as i32;
+    match kind {
+        TreeKind::Birch => {
+            let h = sc(330.0);
+            fill(world, [x - 6, base - 4, z - 6], [12, h, 12], p.birch);
+            for y in (base..base + h).step_by(9) {
+                if hash01(x, y, z, 31) < 0.7 {
+                    let (min, size) = match (hash01(x, y, z, 32) * 4.0) as i32 {
+                        0 => ([x - 6, y, z - 3], [1, 3, 6]),
+                        1 => ([x + 5, y, z - 3], [1, 3, 6]),
+                        2 => ([x - 3, y, z - 6], [6, 3, 1]),
+                        _ => ([x - 3, y, z + 5], [6, 3, 1]),
+                    };
+                    fill(world, min, size, p.log);
+                }
+            }
+            let cy = base + h * 62 / 100;
+            for b in 0..7 {
+                let a = b as f32 / 7.0 * std::f32::consts::TAU + hash01(x, b, z, 33);
+                let y0 = base + h * 40 / 100 + b * sc(18.0);
+                let r = sc(60.0) as f32;
+                branch(
+                    world,
+                    [x, y0, z],
+                    [
+                        x + (a.cos() * r) as i32,
+                        y0 + sc(50.0),
+                        z + (a.sin() * r) as i32,
+                    ],
+                    4,
+                    p.birch,
+                );
+            }
+            crown(
                 world,
-                [x1 - 3, yy, gz0],
-                [3, 1, gz1 - gz0],
-                gable,
-                "gable east",
+                x,
+                cy,
+                z,
+                sc(78.0) as f32,
+                sc(120.0) as f32,
+                sc(2600.0),
+                [p.leaves, p.vine],
+                x ^ z,
+                26.0 * scale,
             );
         }
-    }
-}
-
-/// Four walls `thick` cubes thick, `x0..x1` × `z0..z1`, from y=1 up `h` cubes.
-#[allow(clippy::too_many_arguments)]
-fn shell(world: &mut BrickMap, x0: i32, x1: i32, z0: i32, z1: i32, h: i32, thick: i32, id: u16) {
-    fill(world, [x0, 1, z0], [x1 - x0, h, thick], id, "wall s");
-    fill(
-        world,
-        [x0, 1, z1 - thick],
-        [x1 - x0, h, thick],
-        id,
-        "wall n",
-    );
-    fill(world, [x0, 1, z0], [thick, h, z1 - z0], id, "wall w");
-    fill(
-        world,
-        [x1 - thick, 1, z0],
-        [thick, h, z1 - z0],
-        id,
-        "wall e",
-    );
-}
-
-/// Cream farmhouse with a red tile gable roof, windows and a door (SE).
-fn build_farmhouse(world: &mut BrickMap, p: &Palette) {
-    let (x0, x1, z0, z1) = (236, 372, -336, -218);
-    let h = 96;
-    fill(
-        world,
-        [x0 - 4, 0, z0 - 4],
-        [x1 - x0 + 8, 1, z1 - z0 + 8],
-        p.gravel,
-        "house apron",
-    );
-    shell(world, x0, x1, z0, z1, h, 3, p.house);
-    // Windows on the long (north / south) walls: glass set one cube in, with
-    // cream sills; the frame stays cream.
-    for &wz in &[z0, z1 - 3] {
-        let face = if wz == z0 { z0 } else { z1 - 1 };
-        for wx in [x0 + 18, x0 + 58, x1 - 46] {
-            fill(world, [wx, 34, face], [26, 34, 1], AIR, "window cut");
-            let inner = if wz == z0 { z0 + 1 } else { z1 - 2 };
-            fill(world, [wx, 34, inner], [26, 34, 1], p.glass, "window glass");
-            fill(world, [wx - 2, 32, face], [30, 2, 1], p.house, "sill");
+        TreeKind::Oak => {
+            let h = sc(150.0);
+            fill(world, [x - 10, base - 4, z - 10], [20, h, 20], p.log);
+            let cy = base + h + sc(60.0);
+            for b in 0..6 {
+                let a = b as f32 / 6.0 * std::f32::consts::TAU + hash01(x, b, z, 34);
+                let r = sc(80.0) as f32;
+                branch(
+                    world,
+                    [x, base + h - sc(20.0), z],
+                    [
+                        x + (a.cos() * r) as i32,
+                        cy + sc(10.0),
+                        z + (a.sin() * r) as i32,
+                    ],
+                    8,
+                    p.log,
+                );
+            }
+            crown(
+                world,
+                x,
+                cy,
+                z,
+                sc(125.0) as f32,
+                sc(95.0) as f32,
+                sc(3600.0),
+                [p.vine, p.leaves],
+                x ^ (z * 3),
+                10.0,
+            );
+        }
+        TreeKind::Conifer => {
+            let h = sc(460.0);
+            fill(world, [x - 7, base - 4, z - 7], [14, h * 9 / 10, 14], p.log);
+            let skirt = base + sc(70.0);
+            let mut y = skirt;
+            while y < base + h {
+                let t = (y - skirt) as f32 / (base + h - skirt) as f32;
+                // Layered tiers: each whorl flares out then steps back in.
+                let whorl =
+                    1.0 - ((y - skirt) % sc(46.0).max(1)) as f32 / sc(46.0).max(1) as f32 * 0.35;
+                let r = (sc(95.0) as f32 * (1.0 - t) * whorl) as i32 + 4;
+                for i in 0..(r * 2) {
+                    let a = hash01(x, y + i, z, 51) * std::f32::consts::TAU;
+                    let rr = hash01(x, y + i, z, 52).sqrt() * r as f32;
+                    let px = x + (a.cos() * rr) as i32;
+                    let pz = z + (a.sin() * rr) as i32;
+                    let id = if hash01(x, y + i, z, 53) < 0.8 {
+                        p.vine
+                    } else {
+                        p.scrub
+                    };
+                    let droop = (rr / r as f32 * 8.0) as i32;
+                    fill(world, [px - 2, y - droop, pz - 2], [5, 4, 5], id);
+                }
+                y += 5;
+            }
         }
     }
-    // Front door (north side, toward the yard).
-    fill(world, [x0 + 100, 1, z1 - 3], [20, 66, 3], p.plank, "door");
-    // Floor + roof.
-    fill(
-        world,
-        [x0 + 3, 1, z0 + 3],
-        [x1 - x0 - 6, 1, z1 - z0 - 6],
-        p.plank,
-        "house floor",
-    );
-    gable_roof(world, x0, x1, z0, z1, 1 + h, 58, p.roof, p.house);
-    // Chimney.
-    fill(
-        world,
-        [x1 - 34, 1 + h + 20, z0 + 30],
-        [12, 52, 12],
-        p.roof,
-        "chimney",
-    );
 }
 
-/// Brown plank barn with a big front door and red roof (east of the field).
-fn build_barn(world: &mut BrickMap, p: &Palette) {
-    let (x0, x1, z0, z1) = (228, 376, -158, -40);
-    let h = 104;
-    shell(world, x0, x1, z0, z1, h, 3, p.plank);
-    // Vertical board battens on the long walls.
-    for x in (x0 + 6..x1 - 6).step_by(12) {
-        fill(world, [x, 1, z0 - 1], [2, h, 1], p.fence, "batten s");
-        fill(world, [x, 1, z1], [2, h, 1], p.fence, "batten n");
+/// Open-fronted machine shed (metal cladding, red roof, concrete floor).
+fn build_machine_shed(world: &mut BrickMap, p: &Palette, y0: i32) {
+    let (x0, x1, z0, z1) = SHED;
+    let h = 200;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    // Back and side walls; the north face (toward the yard) stays open.
+    fill(world, [x0, y0 + 1, z0], [x1 - x0, h, 4], p.shed_metal);
+    fill(world, [x0, y0 + 1, z0], [4, h, z1 - z0], p.shed_metal);
+    fill(world, [x1 - 4, y0 + 1, z0], [4, h, z1 - z0], p.shed_metal);
+    // Cladding ribs.
+    for x in (x0 + 10..x1 - 10).step_by(14) {
+        fill(world, [x, y0 + 1, z0 - 1], [3, h, 1], p.metal);
     }
-    // Big west door (faces the field) with an X brace.
-    let (dz0, dz1) = (z0 + 26, z1 - 26);
-    fill(
-        world,
-        [x0, 1, dz0],
-        [3, 80, dz1 - dz0],
-        AIR,
-        "barn door cut",
-    );
-    fill(
-        world,
-        [x0 + 2, 1, dz0],
-        [1, 80, dz1 - dz0],
-        p.fence,
-        "barn door",
-    );
-    for i in 0..80 {
-        let t = i as f32 / 80.0;
-        let za = dz0 + (t * (dz1 - dz0 - 3) as f32) as i32;
-        let zb = dz1 - 3 - (t * (dz1 - dz0 - 3) as f32) as i32;
-        fill(world, [x0 + 1, 1 + i, za], [1, 1, 3], p.house, "brace a");
-        fill(world, [x0 + 1, 1 + i, zb], [1, 1, 3], p.house, "brace b");
+    // Front posts.
+    for x in (x0..x1).step_by(130) {
+        fill(world, [x, y0 + 1, z1 - 8], [8, h, 8], p.metal);
     }
-    fill(
-        world,
-        [x0 + 1, 80, dz0 - 3],
-        [2, 4, dz1 - dz0 + 6],
-        p.house,
-        "door lintel",
-    );
-    gable_roof(world, x0, x1, z0, z1, 1 + h, 62, p.roof, p.plank);
+    fill(world, [x1 - 8, y0 + 1, z1 - 8], [8, h, 8], p.metal);
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 70, p.roof, p.shed_metal);
 }
 
-/// Small red tractor parked by the barn door.
-fn park_tractor(world: &mut BrickMap, p: &Palette) {
-    let (x, z) = (110, -120); // body min corner; faces +X toward the barn
-    // Rear wheels (big) and front wheels (small), as chunky square tyres.
-    for &(wx, wz, r) in &[
-        (x + 6, z - 8, 20),
-        (x + 6, z + 44, 20),
-        (x + 70, z - 6, 12),
-        (x + 70, z + 44, 12),
-    ] {
-        fill(world, [wx - r, 1, wz], [2 * r, 2 * r, 8], p.tyre, "tyre");
-        fill(
-            world,
-            [wx - r / 3, r - r / 3, wz - 1],
-            [2 * (r / 3), 2 * (r / 3), 10],
-            p.metal,
-            "hub",
-        );
-    }
-    // Body / bonnet.
-    fill(world, [x - 10, 16, z + 4], [96, 22, 36], p.tractor, "body");
-    fill(
-        world,
-        [x + 40, 38, z + 8],
-        [46, 10, 28],
-        p.tractor,
-        "bonnet",
-    );
-    // Cab: corner posts + glass + roof.
-    fill(
-        world,
-        [x - 10, 38, z + 4],
-        [44, 40, 36],
-        p.glass,
-        "cab glass",
-    );
-    fill(
-        world,
-        [x - 12, 78, z + 2],
-        [48, 4, 40],
-        p.tractor,
-        "cab roof",
-    );
-    fill(world, [x + 76, 48, z + 18], [4, 16, 4], p.metal, "exhaust");
-}
-
-/// A few birches along the track and two dark conifers behind the field.
-fn plant_trees(world: &mut BrickMap, p: &Palette) {
-    for &(x, z, h) in &[
-        (-70, -150, 150),
-        (-150, -270, 165),
-        (-250, 60, 140),
-        (-60, 90, 155),
-        (320, 120, 170),
-    ] {
-        birch(world, p, x, z, h);
-    }
-    for &(x, z, h) in &[(-330, -330, 200), (-260, -360, 170)] {
-        conifer(world, p, x, z, h);
-    }
-}
-
-fn birch(world: &mut BrickMap, p: &Palette, x: i32, z: i32, h: i32) {
-    let base = terrain_top(x, z) + 1;
-    fill(
-        world,
-        [x - 3, base, z - 3],
-        [6, h, 6],
-        p.birch,
-        "birch trunk",
-    );
-    // Dark bark marks.
-    for y in (base..base + h).step_by(7) {
-        if hash01(x, y, z, 31) < 0.6 {
-            // A 3-wide, 2-tall dark lenticel on one of the four trunk faces.
-            let (min, size) = match (hash01(x, y, z, 32) * 4.0) as i32 {
-                0 => ([x - 3, y, z - 1], [1, 2, 3]),
-                1 => ([x + 2, y, z - 1], [1, 2, 3]),
-                2 => ([x - 1, y, z - 3], [3, 2, 1]),
-                _ => ([x - 1, y, z + 2], [3, 2, 1]),
-            };
-            fill(world, min, size, p.log, "bark mark");
-        }
-    }
-    // Leaf clumps: small 3³–4³ puffs scattered in a drooping crown.
-    let crown_y = base + h * 45 / 100;
-    for i in 0..420 {
-        let a = hash01(x, i, z, 41) * std::f32::consts::TAU;
-        let r = hash01(x, i, z, 42).sqrt() * 38.0;
-        let t = hash01(x, i, z, 43);
-        let yy = crown_y + (t * (h as f32 * 0.62)) as i32;
-        // Narrow toward the top, droop at the sides.
-        let taper = 1.0 - t * 0.55;
-        let px = x + (a.cos() * r * taper) as i32;
-        let pz = z + (a.sin() * r * taper) as i32;
-        let droop = ((r * taper) / 38.0 * 10.0) as i32;
-        let s = 3 + (hash01(x, i, z, 44) * 2.0) as i32;
-        let leaf = if hash01(x, i, z, 45) < 0.45 {
-            p.leaves
-        } else {
-            p.vine
+/// Trees: a woodland belt round the edge, birch avenues beside the main roads
+/// and a few lone oaks in the pastures. Never on carriageways, tracks or in
+/// the yard. Returns one trunk cube (test probe).
+fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
+    let mut placed: Vec<(i32, i32, i32)> = Vec::new();
+    let mut first = None;
+    let clear = |x: i32, z: i32, from_road: u8| {
+        f.road_d(x, z) >= from_road
+            && f.drive_d(x, z) >= 120
+            && f.track_d(x, z) >= 110
+            && FARMYARD.outside(x, z) > 150.0
+            && Fields::border(x, z) > -BORDER + 60
+    };
+    let mut try_plant =
+        |world: &mut BrickMap, kind: TreeKind, x: i32, z: i32, spacing: i32, scale: f32| {
+            if placed
+                .iter()
+                .any(|&(px, pz, s)| (px - x).pow(2) + (pz - z).pow(2) < ((s + spacing) / 2).pow(2))
+            {
+                return;
+            }
+            let base = f.ground_top(x, z) + 1;
+            plant_tree(world, p, kind, x, base, z, scale);
+            placed.push((x, z, spacing));
+            first.get_or_insert(VoxelPos::new(x, base + 10, z));
         };
-        fill(
-            world,
-            [px - s / 2, yy - droop, pz - s / 2],
-            [s, s, s],
-            leaf,
-            "birch leaves",
-        );
-    }
-    // A few thin branches out to the crown.
-    for b in 0..6 {
-        let a = b as f32 / 6.0 * std::f32::consts::TAU + hash01(x, b, z, 46);
-        let y0 = crown_y + b * h / 14;
-        for k in 0..22 {
-            let bx = x + (a.cos() * k as f32) as i32;
-            let bz = z + (a.sin() * k as f32) as i32;
-            fill(world, [bx, y0 + k / 3, bz], [2, 2, 2], p.birch, "branch");
-        }
-    }
-}
 
-fn conifer(world: &mut BrickMap, p: &Palette, x: i32, z: i32, h: i32) {
-    let base = terrain_top(x, z) + 1;
-    fill(
-        world,
-        [x - 4, base, z - 4],
-        [8, h * 3 / 10, 8],
-        p.log,
-        "conifer trunk",
-    );
-    // Stacked tiers of needles, widest at the bottom.
-    let skirt = base + h / 6;
-    let mut y = skirt;
-    while y < base + h {
-        let t = (y - skirt) as f32 / (base + h - skirt) as f32;
-        let r = (42.0 * (1.0 - t)) as i32 + 3;
-        let ring = 3 + (y / 4 % 3);
-        for i in 0..(r * 3) {
-            let a = hash01(x, y + i, z, 51) * std::f32::consts::TAU;
-            let rr = hash01(x, y + i, z, 52).sqrt() * r as f32;
-            let px = x + (a.cos() * rr) as i32;
-            let pz = z + (a.sin() * rr) as i32;
-            let id = if hash01(x, y + i, z, 53) < 0.8 {
-                p.vine
-            } else {
-                p.scrub
+    // Avenue birches along both sides of the main road (~9 m apart).
+    let mut x = X0 as f32 + BORDER as f32 + 100.0;
+    while x < (X0 + MAP_W - BORDER) as f32 {
+        let zc = main_road_z(x);
+        let slope = main_road_z(x + 1.0) - zc;
+        let n = (1.0 + slope * slope).sqrt();
+        for side in [-1.0f32, 1.0] {
+            let off = 180.0 * side;
+            let tx = (x - slope / n * off) as i32;
+            let tz = (zc + off / n) as i32;
+            if clear(tx, tz, 160) {
+                let scale = 0.85 + hash01(tx, 1, tz, 85) * 0.25;
+                try_plant(world, TreeKind::Birch, tx, tz, 140, scale);
+            }
+        }
+        x += 350.0;
+    }
+
+    // Woodland belt (dense) + lone trees in pastures / meadows.
+    let step = 72;
+    for gz in (0..MAP_D).step_by(step as usize) {
+        for gx in (0..MAP_W).step_by(step as usize) {
+            let x = X0 + gx + (hash01(gx, 1, gz, 81) * step as f32) as i32;
+            let z = Z0 + gz + (hash01(gx, 2, gz, 81) * step as f32) as i32;
+            let chance = match f.surface(x, z) {
+                // Only the inner half of the belt: the outer half is hidden behind it.
+                Surface::Wood if Fields::border(x, z) > -BORDER / 2 => 0.75,
+                Surface::Plot {
+                    kind: PlotKind::Pasture | PlotKind::Meadow,
+                    edge,
+                    ..
+                } if edge > 120 => 0.012,
+                _ => 0.0,
             };
-            fill(world, [px - 2, y, pz - 2], [4, ring, 4], id, "needles");
+            if hash01(x, 3, z, 82) >= chance || !clear(x, z, 200) {
+                continue;
+            }
+            let r = hash01(x, 4, z, 83);
+            let kind = if matches!(f.surface(x, z), Surface::Plot { .. }) {
+                TreeKind::Oak
+            } else if r < 0.35 {
+                TreeKind::Birch
+            } else if r < 0.6 {
+                TreeKind::Oak
+            } else {
+                TreeKind::Conifer
+            };
+            let spacing = match kind {
+                TreeKind::Oak => 280,
+                _ => 210,
+            };
+            let scale = 0.85 + hash01(x, 5, z, 84) * 0.45;
+            try_plant(world, kind, x, z, spacing, scale);
         }
-        y += 4;
     }
+    first.expect("at least one tree")
 }
 
-fn build_staircase(world: &mut BrickMap, dirt: u16, grass: u16, stone: u16, marker: u16) {
-    let base_x = -120;
-    let base_z = -40;
-    let step_depth = 3;
-    let step_width = 12;
-    for step in 0..12_i32 {
-        let y = step + 1;
-        let z0 = base_z + step * step_depth;
-        let core =
-            VoxelBox::from_min_size(VoxelPos::new(base_x, y, z0), [step_width, 1, step_depth]);
-        world.fill(core, dirt).expect("stair dirt");
-        world
-            .fill(
-                VoxelBox::from_min_size(
-                    VoxelPos::new(base_x, y + 1, z0),
-                    [step_width, 1, step_depth],
-                ),
-                grass,
-            )
-            .expect("stair grass");
-        world.set(VoxelPos::new(base_x + step_width / 2, y, z0 - 1), stone);
+// ---------------------------------------------------------------------------
+// Map
+// ---------------------------------------------------------------------------
+
+/// Builds the walkable farm map. `seed` is reserved (layout is authored).
+pub fn build_walkable_map(seed: u64) -> WalkableMap {
+    let table = BlockTable::builtin();
+    let p = Palette::load(table);
+    let mut solid = SolidTable::from_block_table(table);
+    for id in p.flora() {
+        solid.set_solid(id, false);
     }
-    world.set(
-        VoxelPos::new(base_x + step_width / 2, 14, base_z + 12 * step_depth - 1),
-        marker,
+    let mut world = BrickMap::with_solid(solid);
+    let _ = seed;
+
+    let f = Fields::build();
+    lay_ground(&mut world, &f, &p);
+
+    let y0 = FARMYARD.y;
+    let house_wall = build_farmhouse(&mut world, &p, y0);
+    let barn_wall = build_barn(&mut world, &p, y0);
+    build_machine_shed(&mut world, &p, y0);
+    // In front of the barn doors, nose toward the barn.
+    let tractor_body = park_tractor(&mut world, &p, 1460, y0 + 1, -1030);
+    let tree_trunk = plant_trees(&mut world, &f, &p);
+
+    // Probes for tests: the main road's carriageway mid-map (off the centre
+    // dashes) and the first rut floor found.
+    let road_x = 130;
+    let road_z = main_road_z(road_x as f32).round() as i32 + 30;
+    let road_surface = VoxelPos::new(road_x, f.ground_top(road_x, road_z), road_z);
+    let mut track_rut = None;
+    'probe: for z in (Z0..Z0 + MAP_D).step_by(4) {
+        for x in (X0..X0 + MAP_W).step_by(4) {
+            if matches!(f.surface(x, z), Surface::Track { d } if rut_zone(d) == Rut::Floor) {
+                track_rut = Some(VoxelPos::new(x, f.ground_top(x, z), z));
+                break 'probe;
+            }
+        }
+    }
+
+    // Spawn in the yard just north of the farmhouse, facing the road and
+    // the fields beyond it.
+    let spawn_x = 1150;
+    let spawn_z = -690;
+    let spawn_y = f.ground_top(spawn_x, spawn_z) + 1;
+    let spawn = SpawnPose {
+        position_voxels: [spawn_x as f32 + 0.5, spawn_y as f32, spawn_z as f32 + 0.5],
+        yaw_radians: 0.0,
+    };
+
+    // The stock map ships resident via `batch_all_bricks`; don't also replay
+    // every generated brick through the per-frame edit queue.
+    let _ = world.drain_dirty();
+
+    let bounds = VoxelBox::new(
+        VoxelPos::from_array(MAP_BOUNDS_MIN),
+        VoxelPos::from_array(MAP_BOUNDS_MAX),
     );
+    let landmarks = Landmarks {
+        spawn_air: VoxelPos::new(spawn_x, spawn_y, spawn_z),
+        spawn_solid_under: VoxelPos::new(spawn_x, spawn_y - 1, spawn_z),
+        house_wall,
+        barn_wall,
+        tractor_body,
+        road_surface,
+        track_rut: track_rut.expect("map has tracks"),
+        tree_trunk,
+    };
+
+    WalkableMap {
+        world,
+        meta: WalkableMapMeta {
+            stock_map_id: STOCK_MAP_ID,
+            bounds,
+            spawn,
+            landmarks,
+        },
+    }
 }
 
-fn build_stone_wall(world: &mut BrickMap, stone: u16) {
-    // ~1 m tall landmark wall (was 8 voxels / 20 cm — invisible as height).
-    world
-        .fill(
-            VoxelBox::from_min_size(VoxelPos::new(200, 1, -20), [4, 40, 140]),
-            stone,
-        )
-        .expect("wall");
-}
-
-fn build_overhang(world: &mut BrickMap, stone: u16) {
-    // Parked on the west edge so soft hills never backfill the air pocket.
-    world
-        .fill(
-            VoxelBox::from_min_size(VoxelPos::new(-330, 1, 32), [4, 40, 4]),
-            stone,
-        )
-        .expect("overhang pillar");
-    world
-        .fill(
-            VoxelBox::from_min_size(VoxelPos::new(-360, 40, 24), [40, 4, 28]),
-            stone,
-        )
-        .expect("overhang ceiling");
-}
-
-/// Metres along X/Z for [`PLAYFIELD_HALF_VOXELS`].
-pub const PLAYFIELD_HALF_METERS: f32 = PLAYFIELD_HALF_VOXELS as f32 * voxel_bricks::VOXEL_SIZE_M;
+/// Map size along X / Z in metres.
+pub const PLAYFIELD_SIZE_METERS: [f32; 2] = [
+    MAP_W as f32 * voxel_bricks::VOXEL_SIZE_M,
+    MAP_D as f32 * voxel_bricks::VOXEL_SIZE_M,
+];
