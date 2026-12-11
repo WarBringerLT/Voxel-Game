@@ -11,3 +11,4 @@ voxel-bricks = { path = "../voxel-bricks" }
 
 [dev-dependencies]
 voxel-blocks = { path = "../voxel-blocks" }
+voxel-walkable-map = { path = "../voxel-walkable-map" }

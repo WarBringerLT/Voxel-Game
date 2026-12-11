@@ -241,5 +241,12 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - New crate `engine/crates/voxel-debris`: `DebrisStore` / `CutQuery::cut_and_leave` / `fixed_update` (no brick writes while flying) / `DebrisDrawer` instanced cubes after E06.
 - Acceptance: `one_thousand_airborne_without_dirty_storm` — 1k entities, many ticks, `dirty_count == 0` after cut drain.
 - `voxel_game --debris-smoke` cut+fly demo. Settle→piles stays WP-P01.
-- Branch: `cursor/wp-e09-leave-world-debris-e9c1` (PR #39); rebased onto E05/E08/E10 + NDC Y.
+- Branch: `cursor/wp-e09-leave-world-debris-e9c1` · **Merged** #39 (`d762c2c`)
 
+## 2026-12-11 — Player ground collision (fall-through)
+
+- Root cause: downward sweep binary search applied the **first colliding** offset (`hi`) for negative deltas, planting feet slightly inside the floor; toe bias then hid the overlap from the next query.
+- Fix in `voxel-player`: always apply last-safe `lo`; segment large sweeps; tighten toe bias; `resolve_penetration` + stricter grounded; `snap_to_world` at walkable spawn.
+- Tests: land on floor, stay grounded 600 ticks, wall block, thin floor, downward sweep non-penetration, walkable_test_01 spawn.
+- Walkable logs `grounded` / feet Y at ticks 1/60/120/…
+- Branch: `cursor/fix-player-ground-collision-ad98` (VG-41)

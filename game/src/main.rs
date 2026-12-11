@@ -459,7 +459,15 @@ fn run_walkable(cli: Cli) -> ExitCode {
     let (upload_tx, upload_rx) = upload_channel();
 
     let spawn = meta.spawn;
-    let player = PlayerController::with_default_config(spawn.position_voxels, spawn.yaw_radians);
+    let mut player =
+        PlayerController::with_default_config(spawn.position_voxels, spawn.yaw_radians);
+    player.snap_to_world(&world);
+    log::info!(
+        "walkable spawn grounded={} feet_y={:.3} solid_under={}",
+        player.is_grounded(),
+        player.feet_position()[1],
+        world.is_solid_at(meta.landmarks.spawn_solid_under)
+    );
 
     struct WalkableSim {
         world: BrickMap,
@@ -470,7 +478,6 @@ fn run_walkable(cli: Cli) -> ExitCode {
         heatmap_enabled: Arc<AtomicBool>,
         shadow_technique: Arc<AtomicU32>,
         logged_motion: bool,
-        logged_pose: bool,
     }
 
     impl Simulation for WalkableSim {
@@ -499,18 +506,26 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 );
                 self.logged_motion = true;
             }
-            // After the demo script settles (~1.5 s), log pose for blank-frame triage.
-            if !self.logged_pose && step.tick == 120 {
+            // Periodic grounded/feet log for fall-through triage (and after demo settles).
+            if step.tick == 1
+                || step.tick == 60
+                || step.tick == 120
+                || (step.tick > 0 && step.tick.is_multiple_of(300))
+            {
                 let pose = self.player.camera_pose();
+                let feet = self.player.feet_position();
                 log::info!(
-                    "walkable pose @ tick {}: feet={:?} eye={:?} yaw={:.3} pitch={:.3}",
+                    "walkable physics @ tick {}: grounded={} feet=[{:.3},{:.3},{:.3}] vy={:.3} eye_y={:.3} yaw={:.3} pitch={:.3}",
                     step.tick,
-                    self.player.feet_position(),
-                    pose.eye,
+                    self.player.is_grounded(),
+                    feet[0],
+                    feet[1],
+                    feet[2],
+                    self.player.velocity()[1],
+                    pose.eye[1],
                     pose.yaw,
                     pose.pitch
                 );
-                self.logged_pose = true;
             }
         }
 
@@ -540,7 +555,6 @@ fn run_walkable(cli: Cli) -> ExitCode {
             heatmap_enabled: heatmap_for_sim,
             shadow_technique: shadow_for_sim,
             logged_motion: false,
-            logged_pose: false,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(

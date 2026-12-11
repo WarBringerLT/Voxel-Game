@@ -28,7 +28,8 @@ mod pose;
 mod world;
 
 pub use collision::{
-    CollisionResult, is_grounded, move_horizontal_with_step, snap_to_support, support_feet_y,
+    CollisionResult, is_grounded, move_horizontal_with_step, resolve_penetration, snap_to_support,
+    support_feet_y,
 };
 pub use config::PlayerConfig;
 pub use controller::PlayerController;
