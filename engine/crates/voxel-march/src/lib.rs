@@ -1,4 +1,4 @@
-//! WP-E06 primary ray marcher + WP-E07 skips / heatmap (GPU bricks from [`voxel_upload`] / WP-E05).
+//! WP-E06 primary ray marcher + WP-E07 skips / heatmap + WP-E08 LOD ring 1 (GPU bricks from [`voxel_upload`] / WP-E05).
 //!
 //! # Integration (WP-P00 / WP-I01)
 //!
@@ -11,10 +11,11 @@
 //! | Fly stub | [`FlyCamera`] | WASD + mouse until P00. |
 //! | HUD / E12 | [`MarchHudCounters`] | Resident bricks, dirty pending, upload MB, heatmap flag. |
 //! | Skips / E07 | [`SkipFlags`], [`ColumnSkipGrid`] | Empty-brick + height + canopy AABB; F4 step heatmap. |
+//! | LOD / E08 | [`LodConfig`], [`LodScale`], [`select_lod`] | Near 1× / far 2× virtual cubes + hysteresis. |
 //! | Tests | [`cpu_trace`] | CPU brick/cube DDA reference + step A/B vs baseline. |
 //!
 //! Coordinates and units match [`voxel_bricks`] and `docs/architecture/ENGINE.md`.
-//! Deferred: LOD rings (E08), cascades (E10).
+//! Deferred: LOD rings 2–3 (4× / heightfield), cascades (E10).
 //! Height samples here are interim until WP-E03 owns a shared height map.
 
 #![forbid(unsafe_code)]
@@ -22,6 +23,7 @@
 mod camera;
 mod cpu_trace;
 mod fly;
+mod lod;
 mod renderer;
 mod skip;
 mod upload;
@@ -32,6 +34,7 @@ pub use cpu_trace::{
     trace_brick_map_stats, trace_camera_center, trace_resident, trace_resident_stats,
 };
 pub use fly::FlyCamera;
+pub use lod::{LodConfig, LodConfigError, LodScale, select_lod, snap_voxel};
 pub use renderer::{MarchHudCounters, MarchRenderer};
 pub use skip::{BrickLocalAabb, ColumnSkip, ColumnSkipGrid, SkipFlags};
 pub use upload::{

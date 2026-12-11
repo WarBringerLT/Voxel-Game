@@ -4,6 +4,7 @@ use voxel_blocks::{AIR, BlockId};
 use voxel_bricks::{BRICK_SIZE, BrickMap, BrickPos, VoxelPos};
 
 use crate::camera::CameraSnapshot;
+use crate::lod::{self, LodConfig, LodScale};
 use crate::skip::{BrickLocalAabb, ColumnSkipGrid, SkipFlags};
 use crate::upload::ResidentBricks;
 
@@ -39,11 +40,12 @@ pub struct TraceResult {
 /// Maximum ray steps (walkable slice; full budget in PERFORMANCE.md).
 pub const MAX_TRACE_STEPS: u32 = 512;
 
-/// Options for the CPU brick DDA (mirrors GPU skip flags).
+/// Options for the CPU brick DDA (mirrors GPU skip flags + LOD).
 #[derive(Debug, Clone, Copy)]
 pub struct TraceOptions {
     pub max_steps: u32,
     pub skips: SkipFlags,
+    pub lod: LodConfig,
 }
 
 impl Default for TraceOptions {
@@ -51,6 +53,7 @@ impl Default for TraceOptions {
         Self {
             max_steps: MAX_TRACE_STEPS,
             skips: SkipFlags::ALL,
+            lod: LodConfig::default(),
         }
     }
 }
@@ -60,11 +63,23 @@ impl TraceOptions {
         Self {
             max_steps: MAX_TRACE_STEPS,
             skips: SkipFlags::BASELINE,
+            lod: LodConfig::OFF,
         }
     }
 
     pub fn with_skips() -> Self {
-        Self::default()
+        Self {
+            lod: LodConfig::OFF,
+            ..Self::default()
+        }
+    }
+
+    /// Skips on + LOD ring 1 (WP-E08 default path).
+    pub fn with_lod(lod: LodConfig) -> Self {
+        Self {
+            lod,
+            ..Self::default()
+        }
     }
 }
 
@@ -153,6 +168,7 @@ where
     let mut stats = TraceStats::default();
     let mut t = 0.0f32;
     let mut last_normal = [0i32; 3];
+    let mut lod_scale = LodScale::Fine;
 
     // Height-map skip: jump onto the column max plane when starting above terrain.
     if options.skips.height {
@@ -189,11 +205,13 @@ where
 
     for _ in 0..options.max_steps {
         stats.brick_steps += 1;
+        lod_scale = lod::select_lod(lod_scale, t, options.lod);
 
         if options.skips.height {
             if let Some(new_t) = height_skip_at_brick(origin, dir, t, brick, grid) {
                 if new_t > t + 1e-4 {
                     t = new_t;
+                    lod_scale = lod::select_lod(lod_scale, t, options.lod);
                     pos = [
                         origin[0] + dir[0] * t,
                         origin[1] + dir[1] * t,
@@ -226,11 +244,13 @@ where
                     }
                     AabbHit::Enter(t_aabb) => {
                         start_t = t_aabb.max(t_enter);
+                        lod_scale = lod::select_lod(lod_scale, start_t, options.lod);
                         if let Some(hit) = march_brick_cells(
                             origin,
                             dir,
                             bp,
                             start_t,
+                            lod_scale,
                             &payload,
                             &cell_id,
                             &mut stats,
@@ -252,6 +272,7 @@ where
                         dir,
                         bp,
                         start_t,
+                        lod_scale,
                         &payload,
                         &cell_id,
                         &mut stats,
@@ -297,6 +318,7 @@ fn march_brick_cells<B, FCell>(
     dir: [f32; 3],
     bp: BrickPos,
     start_t: f32,
+    scale: LodScale,
     payload: &B,
     cell_id: &FCell,
     stats: &mut TraceStats,
@@ -305,6 +327,7 @@ fn march_brick_cells<B, FCell>(
 where
     FCell: Fn(&B, usize) -> Option<BlockId>,
 {
+    let scale_i = scale.as_i32();
     let mut t = start_t.max(0.0);
     let pos = [
         origin[0] + dir[0] * t,
@@ -312,49 +335,53 @@ where
         origin[2] + dir[2] * t,
     ];
     let mut voxel = [
-        pos[0].floor() as i32,
-        pos[1].floor() as i32,
-        pos[2].floor() as i32,
+        lod::snap_voxel(pos[0].floor() as i32, scale_i),
+        lod::snap_voxel(pos[1].floor() as i32, scale_i),
+        lod::snap_voxel(pos[2].floor() as i32, scale_i),
     ];
     // Nudge into brick if we sit exactly on a face.
     let base = [bp.x * BRICK_SIZE, bp.y * BRICK_SIZE, bp.z * BRICK_SIZE];
+    let max_corner = BRICK_SIZE - scale_i;
     for i in 0..3 {
         if voxel[i] < base[i] {
             voxel[i] = base[i];
         }
-        if voxel[i] > base[i] + BRICK_SIZE - 1 {
-            voxel[i] = base[i] + BRICK_SIZE - 1;
+        if voxel[i] > base[i] + max_corner {
+            voxel[i] = base[i] + max_corner;
         }
     }
     let step = [
-        if dir[0] > 0.0 { 1 } else { -1 },
-        if dir[1] > 0.0 { 1 } else { -1 },
-        if dir[2] > 0.0 { 1 } else { -1 },
+        if dir[0] > 0.0 { scale_i } else { -scale_i },
+        if dir[1] > 0.0 { scale_i } else { -scale_i },
+        if dir[2] > 0.0 { scale_i } else { -scale_i },
     ];
     let mut t_max = [
-        t_max_voxel(pos[0], dir[0], voxel[0]),
-        t_max_voxel(pos[1], dir[1], voxel[1]),
-        t_max_voxel(pos[2], dir[2], voxel[2]),
+        t_max_voxel_scaled(pos[0], dir[0], voxel[0], scale_i),
+        t_max_voxel_scaled(pos[1], dir[1], voxel[1], scale_i),
+        t_max_voxel_scaled(pos[2], dir[2], voxel[2], scale_i),
     ];
     let t_delta = [
-        t_delta_voxel(dir[0]),
-        t_delta_voxel(dir[1]),
-        t_delta_voxel(dir[2]),
+        t_delta_voxel_scaled(dir[0], scale_i),
+        t_delta_voxel_scaled(dir[1], scale_i),
+        t_delta_voxel_scaled(dir[2], scale_i),
     ];
 
-    for _ in 0..64 {
+    let max_iters = 64u32 / scale.as_u32().max(1);
+    for _ in 0..max_iters {
         stats.voxel_steps += 1;
         let local = [voxel[0] - base[0], voxel[1] - base[1], voxel[2] - base[2]];
-        if !(0..BRICK_SIZE).contains(&local[0])
-            || !(0..BRICK_SIZE).contains(&local[1])
-            || !(0..BRICK_SIZE).contains(&local[2])
+        if local[0] < 0
+            || local[1] < 0
+            || local[2] < 0
+            || local[0] + scale_i > BRICK_SIZE
+            || local[1] + scale_i > BRICK_SIZE
+            || local[2] + scale_i > BRICK_SIZE
         {
             break;
         }
-        let index = (local[0] + local[2] * 8 + local[1] * 64) as usize;
-        if let Some(id) = cell_id(payload, index) {
+        if let Some((id, hit_voxel)) = sample_virtual_cell(payload, cell_id, base, voxel, scale_i) {
             return Some(TraceHit {
-                voxel: VoxelPos::new(voxel[0], voxel[1], voxel[2]),
+                voxel: VoxelPos::new(hit_voxel[0], hit_voxel[1], hit_voxel[2]),
                 normal: *last_normal,
                 distance: t,
                 block_id: id,
@@ -362,15 +389,62 @@ where
         }
         let axis = smallest_axis(t_max);
         *last_normal = match axis {
-            0 => [-step[0], 0, 0],
-            1 => [0, -step[1], 0],
-            _ => [0, 0, -step[2]],
+            0 => [-step[0].signum(), 0, 0],
+            1 => [0, -step[1].signum(), 0],
+            _ => [0, 0, -step[2].signum()],
         };
         voxel[axis as usize] += step[axis as usize];
         t = t_max[axis as usize];
         t_max[axis as usize] += t_delta[axis as usize];
     }
     None
+}
+
+fn sample_virtual_cell<B, FCell>(
+    payload: &B,
+    cell_id: &FCell,
+    base: [i32; 3],
+    voxel: [i32; 3],
+    scale: i32,
+) -> Option<(BlockId, [i32; 3])>
+where
+    FCell: Fn(&B, usize) -> Option<BlockId>,
+{
+    for dy in 0..scale {
+        for dz in 0..scale {
+            for dx in 0..scale {
+                let fine = [voxel[0] + dx, voxel[1] + dy, voxel[2] + dz];
+                let local = [fine[0] - base[0], fine[1] - base[1], fine[2] - base[2]];
+                if !(0..BRICK_SIZE).contains(&local[0])
+                    || !(0..BRICK_SIZE).contains(&local[1])
+                    || !(0..BRICK_SIZE).contains(&local[2])
+                {
+                    continue;
+                }
+                let index = (local[0] + local[2] * 8 + local[1] * 64) as usize;
+                if let Some(id) = cell_id(payload, index) {
+                    return Some((id, fine));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn t_max_voxel_scaled(origin: f32, dir: f32, voxel: i32, scale: i32) -> f32 {
+    if dir.abs() < 1e-8 {
+        return f32::INFINITY;
+    }
+    let vf = voxel as f32;
+    let next = if dir > 0.0 { vf + scale as f32 } else { vf };
+    (next - origin) / dir
+}
+
+fn t_delta_voxel_scaled(dir: f32, scale: i32) -> f32 {
+    if dir.abs() < 1e-8 {
+        return f32::INFINITY;
+    }
+    (scale as f32 / dir).abs()
 }
 
 fn height_entry_t(origin: [f32; 3], dir: [f32; 3], grid: &ColumnSkipGrid) -> Option<f32> {
@@ -506,26 +580,6 @@ fn t_delta_brick(dir: f32) -> f32 {
     }
 }
 
-fn t_max_voxel(origin: f32, dir: f32, voxel: i32) -> f32 {
-    if dir.abs() < 1e-8 {
-        return f32::INFINITY;
-    }
-    let next = if dir > 0.0 {
-        voxel as f32 + 1.0
-    } else {
-        voxel as f32
-    };
-    (next - origin) / dir
-}
-
-fn t_delta_voxel(dir: f32) -> f32 {
-    if dir.abs() < 1e-8 {
-        f32::INFINITY
-    } else {
-        (1.0 / dir).abs()
-    }
-}
-
 fn smallest_axis(t: [f32; 3]) -> i32 {
     if t[0] < t[1] {
         if t[0] < t[2] { 0 } else { 2 }
@@ -646,6 +700,92 @@ mod tests {
         assert!(
             skipped.hit.is_some(),
             "height skip must not miss steep ground rays from player eye height"
+        );
+    }
+
+    #[test]
+    fn lod_near_is_fine_far_is_coarse_and_cuts_voxel_steps() {
+        let lod = LodConfig {
+            enabled: true,
+            ring1_enter: 32.0,
+            ring1_exit: 24.0,
+        }
+        .validated()
+        .unwrap();
+
+        // Canopy would AABB-jump to the solid; keep empty-brick only so LOD owns step cut.
+        let fine_opts = TraceOptions {
+            max_steps: MAX_TRACE_STEPS,
+            skips: SkipFlags::BASELINE,
+            lod: LodConfig::OFF,
+        };
+        let lod_opts = TraceOptions {
+            max_steps: MAX_TRACE_STEPS,
+            skips: SkipFlags::BASELINE,
+            lod,
+        };
+
+        // Near map: solid face close so t ≪ enter → same voxel steps with/without LOD.
+        let mut near_map = BrickMap::new();
+        near_map.set(VoxelPos::new(3, 3, 0), 2);
+        let near = trace_brick_map_stats(&near_map, [3.5, 3.5, -4.0], [0.0, 0.0, 1.0], lod_opts);
+        let near_off =
+            trace_brick_map_stats(&near_map, [3.5, 3.5, -4.0], [0.0, 0.0, 1.0], fine_opts);
+        assert!(near.hit.is_some() && near_off.hit.is_some());
+        assert_eq!(near.stats.voxel_steps, near_off.stats.voxel_steps);
+
+        // Far map: solid at the back of a brick past enter; cube DDA walks empty locals.
+        let mut far_map = BrickMap::new();
+        far_map.set(VoxelPos::new(3, 3, 64 + 7), 2);
+        let far_origin = [3.5, 3.5, 0.5];
+        let far_dir = [0.0, 0.0, 1.0];
+        let fine_only = trace_brick_map_stats(&far_map, far_origin, far_dir, fine_opts);
+        let with_lod = trace_brick_map_stats(&far_map, far_origin, far_dir, lod_opts);
+        assert!(fine_only.hit.is_some() && with_lod.hit.is_some());
+        assert_eq!(
+            fine_only.hit.unwrap().block_id,
+            with_lod.hit.unwrap().block_id
+        );
+        assert!(
+            with_lod.stats.voxel_steps < fine_only.stats.voxel_steps,
+            "2× LOD should cut voxel steps: fine={} lod={}",
+            fine_only.stats.voxel_steps,
+            with_lod.stats.voxel_steps
+        );
+        eprintln!(
+            "WP-E08 LOD voxel steps: fine {} → lod {} (enter={})",
+            fine_only.stats.voxel_steps, with_lod.stats.voxel_steps, lod.ring1_enter
+        );
+    }
+
+    #[test]
+    fn lod_hysteresis_band_does_not_flip_scale_each_step() {
+        let cfg = LodConfig {
+            enabled: true,
+            ring1_enter: 40.0,
+            ring1_exit: 30.0,
+        };
+        let mut scale = LodScale::Fine;
+        // Walk a ray-distance sequence that crosses into the band then oscillates.
+        let samples = [10.0, 35.0, 39.0, 40.0, 36.0, 32.0, 31.0, 29.0, 35.0];
+        let mut scales = Vec::new();
+        for d in samples {
+            scale = lod::select_lod(scale, d, cfg);
+            scales.push(scale);
+        }
+        assert_eq!(
+            scales,
+            [
+                LodScale::Fine,
+                LodScale::Fine,
+                LodScale::Fine,
+                LodScale::Coarse2, // promote at enter
+                LodScale::Coarse2,
+                LodScale::Coarse2,
+                LodScale::Coarse2,
+                LodScale::Fine, // demote below exit
+                LodScale::Fine, // band while fine stays fine
+            ]
         );
     }
 

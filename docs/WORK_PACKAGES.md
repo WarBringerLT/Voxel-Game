@@ -114,10 +114,14 @@ P00 (player) ─────────────→ I01
 - **Owns:** empty-brick / height / canopy skips in `voxel-march` (GPU + CPU reference); F4 ray-step heatmap; interim column height/canopy grid until E03 owns `HeightMap`
 - **Non-scope:** LOD rings (E08); cascades (E10); debris (E09); authoritative shared height-map crate (E03 — rebase if it lands)
 - **Done when:** skips reduce steps vs E06 baseline (CPU A/B test); heatmap toggle works · **Parallel-safe:** with E08 after E06
-- **Status:** in flight `cursor/wp-e07-skips-heatmap-814b`
+- **Status:** **COMPLETE** on `main` (PR #28)
 
 ### WP-E08 — LOD ring 1 · **After walkable**
-- **Depends on:** E06 · **Done when:** 2× far / 1× near + hysteresis · **Parallel-safe:** with E07/E09
+- **Docs:** ENGINE LOD rings · PERFORMANCE · **Depends on:** E06
+- **Owns:** ring 0 (1×) / ring 1 (2× virtual cubes) in `voxel-march` (GPU + CPU); distance hysteresis (`enter`/`exit`); `LodConfig` uniforms
+- **Non-scope:** rings 2–3 (4× / heightfield); blend; LOD tint debug view (may land later); cascades (E10)
+- **Done when:** 2× far / 1× near + hysteresis · **Parallel-safe:** with E07/E09
+- **Status:** in flight `cursor/wp-e08-lod-ring1-8acc`
 
 ### WP-E09 — Leave-world entity cubes · **After walkable**
 - **Docs:** PHYSICS, PERFORMANCE, ENGINE entity table · **Depends on:** E06 (draw path), E02 · **Done when:** 1k airborne without per-frame brick dirty storm · **Parallel-safe:** with E07/E08
