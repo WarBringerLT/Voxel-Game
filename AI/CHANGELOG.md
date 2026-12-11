@@ -342,3 +342,7 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - 1-cube ground risers (roads, fields, tracks) are shaded as the top they belong to (shader `is_ground_block` + ramp test), so grades no longer show dark slice lines.
 - Flowers reduced another ~80%.
 - Avenue birches moved from 180 to 140 cubes off the road centre, so they stand in the grass strip, not the field.
+
+## 2026-12-11 — Level roads
+
+- Main roads and the driveway are perfectly level (terrain swells fade in beyond the verge, over 118–300 cubes), and the farmyard sits at road level. There are no 1-cube steps left on asphalt, so no step-shadow slices.
