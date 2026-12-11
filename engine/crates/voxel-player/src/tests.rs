@@ -1,7 +1,8 @@
 use voxel_blocks::BlockId;
 use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
 
-use crate::{PlayerConfig, PlayerController, PlayerInput, move_horizontal_with_step};
+use crate::collision::move_and_collide;
+use crate::{PlayerConfig, PlayerController, PlayerInput, is_grounded, move_horizontal_with_step};
 
 const FLOOR_ID: BlockId = 1;
 
@@ -30,10 +31,42 @@ fn gravity_falls_and_lands_on_floor() {
     assert!(player.is_grounded());
     assert!(player.velocity()[1].abs() < 0.01);
     assert!(
-        player.feet_position()[1] >= 1.0 - 0.05 && player.feet_position()[1] <= 1.0 + 0.2,
+        player.feet_position()[1] >= 1.0 - 0.05 && player.feet_position()[1] <= 1.0 + 0.05,
         "feet y = {}",
         player.feet_position()[1]
     );
+    assert!(
+        !map.box_hits_solid(config.body_aabb(player.feet_position(), true)),
+        "body still overlaps solid after landing"
+    );
+}
+
+#[test]
+fn stay_grounded_on_flat_for_many_ticks() {
+    let mut map = BrickMap::new();
+    solid_floor(&mut map, [-40, 0, -40], [40, 1, 40]);
+
+    let config = PlayerConfig::realistic_scale();
+    let mut player = PlayerController::new([0.0, 1.0, 0.0], 0.0, config);
+    player.snap_to_world(&map);
+    assert!(player.is_grounded());
+
+    for i in 0..600 {
+        player.fixed_update(1.0 / 60.0, &PlayerInput::default(), &map);
+        let y = player.feet_position()[1];
+        assert!(
+            player.is_grounded(),
+            "lost grounded at tick {i}, feet y={y}"
+        );
+        assert!(
+            (y - 1.0).abs() <= 0.05,
+            "sank/rose at tick {i}: feet y={y}"
+        );
+        assert!(
+            y >= 1.0 - 1e-3,
+            "fell through floor at tick {i}: feet y={y}"
+        );
+    }
 }
 
 #[test]
@@ -44,6 +77,7 @@ fn walk_into_wall_stops_before_penetration() {
 
     let config = PlayerConfig::realistic_scale();
     let mut player = PlayerController::new([0.0, 1.0, -30.0], 0.0, config);
+    player.snap_to_world(&map);
 
     for _ in 0..120 {
         player.fixed_update(
@@ -64,6 +98,51 @@ fn walk_into_wall_stops_before_penetration() {
         max_feet_z
     );
     assert!(!map.box_hits_solid(config.collider_at_feet(player.feet_position())));
+    assert!(player.is_grounded(), "walking into wall should stay grounded");
+}
+
+#[test]
+fn does_not_fall_through_thin_floor() {
+    let mut map = BrickMap::new();
+    // Single-cube-thick floor high above the void.
+    solid_floor(&mut map, [-16, 40, -16], [16, 41, 16]);
+
+    let config = PlayerConfig::realistic_scale();
+    let mut player = PlayerController::new([0.0, 55.0, 0.0], 0.0, config);
+
+    tick(&mut player, &map, PlayerInput::default(), 300);
+    assert!(player.is_grounded(), "should land on thin floor");
+    let y = player.feet_position()[1];
+    assert!(
+        (y - 41.0).abs() <= 0.05,
+        "expected feet on thin floor top (41), got {y}"
+    );
+    assert!(y >= 41.0 - 0.05, "fell through thin floor: y={y}");
+
+    // Keep standing — must not tunnel on later ticks either.
+    tick(&mut player, &map, PlayerInput::default(), 120);
+    assert!(player.is_grounded());
+    assert!((player.feet_position()[1] - 41.0).abs() <= 0.05);
+}
+
+#[test]
+fn downward_sweep_stops_on_or_above_floor() {
+    let mut map = BrickMap::new();
+    solid_floor(&mut map, [-5, 0, -5], [5, 1, 5]);
+    let config = PlayerConfig::realistic_scale();
+
+    let mut feet = [0.0, 1.5, 0.0];
+    let result = move_and_collide(&mut feet, &config, &map, [0.0, -1.2, 0.0]);
+    assert!(result.hit_floor || result.grounded);
+    assert!(
+        feet[1] >= 1.0 - 1e-3,
+        "downward sweep penetrated floor: feet y={}",
+        feet[1]
+    );
+    assert!(
+        !map.box_hits_solid(config.body_aabb(feet, true)),
+        "body overlaps solid after sweep"
+    );
 }
 
 #[test]
@@ -74,15 +153,11 @@ fn auto_step_climbs_one_cube() {
 
     let config = PlayerConfig::realistic_scale();
     let mut feet = [0.0, 1.0, 0.5];
-    assert!(is_grounded_for_test(&feet, &config, &map));
+    assert!(is_grounded(&feet, &config, &map));
     let stepped = move_horizontal_with_step(&mut feet, &config, &map, 0.0, 2.5);
     assert!(stepped, "step onto 1-cube ledge");
     assert!(feet[1] >= 2.0 - 0.05, "feet y = {}", feet[1]);
     assert!(feet[2] >= 2.0, "feet z = {}", feet[2]);
-}
-
-fn is_grounded_for_test(feet: &[f32; 3], config: &PlayerConfig, map: &BrickMap) -> bool {
-    crate::is_grounded(feet, config, map)
 }
 
 #[test]
@@ -99,6 +174,7 @@ fn jump_hits_low_ceiling_and_stops_rising() {
     );
 
     let mut player = PlayerController::new([0.0, 1.0, 0.0], 0.0, config);
+    player.snap_to_world(&map);
 
     tick(&mut player, &map, PlayerInput::default(), 5);
     assert!(player.is_grounded());
@@ -134,6 +210,7 @@ fn jump_reaches_configured_clearance_on_open_ground() {
     config.jump_height = 10.0;
     config.gravity = 100.0;
     let mut player = PlayerController::new([0.0, 1.0, 0.0], 0.0, config);
+    player.snap_to_world(&map);
 
     tick(&mut player, &map, PlayerInput::default(), 3);
     let base = player.feet_position()[1];
@@ -196,4 +273,37 @@ fn camera_pose_uses_eye_height() {
     assert_eq!(pose.eye[2], -2.0);
     assert!((pose.eye[1] - (5.0 + config.eye_height)).abs() < f32::EPSILON);
     assert_eq!(pose.yaw, 0.5);
+}
+
+#[test]
+fn walkable_map_spawn_stays_grounded() {
+    use voxel_walkable_map::build_walkable_map;
+
+    let map = build_walkable_map(0);
+    let config = PlayerConfig::realistic_scale();
+    let spawn = map.meta.spawn.position_voxels;
+    assert!(
+        map.world
+            .is_solid_at(map.meta.landmarks.spawn_solid_under),
+        "spawn must have solid under feet"
+    );
+    assert!(
+        !map.world.is_solid_at(map.meta.landmarks.spawn_air),
+        "spawn voxel must be air"
+    );
+
+    let mut player = PlayerController::new(spawn, map.meta.spawn.yaw_radians, config);
+    player.snap_to_world(&map.world);
+    assert!(player.is_grounded());
+    assert!((player.feet_position()[1] - 1.0).abs() <= 0.05);
+
+    for i in 0..180 {
+        player.fixed_update(1.0 / 60.0, &PlayerInput::default(), &map.world);
+        let y = player.feet_position()[1];
+        assert!(
+            player.is_grounded() && y >= 0.95,
+            "walkable fall-through at tick {i}: grounded={} y={y}",
+            player.is_grounded()
+        );
+    }
 }

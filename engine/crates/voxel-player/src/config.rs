@@ -83,13 +83,15 @@ impl PlayerConfig {
     }
 
     /// Collision query bounds. A tiny upward bias avoids half-open voxel faces
-    /// missing 1-cube ledges at foot height.
+    /// counting as overlap when the feet sit exactly on a floor top. Keep this
+    /// bias small — large values let a downward sweep embed past the surface
+    /// without the next query seeing a hit.
     pub fn body_aabb(&self, feet: [f32; 3], for_solid_query: bool) -> voxel_bricks::Aabb {
         let half = self.collider_half_extents();
         let centre = [feet[0], feet[1] + half[1], feet[2]];
         let mut aabb = voxel_bricks::Aabb::from_center_half_extents(centre, half);
         if for_solid_query {
-            aabb.min[1] += 0.02;
+            aabb.min[1] += 0.001;
         }
         aabb
     }

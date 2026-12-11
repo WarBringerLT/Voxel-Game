@@ -1,7 +1,8 @@
 //! [`PlayerController`] fixed-step integration.
 
 use crate::collision::{
-    CollisionResult, is_grounded, move_and_collide, move_horizontal_with_step, snap_to_support,
+    CollisionResult, is_grounded, move_and_collide, move_horizontal_with_step, resolve_penetration,
+    snap_to_support,
 };
 use crate::config::PlayerConfig;
 use crate::input::PlayerInput;
@@ -33,6 +34,16 @@ impl PlayerController {
 
     pub fn with_default_config(feet: [f32; 3], yaw: f32) -> Self {
         Self::new(feet, yaw, PlayerConfig::default())
+    }
+
+    /// Place the capsule on solid under `feet` (spawn / teleport). Updates grounded.
+    pub fn snap_to_world(&mut self, world: &impl SolidWorld) {
+        resolve_penetration(&mut self.feet, &self.config, world);
+        snap_to_support(&mut self.feet, &self.config, world);
+        self.grounded = is_grounded(&self.feet, &self.config, world);
+        if self.grounded {
+            self.velocity[1] = 0.0;
+        }
     }
 
     pub fn config(&self) -> &PlayerConfig {
@@ -74,6 +85,7 @@ impl PlayerController {
 
     /// Advance one fixed step (typically `dt = 1/60`).
     pub fn fixed_update(&mut self, dt: f32, input: &PlayerInput, world: &impl SolidWorld) {
+        resolve_penetration(&mut self.feet, &self.config, world);
         self.apply_look(input);
         self.apply_horizontal_velocity(input);
         self.apply_jump(input);
@@ -88,7 +100,9 @@ impl PlayerController {
             horizontal[2],
         );
 
-        let max_step = 1.25;
+        // Keep each tick's vertical travel under ~1 cube so thin floors cannot
+        // be tunnelled; [`move_and_collide`] also segments large deltas.
+        let max_step = 1.0;
         let vertical = (self.velocity[1] * dt).clamp(-max_step, max_step);
         let result = move_and_collide(&mut self.feet, &self.config, world, [0.0, vertical, 0.0]);
         self.apply_vertical_velocity_result(result);

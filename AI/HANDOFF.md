@@ -2,9 +2,8 @@
 
 ## Current
 
-- **`main`** tip: walkable + E05/E07/E08 + FP NDC Y (#37) + **WP-E10** cascades (#35, `82a2f83`).
-- **WP-E09** leave-world debris rebased: `cursor/wp-e09-leave-world-debris-e9c1` (PR #39).
-- Owner fall-through remains **VG-41** (`bc-623a8387` / `voxel-player`).
+- **`main`** tip: walkable + E05/E07/E08 + FP NDC Y (#37) + **WP-E10** (#35) + E10 docs (#43) + **WP-E09** debris (#39, `d762c2c`).
+- Owner fall-through **VG-41**: PR #40 — CI then squash-merge.
 
 ## Read first (new agents)
 
@@ -15,19 +14,19 @@
 
 ## Next
 
-1. Land **WP-E09** leave-world debris (PR #39); land **player ground collision** (VG-41).  
-2. Windows re-capture `--walkable --demo-input --capture` after #37.  
-3. Rest of Stage 1 exit spine (E03/C02/E11); S02 after S01.  
+1. Land **player ground collision** (VG-41 / PR #40); optional Windows unattended `--walkable --demo-input` re-check.
+2. Windows re-capture `--walkable --demo-input --capture` after #37/#40.
+3. Rest of Stage 1 exit spine (E03/C02/E11); S02 after S01.
 4. MP: N01b session crypto; N03 Hello client is on `main`.
 
 ## Claims
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `e9c1` | WP-E09 | `cursor/wp-e09-leave-world-debris-e9c1` (PR #39) — leave-world entity cubes; VG-34 |
+| Cloud agent `e9c1` | WP-E09 | **Merged** #39 (`d762c2c`) — leave-world entity cubes; VG-34 |
 | Cloud agent `7e6a` | WP-E10 | **Merged** #35 (`82a2f83`) — cascades default; Ray taps/Off stubs |
 | Cloud agent `3439` | FP orientation / NDC Y | **Merged** #37 (`854c458`) — VG-40; march NDC Y only |
-| Cloud agent `623a` | player ground collision | VG-41 fall-through; owns `voxel-player` |
+| Cloud agent `623a` / `ad98` | player ground collision | VG-41 / PR #40 `cursor/fix-player-ground-collision-ad98` |
 | Cloud agent `8acc` | WP-E08 | **Merged** #36 (`e5ecd03`) — LOD ring 1 (2×/1× + hysteresis) |
 | Cloud agent `bad4` | WP-E05 (full) | **Merged** #32 (`e6c72bf`) — `engine/crates/voxel-upload` |
 | Cloud agent `1af5` | walkable camera miss | **Merged** #34 (`232573f`) — demo off-map + look-down; VG-38 |
