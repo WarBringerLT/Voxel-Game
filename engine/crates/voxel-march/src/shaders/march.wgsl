@@ -1039,14 +1039,18 @@ fn sun_visibility(pos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, cam_dist: f32, s
         near_range = 4800.0;
         reach = 1600.0;
     }
-    // Up-facing ground: start the shadow ray just above the grass layer and on
-    // the 2× ring so it doesn't crawl through tufts (they're sub-pixel shadow
-    // noise anyway). This is most of the shadow cost in open views.
+    // Up-facing ground / crop tops: start the shadow ray just above the grass
+    // layer and on a coarse LOD ring so it doesn't crawl through tufts (video
+    // grass-column max: sub-pixel flora is noise for shadows). Farther hits
+    // start on 4× so open farmland pays heightfield-class cost early.
     var origin = pos + n * 0.02 + sun * 0.02;
     var lod0 = scale;
     if (n.y > 0.5) {
         origin = origin + sun * (5.0 / max(sun.y, 0.2));
         lod0 = max(scale, 2);
+        if (frame.lod_enter > 0.0 && cam_dist >= frame.lod_enter * 2.0) {
+            lod0 = max(lod0, 4);
+        }
     }
     if (cam_dist < near_range) {
         // Start on the hit's own LOD ring: the hit point lies on that ring's

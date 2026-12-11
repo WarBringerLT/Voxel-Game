@@ -175,3 +175,56 @@ fn deterministic() {
     assert_eq!(a.world.brick_count(), b.world.brick_count());
     assert_eq!(a.meta, b.meta);
 }
+
+#[test]
+fn wheat_interior_is_hollow_under_the_head() {
+    let (map, _) = map();
+    let stem = id("crop_gold");
+    let head = id("crop_wheat_ripe");
+    // Probe deep inside a wheat plot north of the farmyard (see generate.rs
+    // plot layout). Interior stalks keep the head height but omit mid stem.
+    let mut hollow = 0;
+    let mut full_edge = 0;
+    for z in (-200..200).step_by(11) {
+        for x in (800..1600).step_by(11) {
+            let Some(top) = map.world.max_solid_y(x, z) else {
+                continue;
+            };
+            // Flora is non-solid; scan up from the ground for crop cubes.
+            let mut stem_ys = Vec::new();
+            let mut head_ys = Vec::new();
+            for y in (top + 1)..(top + 48) {
+                let b = map.world.get(VoxelPos::new(x, y, z));
+                if b == stem {
+                    stem_ys.push(y);
+                } else if b == head {
+                    head_ys.push(y);
+                }
+            }
+            if head_ys.is_empty() && stem_ys.len() < 8 {
+                continue;
+            }
+            if head_ys.is_empty() {
+                continue;
+            }
+            let head_lo = *head_ys.iter().min().unwrap();
+            let gaps = (top + 1..head_lo).filter(|&y| {
+                let b = map.world.get(VoxelPos::new(x, y, z));
+                b != stem && b != head
+            }).count();
+            if gaps >= 8 {
+                hollow += 1;
+            } else if stem_ys.len() >= 12 {
+                full_edge += 1;
+            }
+        }
+    }
+    assert!(
+        hollow >= 20,
+        "expected hollow wheat interiors, found {hollow}"
+    );
+    assert!(
+        full_edge >= 5,
+        "expected full edge wheat stalks, found {full_edge}"
+    );
+}

@@ -356,3 +356,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Grass tufts reduced ~60% and shortened (owner: read as moss).
 - Shadow rays from up-facing ground start just above the grass layer on the 2× LOD ring (they skip crawling through tufts).
 - Leaving the map bounds or falling below them respawns the player (the void under the map was ~12 FPS).
+
+## 2026-12-11 — Canopy tighten + wheat hollow (VG-49 render opt)
+
+- **Trees:** leaf/spike puffs pulled onto the solid crown core (smaller radii, milder droop, fewer/smaller puffs); conifer needles hug tier rims. Cuts floating mid-air cubes and empty brick crawl around canopies.
+- **Wheat:** interior stalks hollow under the head (keep ~4-cube stem collar + head); plot-edge belt (`edge ≤ 48`) stays full so fields still read solid from typical distances.
+- **Marcher:** far up-facing shadow rays start on the 4× LOD ring (grass-column / open-farm shadow win; look unchanged).
+- **Stats:** walkable map **915551 → 787756 bricks** (−14%, 475→408 MiB payload). Lavapipe bench (960×540): aerial ~311 ms/frame proxy (not 3060). Verify shots under store `media/window-verify/canopy-*` and `wheat-field-*`.
+- Branch: `cursor/canopy-crop-hollow-6883`
