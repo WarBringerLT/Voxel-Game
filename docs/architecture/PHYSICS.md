@@ -21,6 +21,8 @@ Player, vehicles, cut debris, and **ground piles**. Design only.
 
 Swept capsule vs solids; no tunneling. Eye height realistic relative to tractor seats later.
 
+**Walkable package:** [WP-P00](../WORK_PACKAGES.md) implements this player section first (gravity, walk/jump, FP camera) for the test map; vehicles and debris stay later (V*/P01+).
+
 ## Vehicles
 
 ### Lawnmower (Stage 2 starter — LOCKED)

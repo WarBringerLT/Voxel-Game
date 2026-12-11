@@ -38,7 +38,7 @@ if errorlevel 1 (
 REM Compare local main to origin/main (create local main tracking if needed)
 git show-ref --verify --quiet refs/heads/main
 if errorlevel 1 (
-  echo Local main missing — creating to track origin/main
+  echo Local main missing; creating it to track origin/main
   git branch main origin/main 2>nul
 )
 
@@ -71,6 +71,6 @@ echo.
 echo Status:
 git status -sb
 echo.
-echo Tip: feature work uses branches like cursor/^<name^>-XXXX — see CONTRIBUTING.md
+echo Tip: feature work uses branches like cursor/^<name^>-XXXX. See CONTRIBUTING.md
 popd
 exit /b 0

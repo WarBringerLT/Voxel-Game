@@ -27,6 +27,34 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D24 | Purchasable irregular plots; price size × rectangularity; tiers ~10/15/4–5/3 | PLOTS, VISION |
 | D25 | Vehicle + attachment stores + mechanic; config-only upgrades (no mesh v1) | SHOPS_AND_UPGRADES, VISION |
 | D26 | Primary layout `07-homestead-map-v1.png`; hills/dips; collection hubs; no fence/label/vehicle/legend on map art | ART_DIRECTION, MAP_UI, PLOTS |
+| D27 | Usernames unique per server: a colliding join is refused (`HelloReject` 7 `USERNAME_TAKEN`) and the client prompts a rename with only **Disconnect** / **Change & Connect** | `docs/multiplayer/PACKET_DESIGN.md`, `docs/multiplayer/UX.md` |
+| D28 | World axes: +X east, +Y up, +Z north; **left-handed**; `homestead_01` XZ origin at map centre | ENGINE.md "Coordinate systems" |
+| D29 | Units: 1 cube = 1 inch = 0.0254 m; engine maths in cubes; meters only at UI/authored edges | ENGINE.md |
+| D30 | Blender Z-up → engine: `(x,y,z)→(x,z,y)` / 0.0254; voxelize does not convert; WP-T02 applies swap | ENGINE.md "From Blender", tools/voxelize |
+| D31 | Block flag bits: SOLID 0, CUTTABLE 1, GATHERABLE 2, PILEABLE 3, REPLACEABLE 4, FLUID 5 | DATA.md |
+| D32 | `content_version` lives top-level in `assets/blocks.toml`; saves copy into `meta.json` | DATA.md, SAVES.md |
+| D33 | Optional `roughness`/`metalness` in blocks.toml; defaults 255 / 0 | DATA.md, BLOCKS.md |
+| D34 | `gravel` stays gatherable without pileable; not cut so outside cut→pile path | BLOCKS.md |
+| D35 | v1 Vulkan-only wgpu; non-NVIDIA adapter warned unless `--require-nvidia`; no DX12/GL fallback | SETTINGS.md |
+| D36 | Occupied = non-air; collision solid = `SOLID` flag (equal for IDs 1–29 today) | DATA.md |
+
+**D27, owner's words (2026-12-11):** "Usernames if they collide on the server reject the join and prompt the client to rename as that name in this server is already taken and "Disconnect" or "Change & Connect" will be the only available buttons that will attempt reconnect with the new username".
+
+Readings the owner did not spell out: names compare **without letter case** (`Bob` = `bob`; owner told, no objection recorded yet); the accepted new name **replaces the saved username** (not yet confirmed by owner).
+
+### Gap fills (2026-12-11 — Stage 1 walkable docs)
+
+One-line reasons (D28–D36; do not change D01–D27):
+
+- **D28** Aligns ENGINE +Y-up with map-v1 "+X east, +Z north"; left-handed so +Z can be north without mirroring wgpu clip space.
+- **D29** Keeps brick/ray maths in cubes; avoids silent meter/cube mix-ups across packages.
+- **D30** Blender Z-up cannot reach engine axes by OBJ Forward/Up alone; one documented swap shared by T02 and authors.
+- **D31** E02/GPU palette need stable bit positions; matches `voxel_blocks::BlockFlags` already on main.
+- **D32** C01 already shipped top-level `content_version`; saves already mirror it — document, don't move.
+- **D33** Codifies C01 loader defaults so E06 shading doesn't invent per-block PBR.
+- **D34** Avoids a silent content rewrite of gravel; cut→pile rule still holds for cuttable gatherables.
+- **D35** Records E01 as-built behaviour under the existing Vulkan stack lock (not a new backend lock).
+- **D36** Lets Stage 1 collision use occupancy until a non-solid occupied block appears.
 
 ### Proposed (awaiting owner ack — see CONCEPT_LEAD.md)
 

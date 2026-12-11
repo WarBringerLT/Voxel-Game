@@ -62,6 +62,7 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 - Up to **4-player coop**.
 - Main-menu **Host / Join**.
 - Usernames **4–16 alphanumeric**.
+- Usernames are **unique on a server**. Owner, 2026-12-11: "Usernames if they collide on the server reject the join and prompt the client to rename as that name in this server is already taken and "Disconnect" or "Change & Connect" will be the only available buttons that will attempt reconnect with the new username". Not said by the owner, so still readings: collision ignores letter case (owner told); the accepted new name replaces the saved username. Spec: `docs/multiplayer/UX.md` "Name already taken".
 - **Python** session server on port **43933**, **no auth** for now.
 - Networking: **TCP only**.
 - Host-authoritative; Python server is a **relay** in v1; **voxel truth stays on host Rust sim**.

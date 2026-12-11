@@ -30,6 +30,12 @@ Warm: pipelines, audio, settings, stock map catalog, optional username load.
 
 Escape hatch (ash/raw Vulkan) only if wgpu blocks a critical path — do not dual-maintain early.
 
+**v1 backend behaviour (D35, as built by WP-E01):**
+
+- Only the Vulkan backend is compiled in. There is no DX12, OpenGL or Metal fallback; a machine without a Vulkan driver gets a clear start-up error. Adding a fallback backend is a new decision.
+- Adapter choice: discrete NVIDIA first, then other discrete, integrated, virtual, software. An adapter that is not a discrete NVIDIA GPU is accepted with a logged warning; `voxel_game --require-nvidia` turns that into an error. Performance budgets apply to the reference GPU only.
+- Verified on the reference PC on 2026-12-11: the RTX 3060 Laptop GPU was selected over the integrated Radeon.
+
 ## Default graphics preset (reference laptop + art direction)
 
 Defaults bias **golden-hour pastoral** look ([../art/ART_DIRECTION.md](../art/ART_DIRECTION.md)).
