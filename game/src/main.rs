@@ -34,6 +34,7 @@ Options:
   --stats <PATH>       Write frame-time summary to PATH on exit
   --capture <PATH>     Write one presented frame (PPM); needs --frames or --seconds
   --demo-input         Script WASD hold + mouse look (for unattended PC tests)
+  --march-smoke        Ray-march a tiny test map (WP-E06 smoke; fly-cam + F3 overlay)
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
@@ -57,6 +58,7 @@ struct Cli {
     stats: Option<String>,
     capture: Option<String>,
     demo_input: bool,
+    march_smoke: bool,
 }
 
 impl Default for Cli {
@@ -71,6 +73,7 @@ impl Default for Cli {
             stats: None,
             capture: None,
             demo_input: false,
+            march_smoke: false,
         }
     }
 }
@@ -90,6 +93,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--require-nvidia" => cli.policy.require_nvidia_discrete = true,
             "--no-vsync" => cli.vsync = false,
             "--demo-input" => cli.demo_input = true,
+            "--march-smoke" => cli.march_smoke = true,
             "--adapter" => {
                 cli.policy.name_filter = Some(args.next().ok_or("--adapter needs a value")?);
             }
@@ -299,6 +303,10 @@ fn capture_frame_index(cli: &Cli) -> Option<(u64, String)> {
 }
 
 fn run(cli: Cli) -> ExitCode {
+    if cli.march_smoke {
+        return run_march_smoke(cli);
+    }
+
     log::info!(
         "Voxel-Game {} window shell (WP-E04 + WP-E12 overlay)",
         env!("CARGO_PKG_VERSION")
@@ -366,6 +374,164 @@ fn main() -> ExitCode {
         Err(message) => {
             eprintln!("error: {message}\n\n{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn run_march_smoke(cli: Cli) -> ExitCode {
+    use std::sync::mpsc::Sender;
+
+    use voxel_blocks::BlockTable;
+    use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
+    use voxel_march::{
+        CameraSnapshot, FlyCamera, MarchRenderer, MarchView, batch_all_bricks, upload_channel,
+    };
+
+    log::info!(
+        "Voxel-Game {} march smoke (WP-E06)",
+        env!("CARGO_PKG_VERSION")
+    );
+
+    let mut world = BrickMap::new();
+    if let Err(error) = world.fill(
+        VoxelBox::from_min_size(VoxelPos::new(0, 0, 0), [96, 8, 96]),
+        2,
+    ) {
+        log::error!("test map fill failed: {error}");
+        return ExitCode::from(1);
+    }
+    let _ = world.fill(
+        VoxelBox::from_min_size(VoxelPos::new(40, 8, 40), [8, 12, 8]),
+        5,
+    );
+
+    let initial = batch_all_bricks(&world);
+    let (upload_tx, upload_rx) = upload_channel();
+
+    let mut config = AppConfig {
+        title: "Voxel-Game (march smoke)".to_owned(),
+        width: cli.width.max(64),
+        height: cli.height.max(64),
+        vsync: cli.vsync,
+        adapter: cli.policy.clone(),
+        frame_limit: cli.frames,
+        time_limit: cli.seconds.map(Duration::from_secs_f64),
+        capture_frame: capture_frame_index(&cli),
+        stats_path: cli.stats.clone(),
+        script: build_script(&cli),
+        ..AppConfig::default()
+    };
+    if cli.frames.is_some() || cli.seconds.is_some() {
+        config.capture_cursor = false;
+        config.fullscreen = false;
+    }
+
+    struct MarchSim {
+        cam: FlyCamera,
+        upload_tx: Sender<voxel_march::BrickUploadBatch>,
+        overlay_enabled: Arc<AtomicBool>,
+        logged_motion: bool,
+    }
+
+    impl Simulation for MarchSim {
+        type Snapshot = CameraSnapshot;
+
+        fn fixed_update(&mut self, step: &StepContext<'_>) {
+            if step.input.key_pressed(KeyCode::F3) {
+                let on = apply_f3_toggle(&self.overlay_enabled, true);
+                log::info!("F3: performance overlay {}", if on { "on" } else { "off" });
+            }
+            self.cam.integrate(step.input, step.dt);
+            let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);
+            let move_z = step.input.axis(KeyCode::KeyS, KeyCode::KeyW);
+            let (mx, my) = step.input.mouse_delta();
+            if (move_x != 0.0 || move_z != 0.0 || mx != 0.0 || my != 0.0) && !self.logged_motion {
+                log::info!("march smoke input ok at tick {}", step.tick);
+                self.logged_motion = true;
+            }
+            if step
+                .input
+                .mouse_button_pressed(voxel_engine::input::MouseButton::Left)
+                && !step.input.cursor_captured()
+            {
+                step.app.set_cursor_captured(true);
+            }
+            let _ = self.upload_tx;
+        }
+
+        fn snapshot(&self) -> Self::Snapshot {
+            self.cam.snapshot()
+        }
+    }
+
+    struct MarchShellRenderer {
+        march: MarchRenderer,
+        overlay: PerfOverlay,
+        overlay_enabled: Arc<AtomicBool>,
+        adapter_name: String,
+    }
+
+    impl<S> Renderer<S> for MarchShellRenderer
+    where
+        S: MarchView,
+    {
+        fn render(&mut self, frame: &mut Frame<'_, S>) {
+            self.march.render(frame);
+
+            let enabled = self.overlay_enabled.load(Ordering::Relaxed);
+            self.overlay.set_enabled(enabled);
+            if !enabled {
+                return;
+            }
+            self.overlay.set_display_info(DisplayInfo {
+                adapter_name: self.adapter_name.clone(),
+                width: frame.target.width,
+                height: frame.target.height,
+            });
+            if !frame.dt.is_zero() {
+                self.overlay.push_frame_time(frame.dt);
+            }
+            let _ = self.overlay.draw(
+                frame.target.queue,
+                frame.target.encoder,
+                frame.target.view,
+                (frame.target.width, frame.target.height),
+            );
+        }
+    }
+
+    let overlay_enabled = new_overlay_flag();
+    let overlay_for_sim = Arc::clone(&overlay_enabled);
+
+    let result = app::run(
+        config,
+        MarchSim {
+            cam: FlyCamera::default(),
+            upload_tx,
+            overlay_enabled: overlay_for_sim,
+            logged_motion: false,
+        },
+        move |surface: &SurfaceInfo<'_>| {
+            let mut march = MarchRenderer::new(surface, upload_rx, BlockTable::builtin());
+            march.upload_initial(surface.queue, initial);
+            log::info!("march smoke: {} bricks on GPU", march.hud.resident_bricks);
+            MarchShellRenderer {
+                march,
+                overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
+                overlay_enabled: Arc::clone(&overlay_enabled),
+                adapter_name: surface.gpu.adapter_summary().name.clone(),
+            }
+        },
+    );
+
+    match result {
+        Ok(reason) => {
+            log::info!("Exited: {reason:?}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            log::error!("{error}");
+            ExitCode::from(1)
         }
     }
 }

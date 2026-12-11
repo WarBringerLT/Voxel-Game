@@ -12,3 +12,7 @@ log = "0.4"
 voxel_engine = { path = "../engine" }
 # WP-E12: F3 performance overlay (drawn after the clear / marcher pass).
 voxel-perf-hud = { path = "../engine/crates/voxel-perf-hud" }
+# WP-E06 smoke path (`--march-smoke`); I01 wires the full C06 build.
+voxel-march = { path = "../engine/crates/voxel-march" }
+voxel-bricks = { path = "../engine/crates/voxel-bricks" }
+voxel-blocks = { path = "../engine/crates/voxel-blocks" }

@@ -1,0 +1,23 @@
+[package]
+name = "voxel-march"
+description = "WP-E05-min GPU brick upload + WP-E06 primary ray marcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+log = "0.4"
+voxel-blocks = { path = "../voxel-blocks" }
+voxel-bricks = { path = "../voxel-bricks" }
+# wgsl on the leaf crate; `voxel_engine` gets the same feature from WP-E06.
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
+voxel_engine = { path = "../.." }
+
+[dev-dependencies]
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+png = "0.18"
+pollster = "1"
+voxel_engine = { path = "../.." }

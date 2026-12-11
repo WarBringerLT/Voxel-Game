@@ -531,6 +531,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.30.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1822,6 +1828,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-march"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "env_logger",
+ "glam",
+ "log",
+ "png",
+ "pollster",
+ "voxel-blocks",
+ "voxel-bricks",
+ "voxel_engine",
+ "wgpu",
+]
+
+[[package]]
 name = "voxel-net"
 version = "0.1.0"
 dependencies = [
@@ -1876,6 +1898,9 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "log",
+ "voxel-blocks",
+ "voxel-bricks",
+ "voxel-march",
  "voxel-perf-hud",
  "voxel_engine",
 ]
