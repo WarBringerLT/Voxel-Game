@@ -57,6 +57,7 @@ class RejectReason(enum.IntEnum):
     MALFORMED = 4
     FRAME_TOO_LARGE = 5
     UNEXPECTED_OPCODE = 6
+    USERNAME_TAKEN = 7
 
 
 class BadMagic(Exception):

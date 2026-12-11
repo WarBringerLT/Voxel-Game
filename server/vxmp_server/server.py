@@ -144,6 +144,18 @@ class VxmpServer:
             log.info("%s: rejected %s, server full", peer, username)
             await self._reject(reader, writer, RejectReason.SERVER_FULL)
             return None
+        # Checked after capacity: a new name cannot get anyone into a full
+        # server, so "full" is the answer the player can act on.
+        holder = next(
+            (name for name in self._players.values() if _same_name(name, username)),
+            None,
+        )
+        if holder is not None:
+            log.info("%s: rejected %s, name held by %s", peer, username, holder)
+            await self._reject(reader, writer, RejectReason.USERNAME_TAKEN)
+            return None
+        # No await between the checks above and this claim, so of two Hellos
+        # racing for one name or one slot exactly one is admitted.
         self._players[peer_id] = username
         log.info(
             "%s: %s joined as peer %d, %d/%d players",
@@ -199,6 +211,11 @@ class VxmpServer:
             if not chunk:
                 return
             remaining -= len(chunk)
+
+
+def _same_name(a: str, b: str) -> bool:
+    """Usernames are ASCII letters and digits; letters compare without case."""
+    return a.lower() == b.lower()
 
 
 def _peer_name(writer: asyncio.StreamWriter) -> str:

@@ -29,7 +29,9 @@ cd server
 python3 -m vxmp_server
 ```
 
-The server listens on `0.0.0.0:43933` and prints `VXMP server listening on 0.0.0.0:43933`. Stop it with Ctrl+C. Options: `--host`, `--port` (`0` picks a free port), `--log-level`. To let other machines join, allow inbound TCP 43933 through the firewall.
+The server listens on `0.0.0.0:43933` and prints `VXMP server listening on 0.0.0.0:43933`. Stop it with Ctrl+C (or SIGTERM on Linux). Options: `--host`, `--port` (`0` picks a free port), `--log-level`. To let other machines join, allow inbound TCP 43933 through the firewall.
+
+**Windows stop check:** automated Ctrl+C from a non-console session often never reaches the process (that is a delivery problem, not a hung server). To confirm a real console stop: open a Command Prompt or PowerShell window, `cd` to `server`, run `py -m vxmp_server --host 127.0.0.1 --port 43933`, wait until the listening line appears, press Ctrl+C in that same window, and check that the prompt returns with no traceback. The unit suite includes `tests.test_cli.CtrlC`, which presses a real console Ctrl+C when the runner can deliver one and skips when it cannot.
 
 ## Test
 
@@ -44,6 +46,7 @@ python3 -m unittest -v
 
 - Accepts a `Hello`, validates the username (4–16 of `A-Z a-z 0-9`) and replies `HelloAck` with a `peer_id` (1–4) and the `session_id`.  
 - Holds at most **4** players; a fifth `Hello` gets `HelloReject` `SERVER_FULL`. A slot frees when its TCP connection closes.  
+- Keeps usernames unique: a `Hello` with a name a connected player holds, in any letter case, gets `HelloReject` `USERNAME_TAKEN`. The name frees with its holder's slot. A full server answers `SERVER_FULL` first.  
 - Rejects rather than trusts: bad magic, wrong `proto_major`, `frame_len` outside 16–262144, reserved flags, a first frame that is not `Hello`, malformed payloads, invalid usernames. A frame's length is checked before its body is read.  
 - Drops connections that send no complete `Hello` within 10 s, and allows at most 16 connections to be waiting for one.  
 - Closes a connection that sends anything after `HelloAck`: nothing later in the lifecycle exists yet.
@@ -52,7 +55,7 @@ python3 -m unittest -v
 
 - Session crypto (X25519, ChaCha20-Poly1305, replay counters): **WP-N01b**.  
 - Session relay, `HostAnnounce` / `SessionInfo`: **WP-N02**. World transfer: **WP-N04**.  
-- Liveness: a player whose machine vanishes without closing TCP keeps the slot until the OS notices. Needs `Ping` (WP-N01b / WP-N07).  
+- Liveness: a player whose machine vanishes without closing TCP keeps the slot and the username until the OS notices. Needs `Ping` (WP-N01b / WP-N07).  
 - Per-address rate limits (WP-N07).
 
 ## Layout

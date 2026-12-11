@@ -20,7 +20,7 @@ class Encoding(unittest.TestCase):
         )
 
     def test_every_reject_reason_matches_its_vector(self) -> None:
-        self.assertEqual(len(RejectReason), 6)
+        self.assertEqual(len(RejectReason), 7)
         for reason in RejectReason:
             with self.subTest(reason.name):
                 self.assertEqual(

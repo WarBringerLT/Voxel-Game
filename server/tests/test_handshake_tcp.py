@@ -17,6 +17,7 @@ from .support import (
     OP_HELLO_ACK,
     OP_HELLO_REJECT,
     SERVER_FULL,
+    USERNAME_TAKEN,
     VECTOR_SESSION_ID,
     VECTORS,
     ServerThread,
@@ -40,6 +41,31 @@ def reject_reason(reply) -> int:
     return reason
 
 
+def race(test: unittest.TestCase, usernames):
+    """Send one Hello per username at the same moment, each on its own
+    connection to one fresh server; returns (socket, reply) in username order.
+    The sockets are still open and the server has shut down."""
+    results = [None] * len(usernames)
+    start = threading.Barrier(len(usernames))
+
+    def attempt(index: int) -> None:
+        sock = connect(server.port)
+        start.wait()
+        sock.sendall(hello(usernames[index]))
+        results[index] = (sock, read_reply(sock))
+
+    with ServerThread() as server:
+        threads = [
+            threading.Thread(target=attempt, args=(i,)) for i in range(len(usernames))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+    test.assertNotIn(None, results, "a racing client got no reply")
+    return results
+
+
 class ConformanceVectors(unittest.TestCase):
     """Every vector in docs/multiplayer/handshake_vectors.json, byte for byte."""
 
@@ -60,6 +86,31 @@ class ConformanceVectors(unittest.TestCase):
                     self.assertTrue(is_open(sock), "admitted peer was disconnected")
                 else:
                     self.assertEqual(read_until_closed(sock).hex(), expected.hex())
+
+    def test_scenarios(self) -> None:
+        self.assertGreaterEqual(len(VECTORS["scenarios"]), 4)
+        for scenario in VECTORS["scenarios"]:
+            with self.subTest(scenario["name"]), ServerThread(
+                session_id=VECTOR_SESSION_ID
+            ) as server:
+                admitted = []
+                try:
+                    for step in scenario["steps"]:
+                        sock = connect(server.port)
+                        sock.sendall(bytes.fromhex(step["hex"]))
+                        expected = REPLY_VECTORS[step["reply"]]
+                        if step["reply"].startswith("hello_ack"):
+                            admitted.append(sock)
+                            reply = recv_exact(sock, len(expected))
+                        else:
+                            with sock:
+                                reply = read_until_closed(sock)
+                        self.assertEqual(reply.hex(), expected.hex(), step["username"])
+                    for sock in admitted:
+                        self.assertTrue(is_open(sock), "an admitted peer was dropped")
+                finally:
+                    for sock in admitted:
+                        sock.close()
 
 
 class Hello(unittest.TestCase):
@@ -135,37 +186,19 @@ class PlayerLimit(unittest.TestCase):
                     sock.close()
 
     def test_simultaneous_hellos_admit_exactly_four(self) -> None:
-        attempts = 12
-        results = []
-        start = threading.Barrier(attempts)
-
-        def attempt(index: int) -> None:
-            sock = connect(server.port)
-            start.wait()
-            sock.sendall(hello(f"Racer{index:02d}"))
-            results.append((sock, read_reply(sock)))
-
-        with ServerThread() as server:
-            threads = [
-                threading.Thread(target=attempt, args=(i,)) for i in range(attempts)
-            ]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join(10)
-            try:
-                self.assertEqual(len(results), attempts)
-                acks = [r for _, r in results if r.opcode == OP_HELLO_ACK]
-                rejects = [r for _, r in results if r.opcode == OP_HELLO_REJECT]
-                self.assertEqual(
-                    sorted(ack.payload for ack in acks),
-                    [b"\x01", b"\x02", b"\x03", b"\x04"],
-                )
-                self.assertEqual(len(rejects), attempts - 4)
-                self.assertEqual({reject_reason(r) for r in rejects}, {SERVER_FULL})
-            finally:
-                for sock, _ in results:
-                    sock.close()
+        results = race(self, [f"Racer{i:02d}" for i in range(12)])
+        try:
+            acks = [r for _, r in results if r.opcode == OP_HELLO_ACK]
+            rejects = [r for _, r in results if r.opcode == OP_HELLO_REJECT]
+            self.assertEqual(
+                sorted(ack.payload for ack in acks),
+                [b"\x01", b"\x02", b"\x03", b"\x04"],
+            )
+            self.assertEqual(len(rejects), 8)
+            self.assertEqual({reject_reason(r) for r in rejects}, {SERVER_FULL})
+        finally:
+            for sock, _ in results:
+                sock.close()
 
     def test_connections_without_hello_hold_no_player_slot(self) -> None:
         with ServerThread() as server:
@@ -178,6 +211,56 @@ class PlayerLimit(unittest.TestCase):
             finally:
                 for sock in idle + [sock for sock, _ in joined]:
                     sock.close()
+
+
+class UsernameTaken(unittest.TestCase):
+    def test_name_is_free_again_when_its_holder_disconnects(self) -> None:
+        with ServerThread() as server:
+            holder, ack = join(server.port, "Farmer01")
+            self.assertEqual(ack.opcode, OP_HELLO_ACK)
+            for _ in range(3):
+                with connect(server.port) as sock:
+                    sock.sendall(hello("farmer01"))
+                    self.assertEqual(reject_reason(read_reply(sock)), USERNAME_TAKEN)
+                    self.assertEqual(read_until_closed(sock), b"")
+            self.assertTrue(is_open(holder), "refusal disturbed the name's holder")
+            holder.close()
+            sock, ack = join_when_slot_free(server.port, "farmer01")
+            with sock:
+                self.assertEqual(ack.payload, b"\x01")
+
+    def test_simultaneous_hellos_for_one_name_admit_exactly_one(self) -> None:
+        spellings = ["Racer001", "racer001", "RACER001", "rAcEr001"]
+        results = race(self, [spellings[i % 4] for i in range(12)])
+        try:
+            acks = [r for _, r in results if r.opcode == OP_HELLO_ACK]
+            rejects = [r for _, r in results if r.opcode == OP_HELLO_REJECT]
+            self.assertEqual([ack.payload for ack in acks], [b"\x01"])
+            self.assertEqual(len(rejects), 11)
+            self.assertEqual({reject_reason(r) for r in rejects}, {USERNAME_TAKEN})
+        finally:
+            for sock, _ in results:
+                sock.close()
+
+    def test_simultaneous_hellos_for_shared_names_and_slots(self) -> None:
+        # Six names, each sent twice in different case, racing for four slots.
+        names = [f"{prefix}{i}" for i in range(6) for prefix in ("Racer00", "RACER00")]
+        results = race(self, names)
+        try:
+            acks = [(name, r) for name, (_, r) in zip(names, results) if r.opcode == OP_HELLO_ACK]
+            rejects = [r for _, r in results if r.opcode == OP_HELLO_REJECT]
+            self.assertEqual(
+                sorted(ack.payload for _, ack in acks),
+                [b"\x01", b"\x02", b"\x03", b"\x04"],
+            )
+            self.assertEqual(len({name.lower() for name, _ in acks}), 4)
+            self.assertEqual(len(rejects), 8)
+            self.assertLessEqual(
+                {reject_reason(r) for r in rejects}, {SERVER_FULL, USERNAME_TAKEN}
+            )
+        finally:
+            for sock, _ in results:
+                sock.close()
 
 
 class OversizedFrames(unittest.TestCase):

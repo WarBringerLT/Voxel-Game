@@ -27,6 +27,11 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D24 | Purchasable irregular plots; price size × rectangularity; tiers ~10/15/4–5/3 | PLOTS, VISION |
 | D25 | Vehicle + attachment stores + mechanic; config-only upgrades (no mesh v1) | SHOPS_AND_UPGRADES, VISION |
 | D26 | Primary layout `07-homestead-map-v1.png`; hills/dips; collection hubs; no fence/label/vehicle/legend on map art | ART_DIRECTION, MAP_UI, PLOTS |
+| D27 | Usernames unique per server: a colliding join is refused (`HelloReject` 7 `USERNAME_TAKEN`) and the client prompts a rename with only **Disconnect** / **Change & Connect** | `docs/multiplayer/PACKET_DESIGN.md`, `docs/multiplayer/UX.md` |
+
+**D27, owner's words (2026-12-11):** "Usernames if they collide on the server reject the join and prompt the client to rename as that name in this server is already taken and "Disconnect" or "Change & Connect" will be the only available buttons that will attempt reconnect with the new username".
+
+Readings the owner did not spell out: names compare **without letter case** (`Bob` = `bob`; owner told, no objection recorded yet); the accepted new name **replaces the saved username** (not yet confirmed by owner).
 
 ### Proposed (awaiting owner ack — see CONCEPT_LEAD.md)
 

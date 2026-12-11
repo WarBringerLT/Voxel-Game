@@ -21,7 +21,10 @@ async def _run(host: str, port: int) -> None:
     try:
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     except NotImplementedError:
-        # Windows event loops have no signal handlers; Ctrl+C still works.
+        # Windows ProactorEventLoop has no add_signal_handler. Ctrl+C still
+        # reaches us: asyncio.run installs a SIGINT handler that cancels this
+        # task and wakes the loop (set_wakeup_fd), then main() catches
+        # KeyboardInterrupt. SIGTERM is not available the same way on Windows.
         pass
     try:
         await stop.wait()
