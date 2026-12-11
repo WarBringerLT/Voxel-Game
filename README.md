@@ -13,7 +13,7 @@ cargo build --release
 cargo test --workspace
 ```
 
-The game binary is `target/release/voxel_game` (`voxel_game.exe` on Windows). Today it opens the GPU device, logs the adapter it selected, runs a self-test and exits; see [engine/README.md](engine/README.md). On Windows use [scripts/windows/build_release.bat](scripts/windows/build_release.bat).
+The game binary is `target/release/voxel_game` (`voxel_game.exe` on Windows). Default run opens a window, loads the walkable test map, and ray-marches it with first-person controls; see [game/README.md](game/README.md). On Windows use [scripts/windows/build_release.bat](scripts/windows/build_release.bat) then `voxel_game.exe --require-nvidia`.
 
 ## Locked highlights
 
@@ -50,4 +50,4 @@ Windows helpers: [scripts/windows/README.md](scripts/windows/README.md).
 
 ## Status
 
-Stage 0 docs are complete; Stage 1 engine work has started. Next playable gate is the **walkable test build** (window + test map + player + marcher) in [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md) — see roadmap & work packages.
+Stage 0 docs are complete; Stage 1 engine work is in progress. **WP-I01** walkable test build (window + `walkable_test_01` + player + marcher + F3 overlay) is on `main` when merged; Stage 1 exit (LOD, cascades, `homestead_01`, E11) remains in [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md).

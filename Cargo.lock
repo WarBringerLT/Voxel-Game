@@ -1902,6 +1902,8 @@ dependencies = [
  "voxel-bricks",
  "voxel-march",
  "voxel-perf-hud",
+ "voxel-player",
+ "voxel-walkable-map",
  "voxel_engine",
 ]
 
