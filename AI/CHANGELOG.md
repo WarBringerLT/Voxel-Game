@@ -257,8 +257,6 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `assets/maps/homestead_01/README.md` documents the stock id; Stage 1 does not fill full-map density.
 - Tests: stock id load, envelope/residency, spawn air+underfoot, landmark block probes.
 - Branch: `cursor/wp-c02-homestead-fixture-ae43` · **Merged** #29 (`686d93a`)
-<<<<<<< HEAD
-=======
 
 ## 2026-12-11 — WP-E03 height map
 
@@ -267,4 +265,3 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Existing BrickMap APIs for marcher/player unchanged. Unit + API tests cover single-column write/clear and bulk multi-column updates.
 - Docs: ENGINE Brick map API, DATA `height_map` runtime note, WORK_PACKAGES E03 status, HANDOFF claim.
 - Branch: `cursor/wp-e03-height-map-cd6a`
->>>>>>> 571e810 (feat(bricks): WP-E03 per-column height map)
