@@ -154,6 +154,21 @@ fn fifth_player_is_server_full() {
 }
 
 #[test]
+fn username_taken_is_typed() {
+    let server = ChildServer::spawn();
+    let holder = hello_with_timeouts(server.addr(), "Farmer01", short_timeouts()).unwrap();
+    let err = hello_with_timeouts(server.addr(), "FARMER01", short_timeouts()).unwrap_err();
+    match err {
+        HelloError::Rejected(RejectReason::UsernameTaken) => {}
+        other => panic!("expected USERNAME_TAKEN, got {other}"),
+    }
+    // A free name still works while the holder stays connected.
+    let other = hello_with_timeouts(server.addr(), "Farmer02", short_timeouts()).unwrap();
+    assert_eq!(other.peer_id, 2);
+    drop(holder);
+}
+
+#[test]
 fn bad_username_from_server_decodes_as_reject() {
     // The public API refuses bad names before connect; exercise the wire path
     // with a crafted Hello from the conformance vectors.

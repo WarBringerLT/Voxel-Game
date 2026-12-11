@@ -30,8 +30,11 @@ match hello("127.0.0.1:43933", "Farmer01") {
     Err(HelloError::Rejected(RejectReason::VersionMismatch)) => { /* version mismatch */ }
     Err(HelloError::Rejected(RejectReason::ServerFull)) => { /* full */ }
     Err(HelloError::Rejected(RejectReason::BadUsername)) => { /* bad user */ }
+    Err(HelloError::Rejected(RejectReason::UsernameTaken)) => {
+        // Join UI: Disconnect / Change & Connect (UX.md); new TCP + Hello
+    }
     Err(HelloError::Rejected(RejectReason::Unknown(_))) => {
-        // Forward-compatible: show a generic error (e.g. future username-taken code)
+        // Forward-compatible: show a generic connection error
     }
     Err(HelloError::Rejected(_)) => { /* other known codes → generic */ }
     Err(HelloError::Io(_)) => { /* generic connection error */ }

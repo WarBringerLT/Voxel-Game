@@ -13,9 +13,15 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `docs/multiplayer/UX.md` "Name already taken" is the full client contract for WP-U05 (prompt, **Disconnect** / **Change & Connect**, saved username). Owner's words in `AI/DECISIONS.md` D27 and `AI/USER_REQUIREMENTS.md`.
 - Branch: `cursor/username-taken-reject-1fc1`
 
+## 2026-12-11 — WP-N03 follow-up: lockfile + USERNAME_TAKEN
+
+- Restored `voxel-net` in `Cargo.lock` (dropped by the #14 merge onto main; broke `cargo --locked` on Windows CI).
+- Named `RejectReason::UsernameTaken` (wire 7 / D27); TCP + vector coverage; CLI hint for rename/reconnect.
+- Branch: `cursor/wp-n03-username-taken-lock-6f8d`
+
 ## 2026-12-11 — WP-N03 Hello client (`voxel-net`)
 
-- Added `engine/crates/voxel-net`: VXMP frame encode/decode, cleartext Hello client API, typed `HelloError` / `RejectReason` (unknown codes → `Unknown(u16)` until username-taken lands), CLI `vxmp_hello`.
+- Added `engine/crates/voxel-net`: VXMP frame encode/decode, cleartext Hello client API, typed `HelloError` / `RejectReason` (unknown codes → `Unknown(u16)`), CLI `vxmp_hello`. Merged as #14 (`cd9ff93`).
 - Tests: all `handshake_vectors.json` entries both ways, decoder property pass, live TCP against `python3 -m vxmp_server` (admit + SERVER_FULL + BAD_USERNAME).
 - Branch: `cursor/wp-n03-hello-client-6f8d`
 

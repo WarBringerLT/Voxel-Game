@@ -947,6 +947,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-net"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "voxel_engine"
 version = "0.1.0"
 dependencies = [

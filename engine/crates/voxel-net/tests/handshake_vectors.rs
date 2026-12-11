@@ -72,8 +72,8 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 fn every_server_to_client_vector_decodes() {
     let vectors = load();
     assert!(
-        vectors.server_to_client.len() >= 7,
-        "expected the packed reject + ack set"
+        vectors.server_to_client.len() >= 11,
+        "expected ack peers 1–4 plus the reject set including USERNAME_TAKEN"
     );
 
     for entry in &vectors.server_to_client {
@@ -83,26 +83,31 @@ fn every_server_to_client_vector_decodes() {
         assert!(prefix.frame_len <= MAX_FRAME_LEN);
         let frame = decode_frame(prefix, &bytes[PREFIX_LEN..]).expect(entry.name.as_str());
 
-        match entry.name.as_str() {
-            "hello_ack_peer_1" => {
-                let ack = decode_hello_ack(&frame).unwrap();
-                assert_eq!(ack.peer_id, 1);
-                assert_eq!(ack.session_id, parse_u64(&vectors.session_id));
-                if let Some(fields) = &entry.fields {
-                    assert_eq!(fields.peer_id, Some(1));
-                    assert_eq!(fields.seq, Some(1));
-                }
+        if entry.name.starts_with("hello_ack_peer_") {
+            let ack = decode_hello_ack(&frame).unwrap();
+            let expected_peer = entry
+                .fields
+                .as_ref()
+                .and_then(|f| f.peer_id)
+                .expect("ack vectors carry peer_id");
+            assert_eq!(ack.peer_id, expected_peer, "{}", entry.name);
+            assert_eq!(ack.session_id, parse_u64(&vectors.session_id));
+            if let Some(fields) = &entry.fields {
+                assert_eq!(fields.seq, Some(1));
             }
-            name if name.starts_with("hello_reject_") => {
-                let reason = decode_hello_reject(&frame).unwrap();
-                let expected = entry
-                    .fields
-                    .as_ref()
-                    .and_then(|f| f.reason)
-                    .expect("reject vectors carry a reason field");
-                assert_eq!(reason, RejectReason::from_u16(expected), "{name}");
+        } else if entry.name.starts_with("hello_reject_") {
+            let reason = decode_hello_reject(&frame).unwrap();
+            let expected = entry
+                .fields
+                .as_ref()
+                .and_then(|f| f.reason)
+                .expect("reject vectors carry a reason field");
+            assert_eq!(reason, RejectReason::from_u16(expected), "{}", entry.name);
+            if entry.name == "hello_reject_username_taken" {
+                assert_eq!(reason, RejectReason::UsernameTaken);
             }
-            other => panic!("unexpected server_to_client name: {other}"),
+        } else {
+            panic!("unexpected server_to_client name: {}", entry.name);
         }
     }
 }

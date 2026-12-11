@@ -130,6 +130,9 @@ fn print_error(err: &HelloError) {
                 RejectReason::VersionMismatch => "version mismatch",
                 RejectReason::ServerFull => "server full (4/4)",
                 RejectReason::BadUsername => "bad username",
+                RejectReason::UsernameTaken => {
+                    "username taken — reconnect with a different name (Join UI: Change & Connect)"
+                }
                 RejectReason::Malformed
                 | RejectReason::FrameTooLarge
                 | RejectReason::UnexpectedOpcode => "generic protocol error",
