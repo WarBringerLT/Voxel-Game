@@ -208,8 +208,12 @@ where
         lod_scale = lod::select_lod(lod_scale, t, options.lod);
 
         if options.skips.height {
-            if let Some(new_t) = height_skip_at_brick(origin, dir, t, brick, grid) {
-                if new_t > t + 1e-4 {
+            match height_air_action(origin, dir, t, brick, grid) {
+                HeightAirAction::None => {}
+                HeightAirAction::Miss => {
+                    return TraceResult { hit: None, stats };
+                }
+                HeightAirAction::Jump(new_t) => {
                     t = new_t;
                     lod_scale = lod::select_lod(lod_scale, t, options.lod);
                     pos = [
@@ -227,6 +231,33 @@ where
                         t_max_brick(pos[1], dir[1], brick[1]),
                         t_max_brick(pos[2], dir[2], brick[2]),
                     ];
+                    continue;
+                }
+                HeightAirAction::SkipXz => {
+                    // Above terrain / empty column: do not crawl empty Y bricks.
+                    let axis = if t_max[0] < t_max[2] { 0 } else { 2 };
+                    if !t_max[axis].is_finite() || t_max[axis] >= 1e29 {
+                        return TraceResult { hit: None, stats };
+                    }
+                    last_normal = match axis {
+                        0 => [-step[0], 0, 0],
+                        _ => [0, 0, -step[2]],
+                    };
+                    t = t_max[axis];
+                    brick[axis] += step[axis];
+                    t_max[axis] += t_delta[axis];
+                    lod_scale = lod::select_lod(lod_scale, t, options.lod);
+                    pos = [
+                        origin[0] + dir[0] * t,
+                        origin[1] + dir[1] * t,
+                        origin[2] + dir[2] * t,
+                    ];
+                    // Keep brick.y / t_max.y in sync with the ray (Y moved with t).
+                    brick[1] = floor_div(pos[1], BRICK_SIZE as f32);
+                    t_max[1] = t_max_brick(pos[1], dir[1], brick[1]);
+                    if !t.is_finite() || t > 8192.0 {
+                        break;
+                    }
                     continue;
                 }
             }
@@ -478,32 +509,95 @@ fn height_entry_t(origin: [f32; 3], dir: [f32; 3], grid: &ColumnSkipGrid) -> Opt
     }
 }
 
-fn height_skip_at_brick(
+/// Height-map air actions (video: jump empty space above column max).
+enum HeightAirAction {
+    None,
+    /// Pure +Y (or no XZ motion) above terrain → sky miss.
+    Miss,
+    /// Jump down onto `max_solid_y + 1`.
+    Jump(f32),
+    /// Above max / empty column: advance only in XZ (no empty-Y crawl).
+    SkipXz,
+}
+
+fn height_grid_xz_bounds(grid: &ColumnSkipGrid) -> (f32, f32, f32, f32) {
+    let xmin = grid.origin_bx as f32 * BRICK_SIZE as f32;
+    let xmax = (grid.origin_bx + grid.size_x as i32) as f32 * BRICK_SIZE as f32;
+    let zmin = grid.origin_bz as f32 * BRICK_SIZE as f32;
+    let zmax = (grid.origin_bz + grid.size_z as i32) as f32 * BRICK_SIZE as f32;
+    (xmin, xmax, zmin, zmax)
+}
+
+/// True when the ray can still intersect the height-grid XZ rectangle at some t' ≥ t.
+fn ray_may_enter_height_grid_xz(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    t: f32,
+    grid: &ColumnSkipGrid,
+) -> bool {
+    let (xmin, xmax, zmin, zmax) = height_grid_xz_bounds(grid);
+    let ox = origin[0] + dir[0] * t;
+    let oz = origin[2] + dir[2] * t;
+    let mut t0 = 0.0f32;
+    let mut t1 = f32::INFINITY;
+    for (o, d, mn, mx) in [(ox, dir[0], xmin, xmax), (oz, dir[2], zmin, zmax)] {
+        if d.abs() < 1e-8 {
+            if o < mn || o > mx {
+                return false;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let mut a = (mn - o) * inv;
+        let mut b = (mx - o) * inv;
+        if a > b {
+            std::mem::swap(&mut a, &mut b);
+        }
+        t0 = t0.max(a);
+        t1 = t1.min(b);
+        if t0 > t1 {
+            return false;
+        }
+    }
+    t1 >= 0.0
+}
+
+fn height_air_action(
     origin: [f32; 3],
     dir: [f32; 3],
     t: f32,
     brick: [i32; 3],
     grid: &ColumnSkipGrid,
-) -> Option<f32> {
+) -> HeightAirAction {
+    let ix = brick[0] - grid.origin_bx;
+    let iz = brick[2] - grid.origin_bz;
+    let outside = ix < 0 || iz < 0 || ix as u32 >= grid.size_x || iz as u32 >= grid.size_z;
+    if outside {
+        // Past coverage: miss unless the ray can still re-enter the grid XZ.
+        if ray_may_enter_height_grid_xz(origin, dir, t, grid) {
+            return HeightAirAction::SkipXz;
+        }
+        return HeightAirAction::Miss;
+    }
     let col = grid.column(brick[0], brick[2]);
-    if col.is_empty() {
-        return None;
-    }
-    let max_by = floor_div_i(col.max_solid_y, BRICK_SIZE);
-    if brick[1] <= max_by {
-        return None;
-    }
-    if dir[1] >= 0.0 {
-        // Above terrain and going up — nothing to hit in this column.
-        return None;
-    }
-    let top = col.max_solid_y as f32 + 1.0;
-    let t_plane = (top - origin[1]) / dir[1];
-    if t_plane > t && t_plane.is_finite() {
-        Some(t_plane)
+    let above = if col.is_empty() {
+        true
     } else {
-        None
+        let max_by = floor_div_i(col.max_solid_y, BRICK_SIZE);
+        brick[1] > max_by
+    };
+    if !above {
+        return HeightAirAction::None;
     }
+    if !col.is_empty() && dir[1] < -1e-8 {
+        let top = col.max_solid_y as f32 + 1.0;
+        let t_plane = (top - origin[1]) / dir[1];
+        if t_plane > t + 1e-4 && t_plane.is_finite() {
+            return HeightAirAction::Jump(t_plane);
+        }
+    }
+    // Sky / empty / level air: skip whole empty vertical stacks via XZ faces.
+    HeightAirAction::SkipXz
 }
 
 fn ray_brick_aabb_entry(
@@ -807,5 +901,108 @@ mod tests {
         let cam = CameraSnapshot::new(eye, 0.0, -0.45);
         let hit = trace_brick_map(&map, eye, cam.forward().to_array());
         assert!(hit.is_none(), "looking north past map edge should miss");
+    }
+
+    fn flat_grass_pad() -> BrickMap {
+        let mut map = BrickMap::new();
+        map.fill(
+            VoxelBox::from_min_size(VoxelPos::new(-192, -8, -192), [384, 9, 384]),
+            2,
+        )
+        .unwrap();
+        map.fill(
+            VoxelBox::from_min_size(VoxelPos::new(-192, 0, -192), [384, 1, 384]),
+            3,
+        )
+        .unwrap();
+        map
+    }
+
+    /// Looking straight up from player eye must not burn ~max_steps empty Y bricks.
+    #[test]
+    fn skyward_ray_above_grass_skips_empty_y_stacks() {
+        let map = flat_grass_pad();
+        let eye = [0.0, 63.992_126, -20.0];
+        let dir = [0.0, 1.0, 0.0];
+        let baseline = trace_brick_map_stats(&map, eye, dir, TraceOptions::baseline());
+        let skipped = trace_brick_map_stats(&map, eye, dir, TraceOptions::with_skips());
+        assert!(baseline.hit.is_none() && skipped.hit.is_none());
+        assert!(
+            skipped.stats.brick_steps <= 4,
+            "pure +Y sky should miss in a few height skips, got {}",
+            skipped.stats.brick_steps
+        );
+        assert!(
+            skipped.stats.total() < baseline.stats.total(),
+            "height XZ/sky skip must beat baseline: baseline={} skipped={}",
+            baseline.stats.total(),
+            skipped.stats.total()
+        );
+        eprintln!(
+            "sky +Y steps: baseline {} → skips {} (brick {}/{})",
+            baseline.stats.total(),
+            skipped.stats.total(),
+            baseline.stats.brick_steps,
+            skipped.stats.brick_steps
+        );
+    }
+
+    /// Pitch-up ray: height XZ skip beats baseline Y-crawl through empty air.
+    #[test]
+    fn pitch_up_above_grass_cheaper_with_height_xz_skip() {
+        let map = flat_grass_pad();
+        let eye = [0.0, 63.992_126, -20.0];
+        let dir = CameraSnapshot::new(eye, 0.0, 0.55).forward().to_array();
+        let baseline = trace_brick_map_stats(&map, eye, dir, TraceOptions::baseline());
+        let skipped = trace_brick_map_stats(&map, eye, dir, TraceOptions::with_skips());
+        assert!(baseline.hit.is_none() && skipped.hit.is_none());
+        assert!(
+            skipped.stats.brick_steps < baseline.stats.brick_steps,
+            "XZ height skip should cut brick steps: baseline={} skipped={}",
+            baseline.stats.brick_steps,
+            skipped.stats.brick_steps
+        );
+        assert!(
+            skipped.stats.brick_steps < 80,
+            "pitch-up miss should stay well under max_steps, got {}",
+            skipped.stats.brick_steps
+        );
+        eprintln!(
+            "pitch-up steps: baseline {} → skips {} (brick {}/{})",
+            baseline.stats.total(),
+            skipped.stats.total(),
+            baseline.stats.brick_steps,
+            skipped.stats.brick_steps
+        );
+    }
+
+    /// Pitch-up ray must stay in the same order as steep look-down (sky must not dominate).
+    #[test]
+    fn sky_look_not_much_costlier_than_ground_look() {
+        let map = flat_grass_pad();
+        let eye = [0.0, 63.992_126, -20.0];
+        let down = CameraSnapshot::new(eye, 0.0, -0.55).forward().to_array();
+        let up = CameraSnapshot::new(eye, 0.0, 0.55).forward().to_array();
+        let opts = TraceOptions::with_skips();
+        let ground = trace_brick_map_stats(&map, eye, down, opts);
+        let sky = trace_brick_map_stats(&map, eye, up, opts);
+        assert!(ground.hit.is_some(), "pitch down hits grass");
+        assert!(sky.hit.is_none(), "pitch up is sky");
+        assert!(
+            sky.stats.total() <= 64,
+            "sky steps {} should stay modest with height XZ skips",
+            sky.stats.total()
+        );
+        assert!(
+            sky.stats.total() as f32 <= (ground.stats.total() as f32) * 20.0 + 16.0,
+            "sky steps {} should not dwarf ground steps {}",
+            sky.stats.total(),
+            ground.stats.total()
+        );
+        eprintln!(
+            "ground vs sky steps: ground {} sky {}",
+            ground.stats.total(),
+            sky.stats.total()
+        );
     }
 }

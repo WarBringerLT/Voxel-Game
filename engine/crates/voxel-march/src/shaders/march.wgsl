@@ -196,11 +196,26 @@ fn select_lod(prev: i32, distance: f32) -> i32 {
         return 1;
     }
     let d = max(distance, 0.0);
+    let enter2 = frame.lod_enter * 2.0;
+    let exit2 = frame.lod_exit * 2.0;
+    // Ring 0 (1×) → ring 1 (2×) → ring 2 (4×) with hysteresis.
     if (prev == 1 && d >= frame.lod_enter) {
+        return select(4, 2, d >= enter2);
+    }
+    if (prev == 2) {
+        if (d >= enter2) {
+            return 4;
+        }
+        if (d < frame.lod_exit) {
+            return 1;
+        }
         return 2;
     }
-    if (prev == 2 && d < frame.lod_exit) {
-        return 1;
+    if (prev == 4) {
+        if (d < exit2) {
+            return select(1, 2, d < frame.lod_exit);
+        }
+        return 4;
     }
     return prev;
 }
@@ -400,11 +415,79 @@ fn reinit_brick_dda(
     return floor_brick(pos);
 }
 
+fn column_in_grid(bx: i32, bz: i32) -> bool {
+    let ix = bx - frame.height_origin_bx;
+    let iz = bz - frame.height_origin_bz;
+    return ix >= 0 && iz >= 0 && u32(ix) < frame.height_size_x && u32(iz) < frame.height_size_z;
+}
+
+fn column_above_terrain(brick: vec3<i32>, col: vec2<i32>) -> bool {
+    // Empty column (min > max) or brick Y above column max solid brick.
+    if (col.x > col.y) {
+        return true;
+    }
+    let max_by = i32(floor(f32(col.y) / BRICK_SIZE));
+    return brick.y > max_by;
+}
+
+fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bool {
+    let xmin = f32(frame.height_origin_bx) * BRICK_SIZE;
+    let xmax = f32(frame.height_origin_bx + i32(frame.height_size_x)) * BRICK_SIZE;
+    let zmin = f32(frame.height_origin_bz) * BRICK_SIZE;
+    let zmax = f32(frame.height_origin_bz + i32(frame.height_size_z)) * BRICK_SIZE;
+    let ox = origin.x + dir.x * t;
+    let oz = origin.z + dir.z * t;
+    var t0 = 0.0;
+    var t1 = 1e30;
+    // X slab
+    if (abs(dir.x) < 1e-8) {
+        if (ox < xmin || ox > xmax) {
+            return false;
+        }
+    } else {
+        let inv = 1.0 / dir.x;
+        var a = (xmin - ox) * inv;
+        var b = (xmax - ox) * inv;
+        if (a > b) {
+            let tmp = a;
+            a = b;
+            b = tmp;
+        }
+        t0 = max(t0, a);
+        t1 = min(t1, b);
+        if (t0 > t1) {
+            return false;
+        }
+    }
+    // Z slab
+    if (abs(dir.z) < 1e-8) {
+        if (oz < zmin || oz > zmax) {
+            return false;
+        }
+    } else {
+        let inv = 1.0 / dir.z;
+        var a = (zmin - oz) * inv;
+        var b = (zmax - oz) * inv;
+        if (a > b) {
+            let tmp = a;
+            a = b;
+            b = tmp;
+        }
+        t0 = max(t0, a);
+        t1 = min(t1, b);
+        if (t0 > t1) {
+            return false;
+        }
+    }
+    return t1 >= 0.0;
+}
+
 fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
     var steps = 0u;
     var t = 0.0;
     var lod_scale = 1;
 
+    // Downward entry: jump onto the height plane when starting in open air.
     if (skip_height() && dir.y < -1e-8) {
         let bp0 = floor_brick(origin);
         let col0 = column_at(bp0.x, bp0.z);
@@ -436,11 +519,41 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
         steps = steps + 1u;
         lod_scale = select_lod(lod_scale, t);
 
-        if (skip_height() && dir.y < -1e-8) {
+        // Height-map air jumps: above column max (or empty) → no empty-Y crawl.
+        // Looking down jumps onto the plane; sky/level advances XZ only (video height map).
+        if (skip_height()) {
+            if (!column_in_grid(brick.x, brick.z)) {
+                if (!ray_may_enter_height_grid_xz(origin, dir, t)) {
+                    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
+                }
+                // May re-enter the map XZ — XZ-skip without Y crawl.
+                let axis_xz = select(2, 0, t_max.x < t_max.z);
+                let t_face = select(t_max.z, t_max.x, axis_xz == 0);
+                if (t_face >= 1e29) {
+                    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
+                }
+                if (axis_xz == 0) {
+                    brick.x += step.x;
+                    t = t_max.x;
+                    t_max.x += t_delta.x;
+                } else {
+                    brick.z += step.z;
+                    t = t_max.z;
+                    t_max.z += t_delta.z;
+                }
+                lod_scale = select_lod(lod_scale, t);
+                pos = origin + dir * t;
+                brick.y = i32(floor(pos.y / BRICK_SIZE));
+                t_max.y = t_max_brick(pos.y, dir.y, brick.y);
+                if (t > 8192.0) {
+                    break;
+                }
+                continue;
+            }
             let col = column_at(brick.x, brick.z);
-            if (col.x <= col.y) {
-                let max_by = i32(floor(f32(col.y) / BRICK_SIZE));
-                if (brick.y > max_by) {
+            if (column_above_terrain(brick, col)) {
+                var handled = false;
+                if (col.x <= col.y && dir.y < -1e-8) {
                     let top = f32(col.y) + 1.0;
                     let t_plane = (top - origin.y) / dir.y;
                     if (t_plane > t + 1e-4) {
@@ -453,9 +566,35 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
                             t_max_brick(pos.y, dir.y, brick.y),
                             t_max_brick(pos.z, dir.z, brick.z),
                         );
-                        continue;
+                        handled = true;
                     }
                 }
+                if (!handled) {
+                    // XZ macro skip — pure vertical sky misses immediately.
+                    let axis_xz = select(2, 0, t_max.x < t_max.z);
+                    let t_face = select(t_max.z, t_max.x, axis_xz == 0);
+                    if (t_face >= 1e29) {
+                        return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
+                    }
+                    if (axis_xz == 0) {
+                        brick.x += step.x;
+                        t = t_max.x;
+                        t_max.x += t_delta.x;
+                    } else {
+                        brick.z += step.z;
+                        t = t_max.z;
+                        t_max.z += t_delta.z;
+                    }
+                    lod_scale = select_lod(lod_scale, t);
+                    pos = origin + dir * t;
+                    brick.y = i32(floor(pos.y / BRICK_SIZE));
+                    t_max.y = t_max_brick(pos.y, dir.y, brick.y);
+                    if (t > 8192.0) {
+                        break;
+                    }
+                    continue;
+                }
+                continue;
             }
         }
 
@@ -543,6 +682,7 @@ fn cascade_lit(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
 
     var p = pos + sun * 0.35;
     for (var i = 0u; i < max_taps; i++) {
+        // Above-max samples use column height only (no cube DDA through grass).
         p = p + sun * stride;
         if (p.y > 4096.0) {
             break;
@@ -550,6 +690,7 @@ fn cascade_lit(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
         let bx = i32(floor(p.x / BRICK_SIZE));
         let bz = i32(floor(p.z / BRICK_SIZE));
         let col = column_at(bx, bz);
+        // Occlude only when the sample is at/below column max solid/grass height.
         if (col.x <= col.y && f32(col.y) + 0.05 > p.y) {
             return 0.32;
         }

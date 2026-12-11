@@ -1,27 +1,28 @@
 # voxel-march (WP-E06 + WP-E07 + WP-E08 + WP-E10)
 
-Primary **ray marcher** into the E04 swapchain, plus **skips + step heatmap**, **LOD ring 1**, and **cascade shadow default**. Brick upload / budgets live in [`voxel-upload`](../voxel-upload) (WP-E05); this crate re-exports that API and wraps residency with E07 column skips.
+Primary **ray marcher** into the E04 swapchain, plus **skips + step heatmap**, **LOD rings**, and **cascade shadow default**. Brick upload / budgets live in [`voxel-upload`](../voxel-upload) (WP-E05); this crate re-exports that API and wraps residency with E07 column skips.
 
 ## Skips (WP-E07)
 
 | Layer | Behaviour |
 |---|---|
 | Empty-brick | Page-table miss / empty local AABB → no cube DDA |
-| Height | Column max solid Y (interim grid until WP-E03) jumps rays down onto terrain |
+| Height | Column max solid Y: jump down onto terrain; **XZ macro jumps** above max / empty so sky rays do not crawl empty Y |
 | Canopy | Ray ↔ per-brick solid AABB before cube DDA |
 
-CPU A/B: `trace_brick_map_stats` with `TraceOptions::baseline()` vs `with_skips()`.
+CPU A/B: `trace_brick_map_stats` with `TraceOptions::baseline()` vs `with_skips()`. Sky: `skyward_ray_above_grass_skips_empty_y_stacks`.
 
 **F4** toggles the ray-step heatmap in `voxel_game` (cool = few steps, hot = many).
 
-## LOD ring 1 (WP-E08)
+## LOD rings (WP-E08)
 
 | Ring | Virtual cube | When |
 |---|---|---|
 | 0 | 1× | Near — ray distance below enter (with hysteresis) |
-| 1 | 2× | Far — OR of 2³ fine cells; DDA steps by 2 |
+| 1 | 2× | Mid — OR of 2³ fine cells; DDA steps by 2 |
+| 2 | 4× | Far — `2×` ring1 enter/exit (derived); DDA steps by 4 |
 
-Hysteresis: promote to 2× only past `ring1_enter`; demote to 1× only inside `ring1_exit` (`exit < enter`). Defaults ~256 / 192 cubes; `LodConfig::OFF` disables. GPU uniforms `lod_enter` / `lod_exit` (enter ≤ 0 ⇒ off).
+Hysteresis: promote past enter; demote inside exit (`exit < enter`). Defaults **96 / 72** cubes (ring2 at 192 / 144); `LodConfig::OFF` disables. GPU uniforms `lod_enter` / `lod_exit` (enter ≤ 0 ⇒ off).
 
 CPU: `TraceOptions::with_lod(cfg)` · `select_lod` · tests `lod_near_is_fine_far_is_coarse_and_cuts_voxel_steps`.
 

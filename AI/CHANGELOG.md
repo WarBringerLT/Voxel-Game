@@ -285,3 +285,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Fix: `game/src/session.rs` boot session mode-switches Menu → Walkable inside one `app::run`. New Game / Continue no longer `request_exit`. `--walkable` / smokes still call `app::run` once.
 - Tests: menu play actions do not request exit; session routing contract. Docs: ENGINE one-loop invariant, game README, MENUS_AND_FLOW.
 - Branch: `cursor/fix-event-loop-menu-play-3ecf`
+
+## 2026-12-11 — Marcher height/sky skips + LOD ring 2 (VG-46)
+
+- Audit: empty-brick, downward height plane jump, canopy AABB, LOD ring1, cascade column-max were already in `march.wgsl`; **sky/level rays above grass still crawled empty Y** up to `max_steps` because height skip only ran when `dir.y < 0`.
+- Fix: above-max / empty columns use **XZ macro jumps** (miss when the ray cannot re-enter the height grid); pure +Y sky misses in 1 brick step. LOD defaults 96/72 + derived ring2 4×.
+- CPU A/B (flat pad, eye ≈64): sky +Y 512→1; pitch-up 512→29; ground vs sky 3 vs 29.
+- Branch: `cursor/marcher-height-sky-skip-0860`
