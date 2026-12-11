@@ -1839,6 +1839,7 @@ dependencies = [
  "pollster",
  "voxel-blocks",
  "voxel-bricks",
+ "voxel-upload",
  "voxel_engine",
  "wgpu",
 ]
@@ -1880,6 +1881,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-upload"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "log",
+ "voxel-blocks",
+ "voxel-bricks",
+]
+
+[[package]]
 name = "voxel-walkable-map"
 version = "0.1.0"
 dependencies = [
@@ -1895,6 +1906,7 @@ dependencies = [
  "log",
  "pollster",
  "thiserror 2.0.21",
+ "voxel-upload",
  "wgpu",
  "winit",
 ]

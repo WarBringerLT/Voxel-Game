@@ -22,7 +22,7 @@ use voxel_engine::app::{
 use voxel_engine::gpu::AdapterPolicy;
 use voxel_engine::input::KeyCode;
 use voxel_march::{
-    CameraSnapshot, FlyCamera, MarchRenderer, MarchView, batch_all_bricks, drain_upload_batch,
+    CameraSnapshot, FlyCamera, MarchRenderer, MarchView, UploadQueue, batch_all_bricks,
     upload_channel,
 };
 use voxel_perf_hud::{DisplayInfo, PerfOverlay};
@@ -421,6 +421,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
         world: BrickMap,
         player: PlayerController,
         upload_tx: Sender<voxel_march::BrickUploadBatch>,
+        upload_queue: UploadQueue,
         overlay_enabled: Arc<AtomicBool>,
         heatmap_enabled: Arc<AtomicBool>,
         logged_motion: bool,
@@ -434,8 +435,9 @@ fn run_walkable(cli: Cli) -> ExitCode {
             handle_debug_toggles(step, &self.overlay_enabled, &self.heatmap_enabled);
             let input = player_input_from_step(step);
             self.player.fixed_update(step.dt, &input, &self.world);
-            let batch = drain_upload_batch(&mut self.world);
-            if !batch.updates.is_empty() {
+            self.upload_queue.enqueue_dirty(&mut self.world);
+            let batch = self.upload_queue.take_budgeted();
+            if !batch.is_empty() {
                 let _ = self.upload_tx.send(batch);
             }
             let (mx, mz) = (input.move_x, input.move_z);
@@ -480,6 +482,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
             world,
             player,
             upload_tx,
+            upload_queue: UploadQueue::with_default_budget(),
             overlay_enabled: overlay_for_sim,
             heatmap_enabled: heatmap_for_sim,
             logged_motion: false,

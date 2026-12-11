@@ -68,7 +68,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOut {
     return out;
 }
 
-/// Must match `mix3_page` in `upload.rs` (CPU page-table insert).
+/// Must match `mix3_page` in `voxel-upload` (CPU page-table insert).
 fn mix3(x: i32, y: i32, z: i32) -> u32 {
     var h = u32(x) * 0x9E3779B9u;
     h = (h ^ u32(y)) * 0xC2B2AE3Du;

@@ -201,10 +201,17 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 
 - Root cause of 3060 beige frames (bricks resident, F3 only): CPU page-table used 64-bit `mix3`, WGSL used 32-bit → ~0% key agreement, so `brick_slot` always missed; plus fog used `length(far - eye)` (always ≫ `fog_end`) so every pixel became fog beige.
 - Fix (stacked on WP-E07 / PR #28): align `mix3_page` with shader; stop far-plane fog; sync WGSL uniforms to vec4 layout. Does **not** duplicate E07’s brick entry-`t` fix.
-- Lavapipe `--march-smoke` capture shows solid voxels. Branch: `cursor/fix-blank-walkable-march-a314`
+- Lavapipe `--march-smoke` capture shows solid voxels. Branch: `cursor/fix-blank-walkable-march-a314` · **Merged** #30 (`8ca7e9e`)
 
 ## 2026-12-11 — Walkable demo camera off-map (sky-only captures)
 
 - After hash/fog fix, `--walkable --demo-input` captures were still sky-only (3060 + lavapipe): marcher was fine; demo **W held 1.5 s** at real walk speed (~4.5 m/s) across a **~9.75 m** pad, walking off +Z into void before capture. Pitch 0 from ~64-voxel eye height also aims most of the frame at horizon/sky.
 - Fix: pad-safe demo script (look down ~0.5 rad, short W/D), log `walkable pose` at tick 120, unit test that demo look hits ground. Lavapipe xvfb capture shows green terrain after fix.
-- Branch: `cursor/fix-walkable-demo-camera-1af5`
+- Branch: `cursor/fix-walkable-demo-camera-1af5` · **Merged** #34 (`232573f`)
+
+## 2026-12-11 — WP-E05 full budgeted GPU upload
+
+- Added `engine/crates/voxel-upload`: `UploadBudget` / `UploadQueue` (per-frame brick + MB caps), dirty coalesce, `UploadCounters`, `ResidentBricks` atlas mirror, `required_device_limits()` floors; page-table `mix3_page` matches WGSL (#30); `GpuBrickHeader` includes E07 AABBs (112 B).
+- `voxel_engine::gpu` merges those floors into wgpu `Limits` (clamped to the adapter). `voxel-march` re-exports the upload API and wraps residency with E07 column skips; walkable sim drains via the budgeted queue.
+- Tests: synthetic dirty storm respects caps; counters queryable; repeat edits do not grow resident unboundedly; page-hash vectors.
+- Branch: `cursor/wp-e05-budgeted-upload-bad4`

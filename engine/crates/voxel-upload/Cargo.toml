@@ -1,0 +1,15 @@
+[package]
+name = "voxel-upload"
+description = "WP-E05 budgeted CPU→GPU brick upload: caps, dirty drain, residency, counters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+log = "0.4"
+voxel-blocks = { path = "../voxel-blocks" }
+voxel-bricks = { path = "../voxel-bricks" }
+
+[dev-dependencies]

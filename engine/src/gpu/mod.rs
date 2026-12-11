@@ -186,8 +186,11 @@ impl GpuContext {
             );
         }
 
+        // WP-E05: raise storage/buffer floors for the brick atlas (clamped to the adapter).
+        let required_limits = upload_device_limits(&adapter);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("voxel_engine device"),
+            required_limits,
             ..Default::default()
         }))
         .map_err(|source| GpuError::RequestDevice {
@@ -261,6 +264,17 @@ fn summarize(adapters: &[wgpu::Adapter]) -> Vec<AdapterSummary> {
         .iter()
         .map(|adapter| AdapterSummary::from(&adapter.get_info()))
         .collect()
+}
+
+/// Merges WP-E05 atlas minimums into wgpu defaults, then clamps to the adapter.
+fn upload_device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let request = voxel_upload::required_device_limits();
+    let mut limits = wgpu::Limits::default();
+    limits.max_storage_buffer_binding_size = limits
+        .max_storage_buffer_binding_size
+        .max(request.max_storage_buffer_binding_size);
+    limits.max_buffer_size = limits.max_buffer_size.max(request.max_buffer_size);
+    limits.or_worse_values_from(&adapter.limits())
 }
 
 #[cfg(test)]

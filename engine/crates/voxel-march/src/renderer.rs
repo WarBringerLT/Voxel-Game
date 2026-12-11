@@ -40,12 +40,15 @@ struct FrameUniforms {
     _pad: [u32; 2],
 }
 
-/// Last-frame counters for E12 / acceptance HUD (walkable minimum).
+/// Last-frame counters for E12 / acceptance HUD (WP-E05 + E06).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MarchHudCounters {
     pub resident_bricks: u32,
     pub uploads_last_frame: u32,
+    pub upload_bytes_last_frame: u64,
     pub upload_bytes_total: u64,
+    /// Dirty bricks still queued on the sim side when last reported (optional).
+    pub dirty_pending: u32,
     /// 1 when step heatmap is on (F4).
     pub heatmap_enabled: u32,
 }
@@ -230,15 +233,23 @@ impl MarchRenderer {
     /// Applies any pending upload batches (call at start of each frame).
     pub fn poll_uploads(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut uploads = 0u32;
+        let mut bytes = 0u64;
         while let Ok(batch) = self.upload_rx.try_recv() {
+            bytes += batch.upload_bytes;
             uploads += self.resident.apply_batch(&batch);
         }
         self.hud.uploads_last_frame = uploads;
+        self.hud.upload_bytes_last_frame = bytes;
         self.hud.resident_bricks = self.resident.brick_count;
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
         if uploads > 0 || self.resident.brick_count > 0 {
             self.write_brick_buffers(device, queue);
         }
+    }
+
+    /// Lets the sim publish remaining dirty-queue depth for the HUD.
+    pub fn set_dirty_pending(&mut self, dirty_pending: u32) {
+        self.hud.dirty_pending = dirty_pending;
     }
 
     /// Seeds the resident set synchronously (e.g. before the render loop starts).

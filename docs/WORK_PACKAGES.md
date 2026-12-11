@@ -85,11 +85,12 @@ P00 (player) ─────────────→ I01
 - **Parallel-safe:** with E02, E12, C06 authoring, N*
 
 ### WP-E05 — Budgeted GPU upload
+- **Status:** walkable minimum shipped with E06/I01; **full package** in `engine/crates/voxel-upload` (caps + counters)
 - **Docs:** [PERFORMANCE.md](architecture/PERFORMANCE.md) VRAM + upload bucket; ENGINE GPU upload strategy
 - **Depends on:** E02, E04 (device/queue; surface optional for headless upload tests)
-- **Owns:** CPU→GPU brick page/atlas upload path; per-frame caps (bricks and MB); dirty-brick drain; HUD counters for dirty bricks / upload MB (may feed E12)
-- **Walkable minimum (required by E06/I01):** enough of this package (or an E06-owned interim) to get **all bricks of the small C06 test map** onto the GPU once (and again after test edits if any). Caps, staging rings, and eviction may be stubs.
-- **Deferred to post-walkable / full E05:** strict bricks/MB/frame caps under edit storms; double-buffer; warm-residency interplay with S01; production HUD wiring beyond counters E12 can read
+- **Owns:** crate `voxel-upload` — CPU→GPU brick page/atlas upload path; per-frame caps (bricks and MB); dirty-brick drain via [`UploadQueue`]; HUD counters for dirty bricks / upload MB (feeds E12 / `MarchHudCounters`); raises device storage/buffer limit floors for the atlas
+- **Walkable minimum (required by E06/I01):** enough of this package (or an E06-owned interim) to get **all bricks of the small C06 test map** onto the GPU once (and again after test edits if any). Caps, staging rings, and eviction may be stubs. **Shipped** with `voxel-march` E05-min; full caps live in `voxel-upload`.
+- **Deferred (later):** double-buffer staging rings; warm-residency interplay with S01 eviction policy
 - **wgpu:** raise `device` limits above defaults as needed for the atlas/buffers (E01 left defaults). Do **not** add the `wgsl` feature here — E06 owns that
 - **Done when (full package):** capped upload respected under a synthetic dirty storm; counters visible or queryable; no unbounded VRAM growth on repeat edits
 - **Done when (walkable minimum):** C06 map bricks resident on GPU; E06 can march them

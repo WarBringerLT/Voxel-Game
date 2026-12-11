@@ -98,7 +98,7 @@ frame_ms ≈ present
 | Shadows / sunbeams | ≤ 3.0 ms |
 | Sim | ≤ 2.0 ms |
 | Debris CPU tier | ≤ 1.0 ms else GPU plan |
-| GPU upload | ≤ 1.5 ms (capped bricks/MB) |
+| GPU upload | ≤ 1.5 ms (capped bricks/MB; default **256 bricks or 1 MiB**/frame via `voxel-upload::UploadBudget`) |
 | UI | ≤ 0.5 ms |
 
 ---

@@ -1,0 +1,79 @@
+//! Atlas sizes and device-limit requests (no wgpu dependency).
+
+use crate::resident::MAX_RESIDENT_BRICKS;
+use voxel_bricks::BRICK_VOXELS;
+
+/// Approximate GPU payload per brick: 512-bit mask (64 B) + `u16` cells (1024 B).
+pub const fn brick_payload_bytes() -> u64 {
+    64 + (BRICK_VOXELS as u64 * 2)
+}
+
+/// `GpuBrickHeader` size: pos(16) + mask(64) + aabb_min(16) + aabb_max(16) = 112 B.
+pub const fn brick_header_bytes() -> u64 {
+    112
+}
+
+/// Packed cell atlas: two `u16` per `u32` word → `BRICK_VOXELS/2` words × 4 B.
+pub const fn atlas_cells_bytes() -> u64 {
+    MAX_RESIDENT_BRICKS as u64 * (BRICK_VOXELS as u64 / 2) * 4
+}
+
+pub const fn atlas_headers_bytes() -> u64 {
+    MAX_RESIDENT_BRICKS as u64 * brick_header_bytes()
+}
+
+pub const fn atlas_page_table_bytes() -> u64 {
+    crate::resident::PAGE_TABLE_SIZE as u64 * 4
+}
+
+/// Total GPU brick atlas footprint (page table + headers + cells).
+pub const fn atlas_total_bytes() -> u64 {
+    atlas_page_table_bytes() + atlas_headers_bytes() + atlas_cells_bytes()
+}
+
+/// Plain-number limits for `voxel_engine::gpu` to merge into wgpu `Limits`.
+///
+/// Values are **minimums we need**. The engine clamps them to the adapter and
+/// never drops below wgpu defaults for unrelated fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceLimitRequest {
+    pub max_storage_buffer_binding_size: u64,
+    pub max_buffer_size: u64,
+}
+
+/// Headroom multiplier on the largest atlas buffer (cascades / staging later).
+const ATLAS_LIMIT_HEADROOM: u64 = 2;
+
+const fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+/// Storage/buffer sizes required for the resident brick atlas (WP-E05).
+pub const fn required_device_limits() -> DeviceLimitRequest {
+    let largest = max_u64(
+        atlas_cells_bytes(),
+        max_u64(atlas_headers_bytes(), atlas_page_table_bytes()),
+    );
+    let needed = largest.saturating_mul(ATLAS_LIMIT_HEADROOM);
+    // wgpu `Limits::default()` already allows 128 MiB storage bindings / 256 MiB
+    // buffers; raise the floor so an atlas growth still fits explicitly.
+    const DEFAULT_STORAGE: u64 = 128 << 20;
+    const DEFAULT_BUFFER: u64 = 256 << 20;
+    DeviceLimitRequest {
+        max_storage_buffer_binding_size: max_u64(needed, DEFAULT_STORAGE),
+        max_buffer_size: max_u64(needed, DEFAULT_BUFFER),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atlas_fits_inside_requested_limits() {
+        let req = required_device_limits();
+        assert!(req.max_storage_buffer_binding_size >= atlas_cells_bytes());
+        assert!(req.max_buffer_size >= atlas_cells_bytes());
+        assert!(atlas_total_bytes() < req.max_storage_buffer_binding_size);
+    }
+}

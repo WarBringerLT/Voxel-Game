@@ -1,6 +1,6 @@
 [package]
 name = "voxel-march"
-description = "WP-E05-min GPU brick upload + WP-E06 primary ray marcher + WP-E07 skips/heatmap"
+description = "WP-E06 primary ray marcher + WP-E07 skips (consumes WP-E05 voxel-upload)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ glam = "0.30"
 log = "0.4"
 voxel-blocks = { path = "../voxel-blocks" }
 voxel-bricks = { path = "../voxel-bricks" }
+voxel-upload = { path = "../voxel-upload" }
 # wgsl on the leaf crate; `voxel_engine` gets the same feature from WP-E06.
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
 voxel_engine = { path = "../.." }

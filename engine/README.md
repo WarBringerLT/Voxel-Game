@@ -61,6 +61,6 @@ The GPU tests run in parallel on purpose, and `contexts_open_from_several_thread
 
 ## Not here yet
 
-Window and thread model (WP-E04), GPU upload (WP-E05), ray marcher (WP-E06) and later packages. `GpuContext` has no surface; WP-E04 should drop adapters that fail `Adapter::is_surface_supported` before ranking.
+Window and thread model (WP-E04), budgeted GPU upload (`voxel-upload`, WP-E05), ray marcher (WP-E06) and later packages. `GpuContext` raises storage/buffer limit floors for the brick atlas (WP-E05) and has no surface; WP-E04 drops adapters that fail `Adapter::is_surface_supported` before ranking.
 
 Other leaf crates: [`crates/`](crates/README.md).

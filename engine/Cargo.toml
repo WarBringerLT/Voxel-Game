@@ -10,6 +10,8 @@ publish.workspace = true
 log = "0.4"
 pollster = "1"
 thiserror = "2"
+# WP-E05: atlas size → device limit floors (no marcher / wgsl coupling).
+voxel-upload = { path = "crates/voxel-upload" }
 # Vulkan is the only compiled backend: the stack lock is "Rust + wgpu (Vulkan)"
 # (docs/ux/SETTINGS.md), so DX12/GL/Metal are left out on purpose.
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }

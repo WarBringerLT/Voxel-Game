@@ -1,0 +1,33 @@
+//! WP-E05 budgeted CPU→GPU brick upload.
+//!
+//! # Integration
+//!
+//! | Role | Type | Contract |
+//! |---|---|---|
+//! | Sim drain | [`UploadQueue`] | `enqueue_dirty` each tick; `take_budgeted` → send [`BrickUploadBatch`] |
+//! | Bootstrap | [`batch_all_bricks`] | Uncapped initial residency (C06 / fixtures) |
+//! | Render | [`ResidentBricks`] | Apply batches; reuse slots; free on remove |
+//! | HUD / E12 | [`UploadCounters`] | Dirty pending, last-frame bricks/MB, totals |
+//! | Device | [`DeviceLimitRequest`] | Raise wgpu storage/buffer limits for the atlas |
+//!
+//! Coordinates match [`voxel_bricks`]. Page-table size must match `voxel-march` WGSL.
+//!
+//! Non-scope: WGSL feature (E06), leave-world debris draw (E09).
+
+#![forbid(unsafe_code)]
+
+mod batch;
+mod budget;
+mod limits;
+mod resident;
+
+pub use batch::{
+    BrickGpuUpdate, BrickUploadBatch, GpuBrickHeader, GpuBrickRecord, batch_all_bricks,
+    drain_upload_batch, upload_channel,
+};
+pub use budget::{UploadBudget, UploadCounters, UploadQueue};
+pub use limits::{
+    DeviceLimitRequest, atlas_cells_bytes, atlas_headers_bytes, atlas_page_table_bytes,
+    atlas_total_bytes, brick_payload_bytes, required_device_limits,
+};
+pub use resident::{MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks, mix3_page, page_hash};
