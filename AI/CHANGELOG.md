@@ -234,4 +234,4 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `voxel-march`: `ShadowTechnique` (Cascades default / Ray taps stub / Off) + Medium `ShadowQuality`; GPU samples cascaded heightfield/brick-mip sun occlusion from the interim column max-Y grid (near/mid/far strides). Shares uniforms with E08 LOD (208 B frame uniforms).
 - `voxel_game --shadow cascades|ray-taps|off`; **F5** cycles technique until WP-U02 settings UI.
 - CPU `heightfield_cascade_lit` unit tests; docs ENGINE/PERFORMANCE/WORK_PACKAGES.
-- Branch: `cursor/wp-e10-cascade-shadows-7e6a` (PR #35); rebased onto E05 #32 + E08 #36 + NDC Y #37.
+- Branch: `cursor/wp-e10-cascade-shadows-7e6a` · **Merged** #35 (`82a2f83`)
