@@ -30,20 +30,24 @@ Warm: pipelines, audio, settings, stock map catalog, optional username load.
 
 Escape hatch (ash/raw Vulkan) only if wgpu blocks a critical path — do not dual-maintain early.
 
-## Default graphics preset (reference laptop)
+## Default graphics preset (reference laptop + art direction)
 
-| Setting | Default |
-|---|---|
-| Resolution | 1920×1080 |
-| Render scale | 100% |
-| Render distance | Medium (LOD rings fit 3060) |
-| Fog | Medium |
-| **Shadow technique** | **Cascades** (heightfield/brick-mip) |
-| Shadow quality | Medium |
-| Sunbeams | Low |
-| Clouds | Low |
-| Debris quality | Medium |
-| VSync | On |
+Defaults bias **golden-hour pastoral** look ([../art/ART_DIRECTION.md](../art/ART_DIRECTION.md)).
+
+| Setting | Default | Art intent |
+|---|---|---|
+| Resolution | 1920×1080 | |
+| Render scale | 100% | |
+| Render distance | Medium (LOD rings fit 3060) | Haze owns far hills |
+| Fog quality | **High** (warm gold/cream tint `#D6C78F`) | Volumetric haze |
+| Fog colour bias | Golden-hour warm | Not cool grey |
+| **Shadow technique** | **Cascades** | Long readable shadows |
+| Shadow quality | Medium | Soft length without 3060 melt |
+| Sunbeams | **Medium** | Godrays through haze |
+| Clouds | Low | Soft wisps when sky clear |
+| Time-of-day bias | Golden-hour default | Optional midday later |
+| Debris quality | Medium | Dense crop cuts |
+| VSync | On | |
 
 Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM conscious).
 
@@ -59,10 +63,12 @@ Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM consc
 | Render scale | slider 50–100% | Internal pixels |
 | Render distance | slider/dropdown | LOD + stream radii |
 | LOD bias | slider | Ring enter shift |
-| Fog quality | Low/Med/High | March/noise |
+| Fog quality | Low/Med/High | Warm haze density / noise |
+| Fog tint | advanced / preset | Golden `#D6C78F` default vs neutral |
 | **Shadow technique** | Cascades / Ray taps / Off | PERFORMANCE shadow section |
-| Shadow quality | Off/Low/Med/High | Cascade res or tap caps |
-| Sunbeams | Off/Low/High | Sample budget |
+| Shadow quality | Off/Low/Med/High | Cascade res; long-shadow read |
+| Sunbeams | Off/Low/Med/High | Godray budget through haze |
+| Time of day | slider/preset | Golden-hour default |
 | Clouds quality | Off/Low/Med/High | Sky budget |
 | Max ray steps | advanced | Hard cap |
 | Debris quality | dropdown | Crowd / GPU plan density |

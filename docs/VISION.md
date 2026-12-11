@@ -4,9 +4,11 @@
 
 **Voxel-Game** is a broad **farming simulator** on a **custom cube-first** voxel engine (**Rust + wgpu**) — inch cubes, **8³** bricks, LOD rings, leave-world debris, ground piles, and an **A★ lawnmower → bunker silo** onboarding loop. Solid **single-player**; up to **4-player coop** (TCP).
 
+**Look:** golden-hour pastoral voxels — saturated gold crops, lush greens, red tractor/roofs, cream house + brown barn, dense cuttable foliage, long shadows, warm volumetric haze — see [art/ART_DIRECTION.md](art/ART_DIRECTION.md).
+
 ## A★ fantasy (**LOCKED**)
 
-House + grass field → free **lawnmower** → **rake/collector** → dump **bunker silo** (visual fill) → at **≥80%** of field objective dumped, one-shot **£3000** start money → lease better kit → own later.
+House + grass/gold field → free **lawnmower** → **rake/collector** → dump **bunker silo** (visual fill) → at **≥80%** of field objective dumped, one-shot **£3000** start money → lease better kit → own later.
 
 ## Locked decisions (Stage 0)
 
@@ -27,17 +29,19 @@ House + grass field → free **lawnmower** → **rake/collector** → dump **bun
 | 13 | Networking: **TCP only** | **LOCKED** |
 | 14 | `homestead_01` default envelope **320 m × 320 m** playable | **LOCKED** (art may place within) |
 | 15 | MP session crypto: **X25519 + ChaCha20-Poly1305** + seq replay; framing **VXMP**/zstd/BLAKE3 chunk sync | **LOCKED** (≠ login auth) |
+| 16 | Art direction: golden-hour haze, dense inch foliage, house+barn+red tractor, gold/green/red palette | **LOCKED** — [art/ART_DIRECTION.md](art/ART_DIRECTION.md) |
 
 ## Remaining true opens
 
-1. Art layout of house / field / silo inside the 320 m envelope.  
+1. Exact prop placement of house / barn / field / silo / tracks inside the 320 m envelope (sketch in WORLD_AND_SAVES + CONCEPT_LEAD).  
 2. Keep silo visual fill after £3000 vs reset (default keep).  
 3. Lease fee placeholder values.  
-4. Optional later: TOFU host key pin / blind relay (not v1).
+4. Optional later: TOFU host key pin / blind relay (not v1).  
+5. Stage 2 field look: green scrub vs early gold wheat carpet (art open).
 
 ## Pillars
 
-Cubes + piles truth · A★ first · 3060 perf by ray steps · stock+delta saves · agent packages + `AI/` cache · TCP coop.
+Cubes + piles truth · A★ first · **golden-hour dense foliage look** · 3060 perf by ray steps · stock+delta saves · agent packages + `AI/` cache · TCP coop.
 
 ## Non-goals (early)
 
@@ -45,4 +49,4 @@ Full FS ferment/lime chains in Stage 2 · auth/matchmaking · UDP · multi-map �
 
 ## Related
 
-[ROADMAP.md](ROADMAP.md) · [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md) · [research/](research/) · [../AI/](../AI/)
+[ROADMAP.md](ROADMAP.md) · [art/ART_DIRECTION.md](art/ART_DIRECTION.md) · [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md) · [research/](research/) · [../AI/](../AI/)

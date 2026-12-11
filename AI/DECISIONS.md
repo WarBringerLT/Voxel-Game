@@ -22,5 +22,6 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D16 | MP framing magic `VXMP`, LE, zstd bulk, chunked delta sync + BLAKE3 | PACKET_DESIGN, PROTOCOL |
 | D17 | Session crypto: X25519 ECDH + ChaCha20-Poly1305 + seq replay; **≠ login auth** | SECURITY |
 | D18 | v1 **server-mediated** keys (relay can read); host still world authority | SECURITY, ARCHITECTURE |
+| D19 | Art direction: golden-hour dense pastoral voxels (refs in `docs/art/refs/`) | ART_DIRECTION, VISION |
 
 Update VISION when adding rows.

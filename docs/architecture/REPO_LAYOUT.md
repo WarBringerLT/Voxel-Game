@@ -20,6 +20,7 @@ Voxel-Game/
 │   ├── ux/
 │   ├── gameplay/
 │   ├── content/
+│   ├── art/                    # ART_DIRECTION + refs/ look-targets
 │   └── multiplayer/            # Coop architecture, protocol, UX
 ├── assets/
 │   ├── maps/                   # homestead_01 (future)

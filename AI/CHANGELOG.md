@@ -2,6 +2,13 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Art direction from owner refs
+
+- Added `docs/art/ART_DIRECTION.md` + `docs/art/refs/` (6 PNGs copied; store originals intact).
+- Locked golden-hour haze, dense inch foliage, house+barn+red tractor, gold/green/red palette.
+- Updated VISION, WORLD_AND_SAVES layout sketch, BLOCKS (append IDs), PERFORMANCE dense-foliage, SETTINGS fog/sunbeams defaults.
+- PR: https://github.com/WarBringerLT/Voxel-Game/pull/1
+
 ## 2026-12-11 — Deep multiplayer packet/crypto design
 
 - Added `docs/multiplayer/PACKET_DESIGN.md` (magic `VXMP`, opcodes, zstd, chunked delta transfer, seq).

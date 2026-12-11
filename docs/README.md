@@ -10,7 +10,8 @@
 | [architecture/](architecture/) | Engine, perf, streaming, worlds, physics, layout |
 | [ux/](ux/) | Menus, saves, settings |
 | [gameplay/](gameplay/) | A★ loop |
-| [content/](content/) | Blocks |
+| [content/](content/) | Blocks / palette |
+| [art/](art/) | Art direction + reference stills |
 | [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto) |
 | [research/](research/) | Cited technique summaries |
 | [../AI/](../AI/) | Agent cache (not contracts) |

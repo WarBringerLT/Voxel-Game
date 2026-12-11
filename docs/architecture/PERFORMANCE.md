@@ -118,6 +118,23 @@ Crowd → GPU plans; field-scale → mass piles ([PHYSICS.md](PHYSICS.md)).
 
 ---
 
+## Dense foliage (art direction)
+
+Owner refs show **carpet-density** wheat/flowers at inch scale ([../art/ART_DIRECTION.md](../art/ART_DIRECTION.md)). On the 3060 this is the stress case (tractor-in-field FPS pain class).
+
+| Rule | Why |
+|---|---|
+| Cut never keeps motion in world bricks | Avoid 70× syncs/cube |
+| Canopy min/max + brick AABB | Rays skip thin stalk bricks when possible |
+| Cascades for shadows (not uncapped stalk rays) | Golden-hour long shadows without crawl |
+| Haze owns far field | LOD can coarsen gold carpets early |
+| Auto-quality: sunbeams → fog quality before nuking near crop read | Preserve fantasy |
+| Mass mow → GPU plans + piles | Full-field cut |
+
+Instrument `primary_steps` in dense gold fields as a named benchmark scene (WP-E11).
+
+---
+
 ## Profiling hooks (Stage 1+)
 
 HUD: primary/shadow costs, bricks resident/uploaded, debris mode, VRAM estimate, working-set MB, ray-step heatmap.
