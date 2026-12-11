@@ -227,4 +227,4 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - After demo-camera #34, 3060 walkable capture showed green/brown voxels but **ground in the upper half** and grey void below (upside-down / under-the-plane). Pitch, LH `look_to_lh` / `perspective_lh`, and PPM blit were fine.
 - Root cause: march fullscreen UV is built from wgpu Y-up clip (`uv = pos·0.5 + 0.5`), but `fs_main` reconstructed `ndc.y = 1 − uv.y·2` (top-left UV assumption) → vertical flip of primary rays.
 - Fix: `ndc = uv·2 − 1` (no extra Y flip). Headless regression: looking-down camera puts more sky-like colour at texture row ~0 than near the bottom. Docs: ENGINE.md NDC note. **Does not** touch `voxel-player` / ground collision (VG-41).
-- Branch: `cursor/fix-fp-orientation-ndc-y-3439`
+- Branch: `cursor/fix-fp-orientation-ndc-y-3439` · **Merged** #37 (`854c458`)
