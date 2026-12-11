@@ -2,10 +2,17 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Unique usernames per server (D27)
+
+- Server refuses a `Hello` whose name a connected player holds (any letter case) with new `HelloReject` reason 7 `USERNAME_TAKEN`; a full server still answers `SERVER_FULL` first; of racing same-name Hellos exactly one is admitted.
+- `docs/multiplayer/UX.md` "Name already taken" is the full client contract for WP-U05 (prompt, **Disconnect** / **Change & Connect**, saved username). Owner's words in `AI/DECISIONS.md` D27 and `AI/USER_REQUIREMENTS.md`.
+- Branch: `cursor/username-taken-reject-1fc1`
+
 ## 2026-12-11 — GitHub Actions CI
 
 - Added `.github/workflows/ci.yml`: on every PR and every push to `main`, Rust build/test/clippy/fmt on Linux (GPU tests on software Vulkan, required to run), release build and tests on Windows, Python tests for `tools/voxelize` and `server` on both. Jobs a change cannot affect are skipped; the path rules are in the workflow's `changes` job.
 - Branch: `cursor/github-actions-ci-8464`
+
 
 ## 2026-12-11 — WP-N01 Python TCP hello
 

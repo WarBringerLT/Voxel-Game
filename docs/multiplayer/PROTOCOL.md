@@ -22,6 +22,7 @@ TCP connect :43933
 
 - Max **4** clients. The host is one of the four. A connection counts once its `Hello` is accepted and until its TCP connection closes.  
 - Username: 4–16 chars, `^[A-Za-z0-9]+$` — **no password/auth**. Checked per ASCII byte; a trailing newline or a non-ASCII letter or digit is invalid.  
+- Usernames are **unique per server**, compared without letter case. A `Hello` with a name a connected player holds is refused with `HelloReject` `USERNAME_TAKEN`; the client then offers a rename ([UX.md](UX.md#name-already-taken)).  
 - `Hello` / `HelloAck` / `HelloReject` are byte-exact in [PACKET_DESIGN.md](PACKET_DESIGN.md#handshake-wire-format-proto-10-byte-exact), with reject reason codes, the 10 s `Hello` deadline and test vectors ([handshake_vectors.json](handshake_vectors.json)).  
 - **Implemented so far:** WP-N01 covers the first two lifecycle lines in cleartext. `HelloAck` does not yet carry the X25519 key, and the server closes a connection that sends anything after `HelloAck`; `ClientEphemeral` onward is WP-N01b.  
 - Stock map agreed (`homestead_01`); **never** send full stock voxels — **deltas only**.
