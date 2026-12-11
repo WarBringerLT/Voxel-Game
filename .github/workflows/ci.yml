@@ -203,7 +203,7 @@ jobs:
 
       # Hosted Windows runners have no Vulkan driver, so this cannot run the
       # GPU self-test. It checks that the linked .exe starts, and that without
-      # a driver it reports "no adapter" (exit 1) instead of crashing.
+      # a driver it exits with its own GPU error (exit 1) instead of crashing.
       - name: Start voxel_game.exe
         run: |
           ./target/release/voxel_game.exe --help
@@ -211,8 +211,8 @@ jobs:
           ./target/release/voxel_game.exe || code=$?
           case "$code" in
             0) echo "::notice title=Vulkan on Windows::This runner had a Vulkan adapter and the self-test passed on it." ;;
-            1) echo "Exit 1: no usable Vulkan adapter, as expected on a hosted Windows runner." ;;
-            *) echo "::error title=voxel_game.exe::Exit code $code; expected 0 (self-test passed) or 1 (no adapter)."
+            1) echo "Exit 1 (GPU failure, reported above). Expected here: hosted Windows runners have no Vulkan driver." ;;
+            *) echo "::error title=voxel_game.exe::Exit code $code; expected 0 (self-test passed) or 1 (GPU failure)."
                exit 1 ;;
           esac
 
