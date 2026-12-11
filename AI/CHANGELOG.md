@@ -18,7 +18,6 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Added `.github/workflows/ci.yml`: on every PR and every push to `main`, Rust build/test/clippy/fmt on Linux (GPU tests on software Vulkan, required to run), release build and tests on Windows, Python tests for `tools/voxelize` and `server` on both. Jobs a change cannot affect are skipped; the path rules are in the workflow's `changes` job.
 - Branch: `cursor/github-actions-ci-8464`
 
-
 ## 2026-12-11 — WP-N01 Python TCP hello
 
 - Added `server/vxmp_server/` (Python 3.10+, stdlib only): `VXMP` framing on TCP :43933, `Hello` / `HelloAck` / `HelloReject`, username check, max 4 players.
@@ -112,3 +111,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Locked gap fills D28–D36 (axes/handedness/units, Blender map, flag bits, `content_version`, roughness defaults, gravel, Vulkan-only v1, occupancy vs SOLID) without changing D01–D27.
 - Changelog rule → append at **bottom**; HANDOFF claims mark E01/C01/T01/N01/CI merged; `pull_latest.bat` ASCII-only echoes; REPO_LAYOUT tools lane; README notes `server/vxmp_server`.
 - Branch: `cursor/stage1-work-package-specs-7fad`
+
+## 2026-12-11 — WP-E02 8³ bricks + edits
+
+- Crate `voxel-bricks` (`engine/crates/voxel-bricks`): sparse `BrickMap`, Constant/Palette/Raw encodings, dirty-brick `drain_dirty`, `is_solid_at` / `box_hits_solid`, bulk `fill` / `write_box`.
+- Axes in `coords` match D28 (+X east, +Y up, +Z north, left-handed, inch voxels); ENGINE.md “Brick map API” + measured memory/bench numbers; linear index order X→Z→Y.
+- Branch: `cursor/wp-e02-voxel-bricks-198d` · PR #15

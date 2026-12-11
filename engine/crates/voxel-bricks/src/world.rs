@@ -29,7 +29,7 @@ use voxel_blocks::{AIR, BlockId};
 
 use crate::brick::{Brick, BrickMask};
 use crate::coords::{
-    BRICK_VOXELS, BrickPos, ChunkPos, PosHasher, VoxelBox, VoxelPos, Aabb, chunk_range_len,
+    Aabb, BRICK_VOXELS, BrickPos, ChunkPos, PosHasher, VoxelBox, VoxelPos, chunk_range_len,
     for_each_brick_span, gather_brick,
 };
 use crate::solid::SolidTable;
@@ -295,12 +295,10 @@ impl BrickMap {
     /// set. Order is unspecified. A `revision` of 0 means the brick was
     /// removed and the GPU page (if any) should be freed.
     pub fn drain_dirty(&mut self) -> Vec<DirtyBrick> {
-        let out = self
-            .dirty
+        self.dirty
             .drain()
             .map(|(pos, revision)| DirtyBrick { pos, revision })
-            .collect();
-        out
+            .collect()
     }
 
     /// True when the voxel at `pos` is solid according to the solid table.
@@ -675,9 +673,7 @@ mod tests {
     fn write_box_and_read_box_match() {
         let mut map = BrickMap::new();
         let region = VoxelBox::new(VoxelPos::new(-4, 2, 5), VoxelPos::new(12, 6, 9));
-        let ids: Vec<BlockId> = (0..region.volume() as u16)
-            .map(|i| (i % 7) + 1)
-            .collect();
+        let ids: Vec<BlockId> = (0..region.volume() as u16).map(|i| (i % 7) + 1).collect();
         assert_eq!(map.write_box(region, &ids).unwrap(), region.volume());
         assert_eq!(map.read_box(region), ids);
         // Second write of the same data changes nothing.

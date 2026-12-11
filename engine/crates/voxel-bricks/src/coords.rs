@@ -240,7 +240,6 @@ impl VoxelPos {
     pub const fn offset(self, dx: i32, dy: i32, dz: i32) -> Self {
         Self::new(self.x + dx, self.y + dy, self.z + dz)
     }
-
 }
 
 impl BrickPos {
@@ -624,8 +623,11 @@ impl Aabb {
         let mut lo = [0i32; 3];
         let mut hi = [0i32; 3];
         for axis in 0..3 {
-            // Written so that a NaN on either side fails the test.
-            if !(self.max[axis] > self.min[axis]) {
+            // NaN on either side is incomparable → empty.
+            if self.max[axis]
+                .partial_cmp(&self.min[axis])
+                .is_none_or(|o| o != std::cmp::Ordering::Greater)
+            {
                 return None;
             }
             lo[axis] = self.min[axis].floor() as i32;
@@ -639,7 +641,8 @@ impl Aabb {
 /// Reads one row of `out`/`ids` style dense storage: the offset of the first
 /// cell of the row that starts at box-relative `d` (row component 0).
 pub(crate) fn dense_row_offset(size: [u32; 3], d: [u32; 3]) -> usize {
-    d[ROW] as usize + size[ROW] as usize * (d[COLUMN] as usize + size[COLUMN] as usize * d[LAYER] as usize)
+    d[ROW] as usize
+        + size[ROW] as usize * (d[COLUMN] as usize + size[COLUMN] as usize * d[LAYER] as usize)
 }
 
 /// Copies the 8³ ids of the brick whose minimum corner is at box-relative
@@ -671,13 +674,28 @@ mod tests {
     #[test]
     fn floor_division_on_negative_coordinates() {
         assert_eq!(VoxelPos::new(-1, -8, -9).brick(), BrickPos::new(-1, -1, -2));
-        assert_eq!(VoxelPos::new(-1, -128, -129).chunk(), ChunkPos::new(-1, -1, -2));
+        assert_eq!(
+            VoxelPos::new(-1, -128, -129).chunk(),
+            ChunkPos::new(-1, -1, -2)
+        );
         assert_eq!(VoxelPos::new(7, 8, 127).brick(), BrickPos::new(0, 1, 15));
         assert_eq!(VoxelPos::new(127, 128, 0).chunk(), ChunkPos::new(0, 1, 0));
-        assert_eq!(BrickPos::new(-1, -16, -17).chunk(), ChunkPos::new(-1, -1, -2));
-        assert_eq!(BrickPos::new(-1, 0, 2).min_voxel(), VoxelPos::new(-8, 0, 16));
-        assert_eq!(ChunkPos::new(-1, 0, 2).min_voxel(), VoxelPos::new(-128, 0, 256));
-        assert_eq!(ChunkPos::new(-1, 0, 2).min_brick(), BrickPos::new(-16, 0, 32));
+        assert_eq!(
+            BrickPos::new(-1, -16, -17).chunk(),
+            ChunkPos::new(-1, -1, -2)
+        );
+        assert_eq!(
+            BrickPos::new(-1, 0, 2).min_voxel(),
+            VoxelPos::new(-8, 0, 16)
+        );
+        assert_eq!(
+            ChunkPos::new(-1, 0, 2).min_voxel(),
+            VoxelPos::new(-128, 0, 256)
+        );
+        assert_eq!(
+            ChunkPos::new(-1, 0, 2).min_brick(),
+            BrickPos::new(-16, 0, 32)
+        );
     }
 
     #[test]
@@ -780,8 +798,14 @@ mod tests {
             Some(([0, 0, 0], [5, 2, 128]))
         );
         assert_eq!(b.clip_to_chunk(ChunkPos::new(1, 0, 0)), None);
-        assert_eq!(b.chunk_range(), (ChunkPos::new(-1, 0, 0), ChunkPos::new(0, 1, 0)));
-        assert_eq!(chunk_range_len(ChunkPos::new(-1, 0, 0), ChunkPos::new(0, 1, 0)), 4);
+        assert_eq!(
+            b.chunk_range(),
+            (ChunkPos::new(-1, 0, 0), ChunkPos::new(0, 1, 0))
+        );
+        assert_eq!(
+            chunk_range_len(ChunkPos::new(-1, 0, 0), ChunkPos::new(0, 1, 0)),
+            4
+        );
 
         let huge = VoxelBox::new(
             VoxelPos::new(i32::MIN, i32::MIN, i32::MIN),
@@ -795,8 +819,14 @@ mod tests {
 
     #[test]
     fn world_to_voxel_floors() {
-        assert_eq!(VoxelPos::from_world([0.0, 0.999, 1.0]), VoxelPos::new(0, 0, 1));
-        assert_eq!(VoxelPos::from_world([-0.001, -1.0, -1.001]), VoxelPos::new(-1, -1, -2));
+        assert_eq!(
+            VoxelPos::from_world([0.0, 0.999, 1.0]),
+            VoxelPos::new(0, 0, 1)
+        );
+        assert_eq!(
+            VoxelPos::from_world([-0.001, -1.0, -1.001]),
+            VoxelPos::new(-1, -1, -2)
+        );
         assert_eq!(VoxelPos::new(-1, 2, 3).center(), [-0.5, 2.5, 3.5]);
         assert_eq!(meters_to_voxels(0.0254), 1.0);
         assert_eq!(voxels_to_meters(100.0), 2.54);
@@ -807,12 +837,18 @@ mod tests {
         let on_grid = Aabb::new([0.0, 1.0, -2.0], [2.0, 3.0, -1.0]);
         assert_eq!(
             on_grid.voxel_box(),
-            Some(VoxelBox::new(VoxelPos::new(0, 1, -2), VoxelPos::new(2, 3, -1)))
+            Some(VoxelBox::new(
+                VoxelPos::new(0, 1, -2),
+                VoxelPos::new(2, 3, -1)
+            ))
         );
         let off_grid = Aabb::new([0.5, 0.999, -0.5], [1.5, 1.001, 0.5]);
         assert_eq!(
             off_grid.voxel_box(),
-            Some(VoxelBox::new(VoxelPos::new(0, 0, -1), VoxelPos::new(2, 2, 1)))
+            Some(VoxelBox::new(
+                VoxelPos::new(0, 0, -1),
+                VoxelPos::new(2, 2, 1)
+            ))
         );
         assert_eq!(Aabb::new([0.0; 3], [1.0, 0.0, 1.0]).voxel_box(), None);
         assert_eq!(Aabb::new([0.0; 3], [1.0, -1.0, 1.0]).voxel_box(), None);

@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-use voxel_bricks::{
-    AIR, Aabb, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos, BlockId,
-};
+use voxel_bricks::{AIR, Aabb, BlockId, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos};
 
 /// Dense ground truth. Missing keys are air.
 struct Naive {
@@ -103,7 +101,11 @@ impl Rng {
 fn assert_agree(map: &BrickMap, naive: &Naive, samples: &[VoxelPos]) {
     for &pos in samples {
         assert_eq!(map.get(pos), naive.get(pos), "get {pos:?}");
-        assert_eq!(map.is_solid_at(pos), naive.is_solid_at(pos), "solid {pos:?}");
+        assert_eq!(
+            map.is_solid_at(pos),
+            naive.is_solid_at(pos),
+            "solid {pos:?}"
+        );
     }
 }
 
@@ -140,13 +142,7 @@ fn random_edits_match_naive() {
                     continue;
                 }
                 let ids: Vec<_> = (0..region.volume() as u16)
-                    .map(|_| {
-                        if rng.bool() {
-                            AIR
-                        } else {
-                            rng.u16(15) + 1
-                        }
-                    })
+                    .map(|_| if rng.bool() { AIR } else { rng.u16(15) + 1 })
                     .collect();
                 map.write_box(region, &ids).unwrap();
                 naive.write_box(region, &ids);
@@ -197,16 +193,13 @@ fn random_edits_match_naive() {
     // Final full agreement on every non-air cell the naive map knows.
     let cells: Vec<_> = naive.cells.keys().copied().collect();
     assert_agree(&map, &naive, &cells);
-    assert_eq!(
-        map.brick_count(),
-        {
-            let mut bricks = std::collections::HashSet::new();
-            for pos in naive.cells.keys() {
-                bricks.insert(pos.brick());
-            }
-            bricks.len()
+    assert_eq!(map.brick_count(), {
+        let mut bricks = std::collections::HashSet::new();
+        for pos in naive.cells.keys() {
+            bricks.insert(pos.brick());
         }
-    );
+        bricks.len()
+    });
 }
 
 #[test]

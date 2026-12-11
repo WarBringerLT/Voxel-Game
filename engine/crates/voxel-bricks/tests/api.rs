@@ -1,10 +1,10 @@
 //! Public-API tests a Wave-C caller can treat as the contract.
 
+use voxel_blocks::{BlockFlags, BlockTable};
 use voxel_bricks::{
     AIR, Aabb, BRICK_SIZE, BRICK_VOXELS, BrickEncoding, BrickMap, BrickPos, DirtyBrick, SolidTable,
     VoxelBox, VoxelPos, voxel_index_in_brick,
 };
-use voxel_blocks::{BlockFlags, BlockTable};
 
 #[test]
 fn get_defaults_to_air() {
@@ -75,10 +75,13 @@ fn drain_dirty_reports_create_edit_and_remove() {
     map.set(VoxelPos::new(0, 0, 0), 1);
     map.set(VoxelPos::new(1, 0, 0), 2);
     let dirty = map.drain_dirty();
-    assert_eq!(dirty, [DirtyBrick {
-        pos: BrickPos::new(0, 0, 0),
-        revision: 2, // two cell writes
-    }]);
+    assert_eq!(
+        dirty,
+        [DirtyBrick {
+            pos: BrickPos::new(0, 0, 0),
+            revision: 2, // two cell writes
+        }]
+    );
     assert!(map.drain_dirty().is_empty());
 
     // cell0 is already 1; a same-value write must not dirty.

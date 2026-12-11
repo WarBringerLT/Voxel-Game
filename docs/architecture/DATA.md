@@ -53,6 +53,7 @@ These are the values `voxel_blocks::BlockFlags::bits()` already returns. A seven
 - A cell is **occupied** when its `block_id` is not 0. The 512-bit brick mask and the ray marcher use occupancy.
 - A cell is **solid for collision** when its block has `SOLID`.
 - Every non-air starter block (IDs 1–29) has `SOLID`, so in Stage 1 the two sets are the same and collision may test occupancy. The package that adds the first occupied block without `SOLID` must switch collision queries to the flag in the same PR.
+- `voxel-bricks::BrickMap` defaults to “all non-air are solid” and switches to flag checks via `SolidTable::from_block_table` when a non-solid occupied block appears.
 
 **Open point: `voxel_model` reference.** DATA lists the field but no doc says what the reference is, and no starter block has one. Recommended: a model name string, resolved to `assets/models/<name>.vmodel`; add the key to `blocks.toml` and the loader together when the first block needs it.
 
@@ -68,19 +69,22 @@ Choose encoding per brick based on occupancy (encoder picks; decoder accepts all
 - Occupancy: **512-bit** bitmask recommended beside indices
 - Each cell: `u8` **local palette index** (0..15) **or** `u16` raw `block_id` if local palette overflows
 - Local palette header: up to 16 × `u16` block_ids
+- **Cell index order:** `index = x + 8·z + 64·y` (X fastest, then Z, then Y) — same order as [ENGINE.md](ENGINE.md) “Linear memory order”
 
-**Default Stage 1:** dense `u8` local indices + 16-entry palette (air included) + occupancy mask. Overflow brick upgrades to raw `u16` cells.
+**Default Stage 1 (implemented in `voxel-bricks`):** dense `u8` local indices + 16-entry palette (air included) + occupancy mask. Overflow brick upgrades to raw `u16` cells.
 
 ### B — Sparse run-length (RLE) (good for mostly-air or layered soil)
 
 - List of runs: `(start_morton or y-major index, length, block_id)`
 - Use when solid count < ~25% or when a brick is stratified (soil layers)
+- **Not implemented in WP-E02.** The runtime encoder picks Constant / Palette / Raw only. RLE remains a disk/network option for a later package; the in-memory API does not require it.
 
 ### C — Constant brick
 
 - Single `block_id` for all cells (bedrock slab, water later)
+- **Implemented:** uniform non-air bricks store no cell buffer (0 B heap payload)
 
-On disk / network: wrap with `encoding: u8` + `revision: u32`.
+On disk / network: wrap with `encoding: u8` + `revision: u32`. Runtime revisions live on `Brick::revision`; empty bricks are omitted from the map rather than encoded as constant air.
 
 ## Sparse world map
 

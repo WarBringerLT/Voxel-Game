@@ -7,9 +7,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use voxel_bricks::{
-    AIR, Aabb, BrickMap, VoxelBox, VoxelPos, BlockId,
-};
+use voxel_bricks::{AIR, Aabb, BlockId, BrickMap, VoxelBox, VoxelPos};
 
 fn millis(iters: u32, mut body: impl FnMut()) -> f64 {
     // Warmup.
@@ -58,9 +56,7 @@ fn main() {
 
     // Mixed write_box across brick seams.
     let mixed = VoxelBox::from_min_size(VoxelPos::new(-8, -8, -8), [32, 16, 32]);
-    let ids: Vec<BlockId> = (0..mixed.volume() as u16)
-        .map(|i| (i % 9) + 1)
-        .collect();
+    let ids: Vec<BlockId> = (0..mixed.volume() as u16).map(|i| (i % 9) + 1).collect();
     let write_ms = millis(20, || {
         let mut map = BrickMap::new();
         map.write_box(black_box(mixed), black_box(&ids)).unwrap();

@@ -2,10 +2,10 @@
 
 ## Current
 
-- **`main`** tip: Stage 0 docs + E01 (`edc3cc5`) + C01 + T01 + N01 (`8d31a9e`) + CI (`b87f2b4`).
+- **`main`** tip: Stage 0 + E01/C01/T01/N01/CI + walkable specs/axes D28–D36 (`0636b88`).
 - Owner 3060 check for E01 **passed** (2026-12-11 ~16:14 UTC): `build_release.bat` OK; RTX 3060 Laptop selected over integrated Radeon; GPU self-test passed.
 - Next playable gate: **walkable test build** (E02 / E04 / E05-min / E06 / P00 / C06 / E12 / I01) — see [../docs/WORK_PACKAGES.md](../docs/WORK_PACKAGES.md).
-- Docs PR branch for package specs: `cursor/stage1-work-package-specs-7fad`.
+- E02 in flight: PR #15 (`voxel-bricks`).
 
 ## Read first (new agents)
 
@@ -24,13 +24,14 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Cloud agent `198d` | WP-E02 | `voxel-bricks`; PR #15 `cursor/wp-e02-voxel-bricks-198d` |
 | Cloud agent `d5f2` | WP-E01 | **Merged** `edc3cc5`. Owner 3060 check **passed** 2026-12-11 |
 | Cloud agent `a0ba` | WP-C01 | **Merged** `b1a0fa4` |
 | Cloud agent `18b3` | WP-T01 | **Merged** `fac0f62` |
 | Cloud agent `1fc1` | WP-N01 | **Merged** `8d31a9e`; next N01b / N03 |
 | Cloud agent `8464` | CI | **Merged** `b87f2b4` (`.github/workflows/ci.yml`) |
 | _(PR #12)_ | D27 unique usernames | **Merged** `a534597` — server `USERNAME_TAKEN`; client rename = WP-U05 |
-| _(walkable in flight)_ | E02, E04, E12, N03, … | Claim here when starting; reconcile APIs after E02/E04 merge |
+| _(walkable in flight)_ | E04, E12, N03, … | Claim here when starting; cite E02 API after #15 merges |
 
 ## Do not
 

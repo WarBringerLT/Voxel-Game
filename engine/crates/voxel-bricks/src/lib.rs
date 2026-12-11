@@ -63,10 +63,11 @@ pub mod world;
 pub use brick::{Brick, BrickEncoding, BrickMask};
 pub use coords::{
     AXIS_EAST, AXIS_NORTH, AXIS_UP, Aabb, BRICK_SHIFT, BRICK_SIZE, BRICK_VOXELS, BrickPos,
-    CHUNK_BRICKS, CHUNK_BRICK_COUNT, CHUNK_BRICK_SHIFT, CHUNK_SHIFT, CHUNK_SIZE, ChunkPos,
-    LINEAR_AXIS_ORDER, VOXEL_SIZE_M, VoxelBox, VoxelPos, brick_index_in_chunk, brick_local_in_chunk,
-    meters_to_voxels, voxel_index_in_brick, voxel_local_in_brick, voxels_to_meters,
+    CHUNK_BRICK_COUNT, CHUNK_BRICK_SHIFT, CHUNK_BRICKS, CHUNK_SHIFT, CHUNK_SIZE, ChunkPos,
+    LINEAR_AXIS_ORDER, VOXEL_SIZE_M, VoxelBox, VoxelPos, brick_index_in_chunk,
+    brick_local_in_chunk, meters_to_voxels, voxel_index_in_brick, voxel_local_in_brick,
+    voxels_to_meters,
 };
 pub use solid::SolidTable;
-pub use world::{BrickMap, DirtyBrick, EditError, MAX_CHUNKS_PER_EDIT};
 pub use voxel_blocks::{AIR, BlockId};
+pub use world::{BrickMap, DirtyBrick, EditError, MAX_CHUNKS_PER_EDIT};

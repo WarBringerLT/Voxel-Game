@@ -24,9 +24,7 @@ use std::hash::{Hash, Hasher};
 
 use voxel_blocks::{AIR, BlockId};
 
-use crate::coords::{
-    BRICK_SIZE, BRICK_VOXELS, box_mask, for_each_local, voxel_index_in_brick,
-};
+use crate::coords::{BRICK_SIZE, BRICK_VOXELS, box_mask, for_each_local, voxel_index_in_brick};
 
 /// How a brick stores its 512 cell ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -300,9 +298,7 @@ impl Brick {
         debug_assert!(index < BRICK_VOXELS);
         match &self.storage {
             Storage::Constant(id) => *id,
-            Storage::Palette {
-                palette, cells, ..
-            } => palette[cells[index] as usize],
+            Storage::Palette { palette, cells, .. } => palette[cells[index] as usize],
             Storage::Raw(cells) => cells[index],
         }
     }
@@ -311,9 +307,7 @@ impl Brick {
     pub fn copy_cells(&self, out: &mut [BlockId; BRICK_VOXELS]) {
         match &self.storage {
             Storage::Constant(id) => out.fill(*id),
-            Storage::Palette {
-                palette, cells, ..
-            } => {
+            Storage::Palette { palette, cells, .. } => {
                 for (dst, &slot) in out.iter_mut().zip(cells.iter()) {
                     *dst = palette[slot as usize];
                 }
@@ -589,8 +583,8 @@ mod tests {
         assert_eq!(brick.get(0), 3);
         assert_eq!(brick.get(10), 4);
 
-        for i in 0..16 {
-            cells[i] = (i + 1) as BlockId;
+        for (i, cell) in cells.iter_mut().enumerate().take(16) {
+            *cell = (i + 1) as BlockId;
         }
         cells[16] = 20;
         let brick = Brick::from_cells(&cells).unwrap();
@@ -603,8 +597,8 @@ mod tests {
     fn palette_overflow_promotes_on_write() {
         // 15 non-air ids + air = 16 palette slots (full).
         let mut cells = [AIR; BRICK_VOXELS];
-        for i in 0..15 {
-            cells[i] = (i + 1) as BlockId;
+        for (i, cell) in cells.iter_mut().enumerate().take(15) {
+            *cell = (i + 1) as BlockId;
         }
         let mut brick = Brick::from_cells(&cells).unwrap();
         assert_eq!(brick.encoding(), BrickEncoding::Palette);
@@ -661,8 +655,8 @@ mod tests {
         let p = Brick::from_cells(&cells).unwrap();
         assert_eq!(p.encoding(), BrickEncoding::Palette);
         assert_eq!(p.payload_bytes(), 544);
-        for i in 0..16 {
-            cells[i] = (i + 1) as BlockId;
+        for (i, cell) in cells.iter_mut().enumerate().take(16) {
+            *cell = (i + 1) as BlockId;
         }
         cells[16] = 20;
         let r = Brick::from_cells(&cells).unwrap();
