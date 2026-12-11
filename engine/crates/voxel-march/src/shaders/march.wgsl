@@ -1127,8 +1127,21 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     albedo = albedo * (1.0 + (h1 - 0.5) * 0.32 * jitter_fade);
     albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(1.0 + (h2 - 0.5) * 0.12, 1.0, 1.0 - (h2 - 0.5) * 0.12), jitter_fade);
 
+    // Ground ramps: the 1-cube riser where a road / field climbs one cube
+    // is shaded like the top it belongs to, so gentle grades read as smooth
+    // instead of sliced into dark stripes. Walls, crops, props are taller
+    // than one cube and keep their side faces.
+    var n_shade = n;
+    if (n.y == 0.0 && is_ground_block(bid)) {
+        let up = vec3<i32>(0, 1, 0);
+        if (!solid_at(hit_cell + up) && solid_at(hit_cell + ni - up) && !solid_at(hit_cell + ni)) {
+            n_shade = vec3<f32>(0.0, 1.0, 0.0);
+        }
+    }
+    let n_ramp = n_shade.y > 0.5 && n.y == 0.0;
+
     let sun = sun_dir();
-    let ndl = max(dot(n, sun), 0.0);
+    let ndl = max(dot(n_shade, sun), 0.0);
     var vis = 0.0;
     if (ndl > 0.0) {
         vis = sun_visibility(pos, n, sun, dist, scale);
@@ -1136,15 +1149,20 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 
     var ao = 1.0;
     let fine_fade = 1.0 - smoothstep(0.6, 2.5, footprint);
-    if (fine_fade > 0.0) {
+    if (fine_fade > 0.0 && !n_ramp) {
         ao = mix(1.0, face_ao(hit_cell, ni, pos), fine_fade);
     }
-    let broad = macro_ao(pos + n * 0.5, n);
+    let broad = macro_ao(pos + n * 0.5, n_shade);
     ao = ao * broad;
 
     let direct = frame.sun_color.xyz * ndl * vis;
-    let amb = ambient(n) * ao;
+    let amb = ambient(n_shade) * ao;
     return albedo * (direct * mix(0.85, 1.0, ao) + amb);
+}
+
+/// Terrain surface blocks (dirt, grass, gravel, soil, track, asphalt).
+fn is_ground_block(id: u32) -> bool {
+    return id == 1u || id == 2u || id == 7u || id == 14u || id == 16u || id == 27u;
 }
 
 /// Block id of one fine cube (0 when air / not resident).

@@ -643,14 +643,14 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
         Surface::Wood => {
             if h(10) < 0.5 {
                 c.tuft(p.vine, 1 + (h(11) * 4.0) as i32);
-            } else if h(10) < 0.509 {
+            } else if h(10) < 0.502 {
                 c.flower(p, 2 + (h(12) * 4.0) as i32, h(13));
             }
         }
         Surface::Margin => {
             // Wildflower strip: long grass and plenty of blooms.
             let r = h(14);
-            if r < 0.036 {
+            if r < 0.007 {
                 c.flower(p, 3 + (h(15) * 7.0) as i32, h(16));
             } else if r < 0.75 {
                 let id = if h(17) < 0.55 { p.scrub } else { p.vine };
@@ -694,7 +694,7 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                 }
                 PlotKind::Pasture => {
                     let r = h(25);
-                    if r < 0.009 {
+                    if r < 0.002 {
                         c.flower(p, 4 + (h(26) * 5.0) as i32, h(27));
                     } else if r < 0.8 {
                         let id = if h(28) < 0.6 { p.scrub } else { p.vine };
@@ -703,7 +703,7 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                 }
                 PlotKind::Meadow => {
                     let r = h(30);
-                    if r < 0.027 {
+                    if r < 0.005 {
                         c.flower(p, 2 + (h(31) * 6.0) as i32, h(32));
                     } else if r < 0.45 {
                         let id = if h(33) < 0.55 { p.scrub } else { p.vine };
@@ -1400,10 +1400,11 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
         let slope = main_road_z(x + 1.0) - zc;
         let n = (1.0 + slope * slope).sqrt();
         for side in [-1.0f32, 1.0] {
-            let off = 180.0 * side;
+            // In the grass strip just past the gravel verge (not in the field).
+            let off = 140.0 * side;
             let tx = (x - slope / n * off) as i32;
             let tz = (zc + off / n) as i32;
-            if clear(tx, tz, 160) {
+            if clear(tx, tz, 125) {
                 let scale = 0.85 + hash01(tx, 1, tz, 85) * 0.25;
                 try_plant(world, TreeKind::Birch, tx, tz, 140, scale);
             }

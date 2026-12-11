@@ -336,3 +336,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - **LOD walls:** coarse (2×/4×) hit boxes are now tight on every side, not just the top, and colour looks through recesses. Windows / trim no longer vanish at 4× or checkerboard at 2× (owner report: "3 proximity levels").
 - **Flowers −70%** on grass, margins, meadows, pastures and woodland floor.
 - **Loading screen** for New Game / Continue (`game/src/loading.rs`): the farm builds on a worker thread (`build_walkable_map_with_progress` → `BuildStage`). The screen shows a progress bar and a checklist: save → roads/plots → terrain/fields → farmyard → vehicles → trees → GPU upload → spawn. Play starts once the world is resident on the GPU. Continue has no save system yet; it says so and starts the stock farm.
+
+## 2026-12-11 — Smooth road grades, fewer flowers, avenue trees on the verge
+
+- 1-cube ground risers (roads, fields, tracks) are shaded as the top they belong to (shader `is_ground_block` + ramp test), so grades no longer show dark slice lines.
+- Flowers reduced another ~80%.
+- Avenue birches moved from 180 to 140 cubes off the road centre, so they stand in the grass strip, not the field.
