@@ -370,3 +370,13 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Owner: solid-core deciduous crowns read as bubbles; spruce was fine.
 - Birch/oak restored to the original puff-scatter crown (no solid ellipsoid core); radii/droop ~12% tighter and puff `r` capped at 0.90 so tips stay closer. Conifer unchanged. Also rustfmt for the wheat-hollow test from #58.
 - Branch: `cursor/fix-birch-oak-bubbles-6883`
+
+## 2026-12-11 — Marcher skip wins (VG-50)
+
+- **Shadows (grass-column max):** up-facing hits start shadow DDA on **4×** LOD; switch to column-max heightfield past a short contact band (~96 cubes / `0.25× lod_enter`). Medium near DDA band tightened 2400→768. Side faces keep longer brick DDA with 2× at mid range.
+- **Leave-world / off-map:** rays outside the resident height grid jump to the XZ entry instead of crawling empty bricks (CPU + GPU).
+- **Shade:** skip far macro-AO column taps once pixel footprint is large (haze already owns far look).
+- **Tried / rejected:** `TILE_BRICKS` 8→16 poisoned open-air skips near trees (standing farm view slower); kept 8.
+- **Primary LOD** defaults unchanged (384/288) — look lock.
+- Lavapipe 960×540 proxy vs main marcher: mean **269→213 ms (−21%)**; standing −10%, farmyard −30%. Captures: store `media/window-verify/march-skip-*`.
+- Branch: `cursor/marcher-skip-wins-0eaa`

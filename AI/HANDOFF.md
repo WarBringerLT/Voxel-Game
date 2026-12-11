@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes #58 canopy/crop hollow (`204d74f`); owner: birch/oak looked like bubbles.
-- **In flight:** restore original birch/oak puffs, lightly compacted (`cursor/fix-birch-oak-bubbles-6883`).
+- **`main`** tip includes #58 canopy/crop hollow + #59 birch/oak original puffs (`11c3564`); locked look baseline.
+- **In flight:** VG-50 marcher skip wins (`cursor/marcher-skip-wins-0eaa`) — grass-column shadow heightfield early, off-map entry jump.
 
 ## Read first (new agents)
 
@@ -14,7 +14,7 @@
 
 ## Next
 
-1. Land birch/oak original-compact fix; re-verify 3060 farm look.  
+1. Merge VG-50 marcher skip wins; re-verify 3060 farm FPS.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
@@ -22,7 +22,8 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `6883` | birch/oak bubble fix | branch `cursor/fix-birch-oak-bubbles-6883` — original puffs ~12% tighter; spruce untouched; rustfmt from #58 |
+| Cloud agent `0eaa` | VG-50 marcher skip wins | branch `cursor/marcher-skip-wins-0eaa` — up-facing heightfield early, off-map jump, far macro-AO skip |
+| Cloud agent `6883` | birch/oak bubble fix | **Merged** #59 (`11c3564`) — original puffs ~12% tighter; spruce untouched |
 | Cloud agent `6883` | VG-49 canopy + wheat hollow | **Merged** #58 (`204d74f`) |
 | Claude session `018Y` | farm map v2 + atlas scale-up | branch `claude/bigger-farm-map` — designed 117 × 78 m farm, slope walking, 4× fine LOD, growable atlas; **needs 3060 perf + load-time check** |
 | Claude session `018Y` | rendering overhaul ("looks flat") | **Merged** #51 |

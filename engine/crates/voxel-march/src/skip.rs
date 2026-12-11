@@ -139,6 +139,10 @@ impl ColumnSkip {
 }
 
 /// Brick columns per side of a coarse skip tile (8 × 8 bricks = 64 × 64 cubes).
+/// Must match `TILE_BRICKS` in `shaders/march.wgsl`.
+///
+/// Kept at 8: 16×16 tiles got poisoned by sparse tall props (trees), so open
+/// grass rays stopped skipping and standing farm views got *slower*.
 pub const TILE_BRICKS: i32 = 8;
 
 /// Dense height/canopy grid over brick columns covering the resident set,
@@ -352,5 +356,24 @@ mod tests {
         assert_eq!(col.min_solid_y, 2);
         assert_eq!(col.max_solid_y, 2);
         assert!(grid.column(99, 99).is_empty());
+    }
+
+    #[test]
+    fn coarse_tiles_cover_64_cube_spans() {
+        assert_eq!(TILE_BRICKS, 8);
+        let mask = BrickMask::FULL;
+        let mut bricks = Vec::with_capacity(16 * 16);
+        for z in 0..16 {
+            for x in 0..16 {
+                bricks.push((BrickPos::new(x, 0, z), &mask));
+            }
+        }
+        let grid = ColumnSkipGrid::from_bricks(bricks);
+        // from_bricks pads ±1 brick, so 16 → 18 columns → ceil(18/8) = 3 tiles.
+        assert_eq!(grid.size_x, 18);
+        assert_eq!(grid.tiles_x, 3);
+        assert_eq!(grid.tiles_z, 3);
+        assert_eq!(grid.tiles().len(), 9);
+        assert!(grid.tiles().iter().any(|&t| t >= 0));
     }
 }
