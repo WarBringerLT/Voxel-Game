@@ -136,6 +136,8 @@ Forbidden: animate via per-frame world rewrite.
 Required: entity/GPU plan while flying; **pile** on rest; force-settle on save.  
 Crowd → GPU plans; field-scale → mass piles ([PHYSICS.md](PHYSICS.md)).
 
+**WP-E09:** crate `voxel-debris` — cut once, then ≤1k CPU entities fly with `BrickMap` dirty count staying 0. Drawer is instanced cubes after the marcher. Pile stamp / GPU plans remain P01–P03.
+
 ---
 
 ## Map size 1280×1280 m

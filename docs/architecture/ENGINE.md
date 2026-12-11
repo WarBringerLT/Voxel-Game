@@ -151,7 +151,7 @@ Occupancy mask: 512 bits, word `y` = XZ layer at local height `y`, bit `index & 
 
 Working-set sketch for a 1280×1280 m map at inch scale: ~50 400² surface columns. A 1-brick-thick constant dirt skin is ~4×10⁷ bricks × ~24 B header ≈ **~1 GB** of map overhead with **0 B** cell payload; mixed Palette terrain is the driver (544 B/brick). Stay inside the 10–24 GB band by streaming cold chunks (WP-S01) — do not keep the whole fine volume resident.
 
-Seams left for later packages (not built here): authoritative height map crate (E03 — E07 uses an interim column grid), chunk residency / mount (S01), leave-world debris (E09), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints. Budgeted GPU upload + page table: WP-E05 (`voxel-upload`).
+Seams left for later packages (not built here): authoritative height map crate (E03 — E07 uses an interim column grid), chunk residency / mount (S01), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints. Budgeted GPU upload + page table: WP-E05 (`voxel-upload`). Leave-world debris: WP-E09 / `voxel-debris` (see entity table below).
 
 ## Ray tracing / marching
 
@@ -211,6 +211,20 @@ Radii from **render distance** setting; hysteresis + optional blend to avoid vid
 | Debris (flying) | Entity / GPU plan — **not** world cells | Instances / compute draw | Simplified / visual-only at crowd |
 | Settled piles | World bricks or pile records | World | Static |
 | Vehicle | Entity + optional voxel hull | Entity path | OBB/capsule vs world |
+
+### Leave-world debris API (WP-E09)
+
+Crate [`voxel-debris`](../../engine/crates/voxel-debris): flying cut material must not rewrite bricks every frame.
+
+| Type / fn | Role |
+|---|---|
+| `DebrisStore` | Dense leave-world cubes (`block_id`, `pos`, `vel`, `Flying` / `Settling` / `Planned`) |
+| `CutQuery` / `cut_and_leave` | Enumerate cuttable solids → **one** batched remove → spawn entities |
+| `DebrisStore::fixed_update` | Gravity + solid reads only; **never** `BrickMap::set` while flying |
+| `DebrisInstance` / `instances()` | Snapshot for the draw path |
+| `DebrisDrawer` | Instanced unit cubes into `RenderTarget` after the E06 marcher |
+
+Settle → pile stamp is **WP-P01**. Acceptance: `E09_AIRBORNE_ACCEPTANCE` (1000) airborne with `dirty_count == 0` after the cut drain.
 
 ## GPU upload strategy
 

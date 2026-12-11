@@ -235,3 +235,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `voxel_game --shadow cascades|ray-taps|off`; **F5** cycles technique until WP-U02 settings UI.
 - CPU `heightfield_cascade_lit` unit tests; docs ENGINE/PERFORMANCE/WORK_PACKAGES.
 - Branch: `cursor/wp-e10-cascade-shadows-7e6a` · **Merged** #35 (`82a2f83`)
+
+## 2026-12-11 — WP-E09 leave-world entity cubes (`voxel-debris`)
+
+- New crate `engine/crates/voxel-debris`: `DebrisStore` / `CutQuery::cut_and_leave` / `fixed_update` (no brick writes while flying) / `DebrisDrawer` instanced cubes after E06.
+- Acceptance: `one_thousand_airborne_without_dirty_storm` — 1k entities, many ticks, `dirty_count == 0` after cut drain.
+- `voxel_game --debris-smoke` cut+fly demo. Settle→piles stays WP-P01.
+- Branch: `cursor/wp-e09-leave-world-debris-e9c1` (PR #39); rebased onto E05/E08/E10 + NDC Y.
+

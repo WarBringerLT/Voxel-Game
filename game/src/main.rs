@@ -5,17 +5,21 @@
 //!
 //! **`--walkable`:** skip the menu and enter WP-I01 walkable directly.
 //! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
+//! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
 mod menu;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use voxel_blocks::BlockTable;
 use voxel_bricks::BrickMap;
+use voxel_debris::{
+    CutQuery, DebrisConfig, DebrisDrawer, DebrisInstance, DebrisStore, E09_AIRBORNE_ACCEPTANCE,
+};
 use voxel_engine::app::{
     self, AppConfig, Frame, InputScript, Renderer, Simulation, StepContext, SurfaceInfo,
 };
@@ -52,6 +56,7 @@ Options:
   --walkable           Skip menu; enter walkable test build directly (WP-I01)
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   --shadow <MODE>      Shadow technique: cascades (default) | ray-taps | off (WP-E10)
+  --debris-smoke       Cut ~1k leave-world debris over a slab (WP-E09)
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
@@ -71,7 +76,10 @@ Unattended walkable smoke (owner PC):
   voxel_game --walkable --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
 
 WP-E06 march regression:
-  voxel_game --march-smoke --require-nvidia --seconds 3 --capture out.ppm";
+  voxel_game --march-smoke --require-nvidia --seconds 3 --capture out.ppm
+
+WP-E09 leave-world debris:
+  voxel_game --debris-smoke --frames 120 --width 800 --height 600 --capture out.ppm";
 
 #[derive(Debug)]
 struct Cli {
@@ -87,6 +95,7 @@ struct Cli {
     walkable: bool,
     march_smoke: bool,
     shadow: ShadowTechnique,
+    debris_smoke: bool,
 }
 
 impl Default for Cli {
@@ -104,6 +113,7 @@ impl Default for Cli {
             walkable: false,
             march_smoke: false,
             shadow: ShadowTechnique::Cascades,
+            debris_smoke: false,
         }
     }
 }
@@ -131,6 +141,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     format!("--shadow expected cascades|ray-taps|off, got {value:?}")
                 })?;
             }
+            "--debris-smoke" => cli.debris_smoke = true,
             "--adapter" => {
                 cli.policy.name_filter = Some(args.next().ok_or("--adapter needs a value")?);
             }
@@ -398,6 +409,9 @@ fn app_config_from_cli(cli: &Cli, title: &str) -> AppConfig {
 }
 
 fn run(cli: Cli) -> ExitCode {
+    if cli.debris_smoke {
+        return run_debris_smoke(cli);
+    }
     if cli.march_smoke {
         return run_march_smoke(cli);
     }
@@ -537,6 +551,235 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 surface.gpu.adapter_summary().name
             );
             MarchOverlayRenderer::new(
+                surface,
+                upload_rx,
+                initial,
+                Arc::clone(&overlay_enabled),
+                Arc::clone(&heatmap_enabled),
+                Arc::clone(&shadow_technique),
+                initial_shadow,
+            )
+        },
+    );
+
+    match result {
+        Ok(reason) => {
+            log::info!("Exited: {reason:?}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            log::error!("{error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Snapshot for WP-E09 debris smoke: camera + leave-world instances.
+#[derive(Clone)]
+struct DebrisSmokeView {
+    camera: CameraSnapshot,
+    instances: Arc<[DebrisInstance]>,
+    dirty_count: u32,
+    airborne: u32,
+}
+
+impl MarchView for DebrisSmokeView {
+    fn march_camera(&self) -> CameraSnapshot {
+        self.camera
+    }
+}
+
+struct DebrisSmokeRenderer {
+    base: MarchOverlayRenderer,
+    debris: DebrisDrawer,
+    logged: bool,
+}
+
+impl DebrisSmokeRenderer {
+    fn new(
+        surface: &SurfaceInfo<'_>,
+        upload_rx: Receiver<voxel_march::BrickUploadBatch>,
+        initial: voxel_march::BrickUploadBatch,
+        overlay_enabled: Arc<AtomicBool>,
+        heatmap_enabled: Arc<AtomicBool>,
+        shadow_technique: Arc<AtomicU32>,
+        initial_shadow: ShadowTechnique,
+    ) -> Self {
+        let mut debris = DebrisDrawer::new(surface.device, surface.format, BlockTable::builtin());
+        debris.resize(surface.device, surface.width, surface.height);
+        Self {
+            base: MarchOverlayRenderer::new(
+                surface,
+                upload_rx,
+                initial,
+                overlay_enabled,
+                heatmap_enabled,
+                shadow_technique,
+                initial_shadow,
+            ),
+            debris,
+            logged: false,
+        }
+    }
+}
+
+impl Renderer<DebrisSmokeView> for DebrisSmokeRenderer {
+    fn resize(&mut self, surface: &SurfaceInfo<'_>) {
+        self.debris
+            .resize(surface.device, surface.width, surface.height);
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_, DebrisSmokeView>) {
+        self.base.render(frame);
+
+        let view = &frame.sim.current;
+        let aspect = frame.target.width as f32 / frame.target.height.max(1) as f32;
+        let view_proj = view.camera.view_projection(aspect, 70.0_f32.to_radians());
+        self.debris
+            .draw(&mut frame.target, view_proj, &view.instances);
+
+        if !self.logged && frame.index == 1 {
+            self.logged = true;
+            log::info!(
+                "debris smoke: airborne={} dirty={} instances={}",
+                view.airborne,
+                view.dirty_count,
+                view.instances.len()
+            );
+        }
+    }
+}
+
+fn run_debris_smoke(cli: Cli) -> ExitCode {
+    use voxel_bricks::{VoxelBox, VoxelPos};
+
+    log::info!(
+        "Voxel-Game {} debris smoke (WP-E09 leave-world)",
+        env!("CARGO_PKG_VERSION")
+    );
+
+    let blocks = BlockTable::builtin();
+    let mut world = BrickMap::new();
+    if let Err(error) = world.fill(
+        VoxelBox::from_min_size(VoxelPos::new(-48, 0, -48), [96, 1, 96]),
+        1,
+    ) {
+        log::error!("ground fill failed: {error}");
+        return ExitCode::from(1);
+    }
+    // Cuttable carpet above the slab.
+    if let Err(error) = world.fill(
+        VoxelBox::from_min_size(VoxelPos::new(-40, 1, -40), [80, 1, 80]),
+        13,
+    ) {
+        log::error!("crop fill failed: {error}");
+        return ExitCode::from(1);
+    }
+
+    let mut debris = DebrisStore::new();
+    let stats = debris.cut_and_leave(
+        &mut world,
+        blocks,
+        &CutQuery::box_cuttable(
+            VoxelBox::from_min_size(VoxelPos::new(-40, 1, -40), [80, 1, 80]),
+            E09_AIRBORNE_ACCEPTANCE as u32,
+        ),
+        [0.0, 14.0, 0.0],
+    );
+    log::info!(
+        "cut: removed={} spawned={} surplus={} dirty_bricks={}",
+        stats.removed,
+        stats.spawned,
+        stats.surplus,
+        world.dirty_count()
+    );
+    let _ = world.drain_dirty();
+
+    let initial = batch_all_bricks(&world);
+    let (upload_tx, upload_rx) = upload_channel();
+
+    struct DebrisSim {
+        world: BrickMap,
+        debris: DebrisStore,
+        config: DebrisConfig,
+        cam: FlyCamera,
+        upload_tx: Sender<voxel_march::BrickUploadBatch>,
+        upload_queue: UploadQueue,
+        overlay_enabled: Arc<AtomicBool>,
+        heatmap_enabled: Arc<AtomicBool>,
+        shadow_technique: Arc<AtomicU32>,
+        logged_clean: bool,
+    }
+
+    impl Simulation for DebrisSim {
+        type Snapshot = DebrisSmokeView;
+
+        fn fixed_update(&mut self, step: &StepContext<'_>) {
+            handle_debug_toggles(
+                step,
+                &self.overlay_enabled,
+                &self.heatmap_enabled,
+                &self.shadow_technique,
+            );
+            self.cam.integrate(step.input, step.dt);
+            self.debris.fixed_update(step.dt, &self.world, &self.config);
+            self.upload_queue.enqueue_dirty(&mut self.world);
+            let batch = self.upload_queue.take_budgeted();
+            if !batch.is_empty() {
+                let _ = self.upload_tx.send(batch);
+            }
+            if !self.logged_clean && step.tick == 60 {
+                self.logged_clean = true;
+                log::info!(
+                    "debris tick 60: airborne={} dirty={} (must stay 0 after cut)",
+                    self.debris.airborne_count(),
+                    self.world.dirty_count()
+                );
+            }
+        }
+
+        fn snapshot(&self) -> Self::Snapshot {
+            DebrisSmokeView {
+                camera: self.cam.snapshot(),
+                instances: self.debris.instances().into(),
+                dirty_count: self.world.dirty_count() as u32,
+                airborne: self.debris.airborne_count() as u32,
+            }
+        }
+    }
+
+    let cam = FlyCamera {
+        eye: [0.0, 28.0, -55.0],
+        yaw: 0.0,
+        pitch: -0.4,
+        ..FlyCamera::default()
+    };
+
+    let config = app_config_from_cli(&cli, "Voxel-Game (debris smoke)");
+    let overlay_enabled = new_overlay_flag();
+    let heatmap_enabled = Arc::new(AtomicBool::new(false));
+    let shadow_technique = Arc::new(AtomicU32::new(cli.shadow.pack()));
+    let initial_shadow = cli.shadow;
+    let overlay_for_sim = Arc::clone(&overlay_enabled);
+    let heatmap_for_sim = Arc::clone(&heatmap_enabled);
+    let shadow_for_sim = Arc::clone(&shadow_technique);
+
+    let result = app::run(
+        config,
+        DebrisSim {
+            world,
+            debris,
+            config: DebrisConfig::default(),
+            cam,
+            upload_tx,
+            upload_queue: UploadQueue::with_default_budget(),
+            overlay_enabled: overlay_for_sim,
+            heatmap_enabled: heatmap_for_sim,
+            shadow_technique: shadow_for_sim,
+            logged_clean: false,
+        },
+        move |surface: &SurfaceInfo<'_>| {
+            DebrisSmokeRenderer::new(
                 surface,
                 upload_rx,
                 initial,
@@ -714,6 +957,7 @@ mod tests {
         assert!(cli.demo_input);
         assert!(!cli.walkable);
         assert!(!cli.march_smoke);
+        assert!(!cli.debris_smoke);
         assert_eq!((cli.width, cli.height), (800, 600));
         assert!(!cli.vsync);
         assert_eq!(capture_frame_index(&cli), Some((85, "out.ppm".to_owned())));
@@ -751,6 +995,10 @@ mod tests {
         };
         assert_eq!(cli.shadow, ShadowTechnique::RayTaps);
         assert!(parse(&["--shadow", "nope"]).is_err());
+        let Command::Run(cli) = parse(&["--debris-smoke"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert!(cli.debris_smoke);
     }
 
     #[test]

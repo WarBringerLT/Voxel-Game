@@ -3,6 +3,7 @@
 ## Current
 
 - **`main`** tip: walkable + E05/E07/E08 + FP NDC Y (#37) + **WP-E10** cascades (#35, `82a2f83`).
+- **WP-E09** leave-world debris rebased: `cursor/wp-e09-leave-world-debris-e9c1` (PR #39).
 - Owner fall-through remains **VG-41** (`bc-623a8387` / `voxel-player`).
 
 ## Read first (new agents)
@@ -14,15 +15,16 @@
 
 ## Next
 
-1. Land **player ground collision** (VG-41).  
+1. Land **WP-E09** leave-world debris (PR #39); land **player ground collision** (VG-41).  
 2. Windows re-capture `--walkable --demo-input --capture` after #37.  
-3. Rest of Stage 1 exit spine (E03/E09/C02/E11); S02 after S01.  
+3. Rest of Stage 1 exit spine (E03/C02/E11); S02 after S01.  
 4. MP: N01b session crypto; N03 Hello client is on `main`.
 
 ## Claims
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Cloud agent `e9c1` | WP-E09 | `cursor/wp-e09-leave-world-debris-e9c1` (PR #39) — leave-world entity cubes; VG-34 |
 | Cloud agent `7e6a` | WP-E10 | **Merged** #35 (`82a2f83`) — cascades default; Ray taps/Off stubs |
 | Cloud agent `3439` | FP orientation / NDC Y | **Merged** #37 (`854c458`) — VG-40; march NDC Y only |
 | Cloud agent `623a` | player ground collision | VG-41 fall-through; owns `voxel-player` |
