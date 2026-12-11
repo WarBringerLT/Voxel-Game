@@ -273,6 +273,12 @@ fn camera_pose_uses_eye_height() {
     assert_eq!(pose.eye[2], -2.0);
     assert!((pose.eye[1] - (5.0 + config.eye_height)).abs() < f32::EPSILON);
     assert_eq!(pose.yaw, 0.5);
+    // D29: eye_height is inch-voxels; ~1.6 m standing eye, not ~64 m.
+    let eye_m = voxel_bricks::voxels_to_meters(config.eye_height);
+    assert!(
+        (1.55..1.65).contains(&eye_m),
+        "realistic standing eye should be ~1.6 m, got {eye_m} m"
+    );
 }
 
 #[test]

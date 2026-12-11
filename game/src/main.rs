@@ -348,16 +348,20 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
         return None;
     }
     // Walkable pad is only ~9.75 m across (~384 voxels). Real walk speed is
-    // ~4.5 m/s, so a 1.5 s W hold walked off the +Z edge into empty sky before
-    // the default capture frame. Keep motion short and pitch down so the
-    // capture sees ground (eye is ~1.6 m / ~64 voxels up; pitch 0 looks at
-    // horizon/sky for most of the frame).
+    // ~4.5 m/s, so a long W hold walks off the +Z edge into empty sky before
+    // the default capture frame.
+    //
+    // Standing eye is ~1.6 m (= ~63 voxels) above feet — *not* 63 metres.
+    // Steep look-down (dy≈180 → pitch≈−0.45) filled the frame with grazing
+    // grass and read as a bird's-eye grid. Keep a mild pitch so the capture is
+    // horizon-level first person (sky upper / grass lower). Jump after the
+    // usual present-frame 60 capture window so standing pose is recorded.
     //
     // Mouse: +dy pitches down (`PlayerController` / `FlyCamera`).
     // Pair with --seconds ≥ 3 (or --frames past the capture index).
     Some(
         InputScript::new()
-            .look(Duration::from_millis(100), 10.0, 180.0)
+            .look(Duration::from_millis(100), 10.0, 40.0)
             .hold_key(
                 Duration::from_millis(250),
                 Duration::from_millis(250),
@@ -365,18 +369,18 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
             )
             .hold_key(
                 Duration::from_millis(600),
-                Duration::from_millis(80),
-                KeyCode::Space,
-            )
-            .hold_key(
-                Duration::from_millis(800),
                 Duration::from_millis(150),
                 KeyCode::KeyD,
             )
             .hold_key(
-                Duration::from_millis(1400),
+                Duration::from_millis(1000),
                 Duration::from_millis(50),
                 KeyCode::F3,
+            )
+            .hold_key(
+                Duration::from_millis(2200),
+                Duration::from_millis(80),
+                KeyCode::Space,
             ),
     )
 }
@@ -507,6 +511,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 self.logged_motion = true;
             }
             // Periodic grounded/feet log for fall-through triage (and after demo settles).
+            // Positions are inch-voxels (D29); also log metres so eye≈64 is not read as 64 m.
             if step.tick == 1
                 || step.tick == 60
                 || step.tick == 120
@@ -514,8 +519,9 @@ fn run_walkable(cli: Cli) -> ExitCode {
             {
                 let pose = self.player.camera_pose();
                 let feet = self.player.feet_position();
+                let eye_m = voxel_bricks::voxels_to_meters(pose.eye[1] - feet[1]);
                 log::info!(
-                    "walkable physics @ tick {}: grounded={} feet=[{:.3},{:.3},{:.3}] vy={:.3} eye_y={:.3} yaw={:.3} pitch={:.3}",
+                    "walkable physics @ tick {}: grounded={} feet=[{:.3},{:.3},{:.3}] vy={:.3} eye_y={:.3} eye_above_feet_m={:.3} yaw={:.3} pitch={:.3}",
                     step.tick,
                     self.player.is_grounded(),
                     feet[0],
@@ -523,6 +529,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
                     feet[2],
                     self.player.velocity()[1],
                     pose.eye[1],
+                    eye_m,
                     pose.yaw,
                     pose.pitch
                 );
@@ -1041,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_script_looks_down_and_stays_on_pad() {
+    fn demo_script_mild_look_and_stays_on_pad() {
         use voxel_player::{PlayerConfig, PlayerController, PlayerInput};
 
         let cli = Cli {
@@ -1049,11 +1056,15 @@ mod tests {
             ..Cli::default()
         };
         let script = build_script(&cli).expect("demo script");
-        // Pitch-down mouse sample present (positive dy).
+        // Mild pitch-down (not steep bird's-eye dy≈180).
         let debug = format!("{script:?}");
         assert!(
-            debug.contains("dy: 180.0") || debug.contains("dy: 180"),
-            "expected look-down dy=180 in script: {debug}"
+            debug.contains("dy: 40.0") || debug.contains("dy: 40"),
+            "expected mild look-down dy=40 in script: {debug}"
+        );
+        assert!(
+            !debug.contains("dy: 180"),
+            "steep dy=180 must not remain in standing FP demo: {debug}"
         );
 
         // Integrate the same W hold duration against realistic walk speed.
@@ -1067,34 +1078,37 @@ mod tests {
             "demo W hold must stay on the flat spawn pad (end_z={end_z}, walk={walk_vps} vox/s)"
         );
 
-        // Controller pitch after the scripted look should face the ground.
+        // Standing eye offset is ~1.6 m in inch-voxels — not tens of metres.
+        let eye_m = voxel_bricks::voxels_to_meters(config.eye_height);
+        assert!(
+            (1.55..1.65).contains(&eye_m),
+            "expected ~1.6 m eye height, got {eye_m} m ({} voxels)",
+            config.eye_height
+        );
+
+        // Mild scripted look: horizon-level FP (pitch ≈ −0.1), not bird's-eye.
         let mut player = PlayerController::with_default_config([0.0, 1.0, -20.0], 0.0);
         let map = build_walkable_map(0);
         player.fixed_update(
             1.0 / 60.0,
             &PlayerInput {
-                look_delta: (10.0, 180.0),
+                look_delta: (10.0, 40.0),
                 ..PlayerInput::default()
             },
             &map.world,
         );
         assert!(
-            player.pitch() < -0.3,
-            "expected downward pitch after demo look, got {}",
+            player.pitch() < -0.05 && player.pitch() > -0.20,
+            "expected mild downward pitch after demo look, got {}",
             player.pitch()
         );
-        let hit = voxel_march::trace_camera_center(
-            &map.world,
-            voxel_march::CameraSnapshot::from_pose(
-                player.camera_pose().eye,
-                player.yaw(),
-                player.pitch(),
-            ),
-            16.0 / 9.0,
-        );
+        // Lower FOV still hits the pad (centre ray may skim horizon on a 9.75 m map).
+        let eye = player.camera_pose().eye;
+        let down = voxel_march::CameraSnapshot::from_pose(eye, player.yaw(), -0.55);
+        let hit = voxel_march::trace_camera_center(&map.world, down, 16.0 / 9.0);
         assert!(
             hit.is_some(),
-            "demo look-down from spawn must hit walkable ground"
+            "standing eye looking down must hit walkable ground"
         );
     }
 
