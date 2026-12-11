@@ -56,7 +56,7 @@ Block ids come from `assets/blocks.toml` via `voxel-blocks` (`dirt`, `grass_top`
 
 ## Timing / residency
 
-Release Linux VM: full `build_walkable_map(0)` is typically **&lt; 80 ms**. Debug builds must stay under **750 ms** (unit test; ~4× area vs original C06). Brick count must fit `voxel-upload::MAX_RESIDENT_BRICKS` (16 384 after the 4× enlarge).
+Release Linux VM: full `build_walkable_map(0)` is typically **&lt; 80 ms**. Debug builds must stay under **2000 ms** (unit test; ~4× area + metre-scale hills; CI headroom). Brick count must fit `voxel-upload::MAX_RESIDENT_BRICKS` (16 384 after the 4× enlarge).
 
 ```bash
 cargo test -p voxel-walkable-map

@@ -19,9 +19,10 @@ fn stock_map_id_is_not_homestead() {
 fn build_under_time_budget() {
     let start = Instant::now();
     let _ = build_walkable_map(0);
-    // ~4× area vs original C06; keep headroom for loaded CI hosts.
+    // ~4× area + metre-scale soft hills; CI hosts are often contended
+    // (failed at ~933 ms under load with a 750 ms cap).
     assert!(
-        start.elapsed() < Duration::from_millis(750),
+        start.elapsed() < Duration::from_millis(2000),
         "debug build took {:?}",
         start.elapsed()
     );
