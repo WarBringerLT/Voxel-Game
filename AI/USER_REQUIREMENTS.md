@@ -9,7 +9,7 @@
 ## Product intent (in the owner’s words / gist)
 
 - Build a **broad farming-sim style game** on a **custom cube-first voxel engine**, delivered in **stages**.
-- **Design and documentation first** — no gameplay/engine code until roadmap, repo layout, and stacked work packages are agreed.
+- **Design and documentation first** — Stage 0 docs are on `main`; Stage 1 coding follows [STAGE1_ASTAR_HANDOFF.md](STAGE1_ASTAR_HANDOFF.md) / [../docs/STAGE1_VERTICAL_SLICE.md](../docs/STAGE1_VERTICAL_SLICE.md) when owner starts implementation.
 - Prefer **work packages** later agents can own independently that **stack**: foundation → engine → content → sim systems.
 - Keep an **`AI/` cache** (changelog, handoff, decisions, notes, **this file**) so agents stay aligned across sessions.
 - Local Windows workflow: **`pull_latest.bat`** + **`build_release.bat`** once the play PC has the toolchain.

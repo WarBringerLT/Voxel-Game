@@ -12,6 +12,7 @@ This folder is the **cross-session memory** for coding agents working on Voxel-G
 | [NOTES.md](NOTES.md) | Optimized working notes (perf numbers, pitfalls) — keep short |
 | [USER_REQUIREMENTS.md](USER_REQUIREMENTS.md) | **Owner voice** — durable needs after chat memory squash; agents read first |
 | [CONCEPT_LEAD.md](CONCEPT_LEAD.md) | Lead analysis: alternatives, proposed locks, Stage 1 sequence, risks |
+| [STAGE1_ASTAR_HANDOFF.md](STAGE1_ASTAR_HANDOFF.md) | **Stage 1 → A★ operating brief** — read before coding |
 
 Do **not** put secrets, personal saves, or large binaries here. Do **not** duplicate full docs — **link** to `docs/**` paths.
 

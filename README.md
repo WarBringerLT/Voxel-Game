@@ -16,6 +16,7 @@ Farming sim on a **custom cube-first** engine (**Rust + wgpu**) — inch cubes, 
 | MP | ≤4, host-auth, Python **:43933**, **TCP only**, no auth yet |
 | Silo | Visual fill; **£3000 once** at **≥80%** field objective dumped |
 | Map envelope | **`homestead_01` 1280×1280 m** default |
+| Stage 1 brief | [`AI/STAGE1_ASTAR_HANDOFF.md`](AI/STAGE1_ASTAR_HANDOFF.md) · [`docs/STAGE1_VERTICAL_SLICE.md`](docs/STAGE1_VERTICAL_SLICE.md) |
 
 Windows helpers: [scripts/windows/README.md](scripts/windows/README.md).
 
