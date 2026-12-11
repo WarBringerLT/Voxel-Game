@@ -1,0 +1,208 @@
+//! Hello / HelloAck / HelloReject payloads (proto 1.0).
+
+use std::fmt;
+
+use crate::error::MalformedReply;
+use crate::frame::{Frame, Opcode, PROTO_MAJOR, PROTO_MINOR, encode_frame};
+use crate::username::Username;
+
+/// `HelloReject` reason codes from PACKET_DESIGN.md.
+///
+/// Unknown codes (including a future “username taken” reason that is not on `main` yet)
+/// map to [`RejectReason::Unknown`] so the Join screen can show a generic error without
+/// panicking. When that server PR lands, add a named variant here and keep `Unknown` for
+/// anything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RejectReason {
+    VersionMismatch,
+    ServerFull,
+    BadUsername,
+    Malformed,
+    FrameTooLarge,
+    UnexpectedOpcode,
+    /// Wire code we do not recognise yet (forward-compatible).
+    Unknown(u16),
+}
+
+impl RejectReason {
+    pub fn from_u16(code: u16) -> Self {
+        match code {
+            1 => Self::VersionMismatch,
+            2 => Self::ServerFull,
+            3 => Self::BadUsername,
+            4 => Self::Malformed,
+            5 => Self::FrameTooLarge,
+            6 => Self::UnexpectedOpcode,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub fn as_u16(self) -> u16 {
+        match self {
+            Self::VersionMismatch => 1,
+            Self::ServerFull => 2,
+            Self::BadUsername => 3,
+            Self::Malformed => 4,
+            Self::FrameTooLarge => 5,
+            Self::UnexpectedOpcode => 6,
+            Self::Unknown(code) => code,
+        }
+    }
+}
+
+impl fmt::Display for RejectReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VersionMismatch => f.write_str("VERSION_MISMATCH"),
+            Self::ServerFull => f.write_str("SERVER_FULL"),
+            Self::BadUsername => f.write_str("BAD_USERNAME"),
+            Self::Malformed => f.write_str("MALFORMED"),
+            Self::FrameTooLarge => f.write_str("FRAME_TOO_LARGE"),
+            Self::UnexpectedOpcode => f.write_str("UNEXPECTED_OPCODE"),
+            Self::Unknown(code) => write!(f, "UNKNOWN({code})"),
+        }
+    }
+}
+
+/// Successful HelloAck fields the client must store for later frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelloAck {
+    pub peer_id: u8,
+    pub session_id: u64,
+}
+
+/// Encode a proto 1.0 `Hello` for a validated username.
+pub fn encode_hello(username: &Username) -> Vec<u8> {
+    encode_hello_bytes(username.as_bytes(), PROTO_MAJOR, PROTO_MINOR)
+        .expect("validated username fits a control frame")
+}
+
+/// Encode a `Hello` from raw username bytes (used by conformance tests).
+///
+/// Does **not** validate the username charset; callers that talk to the network
+/// should use [`encode_hello`] after [`Username::new`](crate::Username::new).
+pub fn encode_hello_bytes(
+    username: &[u8],
+    proto_major: u16,
+    proto_minor: u16,
+) -> Result<Vec<u8>, MalformedReply> {
+    if username.len() > u8::MAX as usize {
+        return Err(MalformedReply::BadPayload);
+    }
+    let mut payload = Vec::with_capacity(1 + username.len());
+    payload.push(username.len() as u8);
+    payload.extend_from_slice(username);
+    encode_frame(
+        Opcode::Hello as u16,
+        &payload,
+        0,
+        0,
+        0,
+        proto_major,
+        proto_minor,
+    )
+}
+
+/// Decode a server `HelloAck` frame. Proto 1.0 payload is one `peer_id` byte;
+/// a higher `proto_minor` may append fields (ignored).
+pub fn decode_hello_ack(frame: &Frame) -> Result<HelloAck, MalformedReply> {
+    if frame.opcode != Opcode::HelloAck as u16 {
+        return Err(MalformedReply::UnexpectedOpcode(frame.opcode));
+    }
+    if frame.flags != 0 {
+        return Err(MalformedReply::BadFlags(frame.flags));
+    }
+    if frame.session_id == 0 || frame.seq != 1 {
+        return Err(MalformedReply::BadHeader);
+    }
+    if frame.payload.is_empty() {
+        return Err(MalformedReply::BadPayload);
+    }
+    // Equal major, our minor: exact payload. Higher minor may append.
+    let peer_id = frame.payload[0];
+    if !(1..=4).contains(&peer_id) {
+        return Err(MalformedReply::BadPeerId(peer_id));
+    }
+    if frame.payload.len() > 1 && !newer_minor(frame.proto_minor) {
+        return Err(MalformedReply::BadPayload);
+    }
+    Ok(HelloAck {
+        peer_id,
+        session_id: frame.session_id,
+    })
+}
+
+/// Decode a server `HelloReject` frame.
+pub fn decode_hello_reject(frame: &Frame) -> Result<RejectReason, MalformedReply> {
+    if frame.opcode != Opcode::HelloReject as u16 {
+        return Err(MalformedReply::UnexpectedOpcode(frame.opcode));
+    }
+    if frame.flags != 0 {
+        return Err(MalformedReply::BadFlags(frame.flags));
+    }
+    if frame.session_id != 0 || frame.seq != 0 {
+        return Err(MalformedReply::BadHeader);
+    }
+    if frame.payload.len() < 2 {
+        return Err(MalformedReply::BadPayload);
+    }
+    if frame.payload.len() > 2 && !newer_minor(frame.proto_minor) {
+        return Err(MalformedReply::BadPayload);
+    }
+    let code = u16::from_le_bytes(frame.payload[0..2].try_into().expect("len checked"));
+    Ok(RejectReason::from_u16(code))
+}
+
+/// Spec: equal major, higher minor may append fields; same/older minor may not.
+fn newer_minor(peer_minor: u16) -> bool {
+    peer_minor > PROTO_MINOR
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{decode_frame, decode_prefix};
+
+    fn parse(hex: &str) -> Frame {
+        let bytes = hex_to_bytes(hex);
+        let prefix = decode_prefix(&bytes[..12]).unwrap();
+        decode_frame(prefix, &bytes[12..]).unwrap()
+    }
+
+    fn hex_to_bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn decode_ack_and_rejects_from_vectors() {
+        let ack = decode_hello_ack(&parse(
+            "56584d5001000000110000000200000088776655443322110100000001",
+        ))
+        .unwrap();
+        assert_eq!(
+            ack,
+            HelloAck {
+                peer_id: 1,
+                session_id: 0x1122_3344_5566_7788
+            }
+        );
+
+        assert_eq!(
+            decode_hello_reject(&parse(
+                "56584d500100000012000000030000000000000000000000000000000300"
+            ))
+            .unwrap(),
+            RejectReason::BadUsername
+        );
+    }
+
+    #[test]
+    fn unknown_reason_code_is_forward_compatible() {
+        assert_eq!(RejectReason::from_u16(7), RejectReason::Unknown(7));
+        assert_eq!(RejectReason::from_u16(0), RejectReason::Unknown(0));
+        assert_eq!(RejectReason::Unknown(42).as_u16(), 42);
+    }
+}

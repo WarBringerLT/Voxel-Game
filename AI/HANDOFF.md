@@ -16,6 +16,9 @@
 
 ## Next
 
+1. WP-N01b session crypto on server + client once Hello client is merged.  
+2. Engine wave B (E02 bricks, E04 window) remains the Stage 1 critical path.  
+3. When the username-taken reject reason merges on the server, add a named `RejectReason` variant in `voxel-net` (wire code TBD on that PR).
 1. Land walkable packages (window → bricks → marcher → player → test map → I01).  
 2. Then Stage 1 exit spine (E03/S01/E07–E10/C02/U01/E11).  
 3. MP lane continues in parallel (N01b / N03 / N01c when owner locks unique names).

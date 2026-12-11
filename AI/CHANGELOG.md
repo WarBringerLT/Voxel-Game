@@ -13,6 +13,12 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `docs/multiplayer/UX.md` "Name already taken" is the full client contract for WP-U05 (prompt, **Disconnect** / **Change & Connect**, saved username). Owner's words in `AI/DECISIONS.md` D27 and `AI/USER_REQUIREMENTS.md`.
 - Branch: `cursor/username-taken-reject-1fc1`
 
+## 2026-12-11 — WP-N03 Hello client (`voxel-net`)
+
+- Added `engine/crates/voxel-net`: VXMP frame encode/decode, cleartext Hello client API, typed `HelloError` / `RejectReason` (unknown codes → `Unknown(u16)` until username-taken lands), CLI `vxmp_hello`.
+- Tests: all `handshake_vectors.json` entries both ways, decoder property pass, live TCP against `python3 -m vxmp_server` (admit + SERVER_FULL + BAD_USERNAME).
+- Branch: `cursor/wp-n03-hello-client-6f8d`
+
 ## 2026-12-11 — GitHub Actions CI
 
 - Added `.github/workflows/ci.yml`: on every PR and every push to `main`, Rust build/test/clippy/fmt on Linux (GPU tests on software Vulkan, required to run), release build and tests on Windows, Python tests for `tools/voxelize` and `server` on both. Jobs a change cannot affect are skipped; the path rules are in the workflow's `changes` job.
