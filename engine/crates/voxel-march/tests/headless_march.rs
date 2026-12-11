@@ -109,14 +109,14 @@ fn gpu_render_centre_pixel_not_sky() {
         height: HEIGHT,
     };
     let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
-    renderer.upload_initial(queue, batch_all_bricks(&test_map()));
+    renderer.upload_initial(device, queue, batch_all_bricks(&test_map()));
 
     let camera = CameraSnapshot::TEST_OVER_SLAB;
 
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("march_test_encoder"),
     });
-    renderer.poll_uploads(queue);
+    renderer.poll_uploads(device, queue);
     renderer.draw(
         &mut RenderTarget {
             device,

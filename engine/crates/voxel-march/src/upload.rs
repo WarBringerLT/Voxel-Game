@@ -1,10 +1,12 @@
-//! CPU → GPU brick residency (WP-E05 walkable minimum).
+//! CPU → GPU brick residency (WP-E05 walkable minimum) + E07 skip grids.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use voxel_blocks::BlockId;
 use voxel_bricks::{BRICK_VOXELS, Brick, BrickMap, BrickMask, BrickPos, DirtyBrick};
+
+use crate::skip::{BrickLocalAabb, ColumnSkipGrid};
 
 /// Open-addressing page table size (must match `march.wgsl`).
 pub const PAGE_TABLE_SIZE: usize = 16_384;
@@ -120,12 +122,16 @@ impl GpuBrickRecord {
     }
 }
 
-/// GPU layout mirrors `march.wgsl` `BrickHeader`.
+/// GPU layout mirrors `march.wgsl` `BrickHeader` (includes local solid AABB).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuBrickHeader {
     pub pos: [i32; 4],
     pub mask: [u32; 16],
+    /// Inclusive local min (x,y,z) + pad.
+    pub aabb_min: [u32; 4],
+    /// Inclusive local max (x,y,z) + pad; empty ⇒ max < min.
+    pub aabb_max: [u32; 4],
 }
 
 impl GpuBrickHeader {
@@ -136,6 +142,7 @@ impl GpuBrickHeader {
             mask[i * 2] = (*word & 0xFFFF_FFFF) as u32;
             mask[i * 2 + 1] = (*word >> 32) as u32;
         }
+        let aabb = BrickLocalAabb::from_mask(&record.mask);
         Self {
             pos: [
                 record.pos.x,
@@ -144,6 +151,18 @@ impl GpuBrickHeader {
                 record.revision as i32,
             ],
             mask,
+            aabb_min: [
+                aabb.min[0] as u32,
+                aabb.min[1] as u32,
+                aabb.min[2] as u32,
+                0,
+            ],
+            aabb_max: [
+                aabb.max[0] as u32,
+                aabb.max[1] as u32,
+                aabb.max[2] as u32,
+                0,
+            ],
         }
     }
 }
@@ -155,6 +174,7 @@ pub struct ResidentBricks {
     pos_to_slot: HashMap<BrickPos, u32>,
     free_slots: Vec<u32>,
     page_table: Vec<u32>,
+    column_grid: ColumnSkipGrid,
     pub brick_count: u32,
     pub total_upload_bytes: u64,
 }
@@ -166,6 +186,7 @@ impl ResidentBricks {
             pos_to_slot: HashMap::new(),
             free_slots: (0..MAX_RESIDENT_BRICKS).rev().collect(),
             page_table: vec![0; PAGE_TABLE_SIZE],
+            column_grid: ColumnSkipGrid::empty(),
             brick_count: 0,
             total_upload_bytes: 0,
         }
@@ -182,6 +203,9 @@ impl ResidentBricks {
             }
         }
         self.total_upload_bytes += batch.upload_bytes;
+        if uploads > 0 || !batch.updates.is_empty() {
+            self.rebuild_column_grid();
+        }
         uploads
     }
 
@@ -266,6 +290,23 @@ impl ResidentBricks {
 
     pub fn has_brick(&self, pos: BrickPos) -> bool {
         self.pos_to_slot.contains_key(&pos)
+    }
+
+    pub fn record_at(&self, pos: BrickPos) -> Option<&GpuBrickRecord> {
+        let slot = self.pos_to_slot.get(&pos)?;
+        self.slots[*slot as usize].as_ref()
+    }
+
+    pub fn column_grid(&self) -> &ColumnSkipGrid {
+        &self.column_grid
+    }
+
+    fn rebuild_column_grid(&mut self) {
+        self.column_grid = ColumnSkipGrid::from_bricks(
+            self.slots
+                .iter()
+                .filter_map(|slot| slot.as_ref().map(|r| (r.pos, &r.mask))),
+        );
     }
 
     /// Reads a cell through the same lookup path the shader uses (tests).
