@@ -1,0 +1,10 @@
+# Ignore runtime/build artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+/target/
+/build/
+/out/
+/.vs/
+/.idea/

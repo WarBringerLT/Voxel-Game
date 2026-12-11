@@ -1,0 +1,4 @@
+# Ignore runtime saves; keep the folder and README
+*
+!.gitignore
+!README.md
