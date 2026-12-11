@@ -8,9 +8,9 @@ pub const fn brick_payload_bytes() -> u64 {
     64 + (BRICK_VOXELS as u64 * 2)
 }
 
-/// `GpuBrickHeader` size: `pos: i32×4` + `mask: u32×16` = 128 B.
+/// `GpuBrickHeader` size: pos(16) + mask(64) + aabb_min(16) + aabb_max(16) = 112 B.
 pub const fn brick_header_bytes() -> u64 {
-    128
+    112
 }
 
 /// Packed cell atlas: two `u16` per `u32` word → `BRICK_VOXELS/2` words × 4 B.

@@ -117,12 +117,47 @@ pub(crate) fn build_batch_from_dirty(dirty: &[DirtyBrick], map: &BrickMap) -> Br
     }
 }
 
-/// GPU layout mirrors `march.wgsl` `BrickHeader`.
+/// GPU layout mirrors `march.wgsl` `BrickHeader` (includes local solid AABB for E07).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuBrickHeader {
     pub pos: [i32; 4],
     pub mask: [u32; 16],
+    /// Inclusive local min (x,y,z) + pad.
+    pub aabb_min: [u32; 4],
+    /// Inclusive local max (x,y,z) + pad; empty ⇒ max < min.
+    pub aabb_max: [u32; 4],
+}
+
+/// Inclusive local solid AABB inside an 8³ brick (`max < min` ⇒ empty).
+/// Duplicated here so `voxel-upload` stays free of `voxel-march` / E07 deps.
+fn local_aabb_from_mask(mask: &voxel_bricks::BrickMask) -> ([u8; 3], [u8; 3]) {
+    if mask.is_empty() {
+        return ([255, 255, 255], [0, 0, 0]);
+    }
+    let mut min = [7u8, 7u8, 7u8];
+    let mut max = [0u8, 0u8, 0u8];
+    for y in 0..8u8 {
+        let word = mask.words()[y as usize];
+        if word == 0 {
+            continue;
+        }
+        for z in 0..8u8 {
+            for x in 0..8u8 {
+                let bit = u64::from(x) + u64::from(z) * 8;
+                if (word >> bit) & 1 == 0 {
+                    continue;
+                }
+                min[0] = min[0].min(x);
+                min[1] = min[1].min(y);
+                min[2] = min[2].min(z);
+                max[0] = max[0].max(x);
+                max[1] = max[1].max(y);
+                max[2] = max[2].max(z);
+            }
+        }
+    }
+    (min, max)
 }
 
 impl GpuBrickHeader {
@@ -133,6 +168,7 @@ impl GpuBrickHeader {
             mask[i * 2] = (*word & 0xFFFF_FFFF) as u32;
             mask[i * 2 + 1] = (*word >> 32) as u32;
         }
+        let (aabb_min, aabb_max) = local_aabb_from_mask(&record.mask);
         Self {
             pos: [
                 record.pos.x,
@@ -141,6 +177,27 @@ impl GpuBrickHeader {
                 record.revision as i32,
             ],
             mask,
+            aabb_min: [
+                u32::from(aabb_min[0]),
+                u32::from(aabb_min[1]),
+                u32::from(aabb_min[2]),
+                0,
+            ],
+            aabb_max: [
+                u32::from(aabb_max[0]),
+                u32::from(aabb_max[1]),
+                u32::from(aabb_max[2]),
+                0,
+            ],
         }
+    }
+}
+
+#[cfg(test)]
+mod header_size {
+    use super::*;
+    #[test]
+    fn gpu_brick_header_matches_wgsl() {
+        assert_eq!(std::mem::size_of::<GpuBrickHeader>(), 112);
     }
 }
