@@ -199,6 +199,145 @@ fn gpu_render_centre_pixel_not_sky() {
     }
 }
 
+/// Regression: negative pitch must put terrain in the lower FOV (not upside-down).
+///
+/// A mistaken `ndc.y = 1 - uv.y * 2` with UV derived from Y-up clip space flips
+/// the image so ground fills the upper half when looking down.
+#[test]
+fn gpu_looking_down_puts_ground_in_lower_fov() {
+    let Some(ctx) = shared_context() else {
+        return;
+    };
+    let device = ctx.device();
+    let queue = ctx.queue();
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("march_orient_target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let (_tx, rx) = upload_channel();
+    let surface = SurfaceInfo {
+        gpu: ctx,
+        device,
+        queue,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
+    renderer.upload_initial(device, queue, batch_all_bricks(&test_map()));
+
+    // Over the slab, looking steeply down — sky/horizon toward the top of the
+    // frame, ground toward the bottom when NDC Y matches wgpu clip space.
+    let camera = CameraSnapshot::new([32.0, 28.0, 32.0], 0.0, -1.05);
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("march_orient_encoder"),
+    });
+    renderer.poll_uploads(device, queue);
+    renderer.draw(
+        &mut RenderTarget {
+            device,
+            queue,
+            encoder: &mut encoder,
+            view: &view,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        camera,
+        WIDTH as f32 / HEIGHT as f32,
+    );
+
+    const COPY_ROW_PITCH: u32 = 256;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("march_orient_readback"),
+        size: u64::from(COPY_ROW_PITCH) * 2,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    // Texture row 0 is the top of the frame in wgpu.
+    for (slot, y) in [(0u64, 4u32), (1u64, HEIGHT - 5)] {
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: WIDTH / 2,
+                    y,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: slot * u64::from(COPY_ROW_PITCH),
+                    bytes_per_row: Some(COPY_ROW_PITCH),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    queue.submit(Some(encoder.finish()));
+
+    let (done_tx, done_rx) = mpsc::channel();
+    readback.map_async(wgpu::MapMode::Read, .., move |r| {
+        done_tx.send(r).ok();
+    });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        })
+        .expect("poll");
+    done_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("map callback")
+        .expect("map ok");
+
+    let data = readback.get_mapped_range(..).expect("mapped range");
+    let top = [data[0], data[1], data[2]];
+    let bottom = [
+        data[COPY_ROW_PITCH as usize],
+        data[COPY_ROW_PITCH as usize + 1],
+        data[COPY_ROW_PITCH as usize + 2],
+    ];
+    drop(data);
+    readback.unmap();
+
+    let top_skyish = top[2] as i32 - top[1] as i32;
+    let bottom_skyish = bottom[2] as i32 - bottom[1] as i32;
+    assert!(
+        top_skyish > bottom_skyish,
+        "looking down: top pixel should be more sky-like (higher B−G) than bottom; \
+         top={top:?} bottom={bottom:?} (NDC Y likely inverted)"
+    );
+    // Bottom should look like shaded terrain (not sky/fog beige).
+    assert!(
+        bottom[2] < 140 && !(bottom[0] > 180 && bottom[1] > 170 && bottom[2] > 140),
+        "looking down: bottom FOV should hit ground, got {bottom:?}"
+    );
+}
+
 fn save_full_frame(ctx: &GpuContext, queue: &wgpu::Queue, texture: &wgpu::Texture, path: PathBuf) {
     use std::sync::mpsc;
     let device = ctx.device();

@@ -3,7 +3,8 @@
 ## Current
 
 - **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog (#30) + demo-camera (#34) + **WP-E05** (#32) + **WP-E08** LOD ring 1 (#36, `e5ecd03`).
-- Next: Stage 1 exit spine (E03/E09/E10/C02/E11); S02 after S01.
+- Owner 3060 capture after #34: terrain visible but **upside-down** (ground upper FOV). Fix in flight: `cursor/fix-fp-orientation-ndc-y-3439` (VG-40) — march NDC Y only; **not** player fall-through (VG-41 / `bc-623a8387`).
+- After orientation merges: Windows re-capture walkable; collision worker owns ground separately.
 
 ## Read first (new agents)
 
@@ -14,13 +15,17 @@
 
 ## Next
 
-1. Rest of Stage 1 exit spine (E03/E09/E10/C02/E11); S02 after S01.  
-2. MP: N01b session crypto; N03 Hello client is on `main`.
+1. Land **FP orientation / NDC Y** fix (VG-40); Windows re-capture `--walkable --demo-input --capture`.  
+2. Land **player ground collision** (VG-41) — separate from orientation.  
+3. Rest of Stage 1 exit spine (E03/E09/E10/C02/E11); S02 after S01.  
+4. MP: N01b session crypto; N03 Hello client is on `main`.
 
 ## Claims
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Cloud agent `3439` | FP orientation / NDC Y | `cursor/fix-fp-orientation-ndc-y-3439` — VG-40; no voxel-player |
+| Cloud agent `623a` | player ground collision | VG-41 fall-through; owns `voxel-player` |
 | Cloud agent `8acc` | WP-E08 | **Merged** #36 (`e5ecd03`) — LOD ring 1 (2×/1× + hysteresis) |
 | Cloud agent `bad4` | WP-E05 (full) | **Merged** #32 (`e6c72bf`) — `engine/crates/voxel-upload` |
 | Cloud agent `1af5` | walkable camera miss | **Merged** #34 (`232573f`) — demo off-map + look-down; VG-38 |
