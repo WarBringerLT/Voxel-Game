@@ -228,3 +228,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Root cause: march fullscreen UV is built from wgpu Y-up clip (`uv = pos·0.5 + 0.5`), but `fs_main` reconstructed `ndc.y = 1 − uv.y·2` (top-left UV assumption) → vertical flip of primary rays.
 - Fix: `ndc = uv·2 − 1` (no extra Y flip). Headless regression: looking-down camera puts more sky-like colour at texture row ~0 than near the bottom. Docs: ENGINE.md NDC note. **Does not** touch `voxel-player` / ground collision (VG-41).
 - Branch: `cursor/fix-fp-orientation-ndc-y-3439` · **Merged** #37 (`854c458`)
+
+## 2026-12-11 — WP-E10 cascade shadow default
+
+- `voxel-march`: `ShadowTechnique` (Cascades default / Ray taps stub / Off) + Medium `ShadowQuality`; GPU samples cascaded heightfield/brick-mip sun occlusion from the interim column max-Y grid (near/mid/far strides). Shares uniforms with E08 LOD (208 B frame uniforms).
+- `voxel_game --shadow cascades|ray-taps|off`; **F5** cycles technique until WP-U02 settings UI.
+- CPU `heightfield_cascade_lit` unit tests; docs ENGINE/PERFORMANCE/WORK_PACKAGES.
+- Branch: `cursor/wp-e10-cascade-shadows-7e6a` (PR #35); rebased onto E05 #32 + E08 #36 + NDC Y #37.

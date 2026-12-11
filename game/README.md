@@ -42,7 +42,7 @@ Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` f
 
 ### Walkable controls (`--walkable` or New Game)
 
-Window title `Voxel-Game (walkable)`. Click to capture the mouse; **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel. **Escape** releases capture, **Escape** again (or close) exits.
+Window title `Voxel-Game (walkable)`. Click to capture the mouse; **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel; **F4** ray-step heatmap; **F5** cycles shadow technique (Cascades / Ray taps stub / Off — WP-E10). `--shadow cascades|ray-taps|off` sets the start technique. **Escape** releases capture, **Escape** again (or close) exits.
 
 Spawn feet at voxel `(0, 1, −20)` facing north (+Z): flat ground, hill, stairs, wall, overhang.
 

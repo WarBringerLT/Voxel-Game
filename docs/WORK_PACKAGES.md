@@ -127,7 +127,11 @@ P00 (player) ─────────────→ I01
 - **Docs:** PHYSICS, PERFORMANCE, ENGINE entity table · **Depends on:** E06 (draw path), E02 · **Done when:** 1k airborne without per-frame brick dirty storm · **Parallel-safe:** with E07/E08
 
 ### WP-E10 — Cascade shadow default · **After walkable**
-- **Docs:** PERFORMANCE shadows, SETTINGS technique dropdown · **Depends on:** E06 · **Done when:** Cascades default works; Ray taps/Off selectable stubs · **Parallel-safe:** after E06
+- **Docs:** PERFORMANCE shadows, SETTINGS technique dropdown · **Depends on:** E06
+- **Owns:** `ShadowTechnique` / cascade heightfield sampling in `voxel-march` (default Cascades); Ray taps + Off selectable stubs (`--shadow`, F5); Medium quality tap scaling
+- **Non-scope:** full Settings UI (U02); real budgeted ray-tap implementation; debris (E09); E03 shared height map (rebase when it lands)
+- **Done when:** Cascades default works; Ray taps/Off selectable stubs · **Parallel-safe:** after E06 (coord with E05/E08/E09 on marcher files)
+- **Status:** in flight `cursor/wp-e10-cascade-shadows-7e6a` (PR #35)
 
 ### WP-E11 — 3060 acceptance scene · **Stage 1 EXIT (after walkable + fixture)**
 - **Docs:** PERFORMANCE targets, STAGE1_VERTICAL_SLICE · **Depends on:** E07, E08, E10, C02, E12, I01 (or successor New Game path)

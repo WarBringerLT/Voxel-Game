@@ -4,7 +4,7 @@ const MAX_STEPS: u32 = 512u;
 const MAX_BRICK_SLOTS: u32 = 8192u;
 const CELLS_WORDS_PER_BRICK: u32 = 256u;
 
-// Layout must match Rust `FrameUniforms` (vec4-backed fields, 192 bytes).
+// Layout must match Rust `FrameUniforms` (vec4-backed fields, 208 bytes).
 struct FrameUniforms {
     inv_view_proj: mat4x4<f32>,
     camera_pos: vec4<f32>,
@@ -28,6 +28,11 @@ struct FrameUniforms {
     lod_enter: f32,
     /// Demote to 1× when ray t < exit (`exit < enter`).
     lod_exit: f32,
+    /// 0 = Cascades (default), 1 = Ray taps stub, 2 = Off (WP-E10 / SETTINGS)
+    shadow_technique: u32,
+    /// 0 = Off, 1 = Low, 2 = Medium, 3 = High
+    shadow_quality: u32,
+    _pad_end: vec2<u32>,
 }
 
 struct BrickHeader {
@@ -43,6 +48,8 @@ struct BrickHeader {
 struct TraceOut {
     hit: vec4<f32>,
     steps: u32,
+    /// Hit distance along the primary ray (cube units); unused on miss.
+    t: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -296,6 +303,7 @@ fn ray_aabb_enter(
     return max(t0, t_min);
 }
 
+/// Returns hit as (normal.xyz, block_id) in `.hit` and distance in `.t`. Miss ⇒ `.hit.w < 0`.
 fn march_brick(
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -304,7 +312,7 @@ fn march_brick(
     start_t: f32,
     scale: i32,
     steps: ptr<function, u32>,
-) -> vec4<f32> {
+) -> TraceOut {
     var t = max(start_t, 0.0);
     var pos = origin + dir * t;
     var voxel = vec3<i32>(
@@ -349,7 +357,11 @@ fn march_brick(
             } else {
                 normal.z = -clamp(step.z, -1, 1);
             }
-            return vec4<f32>(f32(normal.x), f32(normal.y), f32(normal.z), sample.w);
+            return TraceOut(
+                vec4<f32>(f32(normal.x), f32(normal.y), f32(normal.z), sample.w),
+                *steps,
+                t,
+            );
         }
         let axis = smallest_axis(t_max);
         if (axis == 0) {
@@ -366,7 +378,7 @@ fn march_brick(
             t_max.z += t_delta.z;
         }
     }
-    return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), *steps, t);
 }
 
 fn reinit_brick_dda(
@@ -465,8 +477,8 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
             }
             if (enter) {
                 let hit = march_brick(origin, dir, slot, hdr, start_t, lod_scale, &steps);
-                if (hit.w >= 0.0) {
-                    return TraceOut(hit, steps);
+                if (hit.hit.w >= 0.0) {
+                    return hit;
                 }
             }
         }
@@ -489,17 +501,61 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>) -> TraceOut {
             break;
         }
     }
-    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps);
+    return TraceOut(vec4<f32>(0.0, 0.0, 0.0, -1.0), steps, t);
 }
 
-fn shade(hit: vec4<f32>) -> vec3<f32> {
+/// Cascaded heightfield / brick-mip sun visibility (WP-E10).
+/// Near / mid / far use 1 / 8 / 16 cube strides (brick-mip). Not cube DDA rays.
+fn cascade_lit(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
+    let technique = frame.shadow_technique;
+    // Ray taps = selectable stub (lit) until a later package budgets taps.
+    if (technique == 2u || technique == 1u || frame.shadow_quality == 0u) {
+        return 1.0;
+    }
+    let dist = length(pos - frame.camera_pos.xyz);
+    var stride: f32;
+    var max_taps: u32;
+    if (dist < 64.0) {
+        stride = 1.0;
+        max_taps = 24u;
+    } else if (dist < 192.0) {
+        stride = BRICK_SIZE;
+        max_taps = 20u;
+    } else {
+        stride = BRICK_SIZE * 2.0;
+        max_taps = 16u;
+    }
+    if (frame.shadow_quality == 1u) {
+        max_taps = max_taps / 2u;
+    } else if (frame.shadow_quality == 3u) {
+        max_taps = max_taps + max_taps / 2u;
+    }
+
+    var p = pos + sun * 0.35;
+    for (var i = 0u; i < max_taps; i++) {
+        p = p + sun * stride;
+        if (p.y > 4096.0) {
+            break;
+        }
+        let bx = i32(floor(p.x / BRICK_SIZE));
+        let bz = i32(floor(p.z / BRICK_SIZE));
+        let col = column_at(bx, bz);
+        if (col.x <= col.y && f32(col.y) + 0.05 > p.y) {
+            return 0.32;
+        }
+    }
+    return 1.0;
+}
+
+fn shade(hit: vec4<f32>, pos: vec3<f32>) -> vec3<f32> {
     let bid = u32(hit.w);
     let albedo = block_colors[bid].rgb;
     let n = normalize(hit.xyz);
     let sun = normalize(frame.sun_dir.xyz);
     let lambert = max(dot(n, sun), 0.0);
-    let ambient = 0.25;
-    return albedo * (ambient + 0.75 * lambert);
+    let ambient = 0.22;
+    let lit = cascade_lit(pos, sun);
+    return albedo * (ambient + 0.78 * lambert * lit);
 }
 
 fn sky_color(dir: vec3<f32>) -> vec3<f32> {
@@ -547,9 +603,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // Sky only — never fog with far-plane length (that painted solid beige).
         color = sky_color(dir);
     } else {
-        color = shade(traced.hit);
-        // Hit-distance fog needs `t` plumbed through TraceOut; skip until then.
-        // Do not use length(p1 - origin): far plane ≫ fog_end ⇒ fog=1 always.
+        let hit_pos = origin + dir * traced.t;
+        color = shade(traced.hit, hit_pos);
+        // Hit-distance fog can use traced.t later; keep disabled until art pass.
     }
     return vec4<f32>(color, 1.0);
 }

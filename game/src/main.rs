@@ -10,7 +10,7 @@ mod menu;
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
@@ -22,8 +22,8 @@ use voxel_engine::app::{
 use voxel_engine::gpu::AdapterPolicy;
 use voxel_engine::input::KeyCode;
 use voxel_march::{
-    CameraSnapshot, FlyCamera, MarchRenderer, MarchView, UploadQueue, batch_all_bricks,
-    upload_channel,
+    CameraSnapshot, FlyCamera, MarchRenderer, MarchView, ShadowTechnique, UploadQueue,
+    batch_all_bricks, upload_channel,
 };
 use voxel_perf_hud::{DisplayInfo, PerfOverlay};
 use voxel_player::{PlayerController, PlayerInput};
@@ -51,6 +51,7 @@ Options:
   --demo-input         Script WASD / look / jump (for unattended walkable tests)
   --walkable           Skip menu; enter walkable test build directly (WP-I01)
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
+  --shadow <MODE>      Shadow technique: cascades (default) | ray-taps | off (WP-E10)
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
@@ -59,8 +60,9 @@ Main Menu: Up/Down (or W/S) + Enter, or click an entry. Escape / Quit exits.
 
 Walkable controls: click to capture the mouse, WASD move, Shift sprint,
 Space jump, mouse look, F3 toggles the perf overlay (on by default), F4 toggles
-the ray-step heatmap (WP-E07), Escape releases capture then exits, close the
-window to quit.
+the ray-step heatmap (WP-E07), F5 cycles shadow technique Cascades/Ray taps/Off
+(WP-E10; full Settings UI is WP-U02), Escape releases capture then exits, close
+the window to quit.
 
 Unattended menu smoke (CI):
   voxel_game --frames 60 --width 800 --height 600 --capture out.ppm
@@ -84,6 +86,7 @@ struct Cli {
     demo_input: bool,
     walkable: bool,
     march_smoke: bool,
+    shadow: ShadowTechnique,
 }
 
 impl Default for Cli {
@@ -100,6 +103,7 @@ impl Default for Cli {
             demo_input: false,
             walkable: false,
             march_smoke: false,
+            shadow: ShadowTechnique::Cascades,
         }
     }
 }
@@ -121,6 +125,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--demo-input" => cli.demo_input = true,
             "--walkable" => cli.walkable = true,
             "--march-smoke" => cli.march_smoke = true,
+            "--shadow" => {
+                let value = args.next().ok_or("--shadow needs cascades|ray-taps|off")?;
+                cli.shadow = ShadowTechnique::parse(&value).ok_or_else(|| {
+                    format!("--shadow expected cascades|ray-taps|off, got {value:?}")
+                })?;
+            }
             "--adapter" => {
                 cli.policy.name_filter = Some(args.next().ok_or("--adapter needs a value")?);
             }
@@ -210,6 +220,7 @@ fn handle_debug_toggles(
     step: &StepContext<'_>,
     overlay_enabled: &AtomicBool,
     heatmap_enabled: &AtomicBool,
+    shadow_technique: &AtomicU32,
 ) {
     if step.input.key_pressed(KeyCode::F3) {
         let on = apply_f3_toggle(overlay_enabled, true);
@@ -218,6 +229,13 @@ fn handle_debug_toggles(
     if step.input.key_pressed(KeyCode::F4) {
         let on = apply_f3_toggle(heatmap_enabled, true);
         log::info!("F4: ray-step heatmap {}", if on { "on" } else { "off" });
+    }
+    if step.input.key_pressed(KeyCode::F5) {
+        let cur = ShadowTechnique::from_packed(shadow_technique.load(Ordering::Relaxed))
+            .unwrap_or(ShadowTechnique::Cascades);
+        let next = cur.next();
+        shadow_technique.store(next.pack(), Ordering::Relaxed);
+        log::info!("F5: shadow technique → {}", next.label());
     }
     if step
         .input
@@ -234,6 +252,7 @@ struct MarchOverlayRenderer {
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
+    shadow_technique: Arc<AtomicU32>,
     adapter_name: String,
     log_overlay_once: bool,
 }
@@ -245,18 +264,24 @@ impl MarchOverlayRenderer {
         initial: voxel_march::BrickUploadBatch,
         overlay_enabled: Arc<AtomicBool>,
         heatmap_enabled: Arc<AtomicBool>,
+        shadow_technique: Arc<AtomicU32>,
+        initial_shadow: ShadowTechnique,
     ) -> Self {
         let mut march = MarchRenderer::new(surface, upload_rx, BlockTable::builtin());
         march.upload_initial(surface.device, surface.queue, initial);
+        march.set_shadow_technique(initial_shadow);
+        shadow_technique.store(initial_shadow.pack(), Ordering::Relaxed);
         log::info!(
-            "march: {} bricks resident on GPU (skips on; F4 = step heatmap)",
-            march.hud.resident_bricks
+            "march: {} bricks resident on GPU (skips on; F4 = heatmap; F5 = shadow; technique={})",
+            march.hud.resident_bricks,
+            initial_shadow.label()
         );
         Self {
             march,
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
             heatmap_enabled,
+            shadow_technique,
             adapter_name: surface.gpu.adapter_summary().name.clone(),
             log_overlay_once: true,
         }
@@ -270,6 +295,11 @@ where
     fn render(&mut self, frame: &mut Frame<'_, S>) {
         self.march
             .set_heatmap_enabled(self.heatmap_enabled.load(Ordering::Relaxed));
+        if let Some(tech) =
+            ShadowTechnique::from_packed(self.shadow_technique.load(Ordering::Relaxed))
+        {
+            self.march.set_shadow_technique(tech);
+        }
         self.march.render(frame);
 
         let enabled = self.overlay_enabled.load(Ordering::Relaxed);
@@ -424,6 +454,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
         upload_queue: UploadQueue,
         overlay_enabled: Arc<AtomicBool>,
         heatmap_enabled: Arc<AtomicBool>,
+        shadow_technique: Arc<AtomicU32>,
         logged_motion: bool,
         logged_pose: bool,
     }
@@ -432,7 +463,12 @@ fn run_walkable(cli: Cli) -> ExitCode {
         type Snapshot = CameraSnapshot;
 
         fn fixed_update(&mut self, step: &StepContext<'_>) {
-            handle_debug_toggles(step, &self.overlay_enabled, &self.heatmap_enabled);
+            handle_debug_toggles(
+                step,
+                &self.overlay_enabled,
+                &self.heatmap_enabled,
+                &self.shadow_technique,
+            );
             let input = player_input_from_step(step);
             self.player.fixed_update(step.dt, &input, &self.world);
             self.upload_queue.enqueue_dirty(&mut self.world);
@@ -473,8 +509,11 @@ fn run_walkable(cli: Cli) -> ExitCode {
     let config = app_config_from_cli(&cli, "Voxel-Game (walkable)");
     let overlay_enabled = new_overlay_flag();
     let heatmap_enabled = Arc::new(AtomicBool::new(false));
+    let shadow_technique = Arc::new(AtomicU32::new(cli.shadow.pack()));
+    let initial_shadow = cli.shadow;
     let overlay_for_sim = Arc::clone(&overlay_enabled);
     let heatmap_for_sim = Arc::clone(&heatmap_enabled);
+    let shadow_for_sim = Arc::clone(&shadow_technique);
 
     let result = app::run(
         config,
@@ -485,6 +524,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
             upload_queue: UploadQueue::with_default_budget(),
             overlay_enabled: overlay_for_sim,
             heatmap_enabled: heatmap_for_sim,
+            shadow_technique: shadow_for_sim,
             logged_motion: false,
             logged_pose: false,
         },
@@ -502,6 +542,8 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 initial,
                 Arc::clone(&overlay_enabled),
                 Arc::clone(&heatmap_enabled),
+                Arc::clone(&shadow_technique),
+                initial_shadow,
             )
         },
     );
@@ -547,6 +589,7 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
         _upload_tx: Sender<voxel_march::BrickUploadBatch>,
         overlay_enabled: Arc<AtomicBool>,
         heatmap_enabled: Arc<AtomicBool>,
+        shadow_technique: Arc<AtomicU32>,
         logged_motion: bool,
     }
 
@@ -554,7 +597,12 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
         type Snapshot = CameraSnapshot;
 
         fn fixed_update(&mut self, step: &StepContext<'_>) {
-            handle_debug_toggles(step, &self.overlay_enabled, &self.heatmap_enabled);
+            handle_debug_toggles(
+                step,
+                &self.overlay_enabled,
+                &self.heatmap_enabled,
+                &self.shadow_technique,
+            );
             self.cam.integrate(step.input, step.dt);
             let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);
             let move_z = step.input.axis(KeyCode::KeyS, KeyCode::KeyW);
@@ -573,8 +621,11 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
     let config = app_config_from_cli(&cli, "Voxel-Game (march smoke)");
     let overlay_enabled = new_overlay_flag();
     let heatmap_enabled = Arc::new(AtomicBool::new(false));
+    let shadow_technique = Arc::new(AtomicU32::new(cli.shadow.pack()));
+    let initial_shadow = cli.shadow;
     let overlay_for_sim = Arc::clone(&overlay_enabled);
     let heatmap_for_sim = Arc::clone(&heatmap_enabled);
+    let shadow_for_sim = Arc::clone(&shadow_technique);
 
     let result = app::run(
         config,
@@ -583,6 +634,7 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
             _upload_tx: upload_tx,
             overlay_enabled: overlay_for_sim,
             heatmap_enabled: heatmap_for_sim,
+            shadow_technique: shadow_for_sim,
             logged_motion: false,
         },
         move |surface: &SurfaceInfo<'_>| {
@@ -592,6 +644,8 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
                 initial,
                 Arc::clone(&overlay_enabled),
                 Arc::clone(&heatmap_enabled),
+                Arc::clone(&shadow_technique),
+                initial_shadow,
             )
         },
     );
@@ -687,6 +741,16 @@ mod tests {
             panic!("expected Run");
         };
         assert!(cli.walkable);
+        assert_eq!(cli.shadow, ShadowTechnique::Cascades);
+        let Command::Run(cli) = parse(&["--shadow", "off"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(cli.shadow, ShadowTechnique::Off);
+        let Command::Run(cli) = parse(&["--shadow", "ray-taps"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(cli.shadow, ShadowTechnique::RayTaps);
+        assert!(parse(&["--shadow", "nope"]).is_err());
     }
 
     #[test]

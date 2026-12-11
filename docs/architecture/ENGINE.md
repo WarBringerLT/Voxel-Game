@@ -199,7 +199,9 @@ Radii from **render distance** setting; hysteresis + optional blend to avoid vid
 
 **Stage 1 (minimum):** sun + sky gradient, distance fog, Lambert, palette tint.
 
-**Later / settings-gated:** AO, budgeted shadow rays or cascades, sunbeams, clouds — each with quality dropdowns that cut **step counts**, not “cube totals.”
+**WP-E10 (cascades default):** primary marcher samples **cascaded heightfield / brick-mip** sun visibility from the interim column max-Y grid (near/mid/far strides). Settings technique enum: `Cascades` | `Ray taps` (stub) | `Off` — selectable via `MarchRenderer` / `--shadow` / F5 until WP-U02. Quality scales tap count. Not uncapped cube shadow rays.
+
+**Later / settings-gated:** AO, real budgeted ray taps, sunbeams, clouds — each with quality dropdowns that cut **step counts**, not “cube totals.”
 
 ## Entity vs world voxels
 

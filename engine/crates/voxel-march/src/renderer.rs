@@ -9,6 +9,7 @@ use voxel_engine::app::{Frame, RenderTarget, Renderer, SimView, SurfaceInfo};
 use crate::camera::{CameraSnapshot, MarchView};
 use crate::cpu_trace::MAX_TRACE_STEPS;
 use crate::lod::LodConfig;
+use crate::shadow::{ShadowQuality, ShadowTechnique};
 use crate::skip::SkipFlags;
 use crate::upload::{
     BrickUploadBatch, GpuBrickHeader, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks,
@@ -16,7 +17,7 @@ use crate::upload::{
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 192;
+const UNIFORM_SIZE: u64 = 208;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -41,6 +42,10 @@ struct FrameUniforms {
     lod_enter: f32,
     /// Demote to 1× inside exit (`exit < enter`).
     lod_exit: f32,
+    /// WP-E10: 0 Cascades, 1 Ray taps stub, 2 Off.
+    shadow_technique: u32,
+    shadow_quality: u32,
+    _pad: [u32; 2],
 }
 
 /// Last-frame counters for E12 / acceptance HUD (WP-E05 + E06).
@@ -54,9 +59,11 @@ pub struct MarchHudCounters {
     pub dirty_pending: u32,
     /// 1 when step heatmap is on (F4).
     pub heatmap_enabled: u32,
+    /// Packed [`ShadowTechnique`] (WP-E10).
+    pub shadow_technique: u32,
 }
 
-/// Primary ray marcher + brick upload (WP-E05-min / WP-E06) + skips (WP-E07) + LOD (WP-E08).
+/// Primary ray marcher + upload + skips (E07) + LOD (E08) + cascades (E10).
 pub struct MarchRenderer {
     pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
@@ -75,6 +82,8 @@ pub struct MarchRenderer {
     heatmap: bool,
     skips: SkipFlags,
     lod: LodConfig,
+    shadow_technique: ShadowTechnique,
+    shadow_quality: ShadowQuality,
 }
 
 impl MarchRenderer {
@@ -204,11 +213,16 @@ impl MarchRenderer {
             column_capacity_words,
             resident: ResidentBricks::new(),
             upload_rx,
-            hud: MarchHudCounters::default(),
+            hud: MarchHudCounters {
+                shadow_technique: ShadowTechnique::Cascades.pack(),
+                ..MarchHudCounters::default()
+            },
             fov_y: 70.0_f32.to_radians(),
             heatmap: false,
             skips: SkipFlags::ALL,
             lod: LodConfig::default(),
+            shadow_technique: ShadowTechnique::Cascades,
+            shadow_quality: ShadowQuality::Medium,
         }
     }
 
@@ -242,6 +256,31 @@ impl MarchRenderer {
 
     pub fn lod_config(&self) -> LodConfig {
         self.lod
+    }
+
+    /// SETTINGS shadow technique (default [`ShadowTechnique::Cascades`]).
+    pub fn set_shadow_technique(&mut self, technique: ShadowTechnique) {
+        self.shadow_technique = technique;
+        self.hud.shadow_technique = technique.pack();
+    }
+
+    pub fn shadow_technique(&self) -> ShadowTechnique {
+        self.shadow_technique
+    }
+
+    /// Cycles Cascades → Ray taps (stub) → Off → Cascades (F5 until WP-U02).
+    pub fn cycle_shadow_technique(&mut self) -> ShadowTechnique {
+        let next = self.shadow_technique.next();
+        self.set_shadow_technique(next);
+        next
+    }
+
+    pub fn set_shadow_quality(&mut self, quality: ShadowQuality) {
+        self.shadow_quality = quality;
+    }
+
+    pub fn shadow_quality(&self) -> ShadowQuality {
+        self.shadow_quality
     }
 
     /// Applies any pending upload batches (call at start of each frame).
@@ -340,6 +379,9 @@ impl MarchRenderer {
             height_size_z: grid.size_z,
             lod_enter: self.lod.gpu_radii().0,
             lod_exit: self.lod.gpu_radii().1,
+            shadow_technique: self.shadow_technique.pack(),
+            shadow_quality: self.shadow_quality.pack(),
+            _pad: [0; 2],
         };
         target
             .queue
