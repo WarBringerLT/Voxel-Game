@@ -139,19 +139,28 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # Mesa lavapipe (llvmpipe): a software Vulkan adapter for the GPU tests.
-      - name: Install software Vulkan
+      # Mesa lavapipe + a virtual display: GPU tests and the windowed smoke.
+      - name: Install software Vulkan and Xvfb
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers
+          sudo apt-get install -y -qq --no-install-recommends \
+            mesa-vulkan-drivers xvfb libxkbcommon-x11-0
 
       - name: cargo build --release
         run: cargo build --release --locked
 
-      # Logs the adapters this runner has and runs the engine self-test on the
-      # selected one. Exit 1 here means no Vulkan adapter or a failed self-test.
-      - name: Run the release binary on software Vulkan
-        run: ./target/release/voxel_game
+      # Window + present smoke (WP-E04). Uses a virtual display; exits after a
+      # fixed frame count so the job cannot hang. Exit 1 = GPU/window failure.
+      - name: Run the release binary on software Vulkan (Xvfb)
+        run: |
+          mkdir -p "$RUNNER_TEMP/voxel-smoke"
+          xvfb-run -a ./target/release/voxel_game \
+            --frames 60 --width 800 --height 600 \
+            --stats "$RUNNER_TEMP/voxel-smoke/stats.txt" \
+            --capture "$RUNNER_TEMP/voxel-smoke/frame.ppm"
+          echo '--- frame stats ---'
+          cat "$RUNNER_TEMP/voxel-smoke/stats.txt"
+          test -s "$RUNNER_TEMP/voxel-smoke/frame.ppm"
 
       # --show-output prints what passing tests wrote, so a test that skipped
       # itself is visible. Convention (engine/README.md): such a test prints a
@@ -208,11 +217,13 @@ jobs:
         run: |
           ./target/release/voxel_game.exe --help
           code=0
-          ./target/release/voxel_game.exe || code=$?
+          # --frames 1 opens the window path (WP-E04). Hosted runners usually
+          # have no Vulkan driver, so exit 1 is expected; exit 0 means one.
+          ./target/release/voxel_game.exe --frames 1 --width 640 --height 480 || code=$?
           case "$code" in
-            0) echo "::notice title=Vulkan on Windows::This runner had a Vulkan adapter and the self-test passed on it." ;;
-            1) echo "Exit 1 (GPU failure, reported above). Expected here: hosted Windows runners have no Vulkan driver." ;;
-            *) echo "::error title=voxel_game.exe::Exit code $code; expected 0 (self-test passed) or 1 (GPU failure)."
+            0) echo "::notice title=Vulkan on Windows::This runner presented a frame." ;;
+            1) echo "Exit 1 (GPU/window failure, reported above). Expected here: hosted Windows runners have no Vulkan driver." ;;
+            *) echo "::error title=voxel_game.exe::Exit code $code; expected 0 (presented) or 1 (GPU failure)."
                exit 1 ;;
           esac
 

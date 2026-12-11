@@ -49,7 +49,11 @@ if not exist "%GAME_EXE%" (
 
 echo.
 echo Build OK: "%GAME_EXE%"
-echo Run it from this terminal to see which GPU adapter it selects:
+echo Run it from this terminal (a double-click closes the console too soon):
 echo   "%GAME_EXE%" --require-nvidia
+echo A window opens with a pulsing clear colour and FPS in the title.
+echo Click to capture the mouse; Escape releases, Escape again exits.
+echo Unattended smoke (no mouse grab):
+echo   "%GAME_EXE%" --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
 popd
 exit /b 0
