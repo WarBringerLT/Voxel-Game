@@ -196,3 +196,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - `voxel-march`: empty-brick / height / canopy (AABB) skips in WGSL + CPU `trace_brick_map_stats`; fixed brick entry `t` for cube DDA; interim column min/max solid Y until E03.
 - F4 toggles ray-step heatmap in `voxel_game`; unit test proves skips reduce steps vs E06 baseline.
 - Branch: `cursor/wp-e07-skips-heatmap-814b`
+
+## 2026-12-11 — Blank walkable render (page-table hash + fog)
+
+- Root cause of 3060 beige frames (bricks resident, F3 only): CPU page-table used 64-bit `mix3`, WGSL used 32-bit → ~0% key agreement, so `brick_slot` always missed; plus fog used `length(far - eye)` (always ≫ `fog_end`) so every pixel became fog beige.
+- Fix (stacked on WP-E07 / PR #28): align `mix3_page` with shader; stop far-plane fog; sync WGSL uniforms to vec4 layout. Does **not** duplicate E07’s brick entry-`t` fix.
+- Lavapipe `--march-smoke` capture shows solid voxels. Branch: `cursor/fix-blank-walkable-march-a314`

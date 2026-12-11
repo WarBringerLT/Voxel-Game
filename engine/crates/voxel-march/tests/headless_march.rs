@@ -186,10 +186,11 @@ fn gpu_render_centre_pixel_not_sky() {
     drop(data);
     readback.unmap();
 
-    // Sky zenith is ~ (0.45, 0.62, 0.92); ground dirt (#6B4423) should differ.
+    // Must be terrain, not sky/fog beige. Fog beige is ~ (209,199,173) on
+    // Rgba8Unorm; sky zenith is ~ (115,158,235). Shaded dirt can be very dark.
     assert!(
-        rgba[2] < 200 || rgba[0] > 100,
-        "expected terrain-ish centre pixel, got {rgba:?}"
+        rgba[2] < 120 && !(rgba[0] > 180 && rgba[1] > 170 && rgba[2] > 140),
+        "expected terrain centre pixel (not sky/fog), got {rgba:?}"
     );
 
     if let Ok(path) = env::var("VOXEL_MARCH_PNG") {

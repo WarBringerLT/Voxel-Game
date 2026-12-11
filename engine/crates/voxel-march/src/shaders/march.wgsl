@@ -4,15 +4,14 @@ const MAX_STEPS: u32 = 512u;
 const MAX_BRICK_SLOTS: u32 = 8192u;
 const CELLS_WORDS_PER_BRICK: u32 = 256u;
 
+// Layout must match Rust `FrameUniforms` (vec4-backed fields, 192 bytes).
 struct FrameUniforms {
     inv_view_proj: mat4x4<f32>,
-    camera_pos: vec3<f32>,
-    _pad0: f32,
-    sun_dir: vec3<f32>,
-    _pad1: f32,
-    sky_horizon: vec3<f32>,
-    sky_zenith: vec3<f32>,
-    fog_color: vec3<f32>,
+    camera_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sky_zenith: vec4<f32>,
+    fog_color: vec4<f32>,
     fog_start: f32,
     fog_end: f32,
     brick_count: u32,
@@ -69,6 +68,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VertexOut {
     return out;
 }
 
+/// Must match `mix3_page` in `upload.rs` (CPU page-table insert).
 fn mix3(x: i32, y: i32, z: i32) -> u32 {
     var h = u32(x) * 0x9E3779B9u;
     h = (h ^ u32(y)) * 0xC2B2AE3Du;
@@ -434,7 +434,7 @@ fn shade(hit: vec4<f32>) -> vec3<f32> {
     let bid = u32(hit.w);
     let albedo = block_colors[bid].rgb;
     let n = normalize(hit.xyz);
-    let sun = normalize(frame.sun_dir);
+    let sun = normalize(frame.sun_dir.xyz);
     let lambert = max(dot(n, sun), 0.0);
     let ambient = 0.25;
     return albedo * (ambient + 0.75 * lambert);
@@ -442,7 +442,7 @@ fn shade(hit: vec4<f32>) -> vec3<f32> {
 
 fn sky_color(dir: vec3<f32>) -> vec3<f32> {
     let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    return mix(frame.sky_horizon, frame.sky_zenith, t);
+    return mix(frame.sky_horizon.xyz, frame.sky_zenith.xyz, t);
 }
 
 fn heatmap_color(steps: u32) -> vec3<f32> {
@@ -472,21 +472,19 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let p0 = near.xyz / near.w;
     let p1 = far.xyz / far.w;
     let dir = normalize(p1 - p0);
-    let origin = frame.camera_pos;
+    let origin = frame.camera_pos.xyz;
 
     let traced = trace_world(origin, dir);
     var color: vec3<f32>;
     if (frame.debug_mode == 1u) {
         color = heatmap_color(traced.steps);
+    } else if (traced.hit.w < 0.0) {
+        // Sky only — never fog with far-plane length (that painted solid beige).
+        color = sky_color(dir);
     } else {
-        if (traced.hit.w < 0.0) {
-            color = sky_color(dir);
-        } else {
-            color = shade(traced.hit);
-        }
-        let fog_dist = length(p1 - origin);
-        let fog = clamp((fog_dist - frame.fog_start) / (frame.fog_end - frame.fog_start), 0.0, 1.0);
-        color = mix(color, frame.fog_color, fog);
+        color = shade(traced.hit);
+        // Hit-distance fog needs `t` plumbed through TraceOut; skip until then.
+        // Do not use length(p1 - origin): far plane ≫ fog_end ⇒ fog=1 always.
     }
     return vec4<f32>(color, 1.0);
 }
