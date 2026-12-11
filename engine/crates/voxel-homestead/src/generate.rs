@@ -85,39 +85,39 @@ pub fn build_homestead_01() -> HomesteadMap {
     let mut world = BrickMap::with_solid(solid);
 
     // --- Layout (metres, absolute). SE campus, origin = map centre. ---
+    // Compact shells: true metre placement, modest footprints for CI debug fills.
     const HOUSE_X0: f32 = 502.0;
     const HOUSE_Z0: f32 = -528.0;
-    const HOUSE_W: f32 = 10.0;
-    const HOUSE_D: f32 = 10.0;
+    const HOUSE_W: f32 = 6.0;
+    const HOUSE_D: f32 = 6.0;
 
-    const BARN_X0: f32 = 518.0;
+    const BARN_X0: f32 = 512.0;
     const BARN_Z0: f32 = -526.0;
-    const BARN_W: f32 = 16.0;
-    const BARN_D: f32 = 12.0;
+    const BARN_W: f32 = 8.0;
+    const BARN_D: f32 = 6.0;
 
-    // Compact Stage 1 campus: enough for A★ landmarks without filling a 256 m window.
-    const FIELD_X0: f32 = 472.0;
-    const FIELD_Z0: f32 = -502.0;
-    const FIELD_W: f32 = 32.0;
-    const FIELD_D: f32 = 18.0;
+    const FIELD_X0: f32 = 478.0;
+    const FIELD_Z0: f32 = -508.0;
+    const FIELD_W: f32 = 24.0;
+    const FIELD_D: f32 = 14.0;
 
-    const SILO_X0: f32 = 480.0;
-    const SILO_Z0: f32 = -470.0;
-    const SILO_W: f32 = 20.0;
-    const SILO_D: f32 = 8.0;
+    const SILO_X0: f32 = 484.0;
+    const SILO_Z0: f32 = -484.0;
+    const SILO_W: f32 = 12.0;
+    const SILO_D: f32 = 6.0;
 
-    const MOWER_X0: f32 = 492.0;
-    const MOWER_Z0: f32 = -516.0;
-    const MOWER_W: f32 = 8.0;
-    const MOWER_D: f32 = 6.0;
+    const MOWER_X0: f32 = 494.0;
+    const MOWER_Z0: f32 = -518.0;
+    const MOWER_W: f32 = 5.0;
+    const MOWER_D: f32 = 4.0;
 
     fill_ground_rect(
         &mut world,
         GroundRect {
             x0_m: 492.0,
             z0_m: -530.0,
-            w_m: 40.0,
-            d_m: 18.0,
+            w_m: 28.0,
+            d_m: 14.0,
             surface_y: 0,
         },
         dirt,
@@ -137,16 +137,16 @@ pub fn build_homestead_01() -> HomesteadMap {
         grass,
     );
 
-    for tier in 0..3_i32 {
+    for tier in 0..2_i32 {
         let rise = tier + 1;
-        let inset = tier as f32 * 2.5;
+        let inset = tier as f32 * 2.0;
         fill_ground_rect(
             &mut world,
             GroundRect {
-                x0_m: 474.0 + inset,
-                z0_m: -458.0 + inset,
-                w_m: 24.0 - inset * 2.0,
-                d_m: 10.0 - inset,
+                x0_m: 480.0 + inset,
+                z0_m: -474.0 + inset,
+                w_m: 16.0 - inset * 2.0,
+                d_m: 8.0 - inset,
                 surface_y: rise,
             },
             dirt,
@@ -219,13 +219,13 @@ pub fn build_homestead_01() -> HomesteadMap {
         house_wall: VoxelPos::new(m(HOUSE_X0), 2, m(HOUSE_Z0 + HOUSE_D * 0.5)),
         house_roof: VoxelPos::new(
             m(HOUSE_X0 + HOUSE_W * 0.5),
-            2 + m(2.0).max(16) + m(0.4),
+            2 + 24 + 6,
             m(HOUSE_Z0 + HOUSE_D * 0.5),
         ),
-        barn_wall: VoxelPos::new(m(BARN_X0), 2, m(BARN_Z0 + 2.0)),
+        barn_wall: VoxelPos::new(m(BARN_X0), 2, m(BARN_Z0 + 1.5)),
         barn_roof: VoxelPos::new(
             m(BARN_X0 + BARN_W * 0.5),
-            2 + m(2.4).max(16) + m(0.5),
+            2 + 28 + 6,
             m(BARN_Z0 + BARN_D * 0.5),
         ),
         field_grass: VoxelPos::new(m(FIELD_X0 + FIELD_W * 0.5), 0, m(FIELD_Z0 + FIELD_D * 0.5)),
@@ -234,12 +234,12 @@ pub fn build_homestead_01() -> HomesteadMap {
         dump_apron: VoxelPos::new(m(SILO_X0 + SILO_W * 0.5), 0, m(SILO_Z0 - 3.0)),
         mower_pad: VoxelPos::new(m(MOWER_X0 + MOWER_W * 0.5), 0, m(MOWER_Z0 + MOWER_D * 0.5)),
         asphalt_stub: VoxelPos::new(m(460.0), 0, m(-538.0)),
-        hill_crest: VoxelPos::new(m(486.0), 3, m(-450.0)),
+        hill_crest: VoxelPos::new(m(488.0), 2, m(-468.0)),
     };
 
     let residency = ResidencyWindow {
         min_xz_m: [430.0, -555.0],
-        max_xz_m: [545.0, -430.0],
+        max_xz_m: [540.0, -450.0],
         min_y_m: voxels_to_meters(-2.0),
         max_y_m: 8.0,
     };
@@ -311,8 +311,8 @@ fn place_house(world: &mut BrickMap, fp: Footprint, wall: u16, roof: u16) {
     let z0 = m(fp.z0_m);
     let x1 = m(fp.x0_m + fp.w_m);
     let z1 = m(fp.z0_m + fp.d_m);
-    let wall_h = m(2.0).max(16);
-    let thick = 4;
+    let wall_h = 24;
+    let thick = 2;
 
     world
         .fill(
@@ -370,13 +370,13 @@ fn place_house(world: &mut BrickMap, fp: Footprint, wall: u16, roof: u16) {
         wall,
     );
 
-    let door_x0 = m(fp.x0_m + fp.w_m * 0.5 - 0.6);
-    let door_x1 = m(fp.x0_m + fp.w_m * 0.5 + 0.6);
+    let door_x0 = m(fp.x0_m + fp.w_m * 0.5 - 0.5);
+    let door_x1 = m(fp.x0_m + fp.w_m * 0.5 + 0.5);
     world
         .fill(
             VoxelBox::new(
                 VoxelPos::new(door_x0, 2, z1 - thick),
-                VoxelPos::new(door_x1, 2 + m(1.8), z1),
+                VoxelPos::new(door_x1, 2 + 16, z1),
             ),
             AIR,
         )
@@ -391,7 +391,7 @@ fn place_house(world: &mut BrickMap, fp: Footprint, wall: u16, roof: u16) {
             z1,
             ridge_y: 2 + wall_h,
             thick,
-            rise: m(0.8).max(8),
+            rise: 12,
         },
         roof,
     );
@@ -402,8 +402,8 @@ fn place_barn(world: &mut BrickMap, fp: Footprint, wall: u16, roof: u16) {
     let z0 = m(fp.z0_m);
     let x1 = m(fp.x0_m + fp.w_m);
     let z1 = m(fp.z0_m + fp.d_m);
-    let wall_h = m(2.4).max(16);
-    let thick = 4;
+    let wall_h = 28;
+    let thick = 2;
 
     world
         .fill(
@@ -461,13 +461,13 @@ fn place_barn(world: &mut BrickMap, fp: Footprint, wall: u16, roof: u16) {
         wall,
     );
 
-    let door_z0 = m(fp.z0_m + fp.d_m * 0.5 - 1.2);
-    let door_z1 = m(fp.z0_m + fp.d_m * 0.5 + 1.2);
+    let door_z0 = m(fp.z0_m + fp.d_m * 0.5 - 0.8);
+    let door_z1 = m(fp.z0_m + fp.d_m * 0.5 + 0.8);
     world
         .fill(
             VoxelBox::new(
                 VoxelPos::new(x0, 2, door_z0),
-                VoxelPos::new(x0 + thick, 2 + m(2.0), door_z1),
+                VoxelPos::new(x0 + thick, 2 + 18, door_z1),
             ),
             AIR,
         )
@@ -482,7 +482,7 @@ fn place_barn(world: &mut BrickMap, fp: Footprint, wall: u16, roof: u16) {
             z1,
             ridge_y: 2 + wall_h,
             thick,
-            rise: m(1.0).max(8),
+            rise: 14,
         },
         roof,
     );
@@ -506,8 +506,8 @@ fn place_bunker_silo(world: &mut BrickMap, fp: Footprint, concrete: u16, apron: 
     let z0 = m(fp.z0_m);
     let x1 = m(fp.x0_m + fp.w_m);
     let z1 = m(fp.z0_m + fp.d_m);
-    let wall_h = m(2.0).max(8);
-    let thick = 6;
+    let wall_h = 20;
+    let thick = 3;
 
     world
         .fill(
