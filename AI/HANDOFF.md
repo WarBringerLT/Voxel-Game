@@ -22,6 +22,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Claude session `018Y` | rendering overhaul ("looks flat") | branch `claude/fix-flat-rendering` — tracer fixes, golden-hour lighting/shadows/AO, 32 k atlas, farm walkable pad; needs 3060 perf check |
 | Cloud agent `56d0` | farm height / sawtooth fix | follow-up — peaks ≈1–1.4 m; dial back flatten/sun/fog |
 | Cloud agent `56d0` | walkable farm look | **Merged** #49 (`616e0c3`) — VG-47 4× pad (peaks too short) |
 | Cloud agent `0860` | marcher sky/height skips | **Merged** #48 (`6fb76c1`) — VG-46 XZ sky skips + LOD ring2 |

@@ -223,6 +223,16 @@ impl ColumnSkipGrid {
         self.columns[(iz as u32 * self.size_x + ix as u32) as usize]
     }
 
+    /// Highest solid cube Y over every column (`None` when the grid is empty).
+    /// Rays climbing above this can never hit anything.
+    pub fn max_solid_y(&self) -> Option<i32> {
+        self.columns()
+            .iter()
+            .filter(|c| !c.is_empty())
+            .map(|c| c.max_solid_y)
+            .max()
+    }
+
     pub fn columns(&self) -> &[ColumnSkip] {
         &self.columns
     }

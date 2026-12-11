@@ -55,6 +55,19 @@ impl ResidentBricks {
         self.inner.cells_flat()
     }
 
+    /// One past the highest occupied atlas slot.
+    pub fn slot_high_water(&self) -> usize {
+        self.inner.slot_high_water()
+    }
+
+    pub fn headers_upto(&self, end: usize) -> Vec<GpuBrickHeader> {
+        self.inner.headers_upto(end)
+    }
+
+    pub fn cells_flat_upto(&self, end: usize) -> Vec<u32> {
+        self.inner.cells_flat_upto(end)
+    }
+
     pub fn page_table(&self) -> &[u32] {
         self.inner.page_table()
     }

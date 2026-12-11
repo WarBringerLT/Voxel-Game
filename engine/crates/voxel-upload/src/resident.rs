@@ -9,12 +9,13 @@ use crate::batch::{BrickUploadBatch, GpuBrickHeader, GpuBrickRecord};
 use crate::limits::brick_payload_bytes;
 
 /// Open-addressing page table size (must match `march.wgsl`).
-/// Sized for ~0.5 load at the Stage 1 walkable 4× campus (~12–15 k bricks).
-pub const PAGE_TABLE_SIZE: usize = 32_768;
+/// 2× [`MAX_RESIDENT_BRICKS`] keeps load ≤ 0.5 (GPU probes at most 32 slots).
+pub const PAGE_TABLE_SIZE: usize = 65_536;
 
 /// Maximum resident bricks for Stage 1 (atlas buffers sized from this).
-/// Raised so a ~4×-area walkable pad with soft hills stays fully resident.
-pub const MAX_RESIDENT_BRICKS: u32 = 16_384;
+/// 32 k bricks ≈ 36 MiB of cells + headers: room for the walkable farm pad
+/// (crust + hills + crops + trees + buildings ≈ 22 k bricks) on a 6 GB 3060.
+pub const MAX_RESIDENT_BRICKS: u32 = 32_768;
 
 /// Page-table mix — **must match** `mix3` in `voxel-march` `shaders/march.wgsl` (32-bit).
 ///
@@ -67,13 +68,19 @@ impl ResidentBricks {
 
     pub fn apply_batch(&mut self, batch: &BrickUploadBatch) -> u32 {
         let mut uploads = 0u32;
+        let mut moved = false;
         for update in &batch.updates {
             if update.removed {
-                self.remove_brick(update.pos);
+                moved |= self.remove_brick(update.pos);
             } else if let Some(record) = &update.record {
-                self.upsert_brick(record.clone());
+                moved |= self.upsert_brick(record.clone());
                 uploads += 1;
             }
+        }
+        // One rebuild per batch: per-brick rebuilds made initial residency
+        // O(bricks × table) (seconds for a 20 k-brick map).
+        if moved {
+            self.rebuild_page_table();
         }
         self.total_upload_bytes += batch.upload_bytes;
         self.peak_brick_count = self.peak_brick_count.max(self.brick_count);
@@ -84,33 +91,44 @@ impl ResidentBricks {
         self.free_slots.pop()
     }
 
-    fn upsert_brick(&mut self, record: GpuBrickRecord) {
+    /// Returns true when the page table needs a rebuild (slot set changed).
+    fn upsert_brick(&mut self, record: GpuBrickRecord) -> bool {
         if let Some(&slot) = self.pos_to_slot.get(&record.pos) {
+            // Same position, same slot: the page table is unchanged.
             self.slots[slot as usize] = Some(record);
-            self.rebuild_page_table();
-            return;
+            return false;
         }
         let Some(slot) = self.slot_index() else {
             log::warn!(
                 "voxel-upload: MAX_RESIDENT_BRICKS ({MAX_RESIDENT_BRICKS}) full; dropped {:?}",
                 record.pos
             );
-            return;
+            return false;
         };
         self.pos_to_slot.insert(record.pos, slot);
         self.slots[slot as usize] = Some(record);
         self.brick_count = self.pos_to_slot.len() as u32;
-        self.rebuild_page_table();
+        true
     }
 
-    fn remove_brick(&mut self, pos: BrickPos) {
+    /// Returns true when the page table needs a rebuild (slot set changed).
+    fn remove_brick(&mut self, pos: BrickPos) -> bool {
         let Some(slot) = self.pos_to_slot.remove(&pos) else {
-            return;
+            return false;
         };
         self.slots[slot as usize] = None;
         self.free_slots.push(slot);
         self.brick_count = self.pos_to_slot.len() as u32;
-        self.rebuild_page_table();
+        true
+    }
+
+    /// One past the highest occupied slot: GPU writes can stop here
+    /// (slots are handed out low-first, so this tracks the live set).
+    pub fn slot_high_water(&self) -> usize {
+        self.slots
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1)
     }
 
     fn rebuild_page_table(&mut self) {
@@ -130,8 +148,14 @@ impl ResidentBricks {
     }
 
     pub fn headers(&self) -> Vec<GpuBrickHeader> {
-        let mut out = vec![GpuBrickHeader::default(); MAX_RESIDENT_BRICKS as usize];
-        for (slot, maybe) in self.slots.iter().enumerate() {
+        self.headers_upto(MAX_RESIDENT_BRICKS as usize)
+    }
+
+    /// Headers for slots `0..end` (see [`Self::slot_high_water`]).
+    pub fn headers_upto(&self, end: usize) -> Vec<GpuBrickHeader> {
+        let end = end.min(MAX_RESIDENT_BRICKS as usize);
+        let mut out = vec![GpuBrickHeader::default(); end];
+        for (slot, maybe) in self.slots[..end].iter().enumerate() {
             if let Some(record) = maybe {
                 out[slot] = GpuBrickHeader::from_record(record);
             }
@@ -140,8 +164,14 @@ impl ResidentBricks {
     }
 
     pub fn cells_flat(&self) -> Vec<u32> {
-        let mut words = vec![0u32; MAX_RESIDENT_BRICKS as usize * (BRICK_VOXELS / 2)];
-        for (slot, maybe) in self.slots.iter().enumerate() {
+        self.cells_flat_upto(MAX_RESIDENT_BRICKS as usize)
+    }
+
+    /// Packed cells for slots `0..end` (see [`Self::slot_high_water`]).
+    pub fn cells_flat_upto(&self, end: usize) -> Vec<u32> {
+        let end = end.min(MAX_RESIDENT_BRICKS as usize);
+        let mut words = vec![0u32; end * (BRICK_VOXELS / 2)];
+        for (slot, maybe) in self.slots[..end].iter().enumerate() {
             let Some(record) = maybe else {
                 continue;
             };

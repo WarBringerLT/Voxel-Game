@@ -22,3 +22,5 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 png = "0.18"
 pollster = "1"
 voxel_engine = { path = "../.." }
+# Offline stills for shader work (`--example capture_walkable`).
+voxel-walkable-map = { path = "../voxel-walkable-map" }

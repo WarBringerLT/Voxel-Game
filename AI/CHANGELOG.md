@@ -307,3 +307,17 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Content: metre-scale mounds (peaks ≈36–56), hill ahead of spawn, ~1 m stone wall/overhang.
 - Shade: far-only flatten; milder AO; sun elevation raised; fog 140→480.
 - Branch: `cursor/fix-farm-height-look-56d0`
+
+## 2026-12-11 — Rendering overhaul: correct tracer + golden-hour lighting (owner: "everything looks flat")
+
+- **Tracer bugs (GPU `march.wgsl` + CPU `cpu_trace.rs`):**
+  - Height-skip re-init computed brick `t_max` relative to the *current* point, not the ray origin, so `t` jumped backwards and rays went underground (hills rendered as flat brown slabs, holes, speckle).
+  - Height-plane jump could land several columns away and tunnel through hills; now only legal before the ray leaves the current brick column.
+  - Hit normal used the *next* DDA axis instead of the entered face (striped/sawtooth flats). Now exact ray/box entry.
+  - LOD 2×/4× boxes rose 1–3 cubes above the true ground (step + shadow band at ring edges). Hit boxes now clipped to the highest solid fine cube; canopy AABB snapped to the ring grid in X/Z.
+- **Lighting:** linear colour (blocks.toml sRGB → linear on upload; shader self-encodes on UNORM targets), ACES tonemap + light grade, hemispheric sky/ground ambient, per-face voxel AO + column-grid macro AO, sun shadows via capped brick DDA (near cascade) + heightfield taps (far), golden-hour sun/sky/haze (`SceneLighting`), sun disk/glow, exponential aerial haze, far-field farmland backdrop past the resident pad.
+- **Perf:** header field reads instead of 112-byte copies, mask-row LOD sampling, `world_max_y` early-out for up-going rays, shadow rays start on the hit's LOD ring. Upload: page table rebuilt once per batch (was per brick, O(n²)); GPU writes only the live slot prefix.
+- **Atlas:** `MAX_RESIDENT_BRICKS` 16384→**32768**, page table 32768→**65536** (~36 MiB).
+- **Walkable map:** smooth walkable cosine hills (≤1-cube rise, grass skin), dirt double-track, wheat field + wildflower margin, birches + conifers, cream house + barn + red tractor (~22 k bricks, ~0.2 s release build).
+- Tool: `cargo run --release -p voxel-march --example capture_walkable -- out_dir [W H]` (env `CAPTURE_VIEW`, `CAPTURE_SHADOWS=off`, `CAPTURE_HEATMAP=1`, `CAPTURE_BENCH=N`) renders stills on any Vulkan incl. lavapipe.
+- Not yet measured on the 3060: lavapipe proxy suggests ~2× the old frame cost. If over budget: `ShadowQuality::Low` / Off first.

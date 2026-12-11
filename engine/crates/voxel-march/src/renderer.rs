@@ -17,7 +17,7 @@ use crate::upload::{
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 208;
+const UNIFORM_SIZE: u64 = 272;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -30,6 +30,11 @@ struct FrameUniforms {
     sky_horizon: [f32; 4],
     sky_zenith: [f32; 4],
     fog_color: [f32; 4],
+    sun_color: [f32; 4],
+    ambient_sky: [f32; 4],
+    ambient_ground: [f32; 4],
+    /// x exposure, y unused, z 1 = shader sRGB-encodes (UNORM target), w rad/pixel.
+    grade: [f32; 4],
     tan_half_fov_y: f32,
     aspect: f32,
     fog_start: f32,
@@ -49,8 +54,55 @@ struct FrameUniforms {
     /// WP-E10: 0 Cascades, 1 Ray taps stub, 2 Off.
     shadow_technique: u32,
     shadow_quality: u32,
-    /// Keep total size 208 (16-byte multiple) to match WGSL uniform packing.
-    _pad: [u32; 4],
+    /// Highest solid cube Y in the resident set (up-going rays stop above it).
+    world_max_y: i32,
+    /// Keep total size 272 (16-byte multiple) to match WGSL uniform packing.
+    _pad: [u32; 3],
+}
+
+/// Golden-hour light rig for the marcher. All colours are **linear** RGB
+/// (the shader works in linear HDR and tonemaps; the swapchain is sRGB).
+///
+/// Defaults follow `docs/art/ART_DIRECTION.md`: low warm key with long
+/// shadows, warm horizon haze, cool-blue sky fill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneLighting {
+    /// Unit-ish vector **toward** the sun (cube space, +Y up).
+    pub sun_dir: Vec3,
+    /// Direct sun radiance (intensity baked in).
+    pub sun_color: Vec3,
+    pub sky_horizon: Vec3,
+    pub sky_zenith: Vec3,
+    /// Aerial-perspective haze tint (horizon / far ground).
+    pub haze: Vec3,
+    pub ambient_sky: Vec3,
+    pub ambient_ground: Vec3,
+    pub exposure: f32,
+    /// Haze starts after this distance (cube units).
+    pub haze_start: f32,
+    /// Haze reaches ~95% here (cube units).
+    pub haze_end: f32,
+}
+
+impl Default for SceneLighting {
+    fn default() -> Self {
+        Self {
+            // ~24° elevation from the north-west: long raking shadows that fall
+            // toward the camera's right when looking north/north-east.
+            sun_dir: Vec3::new(-0.52, 0.41, 0.75).normalize(),
+            sun_color: Vec3::new(1.0, 0.70, 0.40) * 3.0,
+            sky_horizon: Vec3::new(0.95, 0.70, 0.40),
+            sky_zenith: Vec3::new(0.20, 0.36, 0.72),
+            // #D6C78F class warm haze, a touch deeper in linear.
+            haze: Vec3::new(0.80, 0.62, 0.36),
+            ambient_sky: Vec3::new(0.42, 0.48, 0.62),
+            ambient_ground: Vec3::new(0.20, 0.17, 0.10),
+            exposure: 0.72,
+            // 1 cube = 1 inch: clear for ~15 m, ~95% haze by ~1 km.
+            haze_start: 600.0,
+            haze_end: 40_000.0,
+        }
+    }
 }
 
 /// Last-frame counters for E12 / acceptance HUD (WP-E05 + E06).
@@ -89,6 +141,11 @@ pub struct MarchRenderer {
     lod: LodConfig,
     shadow_technique: ShadowTechnique,
     shadow_quality: ShadowQuality,
+    lighting: SceneLighting,
+    /// Target is not an sRGB format ⇒ the shader encodes itself.
+    encode_srgb: bool,
+    /// Cached [`ColumnSkipGrid::max_solid_y`](crate::ColumnSkipGrid::max_solid_y).
+    world_max_y: i32,
 }
 
 impl MarchRenderer {
@@ -228,7 +285,18 @@ impl MarchRenderer {
             lod: LodConfig::default(),
             shadow_technique: ShadowTechnique::Cascades,
             shadow_quality: ShadowQuality::Medium,
+            lighting: SceneLighting::default(),
+            encode_srgb: surface.format.remove_srgb_suffix() == surface.format,
+            world_max_y: i32::MIN / 2,
         }
+    }
+
+    pub fn lighting(&self) -> SceneLighting {
+        self.lighting
+    }
+
+    pub fn set_lighting(&mut self, lighting: SceneLighting) {
+        self.lighting = lighting;
     }
 
     /// F4 / debug: colour pixels by primary ray step count.
@@ -324,16 +392,26 @@ impl MarchRenderer {
     }
 
     fn write_brick_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let headers = self.resident.headers();
+        // Only the live slot prefix: the atlas is sized for 32 k bricks and a
+        // full rewrite would push ~36 MiB on every upload frame.
+        let end = self.resident.slot_high_water();
         queue.write_buffer(
             &self.page_table_buf,
             0,
             bytemuck::cast_slice(self.resident.page_table()),
         );
-        queue.write_buffer(&self.headers_buf, 0, bytemuck::cast_slice(&headers));
-        let cells = self.resident.cells_flat();
-        queue.write_buffer(&self.cells_buf, 0, bytemuck::cast_slice(&cells));
+        if end > 0 {
+            let headers = self.resident.headers_upto(end);
+            queue.write_buffer(&self.headers_buf, 0, bytemuck::cast_slice(&headers));
+            let cells = self.resident.cells_flat_upto(end);
+            queue.write_buffer(&self.cells_buf, 0, bytemuck::cast_slice(&cells));
+        }
 
+        self.world_max_y = self
+            .resident
+            .column_grid()
+            .max_solid_y()
+            .unwrap_or(i32::MIN / 2);
         let words = self.resident.column_grid().gpu_words();
         let need = words.len().max(2) as u64;
         if need > self.column_capacity_words {
@@ -363,27 +441,35 @@ impl MarchRenderer {
         let forward = camera.forward();
         let right = camera.right();
         let up = camera.up();
-        // Warm key with enough elevation to avoid cascade striping on flats
-        // (VG-47's 0.28 sun-Y made long shadows + sawtooth banding on the 3060).
-        let sun = Vec3::new(0.62, 0.48, 0.35).normalize();
+        let light = self.lighting;
+        let sun = light.sun_dir.normalize_or(Vec3::Y);
         let grid = self.resident.column_grid();
         let aspect = aspect.max(0.01);
+        let tan_half = (self.fov_y * 0.5).tan();
+        let v4 = |v: Vec3| [v.x, v.y, v.z, 0.0];
 
         let uniforms = FrameUniforms {
             cam_forward: [forward.x, forward.y, forward.z, 0.0],
             cam_right: [right.x, right.y, right.z, 0.0],
             cam_up: [up.x, up.y, up.z, 0.0],
             camera_pos: [camera.eye[0], camera.eye[1], camera.eye[2], 0.0],
-            sun_dir: [sun.x, sun.y, sun.z, 0.0],
-            sky_horizon: [0.88, 0.74, 0.52, 0.0],
-            sky_zenith: [0.40, 0.58, 0.90, 0.0],
-            // Warm golden haze (#D6C78F) — ART_DIRECTION / SETTINGS default fog tint.
-            fog_color: [0.839, 0.780, 0.561, 0.0],
-            tan_half_fov_y: (self.fov_y * 0.5).tan(),
+            sun_dir: v4(sun),
+            sky_horizon: v4(light.sky_horizon),
+            sky_zenith: v4(light.sky_zenith),
+            fog_color: v4(light.haze),
+            sun_color: v4(light.sun_color),
+            ambient_sky: v4(light.ambient_sky),
+            ambient_ground: v4(light.ambient_ground),
+            grade: [
+                light.exposure,
+                0.0,
+                if self.encode_srgb { 1.0 } else { 0.0 },
+                2.0 * tan_half / target.height.max(1) as f32,
+            ],
+            tan_half_fov_y: tan_half,
             aspect,
-            // Keep near ground readable; haze owns the far pad edge (~3.5 m → ~12 m).
-            fog_start: 140.0,
-            fog_end: 480.0,
+            fog_start: light.haze_start,
+            fog_end: light.haze_end,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
             debug_mode: u32::from(self.heatmap),
@@ -396,7 +482,8 @@ impl MarchRenderer {
             lod_exit: self.lod.gpu_radii().1,
             shadow_technique: self.shadow_technique.pack(),
             shadow_quality: self.shadow_quality.pack(),
-            _pad: [0; 4],
+            world_max_y: self.world_max_y,
+            _pad: [0; 3],
         };
         target
             .queue
@@ -526,14 +613,25 @@ fn upload_block_colors(queue: &wgpu::Queue, buf: &wgpu::Buffer, table: &BlockTab
             .get(id)
             .map(|b| b.base_color)
             .unwrap_or(voxel_blocks::Rgba8::TRANSPARENT);
+        // blocks.toml colours are sRGB; the shader lights in linear space.
         colors[id as usize] = [
-            c.r as f32 / 255.0,
-            c.g as f32 / 255.0,
-            c.b as f32 / 255.0,
+            srgb_to_linear(c.r),
+            srgb_to_linear(c.g),
+            srgb_to_linear(c.b),
             c.a as f32 / 255.0,
         ];
     }
     queue.write_buffer(buf, 0, bytemuck::cast_slice(&colors));
+}
+
+/// sRGB 8-bit channel → linear `0..=1`.
+fn srgb_to_linear(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 #[cfg(test)]
@@ -543,5 +641,13 @@ mod size_checks {
     #[test]
     fn frame_uniforms_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<FrameUniforms>() as u64, UNIFORM_SIZE);
+    }
+
+    #[test]
+    fn srgb_decode_endpoints_and_midpoint() {
+        assert_eq!(srgb_to_linear(0), 0.0);
+        assert!((srgb_to_linear(255) - 1.0).abs() < 1e-6);
+        // sRGB 50% grey is ~21.4% linear.
+        assert!((srgb_to_linear(128) - 0.2158).abs() < 1e-3);
     }
 }
