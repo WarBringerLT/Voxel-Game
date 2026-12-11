@@ -24,6 +24,7 @@
 |---|---|---|
 | _(none yet)_ | | Stage 1 code not started |
 | Cloud agent `a0ba` | WP-C01 | `assets/blocks.toml` + `engine/crates/voxel-blocks`; branch `cursor/wp-c01-blocks-table-a0ba` |
+| Cloud agent `18b3` | WP-T01 | `tools/voxelize/` + `.vmodel` v1 encoding in DATA.md; branch `cursor/wp-t01-voxelize-stub-18b3` |
 
 ## Do not
 

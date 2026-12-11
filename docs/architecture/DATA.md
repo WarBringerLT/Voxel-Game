@@ -74,10 +74,12 @@ Height map resolution: 1 sample per 1×1 cube column for starter; may downsample
 ### Authoring pipeline
 
 ```
-Blender mesh / volume  →  tools/blender voxelize  →  .voxbrick (or .vmodel)
-         ↑                        ↓
-  assets/voxel-sources/    assets/models/*.vmodel
+Blender mesh / volume  →  tools/blender  →  tools/voxelize  →  .vmodel
+         ↑                                         ↓
+  assets/voxel-sources/                 assets/models/*.vmodel
 ```
+
+The extension is `.vmodel`. `.voxbrick` (named in an earlier draft of this diagram) is not used.
 
 ### On-disk model format (contract v1 — text/JSON or binary later)
 
@@ -94,6 +96,43 @@ Logical fields:
 **Smartest default for small props:** sparse list of non-air voxels (RLE optional). For large buildings: reuse world brick encodings.
 
 Do **not** store dense 128³ empty air. Prefer sparse.
+
+### `.vmodel` v1 encoding (WP-T01)
+
+What [`tools/voxelize`](../../tools/voxelize/README.md) writes and what a loader must read. The table above is the logical contract; this section fixes the bytes.
+
+**File:** one JSON object (RFC 8259), UTF-8, no BOM, extension `.vmodel`. There is no binary form yet. A binary or brick-encoded form must use a new `format_version`.
+
+**Keys:** exactly these four, all required.
+
+| Key | JSON value | Rules |
+|---|---|---|
+| `format_version` | integer | `1`. A reader rejects any other value |
+| `size` | `[x, y, z]` | Each ≥ 1. Every voxel has `0 <= p < size` on each axis. The tool writes the tight bounds of the voxels; a reader must not assume they are tight |
+| `origin` | `[x, y, z]` | The pivot: a cube-corner point in the same space as `p`. May lie outside `0..size`. A model placed with its pivot at world cube `W` puts voxel `p` in world cube `W + p - origin` |
+| `voxels` | array, at least one entry | Each entry is `{"p": [x, y, z], "block_id": n}` with exactly those two keys. `block_id` is 1..65535; air (0) is never stored. Each `p` appears at most once |
+
+- **Numbers:** JSON integers only, no fraction and no exponent (`2.0` and `2e0` are invalid). `size`, `origin` and `p` components fit i32; `block_id` fits u16.
+- **Space:** the cube grid of [ENGINE.md](ENGINE.md): one cube = 1 inch, +Y up. Voxel `p` fills the cube from `p` to `p + 1` on each axis. No doc defines yet which horizontal axis is forward; the tool passes X and Z through from the mesh unchanged.
+- **Blocks:** `block_id` values come from [`assets/blocks.toml`](../../assets/blocks.toml). The file carries no block names, colours or `content_version`. A loader that meets an ID it does not know follows the rule under Versioning below.
+- **`palette_override`:** has no encoding yet. v1 files do not carry it, and an absent key means no override. Define its encoding here before any tool writes it.
+- **Strictness:** any other key, a duplicate key, a duplicate `p`, or a value outside the rules above makes the file invalid. Readers reject invalid files; they do not repair them.
+- **Order:** a reader accepts any key order, any JSON whitespace and any voxel order. The tool writes one canonical form so rebuilds are byte-identical: keys in the table's order, voxels sorted by `y`, then `z`, then `x`, one voxel per line, `", "` and `": "` separators, LF line ends, one trailing newline.
+
+```json
+{
+"format_version": 1,
+"size": [2, 2, 1],
+"origin": [1, 0, 0],
+"voxels": [
+{"p": [0, 0, 0], "block_id": 17},
+{"p": [1, 0, 0], "block_id": 17},
+{"p": [1, 1, 0], "block_id": 18}
+]
+}
+```
+
+Reference reader and writer: `tools/voxelize/voxelize_lib/vmodel.py`. The text form costs about 37 bytes per voxel, so it suits small props; large solid models need the brick or binary form.
 
 ### Runtime
 

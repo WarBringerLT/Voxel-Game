@@ -2,6 +2,12 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — WP-T01 voxelize stub
+
+- Added `tools/voxelize/` (Python, stdlib only): closed OBJ mesh → `.vmodel`, 1 cube = 1 inch, block IDs by name from `assets/blocks.toml`.
+- `docs/architecture/DATA.md` now fixes the `.vmodel` v1 bytes (JSON, sparse voxel list); loaders read that section.
+- Branch: `cursor/wp-t01-voxelize-stub-18b3`
+
 ## 2026-12-11 — WP-C01 block table
 
 - Added `assets/blocks.toml` (30 rows, IDs 0–29, `content_version = 1`) and crate `engine/crates/voxel-blocks` (loader, validation, lookups by id/name).
