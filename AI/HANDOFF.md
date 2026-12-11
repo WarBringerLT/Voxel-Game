@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip: walkable + E05/E07/E08 + FP NDC Y (#37) + **WP-E10** (#35) + **WP-E09** (#39) + **player ground collision** (#40, `e267a5f`).
-- In flight: **WP-C02** `homestead_01` stock fixture (`cursor/wp-c02-homestead-fixture-ae43`, PR #29).
+- **`main`** tip: walkable + E05/E07/E08/E09/E10 + FP NDC Y (#37) + player ground (#40) + **WP-C02** `homestead_01` (#29, `686d93a`).
+- Stage 1 exit remainder: E03 / E11 (and any polish). Owner fall-through VG-41 is fixed on `main`.
 
 ## Read first (new agents)
 
@@ -14,16 +14,15 @@
 
 ## Next
 
-1. Land **WP-C02** (`homestead_01`, PR #29).  
+1. Stage 1 exit spine remainder (**E03** height map, **E11** 3060 acceptance).  
 2. Windows re-capture `--walkable --demo-input --capture` after #37/#40.  
-3. Rest of Stage 1 exit spine (E03/E11); S02 after S01.  
-4. MP: N01b session crypto; N03 Hello client is on `main`.
+3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
 ## Claims
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `ae43` | WP-C02 | `cursor/wp-c02-homestead-fixture-ae43` (PR #29) — SE campus fixture, stock id `homestead_01` |
+| Cloud agent `ae43` | WP-C02 | **Merged** #29 (`686d93a`) — `voxel-homestead` / `homestead_01` SE campus fixture |
 | Cloud agent `623a` / `ad98` | player ground collision | **Merged** #40 (`e267a5f`) — VG-41 fall-through fix |
 | Cloud agent `e9c1` | WP-E09 | **Merged** #39 (`d762c2c`) — leave-world entity cubes; VG-34 |
 | Cloud agent `7e6a` | WP-E10 | **Merged** #35 (`82a2f83`) — cascades default; Ray taps/Off stubs |

@@ -256,4 +256,4 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Added `engine/crates/voxel-homestead`: `load_stock_map("homestead_01")` builds a SE+N campus `BrickMap` inside the locked 1280² envelope (house + barn, grass field, bunker silo + dump apron, mower pad, asphalt stub SW, flat starter / gentle northern hills).
 - `assets/maps/homestead_01/README.md` documents the stock id; Stage 1 does not fill full-map density.
 - Tests: stock id load, envelope/residency, spawn air+underfoot, landmark block probes.
-- Branch: `cursor/wp-c02-homestead-fixture-ae43`
+- Branch: `cursor/wp-c02-homestead-fixture-ae43` · **Merged** #29 (`686d93a`)
