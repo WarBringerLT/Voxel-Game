@@ -1,23 +1,27 @@
 //! Voxel-Game executable.
 //!
-//! WP-E04: opens a window, runs the engine frame loop (clear-colour present
-//! until the ray marcher lands), and exits cleanly. Use `--frames` /
-//! `--seconds` for unattended / CI runs.
+//! WP-E04 window shell + WP-E12 F3 performance overlay. Clear-colour present
+//! until the ray marcher lands; the overlay composites on top (on by default).
 
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use voxel_engine::app::{
-    self, AppConfig, ClearRenderer, InputScript, Simulation, StepContext, SurfaceInfo,
+    self, AppConfig, ClearRenderer, Frame, InputScript, Renderer, Simulation, StepContext,
+    SurfaceInfo,
 };
 use voxel_engine::gpu::AdapterPolicy;
 use voxel_engine::input::KeyCode;
+use voxel_perf_hud::{DisplayInfo, PerfOverlay};
 
 const USAGE: &str = "\
 Usage: voxel_game [OPTIONS]
 
 Opens a window, presents frames (clear colour until the ray marcher lands),
-and runs until the window is closed, Escape is pressed, or a limit is reached.
+shows the F3 performance overlay (on by default), and runs until the window
+is closed, Escape is pressed, or a limit is reached.
 
 Options:
   --frames <N>         Present N frames, then exit 0
@@ -35,8 +39,9 @@ Options:
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
 
 Controls (interactive): click to capture the mouse, move to look, WASD is
-read by the input layer (no player controller yet), Escape releases capture
-then exits, close the window to quit.
+read by the input layer (no player controller yet), F3 toggles the perf
+overlay (on by default), Escape releases capture then exits, close the
+window to quit.
 
 Unattended example (owner PC / CI):
   voxel_game --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt";
@@ -145,16 +150,40 @@ fn init_logging() {
         .init();
 }
 
+/// Shared on/off for the F3 overlay (sim toggles, render reads).
+/// On by default per owner request / WP-E12.
+fn new_overlay_flag() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(true))
+}
+
+/// Applies one F3 edge to the shared flag. Returns the new enabled state.
+fn apply_f3_toggle(flag: &AtomicBool, f3_pressed: bool) -> bool {
+    if f3_pressed {
+        // fetch_xor flips and returns the *previous* value.
+        let was = flag.fetch_xor(true, Ordering::SeqCst);
+        !was
+    } else {
+        flag.load(Ordering::SeqCst)
+    }
+}
+
 /// Placeholder simulation until the player controller package lands. Reads
-/// WASD / mouse so scripted and interactive input are visibly exercised.
+/// WASD / mouse so scripted and interactive input are visibly exercised, and
+/// toggles the F3 overlay flag.
 struct ShellSim {
     logged_motion: bool,
+    overlay_enabled: Arc<AtomicBool>,
 }
 
 impl Simulation for ShellSim {
     type Snapshot = ();
 
     fn fixed_update(&mut self, step: &StepContext<'_>) {
+        if step.input.key_pressed(KeyCode::F3) {
+            let on = apply_f3_toggle(&self.overlay_enabled, true);
+            log::info!("F3: performance overlay {}", if on { "on" } else { "off" });
+        }
+
         let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);
         let move_z = step.input.axis(KeyCode::KeyS, KeyCode::KeyW);
         let (mx, my) = step.input.mouse_delta();
@@ -177,11 +206,67 @@ impl Simulation for ShellSim {
     fn snapshot(&self) -> Self::Snapshot {}
 }
 
+/// Clear colour + WP-E12 perf overlay composited on top.
+struct ShellRenderer {
+    clear: ClearRenderer,
+    overlay: PerfOverlay,
+    overlay_enabled: Arc<AtomicBool>,
+    adapter_name: String,
+}
+
+impl ShellRenderer {
+    fn new(surface: &SurfaceInfo<'_>, overlay_enabled: Arc<AtomicBool>) -> Self {
+        let overlay = PerfOverlay::new(surface.device, surface.queue, surface.format);
+        Self {
+            clear: ClearRenderer::new(surface),
+            overlay,
+            overlay_enabled,
+            adapter_name: surface.gpu.adapter_summary().name.clone(),
+        }
+    }
+}
+
+impl<S> Renderer<S> for ShellRenderer {
+    fn render(&mut self, frame: &mut Frame<'_, S>) {
+        self.clear.render(frame);
+
+        let enabled = self.overlay_enabled.load(Ordering::Relaxed);
+        self.overlay.set_enabled(enabled);
+        if !enabled {
+            return;
+        }
+
+        self.overlay.set_display_info(DisplayInfo {
+            adapter_name: self.adapter_name.clone(),
+            width: frame.target.width,
+            height: frame.target.height,
+        });
+        // Prefer the loop's measured frame dt so the panel tracks real presents.
+        if !frame.dt.is_zero() {
+            self.overlay.push_frame_time(frame.dt);
+        }
+        let cost = self.overlay.draw(
+            frame.target.queue,
+            frame.target.encoder,
+            frame.target.view,
+            (frame.target.width, frame.target.height),
+        );
+        if frame.index == 1 {
+            log::info!(
+                "perf overlay draw ok (CPU encode {} µs, adapter {:?})",
+                cost.cpu_micros,
+                self.adapter_name
+            );
+        }
+    }
+}
+
 fn build_script(cli: &Cli) -> Option<InputScript> {
     if !cli.demo_input {
         return None;
     }
     // Hold W ~1.5 s, look, hold D — wall/sim time, so pair with --seconds ≥ 3.
+    // Tap F3 near the end so a --capture run can prove the toggle path.
     Some(
         InputScript::new()
             .hold_key(
@@ -194,21 +279,28 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
                 Duration::from_millis(900),
                 Duration::from_millis(600),
                 KeyCode::KeyD,
+            )
+            // Short F3 press so unattended runs exercise the toggle path
+            // (capture index is earlier, so the saved frame still shows overlay on).
+            .hold_key(
+                Duration::from_millis(2200),
+                Duration::from_millis(50),
+                KeyCode::F3,
             ),
     )
 }
 
 fn capture_frame_index(cli: &Cli) -> Option<(u64, String)> {
     let path = cli.capture.as_ref()?.clone();
-    // Prefer a late frame of a --frames run; otherwise capture after ~1 s of
-    // presents at 60 Hz when only --seconds is set.
+    // Prefer a mid/late frame *before* the demo F3 tap (~2.2 s) so a capture
+    // with --demo-input still shows the overlay (on by default).
     let index = cli.frames.map(|n| n.saturating_sub(5).max(1)).unwrap_or(60);
     Some((index, path))
 }
 
 fn run(cli: Cli) -> ExitCode {
     log::info!(
-        "Voxel-Game {} window shell (WP-E04)",
+        "Voxel-Game {} window shell (WP-E04 + WP-E12 overlay)",
         env!("CARGO_PKG_VERSION")
     );
 
@@ -230,19 +322,24 @@ fn run(cli: Cli) -> ExitCode {
         config.fullscreen = false;
     }
 
+    let overlay_enabled = new_overlay_flag();
+    let overlay_for_sim = Arc::clone(&overlay_enabled);
+
     let result = app::run(
         config,
         ShellSim {
             logged_motion: false,
+            overlay_enabled: overlay_for_sim,
         },
-        |surface: &SurfaceInfo<'_>| {
+        move |surface: &SurfaceInfo<'_>| {
             log::info!(
-                "Renderer factory: {}×{} {:?}",
+                "Renderer factory: {}×{} {:?} adapter={}",
                 surface.width,
                 surface.height,
-                surface.format
+                surface.format,
+                surface.gpu.adapter_summary().name
             );
-            ClearRenderer::new(surface)
+            ShellRenderer::new(surface, Arc::clone(&overlay_enabled))
         },
     );
 
@@ -326,5 +423,32 @@ mod tests {
         };
         assert!(cli.policy.require_nvidia_discrete);
         assert_eq!(cli.policy.name_filter.as_deref(), Some("RTX"));
+    }
+
+    #[test]
+    fn f3_toggles_overlay_flag_on_by_default() {
+        let flag = new_overlay_flag();
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!apply_f3_toggle(&flag, true));
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(apply_f3_toggle(&flag, true));
+        assert!(flag.load(Ordering::SeqCst));
+        // No edge: state unchanged.
+        assert!(apply_f3_toggle(&flag, false));
+    }
+
+    #[test]
+    fn demo_script_includes_f3_tap() {
+        let cli = Cli {
+            demo_input: true,
+            ..Cli::default()
+        };
+        let script = build_script(&cli).expect("demo script");
+        // Sanity: script is non-empty and mentions F3 via Debug.
+        let debug = format!("{script:?}");
+        assert!(
+            debug.contains("F3") || debug.contains("f3"),
+            "expected F3 in script debug: {debug}"
+        );
     }
 }

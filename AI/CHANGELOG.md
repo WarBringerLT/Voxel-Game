@@ -152,3 +152,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Added `engine/crates/voxel-perf-hud` (WP-E12 leaf crate): 1.0 s FPS / 1% low / 99% high, process+system CPU, process RAM MiB (% of system), NVML GPU/VRAM or **n/a**, bitmap-font WGSL panel, overlay self-cost.
 - Headless PNG proof at Project `media/perf-overlay/panel-headless.png`. F3 / window draw waits on WP-E04 (rest of E12 done-when).
 - Branch: `cursor/perf-overlay-crate-0437` · PR #17
+
+## 2026-12-11 — Main build hotfix + F3 window wire
+
+- Restored `winit` in `engine/Cargo.toml` (dropped on the E04 merge while window source still needed it) and `From<PresentableSelectError> for GpuError` in `engine/src/gpu/mod.rs`; regenerated `Cargo.lock` so `--locked` builds work again.
+- Wired WP-E12 into `voxel_game`: F3 toggles `PerfOverlay` (on by default) after the clear present.
+- Branch: `cursor/hotfix-main-build-f3-0437`

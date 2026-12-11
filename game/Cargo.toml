@@ -10,3 +10,5 @@ publish.workspace = true
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 log = "0.4"
 voxel_engine = { path = "../engine" }
+# WP-E12: F3 performance overlay (drawn after the clear / marcher pass).
+voxel-perf-hud = { path = "../engine/crates/voxel-perf-hud" }

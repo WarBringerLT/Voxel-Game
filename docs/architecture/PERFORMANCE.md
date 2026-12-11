@@ -148,7 +148,7 @@ Instrument `primary_steps` in dense gold fields as a named benchmark scene (WP-E
 
 ### Perf overlay (`voxel-perf-hud`) — WP-E12
 
-Owner-facing panel (F3, **on by default** once WP-E04 wires the window). This is **WP-E12**; one HUD only — later Stage 1 lines (ray steps, dirty bricks, upload MB) **extend this panel**, they do not invent a second overlay.
+Owner-facing panel (F3, **on by default**; wired in `voxel_game`). This is **WP-E12**; one HUD only — later Stage 1 lines (ray steps, dirty bricks, upload MB) **extend this panel**, they do not invent a second overlay.
 
 | Crate | Role |
 |---|---|

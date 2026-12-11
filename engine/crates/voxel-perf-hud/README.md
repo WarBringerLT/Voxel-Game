@@ -2,7 +2,7 @@
 
 In-game **performance overlay** for Voxel-Game (Stage 1 debug / acceptance HUD).
 
-Owner request: FPS, low avg, high avg, GPU %, CPU %, RAM MB (%), toggled with **F3** (on by default). This crate is the stats collector + panel renderer; **F3 / window wiring waits on WP-E04**.
+Owner request: FPS, low avg, high avg, GPU %, CPU %, RAM MB (%), toggled with **F3** (on by default). This crate is the stats collector + panel renderer; **`voxel_game` wires F3 / draw after WP-E04**.
 
 ## Metric definitions
 
@@ -40,6 +40,6 @@ PNG default path: Project store `media/perf-overlay/panel-headless.png`, overrid
 
 Vulkan devices must be created only through `voxel_engine::gpu`.
 
-## After WP-E04
+## Window integration
 
-Wire `PerfOverlay` into the frame loop: `push_frame_time`, `set_display_info`, `draw` after the scene, **F3** → `toggle()`, enabled by default.
+`voxel_game` owns the frame loop: `push_frame_time`, `set_display_info`, `draw` after the clear / scene pass, **F3** flips a shared `AtomicBool` (enabled by default).

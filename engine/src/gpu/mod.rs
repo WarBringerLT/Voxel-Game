@@ -18,8 +18,6 @@ mod surface;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
 pub use adapter::{
     AdapterPolicy, AdapterSelectError, AdapterSummary, NVIDIA_VENDOR_ID, select_adapter,
 };
@@ -75,6 +73,17 @@ impl GpuError {
             self,
             Self::VulkanInitFailed | Self::AdapterSelect(AdapterSelectError::NoAdapters)
         )
+    }
+}
+
+impl From<PresentableSelectError> for GpuError {
+    fn from(error: PresentableSelectError) -> Self {
+        match error {
+            PresentableSelectError::NoneCanPresent { available } => {
+                Self::NoPresentableAdapter { available }
+            }
+            PresentableSelectError::Select(error) => Self::AdapterSelect(error),
+        }
     }
 }
 
