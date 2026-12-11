@@ -1,0 +1,49 @@
+# Voxel-Game block table (WP-C01).
+#
+# Machine source of truth for block IDs, colours, flags, mass and sell price.
+# Mirrors docs/content/BLOCKS.md; schema follows docs/architecture/DATA.md.
+#
+# Rules:
+#   - IDs are stable and append-only. Never renumber or reuse an ID.
+#   - `base_color` is sRGB "#RRGGBB" (alpha 255) or "#RRGGBBAA". Air has none.
+#   - `flags` uses the DATA.md names: SOLID, CUTTABLE, GATHERABLE, PILEABLE,
+#     REPLACEABLE, FLUID.
+#   - Optional per row: `roughness`, `metalness` (0-255).
+#   - Bump `content_version` when a shipped row changes meaning.
+#   - Keep docs/content/BLOCKS.md in step. This fails if the two differ:
+#       cargo test --manifest-path engine/crates/voxel-blocks/Cargo.toml
+
+content_version = 1
+
+blocks = [
+  { id = 0,  name = "air",              flags = [], mass_g = 0, sell_price = 0 },
+  { id = 1,  name = "dirt",             base_color = "#6B4423", flags = ["SOLID", "REPLACEABLE"], mass_g = 1200, sell_price = 0 },
+  { id = 2,  name = "grass_top",        base_color = "#3F7D3A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE", "REPLACEABLE"], mass_g = 200, sell_price = 1 },
+  { id = 3,  name = "scrub",            base_color = "#4B631C", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 250, sell_price = 2 },
+  { id = 4,  name = "wood_log",         base_color = "#8B5A2B", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 800, sell_price = 4 },
+  { id = 5,  name = "leaves",           base_color = "#8DA135", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 80, sell_price = 1 },
+  { id = 6,  name = "stone",            base_color = "#7A7A7A", flags = ["SOLID"], mass_g = 2000, sell_price = 0 },
+  { id = 7,  name = "gravel",           base_color = "#9A9080", flags = ["SOLID", "REPLACEABLE", "GATHERABLE"], mass_g = 1400, sell_price = 0 },
+  { id = 8,  name = "sand",             base_color = "#C2B280", flags = ["SOLID", "REPLACEABLE"], mass_g = 1300, sell_price = 0 },
+  { id = 9,  name = "bedrock",          base_color = "#2A2A32", flags = ["SOLID"], mass_g = 9999, sell_price = 0 },
+  { id = 10, name = "barn_plank",       base_color = "#6B4423", flags = ["SOLID"], mass_g = 900, sell_price = 0 },
+  { id = 11, name = "metal_gray",       base_color = "#8C9299", flags = ["SOLID"], mass_g = 2200, sell_price = 0 },
+  { id = 12, name = "crop_wheat_young", base_color = "#A3C96B", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 100, sell_price = 0 },
+  { id = 13, name = "crop_wheat_ripe",  base_color = "#F2D45C", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 120, sell_price = 5 },
+  { id = 14, name = "soil_tilled",      base_color = "#5A3A22", flags = ["SOLID", "REPLACEABLE"], mass_g = 1200, sell_price = 0 },
+  { id = 15, name = "marker_yellow",    base_color = "#E0C040", flags = ["SOLID"], mass_g = 100, sell_price = 0 },
+  { id = 16, name = "dirt_track",       base_color = "#6B5A45", flags = ["SOLID", "REPLACEABLE"], mass_g = 1300, sell_price = 0 },
+  { id = 17, name = "house_cream",      base_color = "#F0E6D4", flags = ["SOLID"], mass_g = 900, sell_price = 0 },
+  { id = 18, name = "roof_tile_red",    base_color = "#C43C2C", flags = ["SOLID"], mass_g = 1100, sell_price = 0 },
+  { id = 19, name = "tractor_red",      base_color = "#D10000", flags = ["SOLID"], mass_g = 2000, sell_price = 0 },
+  { id = 20, name = "crop_gold",        base_color = "#EBB400", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 120, sell_price = 3 },
+  { id = 21, name = "flower_red",       base_color = "#E02020", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
+  { id = 22, name = "flower_blue",      base_color = "#3A6FDB", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
+  { id = 23, name = "pumpkin_orange",   base_color = "#E07020", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 400, sell_price = 4 },
+  { id = 24, name = "vine_green",       base_color = "#4E6B32", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 60, sell_price = 0 },
+  { id = 25, name = "birch_bark",       base_color = "#E8E4DC", flags = ["SOLID"], mass_g = 800, sell_price = 0 },
+  { id = 26, name = "fence_wood",       base_color = "#5A4030", flags = ["SOLID"], mass_g = 700, sell_price = 0 },
+  { id = 27, name = "asphalt",          base_color = "#3A3A40", flags = ["SOLID", "REPLACEABLE"], mass_g = 1600, sell_price = 0 },
+  { id = 28, name = "concrete_silo",    base_color = "#B0B0B0", flags = ["SOLID"], mass_g = 1800, sell_price = 0 },
+  { id = 29, name = "metal_store",      base_color = "#6A7A8A", flags = ["SOLID"], mass_g = 2000, sell_price = 0 },
+]

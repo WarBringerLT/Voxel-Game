@@ -59,4 +59,4 @@ IDs 30–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **l
 
 ## Authoring note
 
-Future `blocks.toml` must keep **IDs identical**. Docs source of truth until WP-C01.
+Machine table since WP-C01: [`assets/blocks.toml`](../../assets/blocks.toml), loaded by the `voxel-blocks` crate (`engine/crates/voxel-blocks/`). It is the source of truth for code and tools and must keep **IDs identical** to this table. Change both together: `cargo test --manifest-path engine/crates/voxel-blocks/Cargo.toml` fails if they differ.

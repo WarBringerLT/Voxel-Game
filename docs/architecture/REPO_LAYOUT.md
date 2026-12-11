@@ -23,6 +23,7 @@ Voxel-Game/
 │   ├── art/                    # ART_DIRECTION, MAP_IMAGE_GEN_PROMPT, refs/
 │   └── multiplayer/            # Coop architecture, protocol, UX
 ├── assets/
+│   ├── blocks.toml             # Block table (WP-C01); read by engine/crates/voxel-blocks and tools
 │   ├── maps/                   # homestead_01 (future)
 │   ├── models/ textures/ audio/ voxel-sources/
 ├── engine/                     # Rust + wgpu (future)
