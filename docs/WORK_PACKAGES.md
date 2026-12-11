@@ -54,14 +54,16 @@ P00 (player) ─────────────→ I01
 - **Parallel-safe:** with WP-C01, WP-N01, WP-T01
 
 ### WP-E02 — 8³ bricks + edits
-- **Docs:** [DATA.md](architecture/DATA.md) brick encodings A/B/C; [ENGINE.md](architecture/ENGINE.md) bricks + axes
+- **Docs:** [DATA.md](architecture/DATA.md) brick encodings A/B/C; [ENGINE.md](architecture/ENGINE.md) bricks + axes + Brick map API
 - **Depends on:** E01 (workspace); C01 (block ids / solidity)
-- **Owns:** a leaf crate under `engine/crates/` for the brick world (name left to the implementing PR). CPU-side sparse brick map, occupancy mask, local palette / cell payload, revision + dirty tracking, solid queries and bulk writes used by the marcher, player collision, and test-map generator
-- **Non-scope:** GPU upload (E05); height map (E03); streaming residency (S01); disk formats for stock maps (C02)
-- **Exposes / consumes:** consumes `block_id` and solidity rules from `voxel-blocks` / DATA (occupancy vs `SOLID` — D35). Exposes world edit + query APIs to E06, P00, C06, I01 — **cite the merged E02 crate's public API**; do not invent type names here ahead of that merge
+- **Owns:** crate `voxel-bricks` (`engine/crates/voxel-bricks`). CPU-side sparse brick map, occupancy mask, Constant/Palette/Raw payloads, revision + dirty tracking, solid queries and bulk writes used by the marcher, player collision, and test-map generator
+- **Non-scope:** GPU upload (E05); height map (E03); streaming residency (S01); disk formats for stock maps (C02); debris (E09); RLE encoding B
+- **Exposes / consumes:** consumes `block_id` and solidity rules from `voxel-blocks` / DATA (occupancy vs `SOLID` — D36). Public API: see ENGINE.md “Brick map API” and rustdoc on `BrickMap` / `Brick` / `DirtyBrick` / `SolidTable`
 - **Done when:**
-  - Unit tests: allocate brick on first solid write; occupancy mask matches solids; dense palette roundtrip; empty brick GC or omit-from-map; revision bumps on edit; dirty set enumerates edited bricks
+  - Unit tests: allocate brick on first solid write; occupancy mask matches solids; dense palette roundtrip; empty brick omit-from-map; revision bumps on edit; dirty set enumerates edited bricks
   - Negative cube coords use Euclidean brick/cell mapping ([ENGINE.md](architecture/ENGINE.md) "World axes")
+  - Bulk fill / write_box; solid point + AABB queries; property tests vs naive map; benches reported in ENGINE.md
+- **Status:** PR #15 (`cursor/wp-e02-voxel-bricks-198d`)
 - **Parallel-safe:** with E04, E12, N*, T*
 
 ### WP-E03 — Height map

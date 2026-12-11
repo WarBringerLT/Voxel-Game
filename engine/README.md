@@ -35,8 +35,15 @@ Only the Vulkan backend is compiled in (`wgpu` features in `Cargo.toml`), so the
 
 `tests/gpu_smoke.rs` needs a Vulkan adapter. A software one is enough (on Ubuntu: `mesa-vulkan-drivers`, which provides lavapipe). With no adapter the tests print `SKIPPED` and pass; set `VOXEL_REQUIRE_GPU=1` to make that a failure.
 
+## Leaf crates
+
+| Crate | Path | Notes |
+|---|---|---|
+| `voxel-blocks` | [`crates/voxel-blocks`](crates/voxel-blocks) | Block table (WP-C01) |
+| `voxel-bricks` | [`crates/voxel-bricks`](crates/voxel-bricks) | Sparse 8³ brick map + edits + solid queries (WP-E02). Depend on this crate for world storage; API in rustdoc and `docs/architecture/ENGINE.md`. |
+
 ## Not here yet
 
-Bricks (WP-E02), window and thread model (WP-E04), GPU upload (WP-E05), ray marcher (WP-E06) and later packages. `GpuContext` has no surface; WP-E04 should drop adapters that fail `Adapter::is_surface_supported` before ranking.
+Window and thread model (WP-E04), GPU upload (WP-E05), ray marcher (WP-E06) and later packages. `GpuContext` has no surface; WP-E04 should drop adapters that fail `Adapter::is_surface_supported` before ranking.
 
-Leaf crates live in [`crates/`](crates/README.md).
+Other leaf crates: [`crates/`](crates/README.md).
