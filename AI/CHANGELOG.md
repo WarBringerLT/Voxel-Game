@@ -176,3 +176,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Default `voxel_game`: `build_walkable_map` → GPU upload → `MarchRenderer` + `PlayerController` on the E04 fixed-step loop; F3 overlay on by default.
 - `--march-smoke` keeps the tiny fly-cam slab for WP-E06 regression; unattended `--seconds` / `--demo-input` / `--capture` / `--stats` unchanged.
 - Branch: `cursor/wp-i01-walkable-integration-7095`
+
+## 2026-12-11 — WP-S01 chunk residency + hysteresis
+
+- Added `engine/crates/voxel-stream`: hot/warm/cold rings, `R_load` mount / `R_unload` + time-gate unmount, multi-focus union; Chebyshev chunk distance.
+- Unit tests: enter load mounts; leave unload + hold unmounts; no thrash oscillating in the hysteresis band; vehicle+player union.
+- Docs: STREAMING.md defaults/API; WORK_PACKAGES S01 owns crate; HANDOFF claim `9acf`.
+- Branch: `cursor/wp-s01-chunk-residency-9acf`

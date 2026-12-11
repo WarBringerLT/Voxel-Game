@@ -1873,6 +1873,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-stream"
+version = "0.1.0"
+dependencies = [
+ "voxel-bricks",
+]
+
+[[package]]
 name = "voxel-walkable-map"
 version = "0.1.0"
 dependencies = [
