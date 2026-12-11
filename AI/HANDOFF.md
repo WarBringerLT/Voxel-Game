@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes #58 canopy/crop hollow + #59 birch/oak original puffs (`11c3564`); locked look baseline.
-- **In flight:** VG-50 marcher skip wins (`cursor/marcher-skip-wins-0eaa`) — grass-column shadow heightfield early, off-map entry jump.
+- **`main`** tip includes #58–#60 (canopy/crop, birch/oak puff fix, marcher skip wins).
+- **In flight:** #61 birch redesign (`cursor/birch-leaf-clusters-6883` @ `885818b`) — skeleton forks + cut-in clumps; owner approved look; merge when CI green.
 
 ## Read first (new agents)
 
@@ -23,6 +23,7 @@
 | Agent / human | WP | Notes |
 |---|---|---|
 | Cloud agent `0eaa` | VG-50 marcher skip wins | branch `cursor/marcher-skip-wins-0eaa` — up-facing heightfield early, off-map jump, far macro-AO skip |
+| Cloud agent `6883` | birch redesign (#61) | **Open** — skeleton forks + cut-in clumps (`885818b`); owner OK; wait CI then merge |
 | Cloud agent `6883` | birch/oak bubble fix | **Merged** #59 (`11c3564`) — original puffs ~12% tighter; spruce untouched |
 | Cloud agent `6883` | VG-49 canopy + wheat hollow | **Merged** #58 (`204d74f`) |
 | Claude session `018Y` | farm map v2 + atlas scale-up | branch `claude/bigger-farm-map` — designed 117 × 78 m farm, slope walking, 4× fine LOD, growable atlas; **needs 3060 perf + load-time check** |
