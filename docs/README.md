@@ -1,18 +1,15 @@
 # Docs index
 
-1. [VISION.md](VISION.md) — product + **locked decisions**  
-2. [ROADMAP.md](ROADMAP.md) — stages; A★ spine  
-3. [WORK_PACKAGES.md](WORK_PACKAGES.md) — claimable packages  
-4. Architecture / UX / gameplay / content as needed  
-
-## Layout
+1. [VISION.md](VISION.md) — locks  
+2. [ROADMAP.md](ROADMAP.md) — stages  
+3. [WORK_PACKAGES.md](WORK_PACKAGES.md) — parallel WP-*  
+4. Deep dives by lane  
 
 | Path | Purpose |
 |---|---|
-| [VISION.md](VISION.md) | Identity, locks, remaining opens |
-| [ROADMAP.md](ROADMAP.md) | Stages 0–6 |
-| [WORK_PACKAGES.md](WORK_PACKAGES.md) | WP-* stack |
-| [architecture/](architecture/) | Engine, perf, streaming, data, physics, worlds |
+| [architecture/](architecture/) | Engine, perf, streaming, worlds, physics, layout |
 | [ux/](ux/) | Menus, saves, settings |
-| [gameplay/](gameplay/) | A★ farming loop |
-| [content/](content/) | Blocks / palette |
+| [gameplay/](gameplay/) | A★ loop |
+| [content/](content/) | Blocks |
+| [multiplayer/](multiplayer/) | Coop |
+| [../AI/](../AI/) | Agent cache (not contracts) |

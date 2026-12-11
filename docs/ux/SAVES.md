@@ -1,88 +1,53 @@
 # Saves contract (player-facing)
 
-Versioned slots, Continue vs Load, and what the user sees. Architecture of stock maps + **delta-only** payloads: [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md).
+Architecture: [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md).
 
 ## Locations
 
 | Context | Path |
 |---|---|
-| Shipping (Windows) | `%APPDATA%/Voxel-Game/saves/` |
-| Shipping (Linux) | `~/.local/share/voxel-game/saves/` |
-| Shipping (macOS) | `~/Library/Application Support/Voxel-Game/saves/` |
-| Dev convenience | repo `saves/` (gitignored data) |
+| Windows | `%APPDATA%/Voxel-Game/saves/` |
+| Linux | `~/.local/share/voxel-game/saves/` |
+| macOS | `~/Library/Application Support/Voxel-Game/saves/` |
+| Dev | repo `saves/` (gitignored data) |
 
-Slots: `slot_01` … `slot_09` + optional `slot_00_autosave`.
+Slots `slot_01`…`slot_09` + optional autosave.
 
-## Slot metadata
-
-`meta.json`:
+## meta.json
 
 ```json
 {
   "format_version": 1,
   "content_version": 1,
-  "stock_map_id": "starter_homestead",
+  "stock_map_id": "homestead_01",
   "stock_map_content_version": 1,
-  "slot_name": "My Farm",
+  "slot_name": "My Homestead",
   "saved_at": "2026-12-11T14:00:00Z",
   "playtime_seconds": 3600,
   "player_summary": {
     "currency": 500,
-    "has_tractor": false
+    "has_lawnmower": true,
+    "has_rake_collector": false
   }
 }
 ```
 
-`Continue` = newest valid `saved_at`. Missing stock map on disk → error, hide from Continue.
+## Persisted
 
-## What is persisted
-
-| Domain | Persist | Notes |
-|---|---|---|
-| Stock map voxels | **No** | Reference `stock_map_id` only |
-| World **deltas** | Yes | Edits, grown/destroyed voxels, piles |
-| Player transform | Yes | |
-| Inventory / trailer carry | Yes | Temporary carry — piles are bulk truth |
-| Currency / unlocks | Yes | |
-| Vehicles | Yes (Stage 3+) | |
-| Skills / seasons | When unlocked | |
-| Settings | **No** | `settings.json` global |
-| Airborne debris | **No** | Force-settle to piles on save |
-
-## Payload layout
-
-```
-slot_01/
-  meta.json
-  deltas.bin          # edit ops + piles (see WORLD_AND_SAVES)
-  player.json
-  vehicles.json
-  sim.json
-```
-
-Magic for `deltas.bin`: `VXDL` (little-endian), then `format_version`, op count, records. **Never** embed a full stock copy.
+Deltas + player/vehicles (incl. **tank liters**) + economy. **Not** stock voxels, settings, or airborne debris.
 
 ## New Game
 
-1. Choose **stock map** (blank / curated).  
-2. Choose slot (overwrite confirm).  
-3. Create meta + empty deltas; spawn at map default.
+Always `homestead_01` for now (no multi-map picker required). Create empty deltas; spawn house; grant free lawnmower.
 
-## Save Game
+## Save / Load
 
-1. Force-settle airborne → piles.  
-2. Write deltas to `*.tmp` → rename.  
-3. Update `meta.json` last.  
-4. On failure, previous slot remains intact.
+Force-settle → atomic `deltas.bin` write → update meta. Continue = newest valid `saved_at`.
 
-## Load
+## Coop
 
-1. Validate meta + versions.  
-2. Resolve stock map package.  
-3. Enter world; stream chunks; apply deltas on mount ([STREAMING.md](../architecture/STREAMING.md)).
-
-Corrupt: mark `meta.corrupt`, hide Continue, offer Reveal folder.
+Only **host** writes the slot. Peers Leave without saving canonical world.
 
 ## Related
 
-- [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) · [WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [SETTINGS.md](SETTINGS.md)
+- [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) · [WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md)

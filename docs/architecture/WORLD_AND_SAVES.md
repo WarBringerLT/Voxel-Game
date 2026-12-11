@@ -1,95 +1,54 @@
 # Worlds, stock maps, and delta saves
 
-Saves must **never duplicate** an entire stock map. A save references a packaged level and stores **deltas only**. Player-facing slot behaviour lives in [../ux/SAVES.md](../ux/SAVES.md); this doc is the architecture contract.
+Saves **never duplicate** the stock map. They reference `stock_map_id` and store **deltas only**.
 
-## Stock maps
+## One stock map for now (**LOCKED**)
 
-Shipped (and curated) levels under a content path such as `assets/maps/<stock_map_id>/` (future; placeholders only now).
-
-| Asset | Role |
+| Id | Role |
 |---|---|
-| `map.toml` / `map.json` | `stock_map_id`, display name, bounds, default spawn, content_version |
-| Chunk blobs | Immutable brick data (or generators + baked chunks) |
-| Heightfield | Optional coarse max-Y for far LOD / streaming |
-| Locale | English display strings for now |
+| `homestead_01` | Sole playable stock map at Stage 2 |
 
-### New Game selection
+Multi-map / multi-agent map packs come later. `blank_farm` is **not** required for Stage 2.
 
-Main Menu → New Game → **pick stock map** (at least: `blank_farm` open field, `starter_homestead` curated tutorial). Then pick/overwrite save slot.
+### Size envelope (`homestead_01`)
 
-```
-Save.meta.stock_map_id = "starter_homestead"
-Save.meta.stock_map_content_version = 1
-```
-
-If a save’s `stock_map_id` is missing from the install, show a clear error (do not invent terrain).
-
-## What a save stores (deltas)
-
-| Layer | In save? | Notes |
+| Axis | Envelope | Intent |
 |---|---|---|
-| Stock bricks | **No** | Loaded from package by id |
-| Brick edits | **Yes** | Destroyed / replaced / grown voxels as sparse ops or dirty brick payloads |
-| Ground piles | **Yes** | Settled bulk crop/soil piles (authoritative bulk storage) |
-| Entities | **Yes** | Vehicles, placed props, sparse unique entities |
-| Player / inventory / economy | **Yes** | Carry is temporary; piles are bulk truth |
-| Sim clock / seasons | **Yes** when unlocked |
-| Airborne debris | **No** | Force-settle into piles (or rare carry) on save |
-| User settings | **No** | Global `settings.json` |
+| Horizontal | **≈ 256–384 m** playable square (big-but-not-huge) | House + grass field + bunker silo + room to explore later detail |
+| Vertical band | **≈ 32–64 m** useful solids | Inch cubes; streaming Y as needed |
+| Chunking | STREAMING.md (16³ bricks / chunk) | Residencies around player/vehicles |
 
-### Delta encodings (v1 sketch)
+Exact authored bounds TBD (open art question) but **must stay inside this envelope** so 3060 + 10–24 GB working set remain feasible.
 
-Prefer compact ops over full brick clones when possible:
+Contents (design): **house** spawn, **decent grass field**, free **lawnmower** pad, **bunker silo** (flat concrete horizontal silo), depot/currency sink as needed (silo dump may be the sink).
 
-```
-EditOp =
-  | SetCube { p, block_id }
-  | FillBox { a, b, block_id }
-  | ClearBrick { brick }
-  | ReplaceBrick { brick, encoding, payload }   // when denser than ops
-  | UpsertPile { cell, block_id, count }         // consolidated stack at cell
-```
+## Stock package layout (future)
 
-On load:
+`assets/maps/homestead_01/` — immutable chunks + `map.toml` (`stock_map_id`, spawn, silo AABB, content_version).
 
-1. Locate stock map by `stock_map_id`.
-2. Stream chunks as needed from stock.
-3. Apply delta ops / replace bricks for resident chunks (lazy apply on chunk mount).
-4. Spawn entities, player, vehicles.
+## Save deltas
+
+| In save | Not in save |
+|---|---|
+| Edits, piles, grown/destroyed voxels | Stock bricks |
+| Player, vehicles, **capacity liters** | Airborne debris (force-settle) |
+| Economy / unlocks | User settings |
+| Coop: host save is truth | Peer-only cosmetics |
+
+Load: stock by id → stream chunks → apply deltas ([STREAMING.md](STREAMING.md)).
+
+### Coop
+
+Host save slot holds shared deltas. Peers do not write the canonical slot unless host transfers (out of scope v1).
 
 ## Force-settle on save
 
-Before writing deltas:
+Airborne → piles / capacity per PHYSICS; then serialize deltas.
 
-1. Stop accepting new cuts briefly (paused menu already freezes sim).
-2. Convert all airborne / GPU-planned debris into **pile upserts** (or stamp solids) using PHYSICS pile rules.
-3. Clear flight-plan buffers.
-4. Then serialize deltas.
+## Versioning
 
-This avoids multi-megabyte particle dumps and matches FS-style “stuff is on the ground.”
-
-## Versioning & migration
-
-- `format_version` — save schema (deltas, meta).
-- `content_version` — block table epoch.
-- `stock_map_content_version` — must be ≤ installed map; if map newer, run map-specific migration or refuse with message.
-- Migrations: sequential; never mutate stock packages in place.
-
-## Corruption / conflicts
-
-- Atomic write: `*.tmp` → rename (see SAVES.md).
-- Checksum optional (Stage 6) over delta blobs.
-- Corrupt delta: keep stock playable? **No** for that slot — mark corrupt; user can start New Game on same map.
-- Copying saves between machines: OK if same game build + stock map id present.
-
-## Non-goals
-
-- Per-save full world snapshots
-- Diffing two saves into a patch tool (later)
-- User-authored map editor in Stage 1–2 (map packs are curated)
+`format_version`, `content_version`, `stock_map_content_version` — refuse unknown future versions; migrate forward only.
 
 ## Related
 
-- [../ux/SAVES.md](../ux/SAVES.md)
-- [STREAMING.md](STREAMING.md)
-- [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md)
+- [../ux/SAVES.md](../ux/SAVES.md) · [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md) · [../multiplayer/ARCHITECTURE.md](../multiplayer/ARCHITECTURE.md)

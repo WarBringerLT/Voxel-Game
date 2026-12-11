@@ -1,49 +1,36 @@
 # Voxel-Game
 
-A **farming-sim** on a custom **cube-first** voxel engine — **1-inch** cubes, **8³** bricks, ray marching, LOD rings, leave-world debris, and **ground piles** as bulk crop truth.
+Farming sim on a **custom cube-first** engine (**Rust + wgpu**) — inch cubes, **8³** bricks, LOD rings, leave-world debris, ground piles, **A★ lawnmower → bunker silo** loop, optional **4-player coop**.
 
-**Design and documentation only** in this PR — no game/engine source.
+**This PR is documentation only** — no game/engine/server source yet.
 
-## Pitch (A★ loop)
-
-**Cut/harvest → piles on the ground → collect → sell → buy the next machine.**  
-Deep FS 25/26 systems (cultivate, fertilize, limestone, …) are intentional later stages — see [docs/gameplay/FARMING_SIM_LOOP.md](docs/gameplay/FARMING_SIM_LOOP.md).
-
-## Locked decisions (Stage 0)
+## Locked highlights
 
 | Topic | Lock |
 |---|---|
-| Brick size | **8³** (brickmap / video-style LOD) |
-| UI language | **English** |
-| Mass-cut surplus | **Ground piles** (inventory secondary) |
-| Boot | **In-process splash**; multi-threaded; NVIDIA day one; rich graphics settings |
-| Player scale | **Realistic** |
+| Stack | **Rust + wgpu** (engine we own) |
+| Ref HW | **RTX 3060 6GB laptop + Ryzen 5600H**; game RAM **10–24 GB**; VRAM-conscious |
+| A★ | House spawn, free **lawnmower**, **rake/collector**, dump at **bunker silo**, **liters** UI |
+| Map | One stock map **`homestead_01`** (delta saves) |
+| Shadows | **Cascaded heightfield/brick-mip** default |
+| MP | ≤4, host-auth, Python server **:43933**, no auth yet |
 
-**Stack recommendation:** Rust + wgpu (Vulkan), NVIDIA reference — confirm in review ([docs/VISION.md](docs/VISION.md)).
+## Navigate
 
-## Navigate docs
-
-| Doc | Purpose |
+| Doc | Why |
 |---|---|
-| [docs/VISION.md](docs/VISION.md) | Identity + locks + remaining opens |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Stages 0–6 |
-| [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md) | Claimable WP-* |
-| [docs/architecture/ENGINE.md](docs/architecture/ENGINE.md) | Bricks / rays / LOD |
-| [docs/architecture/PERFORMANCE.md](docs/architecture/PERFORMANCE.md) | Perf bible (ray steps, debris, budgets) |
-| [docs/architecture/STREAMING.md](docs/architecture/STREAMING.md) | Chunks / residency |
-| [docs/architecture/WORLD_AND_SAVES.md](docs/architecture/WORLD_AND_SAVES.md) | Stock maps + delta saves |
-| [docs/architecture/PHYSICS.md](docs/architecture/PHYSICS.md) | Piles, leave-world debris |
-| [docs/ux/SETTINGS.md](docs/ux/SETTINGS.md) | Splash, threads, settings knobs |
-| [docs/ux/MENUS_AND_FLOW.md](docs/ux/MENUS_AND_FLOW.md) | Menus / pause |
-| [docs/ux/SAVES.md](docs/ux/SAVES.md) | Slots / Continue |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Claiming packages |
+| [docs/VISION.md](docs/VISION.md) | All locks + remaining opens |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Stages incl. 2b MP |
+| [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md) | Parallel lanes / WP-* |
+| [docs/architecture/PERFORMANCE.md](docs/architecture/PERFORMANCE.md) | 3060 budgets |
+| [docs/multiplayer/](docs/multiplayer/) | Coop architecture + protocol |
+| [AI/](AI/) | Agent session cache |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Claim WP + update AI/ |
 
-Full index: [docs/README.md](docs/README.md).
+## Scaffolding
 
-## Scaffolding: empty `engine/` + `game/`
-
-Present now for ownership paths matching [REPO_LAYOUT.md](docs/architecture/REPO_LAYOUT.md). Implementation only after a claimed work package.
+Empty `engine/`, `game/`, `server/`, `assets/` with READMEs for ownership. Implement only after claiming a package.
 
 ## Status
 
-**Stage 0 — documentation.** Implementation after design acceptance + [WORK_PACKAGES.md](docs/WORK_PACKAGES.md).
+Stage 0 docs — see roadmap & work packages.

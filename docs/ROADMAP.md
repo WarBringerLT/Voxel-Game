@@ -1,137 +1,67 @@
 # Roadmap
 
-Staged delivery. **A★ loop** (cut → piles → collect → sell → buy machine) is the spine; deep FS systems wait until A★ + vehicles are solid.
+Spine: **A★ lawnmower → bunker silo** loop, then machines, then bounded FS depth. Coop packages can parallel engine after protocol exists.
 
 ```
-Stage 0  Docs & contracts (incl. perf / streaming / delta saves)
+Stage 0  Docs (locks, perf, streaming, deltas, MP, AI/)
    ↓
-Stage 1  Engine vertical slice (+ perf hooks, thread skeleton)
+Stage 1  Engine vertical slice (Rust/wgpu, 3060 budgets)
    ↓
-Stage 2  A★ farm loop + menus + delta saves on stock map
+Stage 2  A★ SP loop + menus + delta saves
    ↓
-Stage 3  Vehicles & implements (accelerate A★)
+Stage 2b Multiplayer vertical (≤4, host auth, :43933)  ← can overlap late Stage 2
    ↓
-Stage 4  Economy & skills (still A★)
+Stage 3  Vehicles / rake-collector depth
    ↓
-Stage 5  First FS depth (fields / one crop / seasons) — not full prep chain
+Stage 4  Economy & skills
    ↓
-Stage 6  Polish, auto-quality, content feel
+Stage 5  First FS depth (one crop) — prep chain still parked
+   ↓
+Stage 6  Polish
 ```
-
----
 
 ## Locked decisions
 
-See [VISION.md](VISION.md): 8³ bricks; English UI; piles-first mass-cut; in-process splash + threads + NVIDIA settings; realistic player scale. Stack recommendation: Rust/wgpu.
+See [VISION.md](VISION.md) table (bricks, English, piles, splash/threads, scale, **Rust+wgpu**, **RTX 3060 / 10–24 GB**, A★ lawnmower/silo, **one map**, cascade shadows, **4p host-auth MP**).
 
-## Remaining open questions
+## Remaining opens
 
-1. Confirm Rust + wgpu for implementation.  
-2. Reference GPU/resolution for FPS budgets.  
-3. First post-tractor collect implement.  
-4. Stage 2 stock map list/bounds.  
-5. Default shadow technique.
+1. Authored `homestead_01` bounds inside envelope.  
+2. Silo dump = instant currency vs stored silage (default instant).  
+3. TCP vs UDP for first server prototype (default TCP).
 
 ---
 
-## Stage 0 — Documentation and repo contracts
+## Stage 0 — Docs
 
-**Goals:** Vision, roadmap, engine/data/physics/**performance**/**streaming**/world-saves, UX (menus, saves, settings), A★ gameplay, work packages, folder scaffold.
+**Exit:** Contracts + `AI/` cache + MP docs + work packages. **This PR.**
 
-**Exit criteria**
+## Stage 1 — Engine slice
 
-- [x] Core docs present (this PR)  
-- [ ] User accepts locked decisions + remaining opens  
-- [ ] Work packages cover perf/streaming/delta saves  
+Rust+wgpu window; 8³ bricks; ray march; height skip; LOD ring; cascade shadow stub; leave-world entity cube; profiling HUD; thread stubs. Meet 3060 budgets on a stress scene or file gaps.
 
-**Dependencies:** None.
+## Stage 2 — A★ single-player
 
----
+Splash → menu; New Game on `homestead_01` (house + grass + free lawnmower + bunker silo); cut/piles/capacity liters; dump → currency; delta save/load; settings knobs.
 
-## Stage 1 — Engine vertical slice
+## Stage 2b — Multiplayer vertical
 
-**Goals**
+Username gate; Host/Join :43933; Python server relay; host-auth deltas; 2–4 players on A★ field. Can start once PROTOCOL + host sim exist.
 
-- In-process splash → clear screen / debug world (menu shell may be stub).  
-- Multi-thread skeleton (render/sim/stream stubs).  
-- 8³ bricks; ray march; height skip; one LOD ring; dirty upload budget.  
-- Profiling HUD: ray steps, upload, debris mode.  
-- Entity cube separate from world (leave-world proof).
+## Stage 3 — Machine depth
 
-**Exit criteria**
+Rake/collector attachment; better cut/collect; streaming around vehicles; GPU plans under load.
 
-- [ ] ≥60 FPS on reference NVIDIA for agreed test scene with LOD  
-- [ ] Ray-step heatmap available  
-- [ ] Dirty upload capped; no per-frame full-world sync  
-- [ ] Height-map skip shows measurable step reduction  
+## Stage 4 — Economy / skills
 
-**Dependencies:** Stage 0 acceptance; ENGINE + PERFORMANCE.
+Catalog + one skill; still no fertilize/limestone requirement.
 
----
+## Stage 5 — First FS depth
 
-## Stage 2 — A★ farm loop
-
-**Goals**
-
-- Main menu: Settings, New Game (**stock map pick**), Continue, Load Save.  
-- Cut → piles → collect → sell → buy tractor.  
-- ESC pause flows; delta save/load; force-settle on save.  
-- Settings knobs wired to at least render distance / fog / volumes.
-
-**Exit criteria**
-
-- [ ] A★ completable on starter stock map in one sitting  
-- [ ] Save size ≪ stock map; reload applies deltas  
-- [ ] Continue / Load behave per MENUS + SAVES  
-
-**Dependencies:** Stage 1; WORLD_AND_SAVES; FARMING_SIM_LOOP.
-
----
-
-## Stage 3 — Vehicles & implements
-
-**Goals:** Driveable tractor; cutter and/or collector; mass-cut → piles; GPU flight plans under crowd; streaming residency around vehicle.
-
-**Exit criteria**
-
-- [ ] No tunneling; implement cut batched  
-- [ ] Large cut stays within FPS budget via GPU plans + piles  
-- [ ] Collector empties piles into trailer capacity  
-
-**Dependencies:** Stage 2; PHYSICS; PERFORMANCE crowd path; STREAMING hot rings.
-
----
-
-## Stage 4 — Economy & skills
-
-**Goals:** Richer prices/catalog; one skill affecting A★; still **no** fertilize/limestone requirement.
-
-**Exit criteria:** 3+ sellables; skill changes a measurable collect/cut number; economy in deltas.
-
-**Dependencies:** Stage 2 (can overlap late Stage 3).
-
----
-
-## Stage 5 — First FS depth (bounded)
-
-**Goals:** Field parcels; one crop chain; seasons as growth + sky. **Defer** full cultivate/fertilize/limestone chains to follow-on packages after this ships.
-
-**Exit criteria:** Prepare (minimal) → plant → grow → harvest → piles → collect → sell for one crop.
-
-**Dependencies:** Stage 3–4; content pipeline.
-
----
+One crop chain; seasons light; **park** full cultivate/fertilize/limestone.
 
 ## Stage 6 — Polish
 
-Settings completeness, auto-quality, audio licenses, tutorial feel, budget revisit.
-
----
-
-## Parallelism
-
-- After Stage 0: content + tool packages beside engine.  
-- Perf/streaming packages stack onto Stage 1 foundation.  
-- Deep FS packages **blocked** on A★ acceptance (Stage 2–3).
+Auto-quality, audio licenses, MP robustness, map detail pass.
 
 See [WORK_PACKAGES.md](WORK_PACKAGES.md).

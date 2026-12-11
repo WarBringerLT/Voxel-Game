@@ -21,11 +21,24 @@ Player, vehicles, cut debris, and **ground piles**. Design only.
 
 Swept capsule vs solids; no tunneling. Eye height realistic relative to tractor seats later.
 
-## Vehicles (Stage 3+)
+## Vehicles
+
+### Lawnmower (Stage 2 starter — LOCKED)
+
+- Free, low-tier, **slow**, drivable from New Game.
+- Cut volume under deck; batch `CutQuery` per tick; surplus → piles or into **tank liters**.
+- Capacity UI: **liters primary** (kg optional via Settings).
+
+### Rake / collector attachment (Stage 2–3)
+
+- Hitch/attach to lawnmower (or successor); **cuts + collects** into shared/extended capacity.
+- Dump interaction targets the **bunker silo** (flat concrete horizontal silo).
+
+### Later machines (Stage 3+)
 
 - Chassis: rigid body; wheel raycasts or box suspension vs height samples.
 - Collision: swept OBB vs solid cubes; resolve least-penetration on grid axes.
-- **Implement width cuts:** cut volume = implement AABB extruded along motion; batch `CutQuery` once per tick, not per cube-width pixel.
+- **Implement width cuts:** cut volume = implement AABB extruded along motion; batch once per tick.
 - Hitch: logical attach; implement owns cut/collect volume.
 
 Avoid per-cube tire collision. Large piles = height bump, not N contacts.

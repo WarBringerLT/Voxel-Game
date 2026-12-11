@@ -2,8 +2,8 @@
 
 | Doc | Covers |
 |---|---|
-| [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) | Splash, main menu, pause, New Game map pick |
-| [SAVES.md](SAVES.md) | Slots, Continue/Load, player-facing save rules |
-| [SETTINGS.md](SETTINGS.md) | Threading, NVIDIA/GPU-first, settings → engine knobs |
+| [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) | Splash, main menu (+ Multiplayer), pause |
+| [SAVES.md](SAVES.md) | Slots, deltas, host save |
+| [SETTINGS.md](SETTINGS.md) | Threads, Rust/wgpu, 3060 defaults, shadow technique |
 
-Architecture for deltas/stock maps: [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md).
+MP menus detail: [../multiplayer/UX.md](../multiplayer/UX.md).

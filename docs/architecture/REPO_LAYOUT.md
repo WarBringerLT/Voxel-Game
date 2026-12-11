@@ -1,95 +1,49 @@
 # Repository layout and ownership
 
-Stage 0 commits only markdown, empty scaffolding, and placeholders.
-
-## Approach
-
-Keep empty **`engine/`** and **`game/`** with READMEs for stable ownership (see root README).
-
-## Intended tree
+Stage 0: markdown + empty scaffolding only.
 
 ```
 Voxel-Game/
 ├── README.md
 ├── CONTRIBUTING.md
-├── .gitignore
-│
-├── docs/
+├── AI/                         # Agent session cache (required updates)
 │   ├── README.md
+│   ├── CHANGELOG.md
+│   ├── DECISIONS.md
+│   ├── HANDOFF.md
+│   └── NOTES.md
+├── docs/
 │   ├── VISION.md
 │   ├── ROADMAP.md
 │   ├── WORK_PACKAGES.md
-│   ├── architecture/
-│   │   ├── README.md
-│   │   ├── ENGINE.md
-│   │   ├── PERFORMANCE.md
-│   │   ├── STREAMING.md
-│   │   ├── WORLD_AND_SAVES.md
-│   │   ├── DATA.md
-│   │   ├── PHYSICS.md
-│   │   └── REPO_LAYOUT.md
+│   ├── architecture/           # ENGINE, PERFORMANCE, STREAMING, WORLD_AND_SAVES, …
 │   ├── ux/
-│   │   ├── README.md
-│   │   ├── MENUS_AND_FLOW.md
-│   │   ├── SAVES.md
-│   │   └── SETTINGS.md
 │   ├── gameplay/
-│   │   ├── README.md
-│   │   └── FARMING_SIM_LOOP.md
-│   └── content/
-│       ├── README.md
-│       └── BLOCKS.md
-│
+│   ├── content/
+│   └── multiplayer/            # Coop architecture, protocol, UX
 ├── assets/
-│   ├── README.md
-│   ├── maps/                 # *(future)* stock maps by stock_map_id
-│   ├── models/
-│   ├── textures/
-│   ├── audio/
-│   └── voxel-sources/
-│
-├── engine/                   # *(future)* — recommend Rust/wgpu
-│   └── README.md
-│
-├── game/                     # *(future)* menus, sim, deltas I/O
-│   └── README.md
-│
+│   ├── maps/                   # homestead_01 (future)
+│   ├── models/ textures/ audio/ voxel-sources/
+├── engine/                     # Rust + wgpu (future)
+├── game/                       # Rust game + net client (future)
+├── server/                     # Python MP server (future)
 ├── tools/
-│   ├── README.md
-│   └── blender/
-│       └── README.md
-│
-└── saves/                    # Dev only; gitignored data
-    ├── README.md
-    └── .gitignore
-```
-
-### Later additions
-
-```
-assets/maps/starter_homestead/
-assets/maps/blank_farm/
-engine/src/...
-game/src/...
-game/content/tables/blocks.toml
-tests/
-.github/workflows/
+└── saves/                      # Dev only; gitignored data
 ```
 
 ## Ownership
 
-| Area | Focus | Must not |
+| Path | Lane | Packages |
 |---|---|---|
-| `docs/**` | Design | Executable code |
-| `engine/**` | WP-E*, WP-S* (engine side) | Economy / menu copy |
-| `game/**` | WP-U*, WP-G*, WP-V* | Reimplement tracer |
-| `assets/maps/**` | WP-C* stock maps | Duplicate into saves |
-| `assets/**` (other) | Content | Unlicensed binaries |
-| `tools/**` | WP-T* | Depend on `game` runtime |
-| `saves/**` | Local dev | Commit player saves |
+| `engine/` | Engine/graphics | WP-E*, WP-S* (engine) |
+| `game/` | Gameplay + client net + UI | WP-G*, WP-U*, WP-V*, WP-N03+ |
+| `server/` | Python server | WP-N01–N02 |
+| `assets/` | Content | WP-C*, WP-T* |
+| `docs/` | Design | WP-D* |
+| `AI/` | All agents | update on meaningful change |
 
-`game` → `engine`. `engine` ↛ `game`.
+`game` → `engine`. `engine` ↛ `game`. `server` ↛ voxel crates (protocol only).
 
-## Runtime saves
+## Related
 
-OS user data dir; delta-only — [../ux/SAVES.md](../ux/SAVES.md), [WORLD_AND_SAVES.md](WORLD_AND_SAVES.md).
+- [../WORK_PACKAGES.md](../WORK_PACKAGES.md) · [../../AI/README.md](../../AI/README.md)

@@ -1,11 +1,7 @@
 # game/
 
-**Implementation later.** Reserved for the farming-sim application: menus, saves I/O, inventory, economy, vehicles rules, tools, and content hooks.
+**Implementation later.** Farming-sim app: menus, splash, A★ loop, delta saves, client net for coop.
 
-See:
+Stack: Rust, depends on `engine/` (wgpu). Contracts: `docs/ux/*`, `docs/gameplay/*`, `docs/multiplayer/*`. Packages: `WP-U*`, `WP-G*`, `WP-V*`, `WP-N03+`.
 
-- [docs/ux/MENUS_AND_FLOW.md](../docs/ux/MENUS_AND_FLOW.md)
-- [docs/gameplay/FARMING_SIM_LOOP.md](../docs/gameplay/FARMING_SIM_LOOP.md)
-- Work packages `WP-U*`, `WP-G*`, `WP-V*` in [docs/WORK_PACKAGES.md](../docs/WORK_PACKAGES.md)
-
-No source files belong here until WP-U01 is claimed. `game` may depend on `engine`.
+No source until WP-U01 / related claims.

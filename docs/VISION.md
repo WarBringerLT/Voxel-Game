@@ -2,65 +2,67 @@
 
 ## What it is
 
-**Voxel-Game** is a broad **farming simulator** on a custom **cube-first** voxel engine — roughly **one-inch** cubes, brick ray marching, LOD rings, and debris that leaves the world while flying.
+**Voxel-Game** is a broad **farming simulator** on a **custom cube-first** voxel engine we own — ~**one-inch** cubes, **8³** brick ray marching, LOD rings, leave-world debris, and ground piles as bulk crop truth. Plays solid in **single-player** and scales to **4-player coop**.
 
-Tone: grounded rural competence — tools, machines, and a field that reacts when you cut it. Early game is tactile (A★ loop); later game adds FS-like depth **without** requiring every FS 25/26 system on day one.
+Tone: grounded rural competence. Early game is the **A★ lawnmower loop**; later game adds FS-like depth without requiring every FS 25/26 system on day one.
 
-## A★ product fantasy (always)
+## A★ onboarding fantasy (**LOCKED**)
 
-**Cut/harvest → ground piles → collect → sell → buy the next machine.**  
-Piles are bulk truth; inventory/trailer is temporary carry. Broader FS pipelines (cultivate, fertilize, limestone, …) are long-term goals staged carefully — see [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md).
+New game → spawn by a **house** beside a **decent grass field** → free slow **lawnmower** → cut grass into piles / capacity → later **rake/collector** attachment → dump at a **bunker silo** (flat concrete horizontal silo) → earn → unlock the next machine.
 
-## Why a custom cube-first voxel engine
+Capacity UI: **liters primary**, kg optional conversion. Deeper FS machines wait until this loop is solid — [gameplay/FARMING_SIM_LOOP.md](gameplay/FARMING_SIM_LOOP.md).
 
-| Need | Why custom helps |
+## Why a custom cube-first engine (Rust + wgpu)
+
+| Need | Why we own the engine |
 |---|---|
-| ~1 inch cubes | Debris, implements, readable crops |
-| Destructible fields | Real cubes, not decals |
-| Brick ray marching | Sparse 8³ bricks; skip empty space |
-| LOD rings | Near cube-true; far coarsens at ≈1 px/cube |
-| Height / canopy skips | Outdoor farms without sky-ray death |
-| Leave-world debris | Avoid tens of thousands of per-frame world syncs |
+| Inch cubes + brick rays | Off-the-shelf engines fight this density |
+| Leave-world debris + piles | Edit/sync must be designed in |
+| LOD / streaming / delta saves | Farm scale without full-map copies |
+| Agent-implementable contracts | Docs are the API; crates follow packages |
+
+**Stack LOCKED: Rust + wgpu** (Vulkan), custom engine under `engine/`, game under `game/`, optional **Python** multiplayer server under `server/`. Agents implement against docs — not against reinvented architecture.
 
 ## Locked decisions (Stage 0)
 
 | # | Decision | Status |
 |---|---|---|
-| 1 | Brick size **8³** (brickmap / video-style LOD quality) | **LOCKED** |
-| 2 | UI/copy language **English only** for now | **LOCKED** |
-| 3 | Mass-cut surplus → **ground piles** (FS-style); inventory secondary | **LOCKED** |
-| 4 | **In-process splash** → main menu; multi-threaded; NVIDIA day one; rich graphics settings | **LOCKED** |
-| 5 | Player scale **realistic** (~1.7 m capsule) | **LOCKED** |
+| 1 | Brick size **8³** | **LOCKED** |
+| 2 | UI language **English** | **LOCKED** |
+| 3 | Mass-cut surplus → **ground piles** | **LOCKED** |
+| 4 | **In-process splash**; multi-threaded; NVIDIA day one; rich settings | **LOCKED** |
+| 5 | Player scale **realistic** | **LOCKED** |
+| 6 | Stack **Rust + wgpu** (custom engine) | **LOCKED** |
+| 7 | Reference HW: **RTX 3060 6GB laptop + Ryzen 5600H + 64GB DDR4**; working set **10–24 GB RAM**; VRAM-conscious | **LOCKED** |
+| 8 | A★: house spawn, free **lawnmower**, **rake/collector**, **bunker silo**, liters UI | **LOCKED** |
+| 9 | **One** stock playable map for now (`homestead_01`) | **LOCKED** |
+| 10 | Shadows: **cascaded heightfield/brick-mip maps** default; ray taps optional in Settings | **LOCKED** |
+| 11 | Multiplayer: **≤4 coop**, host-authoritative v1, Python server **:43933**, no auth yet | **LOCKED** |
 
-### Stack recommendation (not a hard lock until user confirms)
+## Remaining true open questions
 
-**Rust + wgpu** (Vulkan backend), NVIDIA as reference GPU — GPU-first for brick buffers, compute flight plans, and explicit upload control. See [ux/SETTINGS.md](ux/SETTINGS.md).
-
-## Remaining open questions
-
-1. Confirm **Rust + wgpu** vs alternate (C++/Vulkan, etc.) for WP-E01.  
-2. Exact **reference resolution / GPU SKU** for the 60/100/57 FPS budgets.  
-3. First collect machine after tractor: **trailer** vs **pickup header** priority.  
-4. Stock map set for launch of Stage 2: names/bounds of `blank_farm` vs `starter_homestead`.  
-5. Shadow technique default: budgeted ray taps vs cascaded maps.
+1. Exact **homestead_01** authored bounds within the documented size envelope (art pass).  
+2. Whether bunker silo sell is instant currency vs stored silage tick (gameplay balance — default instant sell credit on dump for Stage 2).  
+3. UDP vs TCP framing for the first Python server prototype (protocol allows either; default **TCP length-prefixed** for simplicity).
 
 ## Pillars
 
-1. Cubes are truth (settled world + piles).  
-2. A★ farm loop first; defer deep FS.  
-3. Readable palette.  
-4. Honest LOD (pixel-matched rings).  
-5. Agent-stackable work packages.  
-6. Performance by **ray steps** and **edit sync**, not vanity cube counts.
+1. Cubes + piles are truth.  
+2. A★ lawnmower loop first.  
+3. Perf by **ray steps** and **edit sync** on the reference laptop.  
+4. Stock map + **delta** saves (never full-map copies).  
+5. Agent-stackable packages + **`AI/`** session cache.  
+6. Coop is a first-class stage, not a bolt-on after ship.
 
 ## Non-goals (for now)
 
-- Full FS 25/26 system parity in early stages  
-- Multiplayer  
-- Film GI / photoreal grass as blockers  
+- Full FS 25/26 parity early  
+- Auth / accounts / matchmaking  
+- Host migration (v1 host-authoritative; host leave ends session)  
+- Multi-map catalog  
+- Film GI as a blocker  
 - Separate launcher process  
-- Invented third-party asset licenses  
 
 ## Related
 
-- [ROADMAP.md](ROADMAP.md) · [architecture/PERFORMANCE.md](architecture/PERFORMANCE.md) · [ux/MENUS_AND_FLOW.md](ux/MENUS_AND_FLOW.md)
+- [ROADMAP.md](ROADMAP.md) · [architecture/PERFORMANCE.md](architecture/PERFORMANCE.md) · [multiplayer/README.md](multiplayer/README.md) · [../AI/README.md](../AI/README.md)

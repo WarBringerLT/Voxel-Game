@@ -1,87 +1,84 @@
 # Settings & boot threading
 
-English UI copy only (**LOCKED**). Controls are real widgets (sliders, dropdowns, buttons, toggles) — not placeholders forever.
+English UI (**LOCKED**). Real widgets: sliders, dropdowns, buttons, toggles.
 
 ## Boot: in-process splash (**LOCKED**)
 
 ```
-Process start
-  → splash / init (same process)
-  → worker threads + NVIDIA GPU device
-  → Main Menu
+Process start → splash (same process) → threads + wgpu/NVIDIA device → Main Menu
 ```
 
-**Not** a separate launcher executable. Splash shows while: Vulkan/wgpu device create, pipeline warm, audio init, settings load, stock-map catalog scan.
+Warm: pipelines, audio, settings, stock map catalog, optional username load.
 
-Crash recovery notice (if last session failed mid-save) appears before Main Menu when needed — see [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md).
+## Thread model (**LOCKED**)
 
-## Thread model (**LOCKED**: multi-threaded from day one)
-
-| Thread | Responsibility | Must not |
+| Thread | Work | Must not |
 |---|---|---|
-| **Main / UI** | Menus, input pump, swapchain present coordination | Heavy I/O |
-| **Render** | Frame graph, ray march dispatch, upload submit | Block on disk |
-| **Sim** | Player, vehicles, cuts, pile stamps (fixed or capped dt) | GPU waits |
-| **Stream workers** | Chunk read, delta apply prep | Touch live GPU memory |
-| **Asset** | Texture/audio decode (later) | Sim mutations |
+| Main / UI | Menus, input, present coord | Heavy I/O |
+| Render | Ray march, uploads, cascades | Block on disk |
+| Sim | Player, vehicles, cuts, piles | GPU waits |
+| Stream workers | Chunk + delta prep | Touch live GPU mem |
+| Asset | Decode later | Sim mutations |
+| Net (coop) | Client socket I/O | Own voxel truth |
 
-Synchronization: lock-free queues for residency desires, dirty bricks, flight plans; single-owner publish for world mounts ([STREAMING.md](../architecture/STREAMING.md)).
+## Stack (**LOCKED**)
 
-## Graphics API / GPU (**recommendation → treat as Stage 1 default**)
-
-| Pick | Rationale |
+| Pick | Why |
 |---|---|
-| **Rust + `wgpu`** (Vulkan backend on Windows/Linux) | GPU-first; portable shader story; explicit control for brick buffers & compute flight plans |
-| **NVIDIA from day one** | Reference target for profiling, vendor tools, and driver quality on compute + large buffers |
+| **Rust + wgpu** (Vulkan) | GPU-first brick buffers, compute flight plans, explicit uploads; agents implement docs contracts in our engine |
+| **RTX 3060 6GB** reference | Budgets in [PERFORMANCE.md](../architecture/PERFORMANCE.md) |
 
-Open if the user later overrides language — but docs **recommend Rust/wgpu** unless redirected. Direct Vulkan (ash) is an escape hatch if wgpu limits appear; do not dual-maintain early.
+Escape hatch (ash/raw Vulkan) only if wgpu blocks a critical path — do not dual-maintain early.
 
-## Settings categories → engine knobs
+## Default graphics preset (reference laptop)
 
-Shared Main Menu ↔ Pause Options ([MENUS_AND_FLOW.md](MENUS_AND_FLOW.md)).
+| Setting | Default |
+|---|---|
+| Resolution | 1920×1080 |
+| Render scale | 100% |
+| Render distance | Medium (LOD rings fit 3060) |
+| Fog | Medium |
+| **Shadow technique** | **Cascades** (heightfield/brick-mip) |
+| Shadow quality | Medium |
+| Sunbeams | Low |
+| Clouds | Low |
+| Debris quality | Medium |
+| VSync | On |
 
-### Video / graphics
+Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM conscious).
+
+## Settings → engine knobs
+
+### Video
 
 | Control | Type | Maps to |
 |---|---|---|
 | Resolution | dropdown | Swapchain |
-| Fullscreen | dropdown | Window mode |
-| VSync | toggle | Present mode |
-| Render scale | slider 50–100% | Internal pixel count (ray cost) |
-| **Render distance** | slider / dropdown | LOD ring radii + stream hot/warm radii |
-| LOD bias | slider | Shift ring enter distances |
-| Fog quality | dropdown Low/Med/High | Fog march length, noise samples |
-| Shadow quality | dropdown Off/Low/Med/High | Shadow rays, step caps, grass self-shadow |
-| Sunbeams | dropdown Off/Low/High | Godray sample count / res |
-| Clouds quality | dropdown Off/Low/Med/High | Sky/cloud ray or impostor budget |
-| Max ray steps | advanced slider | `max_primary_steps` hard cap |
-| Debris quality | dropdown | Crowd threshold / GPU plan visual density |
+| Fullscreen | dropdown | Window |
+| VSync | toggle | Present |
+| Render scale | slider 50–100% | Internal pixels |
+| Render distance | slider/dropdown | LOD + stream radii |
+| LOD bias | slider | Ring enter shift |
+| Fog quality | Low/Med/High | March/noise |
+| **Shadow technique** | Cascades / Ray taps / Off | PERFORMANCE shadow section |
+| Shadow quality | Off/Low/Med/High | Cascade res or tap caps |
+| Sunbeams | Off/Low/High | Sample budget |
+| Clouds quality | Off/Low/Med/High | Sky budget |
+| Max ray steps | advanced | Hard cap |
+| Debris quality | dropdown | Crowd / GPU plan density |
 
-### Audio
+### Audio / Gameplay / Controls / Accessibility / System
 
-Master / SFX / Music sliders.
+As before: volumes; invert Y, sensitivity, **capacity display liters (default) / show kg secondary**; rebinds; UI scale; English-only language; Show FPS; Quit Desktop.
 
-### Gameplay
+### Profile
 
-Invert Y, sensitivity, gather magnet (if unlocked), units (metric display; world still inch cubes).
-
-### Controls
-
-Rebind keyboard/gamepad.
-
-### Accessibility
-
-UI scale, flash reduction, subtitles (future).
-
-### System
-
-Language: **English only** for now (control hidden or disabled). Show FPS. Quit Desktop.
+- Username (multiplayer): view/change — [../multiplayer/UX.md](../multiplayer/UX.md)
 
 ## Persistence
 
-`settings.json` in OS config dir (not inside save slots). Safe defaults on first run for NVIDIA mid-range.
+`settings.json` + `profile.json` (username) in OS config dir — not inside save slots.
 
 ## Related
 
-- Performance budgets: [../architecture/PERFORMANCE.md](../architecture/PERFORMANCE.md)
-- Streaming radii: [../architecture/STREAMING.md](../architecture/STREAMING.md)
+- [PERFORMANCE.md](../architecture/PERFORMANCE.md) · [MENUS_AND_FLOW.md](MENUS_AND_FLOW.md) · [../multiplayer/UX.md](../multiplayer/UX.md)

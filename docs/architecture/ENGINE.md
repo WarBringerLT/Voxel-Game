@@ -18,8 +18,10 @@ Performance detail, streaming, and save/world layering live in sibling docs — 
 - **Ray march / brick-trace** primary visibility.
 - Scale outdoor farms via **LOD rings**, **height-map skips**, and **canopy skips**.
 - Separate **world voxels** (settled, brick-backed) from **entity / GPU debris** (never animate by rewriting world cells every frame).
-- **GPU-first** stack: recommend **Rust + wgpu** (Vulkan), **NVIDIA** reference from day one ([../ux/SETTINGS.md](../ux/SETTINGS.md)).
-- **Multi-threaded** from the start (render / sim / stream workers).
+- **Stack LOCKED: Rust + wgpu** (Vulkan); custom engine we own; agents implement docs contracts ([../ux/SETTINGS.md](../ux/SETTINGS.md)).
+- **Reference HW:** RTX 3060 6GB laptop — budgets in [PERFORMANCE.md](PERFORMANCE.md).
+- **Multi-threaded** from the start (render / sim / stream / net workers).
+- **Shadows default:** cascaded heightfield/brick-mip maps (ray taps optional).
 
 ## Locked: brick size 8³
 

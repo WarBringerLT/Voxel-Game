@@ -2,6 +2,4 @@
 
 | Doc | Covers |
 |---|---|
-| [FARMING_SIM_LOOP.md](FARMING_SIM_LOOP.md) | **A★** loop; deferred FS depth |
-
-Engine/perf contracts stay under `docs/architecture/`.
+| [FARMING_SIM_LOOP.md](FARMING_SIM_LOOP.md) | A★ lawnmower → rake/collector → **bunker silo**; deferred FS |
