@@ -3,7 +3,7 @@
 ## Current
 
 - **`main`** tip: walkable + E05/E07/E08/E09/E10 + FP NDC Y (#37) + player ground (#40) + **WP-C02** `homestead_01` (#29, `686d93a`).
-- Stage 1 exit remainder: E03 / E11 (and any polish). Owner fall-through VG-41 is fixed on `main`.
+- Last open PR: **WP-E03** height map `cursor/wp-e03-height-map-cd6a` (PR #25), rebasing onto `31a8e1b`.
 
 ## Read first (new agents)
 
@@ -14,7 +14,7 @@
 
 ## Next
 
-1. Stage 1 exit spine remainder (**E03** height map, **E11** 3060 acceptance).  
+1. Land **WP-E03** (#25); then **E11** 3060 acceptance.  
 2. Windows re-capture `--walkable --demo-input --capture` after #37/#40.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).
 
@@ -22,6 +22,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Cloud agent `cd6a` | WP-E03 | `cursor/wp-e03-height-map-cd6a` (PR #25) — height map in `voxel-bricks` |
 | Cloud agent `ae43` | WP-C02 | **Merged** #29 (`686d93a`) — `voxel-homestead` / `homestead_01` SE campus fixture |
 | Cloud agent `623a` / `ad98` | player ground collision | **Merged** #40 (`e267a5f`) — VG-41 fall-through fix |
 | Cloud agent `e9c1` | WP-E09 | **Merged** #39 (`d762c2c`) — leave-world entity cubes; VG-34 |

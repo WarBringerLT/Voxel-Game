@@ -4,7 +4,7 @@
 //!
 //! | Caller | Needs |
 //! |---|---|
-//! | Ray-marched renderer (WP-E05/E06) | [`BrickMap::brick`], [`BrickMap::is_brick_empty`], [`BrickMap::drain_dirty`], revision |
+//! | Ray-marched renderer (WP-E05/E06) | [`BrickMap::brick`], [`BrickMap::is_brick_empty`], [`BrickMap::drain_dirty`], revision, [`BrickMap::max_solid_y`] |
 //! | Player / gravity (WP-P*) | [`BrickMap::is_solid_at`], [`BrickMap::box_hits_solid`] |
 //! | Test map generator (WP-C02) | [`BrickMap::fill`], [`BrickMap::write_box`], [`BrickMap::set`] |
 //!
@@ -29,9 +29,10 @@ use voxel_blocks::{AIR, BlockId};
 
 use crate::brick::{Brick, BrickMask};
 use crate::coords::{
-    Aabb, BRICK_VOXELS, BrickPos, ChunkPos, PosHasher, VoxelBox, VoxelPos, chunk_range_len,
-    for_each_brick_span, gather_brick,
+    Aabb, BRICK_SIZE, BRICK_VOXELS, BrickPos, ChunkPos, PosHasher, VoxelBox, VoxelPos,
+    chunk_range_len, for_each_brick_span, gather_brick,
 };
+use crate::height::{ColumnPos, HeightMap, HeightNote};
 use crate::solid::SolidTable;
 
 type BrickHasher = BuildHasherDefault<PosHasher>;
@@ -79,6 +80,8 @@ pub struct BrickMap {
     /// removed).
     dirty: HashMap<BrickPos, u32, BrickHasher>,
     solid: SolidTable,
+    /// Max solid Y per 1×1 column (WP-E03). Kept in sync with edits.
+    height: HeightMap,
 }
 
 impl Default for BrickMap {
@@ -92,6 +95,7 @@ impl std::fmt::Debug for BrickMap {
         f.debug_struct("BrickMap")
             .field("bricks", &self.bricks.len())
             .field("dirty", &self.dirty.len())
+            .field("height_columns", &self.height.column_count())
             .finish_non_exhaustive()
     }
 }
@@ -103,6 +107,7 @@ impl BrickMap {
             bricks: HashMap::with_hasher(BrickHasher::default()),
             dirty: HashMap::with_hasher(BrickHasher::default()),
             solid: SolidTable::all_non_air(),
+            height: HeightMap::new(),
         }
     }
 
@@ -114,13 +119,33 @@ impl BrickMap {
         }
     }
 
-    /// Replaces the solid table. Does not dirty any bricks.
+    /// Replaces the solid table and rebuilds the height map. Does not dirty
+    /// any bricks (GPU payloads are unchanged; only solidity interpretation
+    /// and column max-Y samples change).
     pub fn set_solid_table(&mut self, solid: SolidTable) {
         self.solid = solid;
+        self.rebuild_height_map();
     }
 
     pub fn solid_table(&self) -> &SolidTable {
         &self.solid
+    }
+
+    /// Per-column max solid Y samples (WP-E03).
+    pub fn height_map(&self) -> &HeightMap {
+        &self.height
+    }
+
+    /// Highest solid voxel Y in column `(x, z)`, or `None` when empty.
+    #[inline]
+    pub fn max_solid_y(&self, x: i32, z: i32) -> Option<i32> {
+        self.height.max_solid_y(x, z)
+    }
+
+    /// Highest solid voxel Y in `column`, or `None` when empty.
+    #[inline]
+    pub fn max_solid_y_at(&self, column: ColumnPos) -> Option<i32> {
+        self.height.max_solid_y_at(column)
     }
 
     /// Number of allocated (non-empty) bricks.
@@ -164,11 +189,13 @@ impl BrickMap {
 
     /// Writes one voxel. No-ops when the value is unchanged. Allocates a
     /// brick on the first solid write; drops it when the last solid cell
-    /// clears. Marks the brick dirty when anything changes.
+    /// clears. Marks the brick dirty when anything changes. Updates the
+    /// column height sample when solidity at `pos` changes.
     pub fn set(&mut self, pos: VoxelPos, id: BlockId) -> BlockId {
+        let was_solid = self.is_solid_at(pos);
         let brick_pos = pos.brick();
         let index = pos.index_in_brick();
-        match self.bricks.entry(brick_pos) {
+        let previous = match self.bricks.entry(brick_pos) {
             Entry::Vacant(slot) => {
                 if id == AIR {
                     return AIR;
@@ -197,23 +224,33 @@ impl BrickMap {
                 }
                 previous
             }
-        }
+        };
+        let now_solid = self.solid.is_solid(id);
+        self.apply_column_solid_change(pos.x, pos.y, pos.z, was_solid, now_solid);
+        previous
     }
 
     /// Fills every voxel of `region` with `id`. Empty regions are a no-op.
-    /// Marks each touched brick dirty at most once.
+    /// Marks each touched brick dirty at most once. Refreshes height samples
+    /// for every column in the region's XZ footprint when anything changes.
     pub fn fill(&mut self, region: VoxelBox, id: BlockId) -> Result<u64, EditError> {
         if region.is_empty() {
             return Ok(0);
         }
-        self.edit_box(region, |map, brick_pos, lo, hi, full| {
+        let changed = self.edit_box(region, |map, brick_pos, lo, hi, full| {
             map.fill_brick(brick_pos, lo, hi, full, id)
-        })
+        })?;
+        if changed > 0 {
+            self.update_height_after_fill(region, id);
+        }
+        Ok(changed)
     }
 
     /// Copies `ids` into `region`. `ids.len()` must equal
     /// `region.volume()`; cells are laid out in the crate's linear order
-    /// (see [`crate::coords`]). Panics on a length mismatch.
+    /// (see [`crate::coords`]). Panics on a length mismatch. Refreshes
+    /// height samples for columns in the region's XZ footprint when anything
+    /// changes.
     pub fn write_box(&mut self, region: VoxelBox, ids: &[BlockId]) -> Result<u64, EditError> {
         assert_eq!(
             ids.len() as u64,
@@ -226,7 +263,7 @@ impl BrickMap {
             return Ok(0);
         }
         let size = region.size();
-        self.edit_box(region, |map, brick_pos, lo, hi, full| {
+        let changed = self.edit_box(region, |map, brick_pos, lo, hi, full| {
             if full {
                 let origin = [
                     brick_pos.min_voxel().x.abs_diff(region.min.x),
@@ -247,7 +284,11 @@ impl BrickMap {
                 });
                 changed
             }
-        })
+        })?;
+        if changed > 0 {
+            self.refresh_height_columns_in(region);
+        }
+        Ok(changed)
     }
 
     /// Reads every voxel of `region` into a newly allocated buffer in
@@ -530,7 +571,8 @@ impl BrickMap {
     }
 
     /// Sets one cell of an existing or new brick during a bulk edit. Returns
-    /// whether the value changed.
+    /// whether the value changed. Height samples are refreshed by the caller
+    /// after the whole box edit.
     fn set_in_edit(&mut self, brick_pos: BrickPos, index: usize, id: BlockId) -> bool {
         match self.bricks.entry(brick_pos) {
             Entry::Vacant(slot) => {
@@ -562,6 +604,196 @@ impl BrickMap {
             }
         }
     }
+
+    fn apply_column_solid_change(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        was_solid: bool,
+        now_solid: bool,
+    ) {
+        let column = ColumnPos::new(x, z);
+        match self
+            .height
+            .note_solid_change(column, y, was_solid, now_solid)
+        {
+            HeightNote::Unchanged | HeightNote::Raised => {}
+            HeightNote::NeedsRescan => {
+                let max_y = self.scan_column_max_solid_y(column);
+                self.height.set_max(column, max_y);
+            }
+        }
+    }
+
+    /// Recomputes every column's max solid Y from the brick map.
+    pub fn rebuild_height_map(&mut self) {
+        self.height.clear();
+        // Gather columns that have any occupied cell, then scan each once.
+        let mut columns: Vec<ColumnPos> = Vec::new();
+        let mut seen: HashMap<ColumnPos, (), BrickHasher> =
+            HashMap::with_hasher(BrickHasher::default());
+        for (&brick_pos, brick) in &self.bricks {
+            let min = brick_pos.min_voxel();
+            for index in 0..BRICK_VOXELS {
+                if !brick.mask().get(index) {
+                    continue;
+                }
+                let id = brick.get(index);
+                if !self.solid.is_solid(id) {
+                    continue;
+                }
+                let local = crate::voxel_local_in_brick(index);
+                let column = ColumnPos::new(min.x + local[0] as i32, min.z + local[2] as i32);
+                if seen.insert(column, ()).is_none() {
+                    columns.push(column);
+                }
+            }
+        }
+        self.refresh_height_columns(&columns);
+    }
+
+    /// After a uniform `fill`: solid ids only raise; non-solid may clear the
+    /// stored max and need a selective rescan.
+    fn update_height_after_fill(&mut self, region: VoxelBox, id: BlockId) {
+        if self.solid.is_solid(id) {
+            let top = region.max.y - 1;
+            let mut z = region.min.z;
+            while z < region.max.z {
+                let mut x = region.min.x;
+                while x < region.max.x {
+                    self.height.raise(ColumnPos::new(x, z), top);
+                    x += 1;
+                }
+                z += 1;
+            }
+            return;
+        }
+        self.refresh_height_columns_cleared_in(region);
+    }
+
+    fn refresh_height_columns_in(&mut self, region: VoxelBox) {
+        if region.is_empty() {
+            return;
+        }
+        let mut columns = Vec::with_capacity(
+            (region.max.x - region.min.x).unsigned_abs() as usize
+                * (region.max.z - region.min.z).unsigned_abs() as usize,
+        );
+        let mut z = region.min.z;
+        while z < region.max.z {
+            let mut x = region.min.x;
+            while x < region.max.x {
+                columns.push(ColumnPos::new(x, z));
+                x += 1;
+            }
+            z += 1;
+        }
+        self.refresh_height_columns(&columns);
+    }
+
+    /// Rescan columns whose stored max lies inside the edited Y band (clear /
+    /// non-solid fill). Columns with a max above the band are untouched.
+    fn refresh_height_columns_cleared_in(&mut self, region: VoxelBox) {
+        let y0 = region.min.y;
+        let y1 = region.max.y;
+        let mut columns = Vec::new();
+        let mut z = region.min.z;
+        while z < region.max.z {
+            let mut x = region.min.x;
+            while x < region.max.x {
+                let column = ColumnPos::new(x, z);
+                if let Some(max) = self.height.max_solid_y_at(column) {
+                    if max >= y0 && max < y1 {
+                        columns.push(column);
+                    }
+                }
+                x += 1;
+            }
+            z += 1;
+        }
+        self.refresh_height_columns(&columns);
+    }
+
+    fn refresh_height_columns(&mut self, columns: &[ColumnPos]) {
+        if columns.is_empty() {
+            return;
+        }
+        let mut groups: HashMap<(i32, i32), Vec<ColumnPos>, BrickHasher> =
+            HashMap::with_hasher(BrickHasher::default());
+        for &column in columns {
+            let bx = column.x >> crate::BRICK_SHIFT;
+            let bz = column.z >> crate::BRICK_SHIFT;
+            groups.entry((bx, bz)).or_default().push(column);
+        }
+
+        // One pass over bricks: only stacks whose XZ appears in `groups`.
+        let mut stacks: HashMap<(i32, i32), Vec<(i32, &Brick)>, BrickHasher> =
+            HashMap::with_hasher(BrickHasher::default());
+        for (&pos, brick) in &self.bricks {
+            if groups.contains_key(&(pos.x, pos.z)) {
+                stacks
+                    .entry((pos.x, pos.z))
+                    .or_default()
+                    .push((pos.y, brick));
+            }
+        }
+        for stack in stacks.values_mut() {
+            stack.sort_unstable_by_key(|(by, _)| std::cmp::Reverse(*by));
+        }
+
+        let mut updates: Vec<(ColumnPos, Option<i32>)> = Vec::with_capacity(columns.len());
+        for (key, group) in groups {
+            let stack = stacks.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+            for column in group {
+                let max_y = scan_column_in_stack(column, stack, &self.solid);
+                updates.push((column, max_y));
+            }
+        }
+        for (column, max_y) in updates {
+            self.height.set_max(column, max_y);
+        }
+    }
+
+    fn scan_column_max_solid_y(&self, column: ColumnPos) -> Option<i32> {
+        let bx = column.x >> crate::BRICK_SHIFT;
+        let bz = column.z >> crate::BRICK_SHIFT;
+        let mut stack: Vec<(i32, &Brick)> = self
+            .bricks
+            .iter()
+            .filter(|(pos, _)| pos.x == bx && pos.z == bz)
+            .map(|(pos, brick)| (pos.y, brick))
+            .collect();
+        stack.sort_unstable_by_key(|(by, _)| std::cmp::Reverse(*by));
+        scan_column_in_stack(column, &stack, &self.solid)
+    }
+}
+
+/// Scans a pre-sorted (high→low brick Y) stack for the highest solid in `column`.
+fn scan_column_in_stack(
+    column: ColumnPos,
+    stack: &[(i32, &Brick)],
+    solid: &SolidTable,
+) -> Option<i32> {
+    let lx = (column.x & (BRICK_SIZE - 1)) as usize;
+    let lz = (column.z & (BRICK_SIZE - 1)) as usize;
+    let bit = lx + 8 * lz;
+    let bit_mask = 1u64 << bit;
+
+    for &(brick_y, brick) in stack {
+        let words = brick.mask().words();
+        for local_y in (0..8usize).rev() {
+            if words[local_y] & bit_mask == 0 {
+                continue;
+            }
+            let index = bit + 64 * local_y;
+            let id = brick.get(index);
+            if solid.is_solid(id) {
+                return Some(brick_y * BRICK_SIZE + local_y as i32);
+            }
+        }
+    }
+    None
 }
 
 fn brick_in_chunk(chunk: ChunkPos, local: [u32; 3]) -> BrickPos {
@@ -758,5 +990,90 @@ mod tests {
             Err(EditError::BoxTooLarge { chunks }) => assert!(chunks > MAX_CHUNKS_PER_EDIT),
             other => panic!("expected BoxTooLarge, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn height_map_tracks_single_column_writes() {
+        let mut map = BrickMap::new();
+        assert_eq!(map.max_solid_y(0, 0), None);
+
+        map.set(VoxelPos::new(0, 2, 0), 1);
+        assert_eq!(map.max_solid_y(0, 0), Some(2));
+
+        map.set(VoxelPos::new(0, 5, 0), 1);
+        assert_eq!(map.max_solid_y(0, 0), Some(5));
+
+        map.set(VoxelPos::new(0, 1, 0), 1);
+        assert_eq!(map.max_solid_y(0, 0), Some(5));
+
+        // Clear below the max — sample stays.
+        map.set(VoxelPos::new(0, 2, 0), AIR);
+        assert_eq!(map.max_solid_y(0, 0), Some(5));
+
+        // Clear the max — falls back to the next solid.
+        map.set(VoxelPos::new(0, 5, 0), AIR);
+        assert_eq!(map.max_solid_y(0, 0), Some(1));
+
+        map.set(VoxelPos::new(0, 1, 0), AIR);
+        assert_eq!(map.max_solid_y(0, 0), None);
+        assert_eq!(map.height_map().column_count(), 0);
+    }
+
+    #[test]
+    fn height_map_bulk_fill_updates_many_columns() {
+        let mut map = BrickMap::new();
+        let region = VoxelBox::from_min_size(VoxelPos::new(-4, 0, -4), [8, 3, 8]);
+        map.fill(region, 4).unwrap();
+        assert_eq!(map.height_map().column_count(), 64);
+        for z in -4..4 {
+            for x in -4..4 {
+                assert_eq!(map.max_solid_y(x, z), Some(2), "column ({x},{z})");
+            }
+        }
+
+        // Raise a subset of columns.
+        let raised = VoxelBox::from_min_size(VoxelPos::new(-2, 3, -2), [4, 5, 4]);
+        map.fill(raised, 4).unwrap();
+        for z in -2..2 {
+            for x in -2..2 {
+                assert_eq!(map.max_solid_y(x, z), Some(7), "raised ({x},{z})");
+            }
+        }
+        assert_eq!(map.max_solid_y(-4, -4), Some(2));
+        assert_eq!(map.max_solid_y(3, 3), Some(2));
+
+        // Clear the tall block — those columns fall back to the slab.
+        map.fill(raised, AIR).unwrap();
+        for z in -2..2 {
+            for x in -2..2 {
+                assert_eq!(map.max_solid_y(x, z), Some(2), "after clear ({x},{z})");
+            }
+        }
+
+        // Clear everything.
+        map.fill(region, AIR).unwrap();
+        assert_eq!(map.height_map().column_count(), 0);
+        assert_eq!(map.max_solid_y(0, 0), None);
+    }
+
+    #[test]
+    fn height_map_respects_non_solid_ids() {
+        let mut solid = SolidTable::all_non_air();
+        solid.set_solid(20, false);
+        let mut map = BrickMap::with_solid(solid);
+        map.set(VoxelPos::new(0, 4, 0), 20);
+        assert_eq!(map.max_solid_y(0, 0), None);
+        map.set(VoxelPos::new(0, 2, 0), 1);
+        assert_eq!(map.max_solid_y(0, 0), Some(2));
+        map.set(VoxelPos::new(0, 6, 0), 20);
+        assert_eq!(map.max_solid_y(0, 0), Some(2));
+
+        // Reclassifying 20 as solid rebuilds columns.
+        let mut solid = SolidTable::all_non_air();
+        map.set_solid_table(solid.clone());
+        assert_eq!(map.max_solid_y(0, 0), Some(6));
+        solid.set_solid(20, false);
+        map.set_solid_table(solid);
+        assert_eq!(map.max_solid_y(0, 0), Some(2));
     }
 }

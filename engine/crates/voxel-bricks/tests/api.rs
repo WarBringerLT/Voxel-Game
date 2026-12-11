@@ -2,8 +2,8 @@
 
 use voxel_blocks::{BlockFlags, BlockTable};
 use voxel_bricks::{
-    AIR, Aabb, BRICK_SIZE, BRICK_VOXELS, BrickEncoding, BrickMap, BrickPos, DirtyBrick, SolidTable,
-    VoxelBox, VoxelPos, voxel_index_in_brick,
+    AIR, Aabb, BRICK_SIZE, BRICK_VOXELS, BrickEncoding, BrickMap, BrickPos, ColumnPos, DirtyBrick,
+    SolidTable, VoxelBox, VoxelPos, voxel_index_in_brick,
 };
 
 #[test]
@@ -158,4 +158,58 @@ fn mask_bit_matches_index() {
         }
     }
     assert_eq!(BRICK_SIZE, 8);
+}
+
+#[test]
+fn height_map_after_solid_write_and_clear() {
+    let mut map = BrickMap::new();
+    assert_eq!(map.max_solid_y(2, -3), None);
+
+    map.set(VoxelPos::new(2, 0, -3), 1);
+    assert_eq!(map.max_solid_y(2, -3), Some(0));
+    assert_eq!(map.max_solid_y_at(ColumnPos::new(2, -3)), Some(0));
+
+    map.set(VoxelPos::new(2, 9, -3), 1);
+    assert_eq!(map.max_solid_y(2, -3), Some(9));
+
+    map.set(VoxelPos::new(2, 9, -3), AIR);
+    assert_eq!(map.max_solid_y(2, -3), Some(0));
+
+    map.set(VoxelPos::new(2, 0, -3), AIR);
+    assert_eq!(map.max_solid_y(2, -3), None);
+}
+
+#[test]
+fn height_map_bulk_edit_updates_many_columns() {
+    let mut map = BrickMap::new();
+    let region = VoxelBox::from_min_size(VoxelPos::new(0, 1, 0), [16, 4, 16]);
+    assert_eq!(map.fill(region, 7).unwrap(), 16 * 4 * 16);
+    assert_eq!(map.height_map().column_count(), 256);
+    for z in 0..16 {
+        for x in 0..16 {
+            assert_eq!(map.max_solid_y(x, z), Some(4), "column ({x},{z})");
+        }
+    }
+
+    // Raise a checkerboard of columns to y=10 via write_box atop a taller box.
+    let tall = VoxelBox::from_min_size(VoxelPos::new(0, 1, 0), [16, 10, 16]);
+    let mut ids = vec![AIR; tall.volume() as usize];
+    for z in 0..16 {
+        for x in 0..16 {
+            let top = if (x + z) % 2 == 0 { 10 } else { 4 };
+            for y in 1..top {
+                let pos = VoxelPos::new(x, y, z);
+                ids[tall.linear_index(pos)] = 7;
+            }
+        }
+    }
+    map.write_box(tall, &ids).unwrap();
+    for z in 0..16 {
+        for x in 0..16 {
+            // Even columns filled y=1..10 → max 9; odd y=1..4 → max 3
+            // (write_box clears the rest of the tall box, including prior y=4).
+            let expect = if (x + z) % 2 == 0 { 9 } else { 3 };
+            assert_eq!(map.max_solid_y(x, z), Some(expect), "column ({x},{z})");
+        }
+    }
 }

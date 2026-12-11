@@ -105,13 +105,14 @@ Empty bricks omitted from the sparse map.
 3. **Upload** dirty bricks via budgeted queue ([PERFORMANCE.md](PERFORMANCE.md))  
 4. **GC** empty bricks after settle (delayed OK) — WP-E02 drops them from the map immediately when the last non-air cell clears
 
-### Brick map API (crate `voxel-bricks`, WP-E02)
+### Brick map API (crate `voxel-bricks`, WP-E02 + WP-E03)
 
 CPU-only leaf crate: `engine/crates/voxel-bricks`. No GPU dependency. Callers depend on it directly (or via a later `voxel_engine` re-export).
 
 | Caller | Use |
 |---|---|
 | Renderer / GPU upload (E05, E06) | `BrickMap::brick`, `is_brick_empty`, `drain_dirty`, `Brick::{revision,mask,encoding,copy_cells,palette,cells_u8,cells_u16}` |
+| Height-map skip (E07) / queries | `BrickMap::max_solid_y`, `max_solid_y_at`, `height_map` |
 | Player / gravity | `BrickMap::is_solid_at`, `box_hits_solid` (world AABB in cube units) |
 | Test map generator (C02) | `BrickMap::{set,fill,write_box,read_box}` |
 
@@ -120,10 +121,12 @@ Key types (cube = voxel = one inch):
 | Type | Role |
 |---|---|
 | `VoxelPos` / `BrickPos` / `ChunkPos` | Integer grid positions |
+| `ColumnPos` | World XZ of one 1×1 cube column |
 | `VoxelBox` | Half-open voxel AABB (`min` inclusive, `max` exclusive) |
 | `Aabb` | Continuous world box in cube units |
 | `Brick` | One 8³ payload + mask + revision |
-| `BrickMap` | Sparse `HashMap<BrickPos, Brick>` + dirty set + `SolidTable` |
+| `BrickMap` | Sparse `HashMap<BrickPos, Brick>` + dirty set + `SolidTable` + `HeightMap` |
+| `HeightMap` | Sparse max solid Y per column (1 sample / 1×1 cube); updated on edits |
 | `DirtyBrick { pos, revision }` | `revision == 0` means the brick was removed |
 | `SolidTable` | Per-`block_id` collision solidity (from `SOLID` flags, or “all non-air”) |
 | `BlockId` / `AIR` | Re-exported from `voxel-blocks` |
@@ -151,7 +154,9 @@ Occupancy mask: 512 bits, word `y` = XZ layer at local height `y`, bit `index & 
 
 Working-set sketch for a 1280×1280 m map at inch scale: ~50 400² surface columns. A 1-brick-thick constant dirt skin is ~4×10⁷ bricks × ~24 B header ≈ **~1 GB** of map overhead with **0 B** cell payload; mixed Palette terrain is the driver (544 B/brick). Stay inside the 10–24 GB band by streaming cold chunks (WP-S01) — do not keep the whole fine volume resident.
 
-Seams left for later packages (not built here): authoritative height map crate (E03 — E07 uses an interim column grid), chunk residency / mount (S01), save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints. Budgeted GPU upload + page table: WP-E05 (`voxel-upload`). Leave-world debris: WP-E09 / `voxel-debris` (see entity table below).
+**Height map (WP-E03):** `BrickMap` keeps a sparse `HeightMap` — one max solid Y per 1×1 column (`ColumnPos`), stored in 8×8 brick-XZ tiles. `set` / `fill` / `write_box` update it; `max_solid_y(x,z)` returns `None` for empty columns. Changing the `SolidTable` rebuilds samples (`set_solid_table`). Canopy min/max and streaming mips are not in this package. E07/E10 may still sample an interim resident column grid until they wire to this API.
+
+Seams left for later packages (not built here): save deltas / stock I/O, RLE brick encoding (DATA “B”), neighbour hints, local solid AABB cache. Chunk residency: WP-S01 (`voxel-stream`). Budgeted GPU upload + page table: WP-E05 (`voxel-upload`). Leave-world debris: WP-E09 / `voxel-debris` (see entity table below).
 
 ## Ray tracing / marching
 
@@ -159,7 +164,7 @@ Camera ray → brick-grid DDA → within brick, masked cube DDA → shade on hit
 
 Acceleration (mandatory for Stage 1+ benchmarks): empty-brick skip, height-map skip, canopy skip, LOD rings, hard step caps. Full budgets in PERFORMANCE.md.
 
-**WP-E07** wires the first three into `voxel-march` (GPU `march.wgsl` + CPU `trace_brick_map_stats`). Height/canopy samples are an interim column grid on the resident set until WP-E03 owns a shared height map; F4 enables the ray-step heatmap debug view.
+**WP-E07** wires the first three into `voxel-march` (GPU `march.wgsl` + CPU `trace_brick_map_stats`). Authoritative per-column max solid Y lives on `BrickMap::height_map` (WP-E03); the marcher may still sample an interim resident column grid until a follow-up wires skips to that API. F4 enables the ray-step heatmap debug view.
 
 **WP-E08** adds LOD ring 1 (2× virtual cubes beyond a distance threshold with enter/exit hysteresis). Rings 2–3 remain later.
 
