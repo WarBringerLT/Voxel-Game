@@ -1,0 +1,14 @@
+[package]
+name = "voxel-walkable-map"
+description = "Procedural WP-C06 walkable test map for Stage 1 (not homestead_01)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+voxel-blocks = { path = "../voxel-blocks" }
+voxel-bricks = { path = "../voxel-bricks" }
+
+[dev-dependencies]
+voxel-bricks = { path = "../voxel-bricks" }

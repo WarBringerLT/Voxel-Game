@@ -158,3 +158,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Restored `winit` in `engine/Cargo.toml` (dropped on the E04 merge while window source still needed it) and `From<PresentableSelectError> for GpuError` in `engine/src/gpu/mod.rs`; regenerated `Cargo.lock` so `--locked` builds work again.
 - Wired WP-E12 into `voxel_game`: F3 toggles `PerfOverlay` (on by default) after the clear present.
 - Branch: `cursor/hotfix-main-build-f3-0437`
+
+## 2026-12-11 — WP-C06 procedural walkable test map
+
+- Added `engine/crates/voxel-walkable-map`: stock id `walkable_test_01` (not `homestead_01`), `build_walkable_map(seed)` → `BrickMap` + spawn/bounds/landmarks for I01/P00.
+- Terrain: 384³-inch playfield (~9.75 m/side), flat grass, terraced hill, 1-cube steps, stone wall, overhang; dirt/grass/stone/gravel/marker_yellow.
+- Release build ~7 ms on Linux VM; debug unit test budget &lt;200 ms.
+- Branch: `cursor/wp-c06-walkable-test-map-5720`
