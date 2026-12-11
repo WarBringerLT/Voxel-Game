@@ -619,4 +619,48 @@ mod tests {
             skipped.stats.voxel_steps
         );
     }
+
+    /// Walkable spawn eye is ~64 cubes above flat y=0 (1.6 m at 1").
+    /// A ~25° downward look stays inside the ±192 playfield.
+    #[test]
+    fn steep_down_from_player_eye_height_hits_ground() {
+        let mut map = BrickMap::new();
+        map.fill(
+            VoxelBox::from_min_size(VoxelPos::new(-192, -8, -192), [384, 9, 384]),
+            2,
+        )
+        .unwrap();
+        map.fill(
+            VoxelBox::from_min_size(VoxelPos::new(-192, 0, -192), [384, 1, 384]),
+            3,
+        )
+        .unwrap();
+
+        let eye = [0.0, 63.992_126, -20.0];
+        let cam = CameraSnapshot::new(eye, 0.0, -0.45);
+        let dir = cam.forward().to_array();
+
+        let baseline = trace_brick_map_stats(&map, eye, dir, TraceOptions::baseline());
+        let skipped = trace_brick_map_stats(&map, eye, dir, TraceOptions::with_skips());
+        assert!(baseline.hit.is_some(), "baseline must hit flat ground");
+        assert!(
+            skipped.hit.is_some(),
+            "height skip must not miss steep ground rays from player eye height"
+        );
+    }
+
+    /// Past the north playfield edge (old demo W overshoot), looking +Z → miss.
+    #[test]
+    fn past_north_edge_forward_ray_misses() {
+        let mut map = BrickMap::new();
+        map.fill(
+            VoxelBox::from_min_size(VoxelPos::new(-192, -8, -192), [384, 9, 384]),
+            2,
+        )
+        .unwrap();
+        let eye = [0.0, 63.992_126, 246.0];
+        let cam = CameraSnapshot::new(eye, 0.0, -0.45);
+        let hit = trace_brick_map(&map, eye, cam.forward().to_array());
+        assert!(hit.is_none(), "looking north past map edge should miss");
+    }
 }

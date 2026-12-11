@@ -2,10 +2,9 @@
 
 ## Current
 
-- **`main`** tip: walkable wave + **WP-I01** + **WP-S01** + **WP-U01** merged (`7d184c4`).
-- Owner 3060: E01 GPU pass OK; I01 walkable capture was **beige / no voxels** (page-table hash + far-plane fog — see blank-render fix). Re-capture after that fix merges.
-- In flight: **WP-E07** skips + heatmap (PR #28) · **blank-render** hash/fog fix stacked on #28 (`cursor/fix-blank-walkable-march-a314`, PR #30).
-- Next after E07 + blank fix: Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.
+- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog fix (`8ca7e9ef`, PR #30).
+- Post-#30 3060 re-capture was still sky-only: **demo camera walked off the ~10 m pad** (not another marcher bug). Fix in flight: `cursor/fix-walkable-demo-camera-1af5`.
+- After that merges: Windows worker re-captures walkable with `--demo-input` again.
 
 ## Read first (new agents)
 
@@ -16,7 +15,7 @@
 
 ## Next
 
-1. Land **WP-E07** (PR #28), then **blank-render** hash/fog fix (PR #30); Windows worker re-captures walkable.  
+1. Land **walkable demo-camera** fix; Windows re-capture `--walkable --demo-input --capture`.  
 2. Rest of Stage 1 exit spine (E03/E08–E10/C02/E11); S02 after S01.  
 3. MP: N01b session crypto; N03 Hello client is on `main`.
 
@@ -24,8 +23,9 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `814b` | WP-E07 | PR #28 `cursor/wp-e07-skips-heatmap-814b` — skips + heatmap + brick entry `t` |
-| Cloud agent `a314` | blank walkable render | PR #30 `cursor/fix-blank-walkable-march-a314` — page-table hash + far-plane fog; stacked on #28 |
+| Cloud agent `1af5` | walkable camera miss | `cursor/fix-walkable-demo-camera-1af5` — demo off-map + look-down; VG-38 |
+| Cloud agent `814b` | WP-E07 | **Merged** #28 |
+| Cloud agent `a314` | blank walkable render | **Merged** #30 (`8ca7e9ef`) — page-table hash + far-plane fog |
 | Cloud agent `9acf` | WP-S01 | **Merged** #24 (`6fea59b`, `voxel-stream`) |
 | Cloud agent `6fba` | WP-U01 | **Merged** #26 (`0e6e772`) |
 | Cloud agent `ae23` | WP-E12 (crate first) | `engine/crates/voxel-perf-hud`; PR #17. F3/window wire blocked on WP-E04 |

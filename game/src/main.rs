@@ -306,27 +306,34 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
     if !cli.demo_input {
         return None;
     }
-    // Hold W, look, jump tap, strafe D — wall/sim time; pair with --seconds ≥ 3.
+    // Walkable pad is only ~9.75 m across (~384 voxels). Real walk speed is
+    // ~4.5 m/s, so a 1.5 s W hold walked off the +Z edge into empty sky before
+    // the default capture frame. Keep motion short and pitch down so the
+    // capture sees ground (eye is ~1.6 m / ~64 voxels up; pitch 0 looks at
+    // horizon/sky for most of the frame).
+    //
+    // Mouse: +dy pitches down (`PlayerController` / `FlyCamera`).
+    // Pair with --seconds ≥ 3 (or --frames past the capture index).
     Some(
         InputScript::new()
+            .look(Duration::from_millis(100), 10.0, 180.0)
             .hold_key(
-                Duration::from_millis(200),
-                Duration::from_millis(1500),
+                Duration::from_millis(250),
+                Duration::from_millis(250),
                 KeyCode::KeyW,
             )
-            .look(Duration::from_millis(400), 40.0, -5.0)
             .hold_key(
-                Duration::from_millis(1000),
+                Duration::from_millis(600),
                 Duration::from_millis(80),
                 KeyCode::Space,
             )
             .hold_key(
-                Duration::from_millis(1200),
-                Duration::from_millis(600),
+                Duration::from_millis(800),
+                Duration::from_millis(150),
                 KeyCode::KeyD,
             )
             .hold_key(
-                Duration::from_millis(2200),
+                Duration::from_millis(1400),
                 Duration::from_millis(50),
                 KeyCode::F3,
             ),
@@ -417,6 +424,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
         overlay_enabled: Arc<AtomicBool>,
         heatmap_enabled: Arc<AtomicBool>,
         logged_motion: bool,
+        logged_pose: bool,
     }
 
     impl Simulation for WalkableSim {
@@ -438,6 +446,19 @@ fn run_walkable(cli: Cli) -> ExitCode {
                     step.tick
                 );
                 self.logged_motion = true;
+            }
+            // After the demo script settles (~1.5 s), log pose for blank-frame triage.
+            if !self.logged_pose && step.tick == 120 {
+                let pose = self.player.camera_pose();
+                log::info!(
+                    "walkable pose @ tick {}: feet={:?} eye={:?} yaw={:.3} pitch={:.3}",
+                    step.tick,
+                    self.player.feet_position(),
+                    pose.eye,
+                    pose.yaw,
+                    pose.pitch
+                );
+                self.logged_pose = true;
             }
         }
 
@@ -462,6 +483,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
             overlay_enabled: overlay_for_sim,
             heatmap_enabled: heatmap_for_sim,
             logged_motion: false,
+            logged_pose: false,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(
@@ -686,6 +708,64 @@ mod tests {
         assert!(
             debug.contains("F3") || debug.contains("f3"),
             "expected F3 in script debug: {debug}"
+        );
+    }
+
+    #[test]
+    fn demo_script_looks_down_and_stays_on_pad() {
+        use voxel_player::{PlayerConfig, PlayerController, PlayerInput};
+
+        let cli = Cli {
+            demo_input: true,
+            ..Cli::default()
+        };
+        let script = build_script(&cli).expect("demo script");
+        // Pitch-down mouse sample present (positive dy).
+        let debug = format!("{script:?}");
+        assert!(
+            debug.contains("dy: 180.0") || debug.contains("dy: 180"),
+            "expected look-down dy=180 in script: {debug}"
+        );
+
+        // Integrate the same W hold duration against realistic walk speed.
+        let config = PlayerConfig::default();
+        let walk_vps = config.walk_speed;
+        let hold_s = 0.250_f32;
+        let north = walk_vps * hold_s;
+        let end_z = -20.0 + north;
+        assert!(
+            end_z < 40.0,
+            "demo W hold must stay on the flat spawn pad (end_z={end_z}, walk={walk_vps} vox/s)"
+        );
+
+        // Controller pitch after the scripted look should face the ground.
+        let mut player = PlayerController::with_default_config([0.0, 1.0, -20.0], 0.0);
+        let map = build_walkable_map(0);
+        player.fixed_update(
+            1.0 / 60.0,
+            &PlayerInput {
+                look_delta: (10.0, 180.0),
+                ..PlayerInput::default()
+            },
+            &map.world,
+        );
+        assert!(
+            player.pitch() < -0.3,
+            "expected downward pitch after demo look, got {}",
+            player.pitch()
+        );
+        let hit = voxel_march::trace_camera_center(
+            &map.world,
+            voxel_march::CameraSnapshot::from_pose(
+                player.camera_pose().eye,
+                player.yaw(),
+                player.pitch(),
+            ),
+            16.0 / 9.0,
+        );
+        assert!(
+            hit.is_some(),
+            "demo look-down from spawn must hit walkable ground"
         );
     }
 

@@ -202,3 +202,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Root cause of 3060 beige frames (bricks resident, F3 only): CPU page-table used 64-bit `mix3`, WGSL used 32-bit → ~0% key agreement, so `brick_slot` always missed; plus fog used `length(far - eye)` (always ≫ `fog_end`) so every pixel became fog beige.
 - Fix (stacked on WP-E07 / PR #28): align `mix3_page` with shader; stop far-plane fog; sync WGSL uniforms to vec4 layout. Does **not** duplicate E07’s brick entry-`t` fix.
 - Lavapipe `--march-smoke` capture shows solid voxels. Branch: `cursor/fix-blank-walkable-march-a314`
+
+## 2026-12-11 — Walkable demo camera off-map (sky-only captures)
+
+- After hash/fog fix, `--walkable --demo-input` captures were still sky-only (3060 + lavapipe): marcher was fine; demo **W held 1.5 s** at real walk speed (~4.5 m/s) across a **~9.75 m** pad, walking off +Z into void before capture. Pitch 0 from ~64-voxel eye height also aims most of the frame at horizon/sky.
+- Fix: pad-safe demo script (look down ~0.5 rad, short W/D), log `walkable pose` at tick 120, unit test that demo look hits ground. Lavapipe xvfb capture shows green terrain after fix.
+- Branch: `cursor/fix-walkable-demo-camera-1af5`
