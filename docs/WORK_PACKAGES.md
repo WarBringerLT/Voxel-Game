@@ -131,7 +131,7 @@ P00 (player) ─────────────→ I01
 - **Owns:** `ShadowTechnique` / cascade heightfield sampling in `voxel-march` (default Cascades); Ray taps + Off selectable stubs (`--shadow`, F5); Medium quality tap scaling
 - **Non-scope:** full Settings UI (U02); real budgeted ray-tap implementation; debris (E09); E03 shared height map (rebase when it lands)
 - **Done when:** Cascades default works; Ray taps/Off selectable stubs · **Parallel-safe:** after E06 (coord with E05/E08/E09 on marcher files)
-- **Status:** in flight `cursor/wp-e10-cascade-shadows-7e6a` (PR #35)
+- **Status:** **COMPLETE** on `main` (PR #35, `82a2f83`)
 
 ### WP-E11 — 3060 acceptance scene · **Stage 1 EXIT (after walkable + fixture)**
 - **Docs:** PERFORMANCE targets, STAGE1_VERTICAL_SLICE · **Depends on:** E07, E08, E10, C02, E12, I01 (or successor New Game path)

@@ -2,8 +2,7 @@
 
 ## Current
 
-- **`main`** tip: walkable wave + I01/S01/U01 + E07 + blank hash/fog (#30) + demo-camera (#34) + **WP-E05** (#32) + **WP-E08** (#36) + **FP orientation / NDC Y** (#37, `854c458`).
-- **WP-E10** cascade shadows in flight: `cursor/wp-e10-cascade-shadows-7e6a` (PR #35).
+- **`main`** tip: walkable + E05/E07/E08 + FP NDC Y (#37) + **WP-E10** cascades (#35, `82a2f83`).
 - Owner fall-through remains **VG-41** (`bc-623a8387` / `voxel-player`).
 
 ## Read first (new agents)
@@ -15,7 +14,7 @@
 
 ## Next
 
-1. Land **WP-E10** cascades; land **player ground collision** (VG-41).  
+1. Land **player ground collision** (VG-41).  
 2. Windows re-capture `--walkable --demo-input --capture` after #37.  
 3. Rest of Stage 1 exit spine (E03/E09/C02/E11); S02 after S01.  
 4. MP: N01b session crypto; N03 Hello client is on `main`.
@@ -24,7 +23,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| Cloud agent `7e6a` | WP-E10 | `cursor/wp-e10-cascade-shadows-7e6a` (PR #35) — cascades default; Ray taps/Off stubs |
+| Cloud agent `7e6a` | WP-E10 | **Merged** #35 (`82a2f83`) — cascades default; Ray taps/Off stubs |
 | Cloud agent `3439` | FP orientation / NDC Y | **Merged** #37 (`854c458`) — VG-40; march NDC Y only |
 | Cloud agent `623a` | player ground collision | VG-41 fall-through; owns `voxel-player` |
 | Cloud agent `8acc` | WP-E08 | **Merged** #36 (`e5ecd03`) — LOD ring 1 (2×/1× + hysteresis) |
