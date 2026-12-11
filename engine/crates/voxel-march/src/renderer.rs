@@ -13,6 +13,7 @@ use crate::upload::{
 };
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
+const UNIFORM_SIZE: u64 = 176;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -27,7 +28,10 @@ struct FrameUniforms {
     fog_end: f32,
     brick_count: u32,
     max_steps: u32,
-    _pad: [u32; 2],
+    _pad2: u32,
+    _pad3: u32,
+    /// WGSL `FrameUniforms` size is 176 bytes (struct align); keep in sync with `march.wgsl`.
+    _struct_pad: [u32; 2],
 }
 
 /// Last-frame counters for E12 / acceptance HUD (walkable minimum).
@@ -81,7 +85,7 @@ impl MarchRenderer {
 
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("voxel_march_uniforms"),
-            size: std::mem::size_of::<FrameUniforms>() as u64,
+            size: UNIFORM_SIZE,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -239,7 +243,9 @@ impl MarchRenderer {
             fog_end: 480.0,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
-            _pad: [0; 2],
+            _pad2: 0,
+            _pad3: 0,
+            _struct_pad: [0; 2],
         };
         target
             .queue
@@ -304,7 +310,7 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
-            min_binding_size: None,
+            min_binding_size: std::num::NonZeroU64::new(176),
         },
         count: None,
     }
@@ -320,6 +326,16 @@ fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
             min_binding_size: None,
         },
         count: None,
+    }
+}
+
+#[cfg(test)]
+mod size_checks {
+    use super::*;
+
+    #[test]
+    fn frame_uniforms_matches_wgsl_layout() {
+        assert_eq!(std::mem::size_of::<FrameUniforms>() as u64, UNIFORM_SIZE);
     }
 }
 
