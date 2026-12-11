@@ -122,7 +122,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       # engine/tests/gpu_smoke.rs skips itself when there is no Vulkan adapter.
       # With this set, a missing adapter is a test failure.
@@ -177,7 +177,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust_windows == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -229,7 +229,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps: &python_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -262,5 +262,5 @@ jobs:
     needs: changes
     if: needs.changes.outputs.python_windows == 'true'
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps: *python_steps
