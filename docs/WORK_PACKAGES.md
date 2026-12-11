@@ -23,7 +23,8 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 
 ### WP-D01 — Stage 0 acceptance
 - **Docs:** all of `docs/`, `AI/`
-- **Done when:** locks acknowledged; Stage 1 unblocked
+- **Done when:** locks acknowledged; Stage 1 unblocked  
+- **Status:** **COMPLETE** on `main` (PRs #1/#2/#4) — handoff [../AI/STAGE1_ASTAR_HANDOFF.md](../AI/STAGE1_ASTAR_HANDOFF.md)
 - **Parallel-safe:** gate
 
 ---

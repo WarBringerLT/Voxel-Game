@@ -1,6 +1,11 @@
 # Working notes
 
-Short, high-signal. Prefer linking docs over essays — long memory lives in `USER_REQUIREMENTS.md` + `CONCEPT_LEAD.md`.
+Short, high-signal. Prefer linking docs over essays — long memory lives in `USER_REQUIREMENTS.md` + `STAGE1_ASTAR_HANDOFF.md` + `CONCEPT_LEAD.md`.
+
+## Stage 1
+
+- Docs gate open. First code WP: **E01**. Brief: `AI/STAGE1_ASTAR_HANDOFF.md`.
+- Do not start G* before E06 + C02 + U01.
 
 ## Art look (LOCKED)
 

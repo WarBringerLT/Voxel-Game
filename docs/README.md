@@ -2,8 +2,10 @@
 
 1. [VISION.md](VISION.md) — locks  
 2. [ROADMAP.md](ROADMAP.md) — stages  
-3. [WORK_PACKAGES.md](WORK_PACKAGES.md) — parallel WP-*  
-4. Deep dives by lane  
+3. [STAGE1_VERTICAL_SLICE.md](STAGE1_VERTICAL_SLICE.md) — Stage 1 engine contract  
+4. [WORK_PACKAGES.md](WORK_PACKAGES.md) — parallel WP-*  
+5. Deep dives by lane  
+6. Agent brief: [../AI/STAGE1_ASTAR_HANDOFF.md](../AI/STAGE1_ASTAR_HANDOFF.md)  
 
 | Path | Purpose |
 |---|---|

@@ -2,12 +2,30 @@
 
 ## Current
 
-- PR #4: https://github.com/WarBringerLT/Voxel-Game/pull/4 — `cursor/plots-map-shops-upgrades-82df`
-- Map-v1 locked: `docs/art/refs/07-homestead-map-v1.png`; envelope **1280×1280 m**
-- Tracker: **VG-4 should remain For Review** after this docs push (awaiting owner merge/ack)
+- **`main`** tip includes Stage 0 + map-v1 (PR #4 merged @ `18eada9`).  
+- Branch: `cursor/stage1-astar-handoff-82df` — Stage 1 → A★ handoff pack.  
+- Tracker: **VG-5** should go **For Review** when PR opens; **VG-4** done (merged).
 
-## Next
+## Read first (new agents)
 
-1. Owner review/merge PR #4.  
-2. Trace polygons from map-v1 (WP-C02).  
-3. No Stage 1 code until owner says go.
+1. [STAGE1_ASTAR_HANDOFF.md](STAGE1_ASTAR_HANDOFF.md)  
+2. [../docs/STAGE1_VERTICAL_SLICE.md](../docs/STAGE1_VERTICAL_SLICE.md)  
+3. [USER_REQUIREMENTS.md](USER_REQUIREMENTS.md) · [DECISIONS.md](DECISIONS.md)
+
+## Next (after handoff PR merges)
+
+1. Owner ack: **start Stage 1 coding** (WP-E01).  
+2. First code PR: engine skeleton + wgpu NVIDIA path.  
+3. Claim WPs here to avoid lane collisions.
+
+## Claims
+
+| Agent / human | WP | Notes |
+|---|---|---|
+| _(none yet)_ | | Stage 1 code not started |
+
+## Do not
+
+- Start G* before E06 + C02 + U01  
+- Shrink `homestead_01` envelope below **1280²**  
+- Introduce Bevy/Unity as the product stack

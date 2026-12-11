@@ -2,6 +2,13 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — Stage 1 → A★ handoff pack
+
+- Added `AI/STAGE1_ASTAR_HANDOFF.md` (agent operating brief) + `docs/STAGE1_VERTICAL_SLICE.md` (Stage 1 contract).
+- WP-D01 marked complete; PR #4 merged to `main` (`18eada9`).
+- HANDOFF points next agents at E01; G* gated on E06+C02+U01.
+- PR: `cursor/stage1-astar-handoff-82df`
+
 ## 2026-12-11 — Map-v1 layout lock (1280² + iteration rules)
 
 - Added `docs/art/refs/07-homestead-map-v1.png` as **primary** homestead_01 layout ref.

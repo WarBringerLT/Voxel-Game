@@ -27,11 +27,12 @@ See [VISION.md](VISION.md). Includes **1280×1280 m** `homestead_01` (map-v1), m
 
 ## Stage 0 — Docs
 
-Contracts, research, Windows bats, `AI/`, art direction, **plots / map UI / shops**. **This lane.**
+Contracts, research, Windows bats, `AI/`, art direction, plots / map UI / shops. **Landed on `main`.**
 
 ## Stage 1 — Engine
 
-Rust+wgpu; 8³; march; skips; LOD; cascade shadows; leave-world debris; profiling on 3060; streaming fit for **1280²**.
+Rust+wgpu; 8³; march; skips; LOD; cascade shadows; leave-world debris; profiling on 3060; streaming fit for **1280²**.  
+Contract: [STAGE1_VERTICAL_SLICE.md](STAGE1_VERTICAL_SLICE.md) · Agent brief: [../AI/STAGE1_ASTAR_HANDOFF.md](../AI/STAGE1_ASTAR_HANDOFF.md).
 
 ## Stage 2 — A★ single-player
 
