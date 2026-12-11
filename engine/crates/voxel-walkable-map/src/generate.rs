@@ -1174,7 +1174,25 @@ enum TreeKind {
     Conifer,
 }
 
-/// Leaf puffs (3–5 cube clumps) scattered through an ellipsoid crown.
+/// Solid ellipsoid of leaves (stacked crossed slabs): rays and shadow rays
+/// stop at a crown's edge instead of threading through gaps between puffs
+/// (the main per-pixel cost of trees).
+fn crown_core(world: &mut BrickMap, cx: i32, cy: i32, cz: i32, rx: f32, ry: f32, id: u16) {
+    let ryi = ry as i32;
+    let mut dy = -ryi;
+    while dy <= ryi {
+        let t = dy as f32 / ry.max(1.0);
+        let w = (rx * (1.0 - t * t).max(0.0).sqrt()) as i32;
+        if w > 0 {
+            let w2 = (w as f32 * 0.72) as i32;
+            fill(world, [cx - w2, cy + dy, cz - w], [2 * w2, 4, 2 * w], id);
+            fill(world, [cx - w, cy + dy, cz - w2], [2 * w, 4, 2 * w2], id);
+        }
+        dy += 4;
+    }
+}
+
+/// Leaf puffs (3–5 cube clumps) on the shell of an ellipsoid crown.
 #[allow(clippy::too_many_arguments)]
 fn crown(
     world: &mut BrickMap,
@@ -1197,7 +1215,8 @@ fn crown(
         let a = u * std::f32::consts::TAU;
         let cos_t = v * 2.0 - 1.0;
         let sin_t = (1.0 - cos_t * cos_t).sqrt();
-        let r = w.powf(0.35);
+        // Shell only: the interior is the solid core.
+        let r = 0.72 + 0.28 * w;
         let px = cx + (a.cos() * sin_t * r * rx) as i32;
         let pz = cz + (a.sin() * sin_t * r * rx) as i32;
         let side = (sin_t * r).powi(2);
@@ -1273,6 +1292,15 @@ fn plant_tree(
                     p.birch,
                 );
             }
+            crown_core(
+                world,
+                x,
+                cy - sc(8.0),
+                z,
+                sc(56.0) as f32,
+                sc(92.0) as f32,
+                p.vine,
+            );
             crown(
                 world,
                 x,
@@ -1280,7 +1308,7 @@ fn plant_tree(
                 z,
                 sc(78.0) as f32,
                 sc(120.0) as f32,
-                sc(2600.0),
+                sc(1700.0),
                 [p.leaves, p.vine],
                 x ^ z,
                 26.0 * scale,
@@ -1305,6 +1333,7 @@ fn plant_tree(
                     p.log,
                 );
             }
+            crown_core(world, x, cy, z, sc(92.0) as f32, sc(70.0) as f32, p.vine);
             crown(
                 world,
                 x,
@@ -1312,7 +1341,7 @@ fn plant_tree(
                 z,
                 sc(125.0) as f32,
                 sc(95.0) as f32,
-                sc(3600.0),
+                sc(2300.0),
                 [p.vine, p.leaves],
                 x ^ (z * 3),
                 10.0,
@@ -1329,9 +1358,18 @@ fn plant_tree(
                 let whorl =
                     1.0 - ((y - skirt) % sc(46.0).max(1)) as f32 / sc(46.0).max(1) as f32 * 0.35;
                 let r = (sc(95.0) as f32 * (1.0 - t) * whorl) as i32 + 4;
-                for i in 0..(r * 2) {
+                let core = r * 6 / 10;
+                if core > 2 {
+                    fill(
+                        world,
+                        [x - core, y, z - core],
+                        [2 * core, 5, 2 * core],
+                        p.vine,
+                    );
+                }
+                for i in 0..(r * 3 / 2) {
                     let a = hash01(x, y + i, z, 51) * std::f32::consts::TAU;
-                    let rr = hash01(x, y + i, z, 52).sqrt() * r as f32;
+                    let rr = (0.55 + 0.45 * hash01(x, y + i, z, 52)) * r as f32;
                     let px = x + (a.cos() * rr) as i32;
                     let pz = z + (a.sin() * rr) as i32;
                     let id = if hash01(x, y + i, z, 53) < 0.8 {
