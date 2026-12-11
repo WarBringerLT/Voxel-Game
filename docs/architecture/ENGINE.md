@@ -197,7 +197,7 @@ Radii from **render distance** setting; hysteresis + optional blend to avoid vid
 
 - Near rays sample **1×** cubes; beyond `LodConfig::ring1_enter` promote to **2×**; beyond `2×` enter promote to **4×** (derived radii).
 - Hysteresis: demote only when distance falls below the matching exit (`exit < enter`) so ring edges do not thrash.
-- Defaults: enter/exit **96 / 72** (outdoor walkable pad).
+- Defaults: enter/exit **384 / 288** (~10 m of fine cubes; owner 2026-12-11). LOD cells are coverage-tested (a coarse cell stands on a layer ≥ ¼ solid) and clipped to the true top; shading uses the fine cube under the hit, so ring edges don't show.
 - Defaults: enter **256** / exit **192** cubes (~6.5 m / ~4.9 m); `LodConfig::OFF` or `lod_enter ≤ 0` disables.
 - Rings 2–3 (4× / heightfield) and optional LOD tint / blend are out of scope for E08.
 
@@ -251,7 +251,7 @@ Settle → pile stamp is **WP-P01**. Acceptance: `E09_AIRBORNE_ACCEPTANCE` (1000
 | `DeviceLimitRequest` / `required_device_limits()` | Floors merged into `GpuContext` wgpu limits |
 | `batch_all_bricks` / `upload_channel` | Uncapped bootstrap + sim→render channel (walkable path) |
 
-`voxel-march` re-exports these for I01. Page-table size (`65536`) and `MAX_RESIDENT_BRICKS` (`32768`) must match `march.wgsl` (raised for the walkable farm pad, ~22 k bricks).
+`voxel-march` re-exports these for I01. The atlas grows on demand (page table from `65536`, doubling; ceiling `MAX_RESIDENT_BRICKS` = 1 M bricks). Cells are 8-bit block ids in four 128 MiB storage bindings (`ATLAS_PART_BRICKS`); the shader's page-probe cap (64) matches `MAX_PAGE_PROBES`. The walkable farm map is ~0.9 M bricks.
 
 ## Streaming & world size
 

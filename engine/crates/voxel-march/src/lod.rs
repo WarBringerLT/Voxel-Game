@@ -48,12 +48,13 @@ pub struct LodConfig {
 
 impl Default for LodConfig {
     fn default() -> Self {
-        // Outdoor walkable pad (~384 cubes): mid ring before the far edge so
-        // grass does not stay 1× across the whole FOV (Minecraft-grid read).
+        // Fine cubes out to ~10 m (owner, 2026-12-11: 4× the old 96), 2×
+        // to ~20 m, 4× beyond. LOD cells are coverage-tested and clipped to
+        // the true top, so the ring edges don't show as steps or blotches.
         Self {
             enabled: true,
-            ring1_enter: 96.0,
-            ring1_exit: 72.0,
+            ring1_enter: 384.0,
+            ring1_exit: 288.0,
         }
     }
 }

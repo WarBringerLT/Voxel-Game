@@ -2,7 +2,7 @@
 
 use crate::collision::{
     CollisionResult, is_grounded, move_and_collide, move_horizontal_with_step, resolve_penetration,
-    snap_to_support,
+    snap_to_support, stick_to_ground,
 };
 use crate::config::PlayerConfig;
 use crate::input::PlayerInput;
@@ -18,6 +18,9 @@ pub struct PlayerController {
     pitch: f32,
     grounded: bool,
     config: PlayerConfig,
+    /// Camera lag after an auto-step / ground-follow (voxels, decays to 0) so
+    /// climbing a 25 cm step doesn't pop the view.
+    eye_smooth: f32,
 }
 
 impl PlayerController {
@@ -29,6 +32,7 @@ impl PlayerController {
             pitch: 0.0,
             grounded: false,
             config,
+            eye_smooth: 0.0,
         }
     }
 
@@ -62,6 +66,12 @@ impl PlayerController {
         self.grounded
     }
 
+    /// Sets look angles directly (teleport / scripted camera / tests).
+    pub fn set_look(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = yaw;
+        self.pitch = pitch.clamp(self.config.pitch_min, self.config.pitch_max);
+    }
+
     pub fn yaw(&self) -> f32 {
         self.yaw
     }
@@ -75,7 +85,7 @@ impl PlayerController {
         CameraPose {
             eye: [
                 self.feet[0],
-                self.feet[1] + self.config.eye_height,
+                self.feet[1] + self.config.eye_height + self.eye_smooth,
                 self.feet[2],
             ],
             yaw: self.yaw,
@@ -91,6 +101,8 @@ impl PlayerController {
         self.apply_jump(input);
         self.velocity[1] -= self.config.gravity * dt;
 
+        let was_grounded = self.grounded;
+        let y_before = self.feet[1];
         let horizontal = [self.velocity[0] * dt, 0.0, self.velocity[2] * dt];
         move_horizontal_with_step(
             &mut self.feet,
@@ -108,6 +120,20 @@ impl PlayerController {
         self.apply_vertical_velocity_result(result);
         if self.velocity[1] <= 0.0 {
             snap_to_support(&mut self.feet, &self.config, world);
+            // Walking downhill: stay on the ground instead of hopping off
+            // every voxel terrace.
+            if was_grounded && !is_grounded(&self.feet, &self.config, world) {
+                stick_to_ground(&mut self.feet, &self.config, world, self.config.step_height);
+            }
+        }
+        // Absorb step-ups / drops into a short camera ease (~60 ms).
+        let dy = self.feet[1] - y_before;
+        if was_grounded && dy.abs() > 0.5 && dy.abs() <= self.config.step_height + 0.5 {
+            self.eye_smooth -= dy;
+        }
+        self.eye_smooth *= (-dt * 16.0).exp();
+        if self.eye_smooth.abs() < 0.01 {
+            self.eye_smooth = 0.0;
         }
         self.grounded = is_grounded(&self.feet, &self.config, world);
         if self.grounded && self.velocity[1] < 0.0 {

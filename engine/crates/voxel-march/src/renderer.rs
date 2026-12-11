@@ -12,10 +12,13 @@ use crate::lod::LodConfig;
 use crate::shadow::{ShadowQuality, ShadowTechnique};
 use crate::skip::SkipFlags;
 use crate::upload::{
-    BrickUploadBatch, GpuBrickHeader, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks,
+    ATLAS_PART_BRICKS, BrickUploadBatch, CELL_WORDS_PER_BRICK, GpuBrickHeader, PAGE_TABLE_SIZE,
+    ResidentBricks,
 };
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
+/// Bricks the atlas buffers start with (grows by powers of two).
+const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
 const UNIFORM_SIZE: u64 = 272;
 
@@ -56,8 +59,11 @@ struct FrameUniforms {
     shadow_quality: u32,
     /// Highest solid cube Y in the resident set (up-going rays stop above it).
     world_max_y: i32,
-    /// Keep total size 272 (16-byte multiple) to match WGSL uniform packing.
-    _pad: [u32; 3],
+    /// Live page-table length − 1 (power of two).
+    page_mask: u32,
+    /// Coarse skip tiles per row / column (see `ColumnSkipGrid::tiles`).
+    tiles_x: u32,
+    tiles_z: u32,
 }
 
 /// Golden-hour light rig for the marcher. All colours are **linear** RGB
@@ -128,10 +134,16 @@ pub struct MarchRenderer {
     uniforms: wgpu::Buffer,
     page_table_buf: wgpu::Buffer,
     headers_buf: wgpu::Buffer,
-    cells_buf: wgpu::Buffer,
+    cells_bufs: [wgpu::Buffer; CELL_PARTS],
     colors_buf: wgpu::Buffer,
     column_buf: wgpu::Buffer,
     column_capacity_words: u64,
+    /// Bricks the headers / cells buffers can hold.
+    atlas_capacity: usize,
+    /// Entries the page-table buffer can hold.
+    page_capacity: usize,
+    /// Live page-table length (power of two) for the shader mask.
+    page_len: usize,
     resident: ResidentBricks,
     upload_rx: Receiver<BrickUploadBatch>,
     pub hud: MarchHudCounters,
@@ -172,6 +184,9 @@ impl MarchRenderer {
                 storage_entry(3),
                 storage_entry(4),
                 storage_entry(5),
+                storage_entry(6),
+                storage_entry(7),
+                storage_entry(8),
             ],
         });
 
@@ -181,26 +196,21 @@ impl MarchRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let page_table_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("voxel_march_page_table"),
-            size: (PAGE_TABLE_SIZE * 4) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let header_bytes =
-            std::mem::size_of::<GpuBrickHeader>() as u64 * MAX_RESIDENT_BRICKS as u64;
-        let headers_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("voxel_march_headers"),
-            size: header_bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let cells_words = MAX_RESIDENT_BRICKS as u64 * 256;
-        let cells_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("voxel_march_cells"),
-            size: cells_words * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        // Atlas buffers start small and grow (power of two) with the resident
+        // set; see `write_brick_buffers`.
+        let page_table_buf =
+            storage_buffer(device, "voxel_march_page_table", PAGE_TABLE_SIZE as u64 * 4);
+        let atlas_capacity = INITIAL_ATLAS_BRICKS;
+        let headers_buf = storage_buffer(
+            device,
+            "voxel_march_headers",
+            std::mem::size_of::<GpuBrickHeader>() as u64 * atlas_capacity as u64,
+        );
+        // Cells: four parts of up to ATLAS_PART_BRICKS each (128 MiB, the
+        // portable per-binding limit). Unused parts stay tiny.
+        let cells_bufs: [wgpu::Buffer; CELL_PARTS] = std::array::from_fn(|part| {
+            let bricks = part_bricks(atlas_capacity, part);
+            storage_buffer(device, "voxel_march_cells", cell_bytes(bricks))
         });
         let colors_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("voxel_march_block_colors"),
@@ -210,14 +220,13 @@ impl MarchRenderer {
         });
         upload_block_colors(queue, &colors_buf, blocks);
 
-        // Placeholder column grid (2 i32 words).
-        let column_capacity_words = 2u64;
-        let column_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("voxel_march_column_skips"),
-            size: column_capacity_words * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        // Placeholder column grid (2 i32 words + 1 tile word).
+        let column_capacity_words = 4u64;
+        let column_buf = storage_buffer(
+            device,
+            "voxel_march_column_skips",
+            column_capacity_words * 4,
+        );
 
         let bind_group = make_bind_group(
             device,
@@ -225,7 +234,7 @@ impl MarchRenderer {
             &uniforms,
             &page_table_buf,
             &headers_buf,
-            &cells_buf,
+            &cells_bufs,
             &colors_buf,
             &column_buf,
         );
@@ -269,10 +278,13 @@ impl MarchRenderer {
             uniforms,
             page_table_buf,
             headers_buf,
-            cells_buf,
+            cells_bufs,
             colors_buf,
             column_buf,
             column_capacity_words,
+            atlas_capacity,
+            page_capacity: PAGE_TABLE_SIZE,
+            page_len: PAGE_TABLE_SIZE,
             resident: ResidentBricks::new(),
             upload_rx,
             hud: MarchHudCounters {
@@ -360,15 +372,19 @@ impl MarchRenderer {
     pub fn poll_uploads(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut uploads = 0u32;
         let mut bytes = 0u64;
+        let mut changed = false;
         while let Ok(batch) = self.upload_rx.try_recv() {
             bytes += batch.upload_bytes;
+            changed |= !batch.updates.is_empty();
             uploads += self.resident.apply_batch(&batch);
         }
         self.hud.uploads_last_frame = uploads;
         self.hud.upload_bytes_last_frame = bytes;
         self.hud.resident_bricks = self.resident.brick_count;
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
-        if uploads > 0 || self.resident.brick_count > 0 {
+        // Only when something changed: writes are incremental, but the column
+        // grid upload is whole-grid.
+        if changed {
             self.write_brick_buffers(device, queue);
         }
     }
@@ -392,19 +408,76 @@ impl MarchRenderer {
     }
 
     fn write_brick_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        // Only the live slot prefix: the atlas is sized for 32 k bricks and a
-        // full rewrite would push ~36 MiB on every upload frame.
-        let end = self.resident.slot_high_water();
-        queue.write_buffer(
-            &self.page_table_buf,
-            0,
-            bytemuck::cast_slice(self.resident.page_table()),
-        );
-        if end > 0 {
-            let headers = self.resident.headers_upto(end);
-            queue.write_buffer(&self.headers_buf, 0, bytemuck::cast_slice(&headers));
-            let cells = self.resident.cells_flat_upto(end);
-            queue.write_buffer(&self.cells_buf, 0, bytemuck::cast_slice(&cells));
+        let dirty = self.resident.take_dirty();
+        let high_water = self.resident.slot_high_water();
+        let page = self.resident.page_table();
+        let mut rebind = false;
+        let mut full = false;
+
+        // Grow (and fully rewrite) when the resident set outgrows a buffer.
+        if high_water > self.atlas_capacity {
+            self.atlas_capacity = high_water.next_power_of_two();
+            self.headers_buf = storage_buffer(
+                device,
+                "voxel_march_headers",
+                std::mem::size_of::<GpuBrickHeader>() as u64 * self.atlas_capacity as u64,
+            );
+            for part in 0..CELL_PARTS {
+                let bricks = part_bricks(self.atlas_capacity, part);
+                self.cells_bufs[part] =
+                    storage_buffer(device, "voxel_march_cells", cell_bytes(bricks));
+            }
+            rebind = true;
+            full = true;
+        }
+        if page.len() > self.page_capacity {
+            self.page_capacity = page.len();
+            self.page_table_buf = storage_buffer(
+                device,
+                "voxel_march_page_table",
+                self.page_capacity as u64 * 4,
+            );
+            rebind = true;
+        }
+        self.page_len = page.len();
+        if dirty.page_table || rebind {
+            queue.write_buffer(&self.page_table_buf, 0, bytemuck::cast_slice(page));
+        }
+
+        // Many dirty slots (initial load / big rebuild): one bulk write of the
+        // live prefix. Few (gameplay edits): per-slot writes only.
+        if full || dirty.slots.len() > 2048 {
+            if high_water > 0 {
+                let headers = self.resident.headers_upto(high_water);
+                queue.write_buffer(&self.headers_buf, 0, bytemuck::cast_slice(&headers));
+                for part in 0..CELL_PARTS {
+                    let start = part * ATLAS_PART_BRICKS;
+                    if start >= high_water {
+                        break;
+                    }
+                    let end = high_water.min(start + ATLAS_PART_BRICKS);
+                    let cells = self.resident.cells_flat_range(start, end);
+                    queue.write_buffer(&self.cells_bufs[part], 0, bytemuck::cast_slice(&cells));
+                }
+            }
+        } else {
+            let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
+            for &slot in &dirty.slots {
+                let header = self.resident.header_at(slot);
+                queue.write_buffer(
+                    &self.headers_buf,
+                    slot as u64 * header_size,
+                    bytemuck::bytes_of(&header),
+                );
+                let cells = self.resident.cells_at(slot);
+                let part = slot as usize / ATLAS_PART_BRICKS;
+                let local = (slot as usize % ATLAS_PART_BRICKS) as u64;
+                queue.write_buffer(
+                    &self.cells_bufs[part],
+                    local * cell_bytes(1),
+                    bytemuck::cast_slice(&cells),
+                );
+            }
         }
 
         self.world_max_y = self
@@ -413,27 +486,29 @@ impl MarchRenderer {
             .max_solid_y()
             .unwrap_or(i32::MIN / 2);
         let words = self.resident.column_grid().gpu_words();
-        let need = words.len().max(2) as u64;
+        let need = words.len().max(4) as u64;
         if need > self.column_capacity_words {
             self.column_capacity_words = need.next_power_of_two();
-            self.column_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("voxel_march_column_skips"),
-                size: self.column_capacity_words * 4,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            self.column_buf = storage_buffer(
+                device,
+                "voxel_march_column_skips",
+                self.column_capacity_words * 4,
+            );
+            rebind = true;
+        }
+        queue.write_buffer(&self.column_buf, 0, bytemuck::cast_slice(&words));
+        if rebind {
             self.bind_group = make_bind_group(
                 device,
                 &self.bind_layout,
                 &self.uniforms,
                 &self.page_table_buf,
                 &self.headers_buf,
-                &self.cells_buf,
+                &self.cells_bufs,
                 &self.colors_buf,
                 &self.column_buf,
             );
         }
-        queue.write_buffer(&self.column_buf, 0, bytemuck::cast_slice(&words));
     }
 
     /// Records the march pass into `target` (also used by headless tests).
@@ -483,7 +558,9 @@ impl MarchRenderer {
             shadow_technique: self.shadow_technique.pack(),
             shadow_quality: self.shadow_quality.pack(),
             world_max_y: self.world_max_y,
-            _pad: [0; 3],
+            page_mask: (self.page_len - 1) as u32,
+            tiles_x: grid.tiles_x,
+            tiles_z: grid.tiles_z,
         };
         target
             .queue
@@ -544,7 +621,7 @@ fn make_bind_group(
     uniforms: &wgpu::Buffer,
     page_table: &wgpu::Buffer,
     headers: &wgpu::Buffer,
-    cells: &wgpu::Buffer,
+    cells: &[wgpu::Buffer; CELL_PARTS],
     colors: &wgpu::Buffer,
     columns: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
@@ -566,7 +643,19 @@ fn make_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: cells.as_entire_binding(),
+                resource: cells[0].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: cells[1].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: cells[2].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: cells[3].as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
@@ -577,6 +666,29 @@ fn make_bind_group(
                 resource: columns.as_entire_binding(),
             },
         ],
+    })
+}
+
+/// Cell buffers bound by the shader (`cells0..cells3`).
+const CELL_PARTS: usize = 4;
+
+/// Bricks that part `part` must hold for an atlas of `capacity` bricks.
+fn part_bricks(capacity: usize, part: usize) -> usize {
+    capacity
+        .saturating_sub(part * ATLAS_PART_BRICKS)
+        .min(ATLAS_PART_BRICKS)
+}
+
+fn cell_bytes(bricks: usize) -> u64 {
+    (bricks * CELL_WORDS_PER_BRICK * 4) as u64
+}
+
+fn storage_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(16),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
     })
 }
 

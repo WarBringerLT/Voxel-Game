@@ -1,8 +1,9 @@
 const BRICK_SIZE: f32 = 8.0;
-const PAGE_TABLE_SIZE: u32 = 65536u;
 const MAX_STEPS: u32 = 512u;
-const MAX_BRICK_SLOTS: u32 = 32768u;
-const CELLS_WORDS_PER_BRICK: u32 = 256u;
+// One byte per cube, four per word; slots split over four 2^18-brick parts
+// (128 MiB each: the portable per-binding storage limit).
+const CELLS_WORDS_PER_BRICK: u32 = 128u;
+const ATLAS_PART_SHIFT: u32 = 18u;
 
 // Layout must match Rust `FrameUniforms` (vec4-backed fields, 272 bytes).
 // Colours are **linear** RGB (the swapchain is sRGB; `grade.z` asks the shader
@@ -51,9 +52,11 @@ struct FrameUniforms {
     shadow_quality: u32,
     /// Highest solid cube Y in the resident set.
     world_max_y: i32,
-    _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
+    /// Live page-table length − 1 (the table grows with the resident set).
+    page_mask: u32,
+    /// Coarse max-Y tiles (8 × 8 brick columns) appended after the columns.
+    tiles_x: u32,
+    tiles_z: u32,
 }
 
 struct BrickHeader {
@@ -83,7 +86,10 @@ fn trace_miss(steps: u32, t: f32) -> TraceOut {
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<storage, read> page_table: array<u32>;
 @group(0) @binding(2) var<storage, read> brick_headers: array<BrickHeader>;
-@group(0) @binding(3) var<storage, read> brick_cells: array<u32>;
+@group(0) @binding(3) var<storage, read> brick_cells0: array<u32>;
+@group(0) @binding(6) var<storage, read> brick_cells1: array<u32>;
+@group(0) @binding(7) var<storage, read> brick_cells2: array<u32>;
+@group(0) @binding(8) var<storage, read> brick_cells3: array<u32>;
 @group(0) @binding(4) var<storage, read> block_colors: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> column_skips: array<i32>;
 
@@ -115,9 +121,10 @@ fn mix3(x: i32, y: i32, z: i32) -> u32 {
 }
 
 fn brick_slot(bp: vec3<i32>) -> i32 {
-    let key = mix3(bp.x, bp.y, bp.z) & (PAGE_TABLE_SIZE - 1u);
+    let key = mix3(bp.x, bp.y, bp.z) & frame.page_mask;
     var probe = key;
-    for (var i = 0u; i < 32u; i++) {
+    // Must match voxel-upload MAX_PAGE_PROBES (CPU guarantees the bound).
+    for (var i = 0u; i < 64u; i++) {
         let entry = page_table[probe];
         if (entry == 0u) {
             return -1;
@@ -128,7 +135,7 @@ fn brick_slot(bp: vec3<i32>) -> i32 {
         if (hp.x == bp.x && hp.y == bp.y && hp.z == bp.z) {
             return slot;
         }
-        probe = (probe + 1u) & (PAGE_TABLE_SIZE - 1u);
+        probe = (probe + 1u) & frame.page_mask;
     }
     return -1;
 }
@@ -154,12 +161,17 @@ fn mask_get(hdr: BrickHeader, index: u32) -> bool {
 }
 
 fn cell_id(slot: i32, index: u32) -> u32 {
-    let base = u32(slot) * CELLS_WORDS_PER_BRICK + (index >> 1u);
-    let packed = brick_cells[base];
-    if ((index & 1u) == 0u) {
-        return packed & 0xFFFFu;
+    let part = u32(slot) >> ATLAS_PART_SHIFT;
+    let local = u32(slot) & ((1u << ATLAS_PART_SHIFT) - 1u);
+    let word = local * CELLS_WORDS_PER_BRICK + (index >> 2u);
+    var packed: u32;
+    switch (part) {
+        case 0u: { packed = brick_cells0[word]; }
+        case 1u: { packed = brick_cells1[word]; }
+        case 2u: { packed = brick_cells2[word]; }
+        default: { packed = brick_cells3[word]; }
     }
-    return packed >> 16u;
+    return (packed >> ((index & 3u) * 8u)) & 0xFFu;
 }
 
 fn floor_brick(p: vec3<f32>) -> vec3<i32> {
@@ -258,12 +270,18 @@ fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3
         }
         return vec4<f32>(0.0, 0.0, 0.0, -1.0);
     }
+    // Coverage test per layer: a coarse cell only "stands" on a layer that is
+    // at least ¼ solid, so sparse tufts / flowers don't balloon into 2–4×
+    // blocks at the ring edge (they're sub-pixel there anyway).
     let row_bits = (1u << u32(scale)) - 1u;
+    let need = u32(scale * scale) / 4u;
     for (var dy = scale - 1; dy >= 0; dy--) {
         let y = local.y + dy;
         if (y < 0 || y >= 8) {
             continue;
         }
+        var count = 0u;
+        var pick = vec3<i32>(-1, -1, -1);
         for (var dz = 0; dz < scale; dz++) {
             let z = local.z + dz;
             if (z < 0 || z >= 8) {
@@ -271,13 +289,16 @@ fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3
             }
             let w = mask_word(hdr, u32(y * 2 + (z >> 2u)));
             let bits = (w >> u32((z & 3) * 8 + local.x)) & row_bits;
-            if (bits != 0u) {
-                let dx = i32(firstTrailingBit(bits));
-                let index = u32(local.x + dx) + u32(z) * 8u + u32(y) * 64u;
-                let bid = cell_id(slot, index);
-                if (bid != 0u) {
-                    return vec4<f32>(vec3<f32>(base + vec3<i32>(local.x + dx, y, z)), f32(bid));
-                }
+            count += countOneBits(bits);
+            if (bits != 0u && pick.x < 0) {
+                pick = vec3<i32>(local.x + i32(firstTrailingBit(bits)), y, z);
+            }
+        }
+        if (count > 0u && count >= need) {
+            let index = u32(pick.x) + u32(pick.z) * 8u + u32(pick.y) * 64u;
+            let bid = cell_id(slot, index);
+            if (bid != 0u) {
+                return vec4<f32>(vec3<f32>(base + pick), f32(bid));
             }
         }
     }
@@ -522,6 +543,44 @@ fn column_in_grid(bx: i32, bz: i32) -> bool {
     return ix >= 0 && iz >= 0 && u32(ix) < frame.height_size_x && u32(iz) < frame.height_size_z;
 }
 
+/// Exit `t` of the coarse tile under `brick` when the ray stays above the
+/// tile's max solid Y across it; otherwise `t` (no skip).
+fn tile_skip_t(origin: vec3<f32>, dir: vec3<f32>, brick: vec3<i32>, t: f32) -> f32 {
+    let ix = brick.x - frame.height_origin_bx;
+    let iz = brick.z - frame.height_origin_bz;
+    if (ix < 0 || iz < 0) {
+        return t;
+    }
+    let tx = u32(ix) / 8u;
+    let tz = u32(iz) / 8u;
+    if (tx >= frame.tiles_x || tz >= frame.tiles_z) {
+        return t;
+    }
+    let base = frame.height_size_x * frame.height_size_z * 2u;
+    let top = f32(column_skips[base + tz * frame.tiles_x + tx]) + 1.0;
+    let tile_cubes = 8.0 * BRICK_SIZE;
+    let x0 = f32(frame.height_origin_bx + i32(tx) * 8) * BRICK_SIZE;
+    let z0 = f32(frame.height_origin_bz + i32(tz) * 8) * BRICK_SIZE;
+    var t_exit = 1e30;
+    if (abs(dir.x) > 1e-8) {
+        let xe = select(x0, x0 + tile_cubes, dir.x > 0.0);
+        t_exit = min(t_exit, (xe - origin.x) / dir.x);
+    }
+    if (abs(dir.z) > 1e-8) {
+        let ze = select(z0, z0 + tile_cubes, dir.z > 0.0);
+        t_exit = min(t_exit, (ze - origin.z) / dir.z);
+    }
+    if (t_exit >= 1e29 || t_exit <= t + 1e-3) {
+        return t;
+    }
+    let y0 = origin.y + dir.y * t;
+    let y1 = origin.y + dir.y * t_exit;
+    if (min(y0, y1) > top) {
+        return t_exit + 1e-3;
+    }
+    return t;
+}
+
 fn column_above_terrain(brick: vec3<i32>, col: vec2<i32>) -> bool {
     // Empty column (min > max) or brick Y above column max solid brick.
     if (col.x > col.y) {
@@ -654,7 +713,11 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lo
                     let t_plane = (top - origin.y) / dir.y;
                     let t_exit_xz = min(t_max.x, t_max.z);
                     if (t_plane > t + 1e-4 && t_plane < t_exit_xz) {
-                        t = t_plane;
+                        // Land just *below* the plane: when the column top is
+                        // on a brick boundary, landing exactly on it re-inits
+                        // into the empty brick above and the column is skipped
+                        // (holes with only brick-edge cubes left).
+                        t = t_plane + 1e-3;
                         lod_scale = select_lod(lod_scale, t + lod_t0);
                         brick = reinit_brick_dda(origin, dir, t);
                         pos = origin + dir * t;
@@ -667,6 +730,23 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lo
                     }
                 }
                 if (!handled) {
+                    // Coarse tile skip: if the ray stays above this 64×64-cube
+                    // tile's tallest column all the way across it, jump to its
+                    // far edge in one step (long horizon / shadow rays).
+                    let tile_exit = tile_skip_t(origin, dir, brick, t);
+                    if (tile_exit > t) {
+                        t = tile_exit;
+                        brick = reinit_brick_dda(origin, dir, t);
+                        t_max = vec3<f32>(
+                            t_max_brick(origin.x, dir.x, brick.x),
+                            t_max_brick(origin.y, dir.y, brick.y),
+                            t_max_brick(origin.z, dir.z, brick.z),
+                        );
+                        if (t > max_t) {
+                            break;
+                        }
+                        continue;
+                    }
                     // XZ macro skip — pure vertical sky misses immediately.
                     let axis_xz = select(2, 0, t_max.x < t_max.z);
                     let t_face = select(t_max.z, t_max.x, axis_xz == 0);
@@ -970,8 +1050,7 @@ fn ambient(n: vec3<f32>) -> vec3<f32> {
 }
 
 fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    let bid = u32(tr.hit.w);
-    var albedo = block_colors[bid].rgb;
+    var bid = u32(tr.hit.w);
     let n = tr.hit.xyz;
     let ni = vec3<i32>(i32(n.x), i32(n.y), i32(n.z));
     let pos = origin + dir * tr.t;
@@ -979,10 +1058,26 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let footprint = dist * frame.grade.w;
     let scale = tr.cell.w;
 
+    // Everything below is keyed to the *fine* cube under the hit point, so
+    // texture, colour and contact AO stay the same across LOD rings (the ring
+    // edge used to show as a change in block size / tint).
+    let hit_cell = vec3<i32>(
+        i32(floor(pos.x - n.x * 0.5)),
+        i32(floor(pos.y - n.y * 0.5)),
+        i32(floor(pos.z - n.z * 0.5)),
+    );
+    if (scale > 1) {
+        let fine = fine_block(hit_cell);
+        if (fine != 0u) {
+            bid = fine;
+        }
+    }
+    var albedo = block_colors[bid].rgb;
+
     // Per-cube albedo jitter (reads as texture up close, fades before it aliases).
-    let jitter_fade = 1.0 - smoothstep(0.35, 1.2, footprint / f32(scale));
-    let h1 = hash31(tr.cell.xyz);
-    let h2 = hash31(tr.cell.xyz + vec3<i32>(17, 59, 3));
+    let jitter_fade = 1.0 - smoothstep(0.35, 1.2, footprint);
+    let h1 = hash31(hit_cell);
+    let h2 = hash31(hit_cell + vec3<i32>(17, 59, 3));
     albedo = albedo * (1.0 + (h1 - 0.5) * 0.32 * jitter_fade);
     albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(1.0 + (h2 - 0.5) * 0.12, 1.0, 1.0 - (h2 - 0.5) * 0.12), jitter_fade);
 
@@ -994,78 +1089,35 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     }
 
     var ao = 1.0;
-    if (scale == 1) {
-        let fine_fade = 1.0 - smoothstep(0.6, 2.5, footprint);
-        if (fine_fade > 0.0) {
-            // Hit cube in fine space: for scale 1 the hit box is the cube itself.
-            let hit_cell = vec3<i32>(
-                i32(floor(pos.x - n.x * 0.5)),
-                i32(floor(pos.y - n.y * 0.5)),
-                i32(floor(pos.z - n.z * 0.5)),
-            );
-            ao = mix(1.0, face_ao(hit_cell, ni, pos), fine_fade);
-        }
+    let fine_fade = 1.0 - smoothstep(0.6, 2.5, footprint);
+    if (fine_fade > 0.0) {
+        ao = mix(1.0, face_ao(hit_cell, ni, pos), fine_fade);
     }
     let broad = macro_ao(pos + n * 0.5, n);
     ao = ao * broad;
 
-    // Sky/bounce light also loses a bit where the sun is blocked (fake GI tint).
     let direct = frame.sun_color.xyz * ndl * vis;
     let amb = ambient(n) * ao;
     return albedo * (direct * mix(0.85, 1.0, ao) + amb);
 }
 
-/// Far-field backdrop: the world below the horizon continues as fogged farmland
-/// past the resident pad (rays that leave the height grid otherwise show sky).
-fn backdrop(origin: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
-    if (dir.y >= -1e-4) {
-        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+/// Block id of one fine cube (0 when air / not resident).
+fn fine_block(v: vec3<i32>) -> u32 {
+    let bp = vec3<i32>(
+        i32(floor(f32(v.x) / BRICK_SIZE)),
+        i32(floor(f32(v.y) / BRICK_SIZE)),
+        i32(floor(f32(v.z) / BRICK_SIZE)),
+    );
+    let slot = brick_slot(bp);
+    if (slot < 0) {
+        return 0u;
     }
-    let plane_y = 1.0;
-    if (origin.y <= plane_y) {
-        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    let local = v - bp * i32(BRICK_SIZE);
+    let index = u32(local.x) + u32(local.z) * 8u + u32(local.y) * 64u;
+    if (!slot_mask_bit(slot, index)) {
+        return 0u;
     }
-    let t = (plane_y - origin.y) / dir.y;
-    let p = origin + dir * t;
-    let bx = i32(floor(p.x / BRICK_SIZE));
-    let bz = i32(floor(p.z / BRICK_SIZE));
-    let col = column_at(bx, bz);
-    if (col.x <= col.y) {
-        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
-    }
-    // ~30 × 20 m fields (inch cubes), each with its own crop, row direction
-    // and shade; dark hedgerow bands between them.
-    let field = vec2<f32>(1180.0, 790.0);
-    let q = p.xz / field;
-    let cell = floor(q);
-    let f = fract(q);
-    let r = hash21(cell);
-    let r2 = hash21(cell + vec2<f32>(7.0, 3.0));
-    var crop = vec3<f32>(0.10, 0.20, 0.035); // pasture
-    if (r < 0.30) {
-        crop = vec3<f32>(0.60, 0.36, 0.05); // ripe wheat
-    } else if (r < 0.45) {
-        crop = vec3<f32>(0.42, 0.27, 0.06); // stubble
-    } else if (r < 0.60) {
-        crop = vec3<f32>(0.075, 0.16, 0.03); // dark grass
-    } else if (r < 0.70) {
-        crop = vec3<f32>(0.16, 0.09, 0.04); // tilled
-    }
-    let rows = select(p.x, p.z, r2 > 0.5);
-    crop = crop * (0.92 + 0.08 * sin(rows * 0.35));
-    crop = crop * (0.9 + 0.2 * r2);
-    let edge = min(min(f.x, 1.0 - f.x) * field.x, min(f.y, 1.0 - f.y) * field.y);
-    let hedge = 1.0 - smoothstep(10.0, 30.0, edge);
-    crop = mix(crop, vec3<f32>(0.05, 0.09, 0.025), hedge * 0.6);
-    // Melt into the pad's own grass near the resident edge (no table seam).
-    let gmin = vec2<f32>(f32(frame.height_origin_bx), f32(frame.height_origin_bz)) * BRICK_SIZE;
-    let gmax = gmin + vec2<f32>(f32(frame.height_size_x), f32(frame.height_size_z)) * BRICK_SIZE;
-    let outside = max(max(gmin - p.xz, p.xz - gmax), vec2<f32>(0.0));
-    let edge_dist = length(outside);
-    crop = mix(block_colors[2u].rgb, crop, smoothstep(40.0, 600.0, edge_dist));
-    let sun = sun_dir();
-    let lit = crop * (frame.sun_color.xyz * max(sun.y, 0.0) + ambient(vec3<f32>(0.0, 1.0, 0.0)));
-    return vec4<f32>(lit, t);
+    return cell_id(slot, index);
 }
 
 /// Colour grade before the tonemap: pull saturation down a touch (ACES and
@@ -1126,12 +1178,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (frame.debug_mode == 1u) {
         color = heatmap_color(traced.steps);
     } else if (traced.hit.w < 0.0) {
-        let far = backdrop(origin, dir);
-        if (far.w >= 0.0) {
-            color = apply_haze(far.xyz, dir, far.w);
-        } else {
-            color = sky_color(dir, true);
-        }
+        color = sky_color(dir, true);
         color = tonemap(grade(color));
     } else {
         color = shade(traced, origin, dir);

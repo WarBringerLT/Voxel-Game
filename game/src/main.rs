@@ -923,10 +923,11 @@ mod tests {
         let walk_vps = config.walk_speed;
         let hold_s = 0.200_f32;
         let north = walk_vps * hold_s;
-        let end_z = -20.0 + north;
+        // Spawn is in the flat farmyard (z ≈ −690); the yard's north edge is z = −640.
+        let end_z = -690.0 + north;
         assert!(
-            end_z < 40.0,
-            "demo W hold must stay on the flat spawn pad (end_z={end_z}, walk={walk_vps} vox/s)"
+            end_z < -640.0,
+            "demo W hold must stay in the flat farmyard (end_z={end_z}, walk={walk_vps} vox/s)"
         );
 
         let eye_m = voxel_bricks::voxels_to_meters(config.eye_height);
@@ -956,8 +957,9 @@ mod tests {
             bottom.y.asin().to_degrees()
         );
 
-        let map = build_walkable_map(0);
-        let mut grounded = PlayerController::with_default_config([0.0, 1.0, -20.0], 0.0);
+        let map = shared_map();
+        let mut grounded =
+            PlayerController::with_default_config(map.meta.spawn.position_voxels, 0.0);
         grounded.fixed_update(1.0 / 60.0, &PlayerInput::default(), &map.world);
         let down = voxel_march::CameraSnapshot::from_pose(
             grounded.camera_pose().eye,
@@ -970,11 +972,26 @@ mod tests {
         );
     }
 
+    /// One farm-map build shared by this module's tests (~0.9 M bricks).
+    fn shared_map() -> &'static WalkableMap {
+        static MAP: std::sync::OnceLock<WalkableMap> = std::sync::OnceLock::new();
+        MAP.get_or_init(|| build_walkable_map(0))
+    }
+
     #[test]
     fn walkable_map_stock_id() {
-        let map = build_walkable_map(0);
+        let map = shared_map();
         assert_eq!(map.meta.stock_map_id, STOCK_MAP_ID);
         assert!(map.world.brick_count() > 100);
-        assert_eq!(map.meta.spawn.position_voxels, [0.0, 1.0, -20.0]);
+        let l = map.meta.landmarks;
+        let feet = map.meta.spawn.position_voxels;
+        assert_eq!(
+            [
+                feet[0].floor() as i32,
+                feet[1] as i32,
+                feet[2].floor() as i32
+            ],
+            [l.spawn_air.x, l.spawn_air.y, l.spawn_air.z]
+        );
     }
 }

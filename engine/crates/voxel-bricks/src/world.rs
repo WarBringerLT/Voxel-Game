@@ -82,6 +82,10 @@ pub struct BrickMap {
     solid: SolidTable,
     /// Max solid Y per 1×1 column (WP-E03). Kept in sync with edits.
     height: HeightMap,
+    /// Lowest / highest brick Y ever allocated (never shrinks). Bounds the
+    /// per-column rescan so it probes `O(height)` bricks, not every brick.
+    brick_y_min: i32,
+    brick_y_max: i32,
 }
 
 impl Default for BrickMap {
@@ -108,6 +112,8 @@ impl BrickMap {
             dirty: HashMap::with_hasher(BrickHasher::default()),
             solid: SolidTable::all_non_air(),
             height: HeightMap::new(),
+            brick_y_min: i32::MAX,
+            brick_y_max: i32::MIN,
         }
     }
 
@@ -205,6 +211,8 @@ impl BrickMap {
                 let brick = Brick::from_cells(&cells).expect("just wrote a non-air cell");
                 let revision = brick.revision();
                 slot.insert(brick);
+                self.brick_y_min = self.brick_y_min.min(brick_pos.y);
+                self.brick_y_max = self.brick_y_max.max(brick_pos.y);
                 self.dirty.insert(brick_pos, revision);
                 AIR
             }
@@ -504,6 +512,8 @@ impl BrickMap {
                 };
                 let revision = brick.revision();
                 slot.insert(brick);
+                self.brick_y_min = self.brick_y_min.min(brick_pos.y);
+                self.brick_y_max = self.brick_y_max.max(brick_pos.y);
                 self.dirty.insert(brick_pos, revision);
                 volume
             }
@@ -542,6 +552,8 @@ impl BrickMap {
                     }
                     let revision = brick.revision();
                     slot.insert(brick);
+                    self.brick_y_min = self.brick_y_min.min(brick_pos.y);
+                    self.brick_y_max = self.brick_y_max.max(brick_pos.y);
                     self.dirty.insert(brick_pos, revision);
                     changed
                 }
@@ -584,6 +596,8 @@ impl BrickMap {
                 let brick = Brick::from_cells(&cells).expect("non-air");
                 let revision = brick.revision();
                 slot.insert(brick);
+                self.brick_y_min = self.brick_y_min.min(brick_pos.y);
+                self.brick_y_max = self.brick_y_max.max(brick_pos.y);
                 self.dirty.insert(brick_pos, revision);
                 true
             }
@@ -724,19 +738,20 @@ impl BrickMap {
             groups.entry((bx, bz)).or_default().push(column);
         }
 
-        // One pass over bricks: only stacks whose XZ appears in `groups`.
+        // Probe each touched brick column top-down by key over the known Y
+        // range (was: one pass over every brick in the world per edit).
         let mut stacks: HashMap<(i32, i32), Vec<(i32, &Brick)>, BrickHasher> =
             HashMap::with_hasher(BrickHasher::default());
-        for (&pos, brick) in &self.bricks {
-            if groups.contains_key(&(pos.x, pos.z)) {
-                stacks
-                    .entry((pos.x, pos.z))
-                    .or_default()
-                    .push((pos.y, brick));
+        for &(bx, bz) in groups.keys() {
+            let mut stack = Vec::new();
+            let mut by = self.brick_y_max;
+            while by >= self.brick_y_min {
+                if let Some(brick) = self.bricks.get(&BrickPos::new(bx, by, bz)) {
+                    stack.push((by, brick));
+                }
+                by -= 1;
             }
-        }
-        for stack in stacks.values_mut() {
-            stack.sort_unstable_by_key(|(by, _)| std::cmp::Reverse(*by));
+            stacks.insert((bx, bz), stack);
         }
 
         let mut updates: Vec<(ColumnPos, Option<i32>)> = Vec::with_capacity(columns.len());
@@ -753,16 +768,77 @@ impl BrickMap {
     }
 
     fn scan_column_max_solid_y(&self, column: ColumnPos) -> Option<i32> {
+        if self.brick_y_min > self.brick_y_max {
+            return None;
+        }
         let bx = column.x >> crate::BRICK_SHIFT;
         let bz = column.z >> crate::BRICK_SHIFT;
-        let mut stack: Vec<(i32, &Brick)> = self
-            .bricks
-            .iter()
-            .filter(|(pos, _)| pos.x == bx && pos.z == bz)
-            .map(|(pos, brick)| (pos.y, brick))
-            .collect();
-        stack.sort_unstable_by_key(|(by, _)| std::cmp::Reverse(*by));
-        scan_column_in_stack(column, &stack, &self.solid)
+        // Probe this column's bricks top-down by key (was: filter every brick
+        // in the world, which made each top-voxel removal O(world)).
+        let mut stack: Vec<(i32, &Brick)> = Vec::new();
+        let mut by = self.brick_y_max;
+        while by >= self.brick_y_min {
+            if let Some(brick) = self.bricks.get(&BrickPos::new(bx, by, bz)) {
+                stack.push((by, brick));
+                if let found @ Some(_) = scan_column_in_stack(column, &stack, &self.solid) {
+                    return found;
+                }
+                stack.clear();
+            }
+            by -= 1;
+        }
+        None
+    }
+
+    /// Bulk authoring path for generators: stores `cells` as the brick at
+    /// `pos` (removing it when all air), marks it dirty and updates the
+    /// column heights. Much cheaper than [`write_box`](Self::write_box) for
+    /// whole bricks because it skips per-voxel edits.
+    pub fn insert_brick_cells(&mut self, pos: BrickPos, cells: &[BlockId; BRICK_VOXELS]) {
+        let existed = self.bricks.contains_key(&pos);
+        if existed {
+            self.bricks.remove(&pos);
+        }
+        let Some(brick) = Brick::from_cells(cells) else {
+            if existed {
+                self.dirty.insert(pos, 0);
+                self.refresh_brick_columns(pos);
+            }
+            return;
+        };
+        let revision = brick.revision();
+        self.bricks.insert(pos, brick);
+        self.brick_y_min = self.brick_y_min.min(pos.y);
+        self.brick_y_max = self.brick_y_max.max(pos.y);
+        self.dirty.insert(pos, revision);
+        if existed {
+            self.refresh_brick_columns(pos);
+            return;
+        }
+        let min = pos.min_voxel();
+        for lz in 0..crate::BRICK_SIZE {
+            for lx in 0..crate::BRICK_SIZE {
+                for ly in (0..crate::BRICK_SIZE).rev() {
+                    let index = crate::voxel_index_in_brick([lx as u32, ly as u32, lz as u32]);
+                    if self.solid.is_solid(cells[index]) {
+                        self.height
+                            .raise(ColumnPos::new(min.x + lx, min.z + lz), min.y + ly);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_brick_columns(&mut self, pos: BrickPos) {
+        let min = pos.min_voxel();
+        let mut columns = Vec::with_capacity(64);
+        for lz in 0..crate::BRICK_SIZE {
+            for lx in 0..crate::BRICK_SIZE {
+                columns.push(ColumnPos::new(min.x + lx, min.z + lz));
+            }
+        }
+        self.refresh_height_columns(&columns);
     }
 }
 
@@ -835,6 +911,52 @@ mod tests {
     use super::*;
     use crate::brick::BrickEncoding;
     use crate::coords::{CHUNK_SIZE, meters_to_voxels};
+
+    #[test]
+    fn insert_brick_cells_matches_per_voxel_writes() {
+        let mut cells = [AIR; BRICK_VOXELS];
+        for (i, c) in cells.iter_mut().enumerate() {
+            let [x, y, z] = crate::voxel_local_in_brick(i);
+            if y <= (x + z) % 5 {
+                *c = 1 + (i % 3) as BlockId;
+            }
+        }
+        let pos = BrickPos::new(2, -1, 3);
+        let mut bulk = BrickMap::new();
+        bulk.insert_brick_cells(pos, &cells);
+        let mut slow = BrickMap::new();
+        for (i, &c) in cells.iter().enumerate() {
+            slow.set(pos.voxel_at(i), c);
+        }
+        for i in 0..BRICK_VOXELS {
+            assert_eq!(bulk.get(pos.voxel_at(i)), slow.get(pos.voxel_at(i)));
+        }
+        let min = pos.min_voxel();
+        for z in 0..8 {
+            for x in 0..8 {
+                assert_eq!(
+                    bulk.max_solid_y(min.x + x, min.z + z),
+                    slow.max_solid_y(min.x + x, min.z + z)
+                );
+            }
+        }
+        assert_eq!(bulk.dirty_count(), 1);
+        // Replacing with all-air removes the brick and clears the heights.
+        bulk.insert_brick_cells(pos, &[AIR; BRICK_VOXELS]);
+        assert!(bulk.is_brick_empty(pos));
+        assert_eq!(bulk.max_solid_y(min.x, min.z), None);
+    }
+
+    #[test]
+    fn removing_a_column_top_rescans_down_to_lower_bricks() {
+        let mut map = BrickMap::new();
+        map.set(VoxelPos::new(1, -20, 1), 1);
+        map.set(VoxelPos::new(1, 30, 1), 1);
+        map.set(VoxelPos::new(1, 30, 1), AIR);
+        assert_eq!(map.max_solid_y(1, 1), Some(-20));
+        map.set(VoxelPos::new(1, -20, 1), AIR);
+        assert_eq!(map.max_solid_y(1, 1), None);
+    }
 
     #[test]
     fn read_write_single_voxel() {

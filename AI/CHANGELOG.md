@@ -321,3 +321,12 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - **Walkable map:** smooth walkable cosine hills (≤1-cube rise, grass skin), dirt double-track, wheat field + wildflower margin, birches + conifers, cream house + barn + red tractor (~22 k bricks, ~0.2 s release build).
 - Tool: `cargo run --release -p voxel-march --example capture_walkable -- out_dir [W H]` (env `CAPTURE_VIEW`, `CAPTURE_SHADOWS=off`, `CAPTURE_HEATMAP=1`, `CAPTURE_BENCH=N`) renders stills on any Vulkan incl. lavapipe.
 - Not yet measured on the 3060: lavapipe proxy suggests ~2× the old frame cost. If over budget: `ShadowQuality::Low` / Off first.
+
+## 2026-12-11 — Farm map v2 (owner feedback) + atlas/renderer scale-up
+
+- **Walkable map → designed farm** (`walkable_test_01`, 4608 × 3072 cubes ≈ 117 × 78 m): 5 m asphalt roads (smooth curves, verge, dashed centre line), 4 m driveway, 3.5 m dirt tracks with sunken wheel ruts, plots (wheat ~0.8 m with drill rows / stubble / pasture / meadow) with wildflower margins, woodland belt, birch avenue, flowers on all grass. Farmyard: bigger two-storey house, big barn (tractor-width doors), machine shed, detailed red tractor. Spawn hills removed. Flora is walk-through (map `SolidTable`). The art map image is reference mood only (owner: "that was for you for reference").
+- **Player:** auto-step 1 → 25 cm with step-up/move/step-down, best-progress fallback, downhill ground-follow, camera ease. Slopes/terraces/diagonals no longer "hit a wall" (new tests).
+- **Renderer:** fine LOD ring 96 → **384** cubes; coverage-tested LOD cells + fine-space colour/texture/AO (no visible ring); far-field backdrop impostor **removed** (owner: no fake ground); 64-cube max-Y tile skipping for long rays; height-plane jump lands just below the plane (fixed holes when a ground top sits on a brick boundary).
+- **Atlas:** growable (slots, page table, GPU buffers); page table guarantees ≤ 64 probes; 8-bit cells in four 128 MiB bindings (lavapipe / portable limit); incremental dirty-slot uploads and incremental column-grid updates.
+- **voxel-bricks:** `BrickMap::insert_brick_cells` bulk path; column rescans probe by key over the Y range instead of scanning every brick (each top-voxel removal was O(world)).
+- `[profile.dev.package.voxel-bricks|voxel-walkable-map] opt-level = 3`.
