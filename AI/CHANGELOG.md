@@ -346,3 +346,7 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 ## 2026-12-11 — Level roads
 
 - Main roads and the driveway are perfectly level (terrain swells fade in beyond the verge, over 118–300 cubes), and the farmyard sits at road level. There are no 1-cube steps left on asphalt, so no step-shadow slices.
+
+## 2026-12-11 — Solid tree crowns (perf)
+
+- Birch and oak crowns get a solid leaf core (stacked crossed slabs) with puffs only on the outer shell; conifer tiers get solid inner cores. Primary and shadow rays stop at a crown's edge instead of threading through the gaps (the per-pixel cost of trees; divergence-heavy on real GPUs). Lavapipe proxy: ~4% overall. Remaining open-view cost is horizon/sky rays crossing the map and shadow rays (~25%).
