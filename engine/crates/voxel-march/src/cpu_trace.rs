@@ -410,6 +410,8 @@ fn sample_virtual_cell<B, FCell>(
 where
     FCell: Fn(&B, usize) -> Option<BlockId>,
 {
+    // Match WGSL: highest solid fine cell wins (surface-biased LOD colour).
+    let mut best: Option<(BlockId, [i32; 3])> = None;
     for dy in 0..scale {
         for dz in 0..scale {
             for dx in 0..scale {
@@ -423,12 +425,15 @@ where
                 }
                 let index = (local[0] + local[2] * 8 + local[1] * 64) as usize;
                 if let Some(id) = cell_id(payload, index) {
-                    return Some((id, fine));
+                    let replace = best.is_none_or(|(_, pos)| fine[1] >= pos[1]);
+                    if replace {
+                        best = Some((id, fine));
+                    }
                 }
             }
         }
     }
-    None
+    best
 }
 
 fn t_max_voxel_scaled(origin: f32, dir: f32, voxel: i32, scale: i32) -> f32 {

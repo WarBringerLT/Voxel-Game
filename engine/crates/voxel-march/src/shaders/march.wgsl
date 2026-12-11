@@ -200,6 +200,9 @@ fn select_lod(prev: i32, distance: f32) -> i32 {
 }
 
 fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3<i32>, scale: i32) -> vec4<f32> {
+    // Prefer the highest solid fine cell so LOD 2× surfaces keep grass_top (not dirt below).
+    var best = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    var best_y = -2147483648;
     for (var dy = 0; dy < scale; dy++) {
         for (var dz = 0; dz < scale; dz++) {
             for (var dx = 0; dx < scale; dx++) {
@@ -211,14 +214,15 @@ fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3
                 let index = u32(local.x) + u32(local.z) * 8u + u32(local.y) * 64u;
                 if (mask_get(hdr, index)) {
                     let bid = cell_id(slot, index);
-                    if (bid != 0u) {
-                        return vec4<f32>(f32(fine.x), f32(fine.y), f32(fine.z), f32(bid));
+                    if (bid != 0u && fine.y >= best_y) {
+                        best_y = fine.y;
+                        best = vec4<f32>(f32(fine.x), f32(fine.y), f32(fine.z), f32(bid));
                     }
                 }
             }
         }
     }
-    return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    return best;
 }
 
 fn smallest_axis(t: vec3<f32>) -> i32 {
@@ -547,15 +551,20 @@ fn cascade_lit(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
     return 1.0;
 }
 
-fn shade(hit: vec4<f32>, pos: vec3<f32>) -> vec3<f32> {
+fn shade(hit: vec4<f32>, pos: vec3<f32>, dist: f32) -> vec3<f32> {
     let bid = u32(hit.w);
     let albedo = block_colors[bid].rgb;
-    let n = normalize(hit.xyz);
+    var n = normalize(hit.xyz);
+    // Far grazing cube edges sparkle into a coarse grid; flatten normals with distance
+    // so outdoor fields read as continuous ground (near cubes stay crisp).
+    let flatten = smoothstep(48.0, 220.0, dist);
+    n = normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), flatten));
     let sun = normalize(frame.sun_dir.xyz);
     let lambert = max(dot(n, sun), 0.0);
-    let ambient = 0.22;
+    let ambient = mix(0.22, 0.32, flatten);
+    let diffuse = mix(0.78, 0.40, flatten);
     let lit = cascade_lit(pos, sun);
-    return albedo * (ambient + 0.78 * lambert * lit);
+    return albedo * (ambient + diffuse * lambert * lit);
 }
 
 fn sky_color(dir: vec3<f32>) -> vec3<f32> {
@@ -604,8 +613,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         color = sky_color(dir);
     } else {
         let hit_pos = origin + dir * traced.t;
-        color = shade(traced.hit, hit_pos);
-        // Hit-distance fog can use traced.t later; keep disabled until art pass.
+        color = shade(traced.hit, hit_pos, traced.t);
+        // Hit-distance haze (ENGINE Stage 1 minimum). Uses traced.t only — not far-plane.
+        let fog_t = smoothstep(frame.fog_start, frame.fog_end, traced.t);
+        color = mix(color, frame.fog_color.xyz, fog_t);
     }
     return vec4<f32>(color, 1.0);
 }

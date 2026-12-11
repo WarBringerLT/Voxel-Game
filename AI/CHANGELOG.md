@@ -265,3 +265,10 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Existing BrickMap APIs for marcher/player unchanged. Unit + API tests cover single-column write/clear and bulk multi-column updates.
 - Docs: ENGINE Brick map API, DATA `height_map` runtime note, WORK_PACKAGES E03 status, HANDOFF claim.
 - Branch: `cursor/wp-e03-height-map-cd6a`
+
+## 2026-12-11 — Standing FP eye framing + far grass haze (VG-43)
+
+- Root cause: `eye_y≈64` is inch-voxels (~1.6 m above feet, D29) — not 64 m. Bird's-eye capture came from steep demo pitch (dy=180 → −0.45 rad) + grazing voxel edges with fog disabled.
+- Demo: mild look (dy=40 → pitch≈−0.1), jump after capture window; physics log adds `eye_above_feet_m`.
+- Marcher: hit-distance warm haze (`traced.t` only), distant normal flatten, LOD virtual-cell prefers highest solid (surface grass).
+- Branch: `cursor/fix-standing-eye-grass-bae9`

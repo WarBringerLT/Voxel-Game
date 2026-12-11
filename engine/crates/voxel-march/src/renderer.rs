@@ -366,9 +366,11 @@ impl MarchRenderer {
             sun_dir: [sun.x, sun.y, sun.z, 0.0],
             sky_horizon: [0.84, 0.78, 0.62, 0.0],
             sky_zenith: [0.45, 0.62, 0.92, 0.0],
-            fog_color: [0.82, 0.78, 0.68, 0.0],
-            fog_start: 120.0,
-            fog_end: 480.0,
+            // Warm golden haze (#D6C78F) — ART_DIRECTION / SETTINGS default fog tint.
+            fog_color: [0.839, 0.780, 0.561, 0.0],
+            // ~2 m → ~8 m: haze owns far grazing grass before inch cubes sparkle into a grid.
+            fog_start: 80.0,
+            fog_end: 320.0,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
             debug_mode: u32::from(self.heatmap),
