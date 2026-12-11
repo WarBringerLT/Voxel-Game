@@ -144,7 +144,7 @@ P00 (player) ─────────────→ I01
 - **Non-scope:** async stock file I/O (S02); delta apply (S03); GPU upload; brick map mutation
 - **Exposes / consumes:** consumes `ChunkPos` from `voxel-bricks`. Public API: `ResidencyTracker::tick` → `ResidencyEvent::{Mount,Unmount,RingChanged}`; `ResidencyConfig` (`R_load` / `R_unload` / hot / hold ms)
 - **Done when:** entering R_load mounts; leaving R_unload + time gate unmounts; no thrash at the boundary in a unit test
-- **Status:** in flight — `cursor/wp-s01-chunk-residency-9acf`
+- **Status:** **COMPLETE** on `main` (`6fea59b`, PR #24)
 - **Parallel-safe:** with E04+
 
 ### WP-S02 — Async stock I/O
