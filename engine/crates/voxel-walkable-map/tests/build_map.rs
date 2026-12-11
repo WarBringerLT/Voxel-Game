@@ -19,9 +19,10 @@ fn stock_map_id_is_not_homestead() {
 fn build_under_time_budget() {
     let start = Instant::now();
     let _ = build_walkable_map(0);
-    // ~4× area vs original C06; keep headroom for loaded CI hosts.
+    // ~4× area + metre-scale soft hills; CI hosts are often contended
+    // (failed at ~933 ms under load with a 750 ms cap).
     assert!(
-        start.elapsed() < Duration::from_millis(750),
+        start.elapsed() < Duration::from_millis(2000),
         "debug build took {:?}",
         start.elapsed()
     );
@@ -73,7 +74,7 @@ fn uses_at_least_three_block_types() {
 
     let mut seen = [false; 4];
     // Dirt under the soft-hill crest (solid-filled column).
-    probe_type(&map.world, VoxelPos::new(220, 11, 200), dirt, &mut seen, 0);
+    probe_type(&map.world, VoxelPos::new(40, 47, 160), dirt, &mut seen, 0);
     probe_type(
         &map.world,
         map.meta.landmarks.spawn_solid_under,
@@ -131,8 +132,8 @@ fn soft_hills_raise_surface_above_spawn_pad() {
         .expect("crest column solid");
     assert_eq!(spawn_y, 0);
     assert!(
-        crest_y >= 8,
-        "expected soft hill crest height ≥ 8, got {crest_y}"
+        crest_y >= 40,
+        "expected metre-scale soft hill crest (≥40 voxels / ~1 m), got {crest_y}"
     );
     // Dirt track sits on the surface (not a coplanar override below hills).
     let track = VoxelPos::new(-30, 0, 35);
