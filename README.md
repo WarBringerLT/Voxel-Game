@@ -2,7 +2,18 @@
 
 Farming sim on a **custom cube-first** engine (**Rust + wgpu**) — inch cubes, **8³** bricks, LOD rings, leave-world debris, ground piles, **A★ lawnmower → bunker silo** loop, optional **4-player coop**.
 
-**This PR is documentation only** — no game/engine/server source yet.
+Stage 1 (engine) is in progress. The repo root is a Cargo workspace; the first code is the engine GPU bring-up (WP-E01).
+
+## Build
+
+Needs Rust stable (1.87 or newer) and a Vulkan driver.
+
+```
+cargo build --release
+cargo test --workspace
+```
+
+The game binary is `target/release/voxel_game` (`voxel_game.exe` on Windows). Today it opens the GPU device, logs the adapter it selected, runs a self-test and exits; see [engine/README.md](engine/README.md). On Windows use [scripts/windows/build_release.bat](scripts/windows/build_release.bat).
 
 ## Locked highlights
 
@@ -35,8 +46,8 @@ Windows helpers: [scripts/windows/README.md](scripts/windows/README.md).
 
 ## Scaffolding
 
-Empty `engine/`, `game/`, `server/`, `assets/` with READMEs for ownership. Implement only after claiming a package.
+`engine/` and `game/` hold the first Rust crates; `server/`, `tools/` and most of `assets/` are still READMEs for ownership. Layout and how to add a crate: [docs/architecture/REPO_LAYOUT.md](docs/architecture/REPO_LAYOUT.md). Implement only after claiming a package.
 
 ## Status
 
-Stage 0 docs — see roadmap & work packages.
+Stage 0 docs are complete; Stage 1 engine work has started — see roadmap & work packages.

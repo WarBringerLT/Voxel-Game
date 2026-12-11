@@ -1,6 +1,6 @@
 # Windows local workflow
 
-Helpers for developing on the reference PC (**RTX 3060 laptop**). These scripts do **not** implement the game; they prepare pull/build habits for when Stage 1 Rust code exists.
+Helpers for developing on the reference PC (**RTX 3060 laptop**): pull the latest `main` and build the release game `.exe`.
 
 ## Prerequisites (install once)
 
@@ -25,20 +25,28 @@ cd Voxel-Game
 | Script | Purpose |
 |---|---|
 | [pull_latest.bat](pull_latest.bat) | `fetch` + fast-forward `main`; skip work if already at latest; print status |
-| [build_release.bat](build_release.bat) | `cargo build --release` for the game binary when a Cargo workspace exists; **clear error** with next steps if Stage 1 code is not present yet |
+| [build_release.bat](build_release.bat) | `cargo build --release` for the workspace; checks that `voxel_game.exe` exists and prints its full path. Exit 0 built, 1 toolchain or build failure, 2 no `Cargo.toml` |
 
 Run from anywhere; scripts `cd` to the repo root (two levels up from `scripts/windows`).
 
-## Expected layout after Stage 1 (future)
+## Layout the build uses
 
 ```
 Voxel-Game/
   Cargo.toml          # workspace
-  game/               # binary crate → target/release/voxel_game.exe (name TBD)
+  game/               # binary crate → target\release\voxel_game.exe
   engine/
 ```
 
-Until that exists, `build_release.bat` exits with a message pointing at Stage 1 / WP-E01–U01 — that is intentional.
+## After the build
+
+Run the game from a terminal (a double-click closes the console before you can read it):
+
+```bat
+target\release\voxel_game.exe --require-nvidia
+```
+
+At WP-E01 it has no window. It lists the Vulkan adapters, logs `Selected adapter [...]`, runs a GPU self-test and exits. On the reference laptop the selected adapter should be the RTX 3060, not the integrated Radeon. `--require-nvidia` makes it exit with code 1 if it is not. If `CARGO_TARGET_DIR` is set, the `.exe` is under that directory instead of `target\`.
 
 ## Docs
 

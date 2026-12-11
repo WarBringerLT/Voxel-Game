@@ -2,6 +2,13 @@
 
 Append-only. Newest entries at the top.
 
+## 2026-12-11 — WP-E01 engine skeleton + Cargo workspace
+
+- Root Cargo workspace (`engine`, `game`, `engine/crates/*`, `tools/crates/*`), committed `Cargo.lock`, `rust-toolchain.toml` (stable), `rust-version` 1.87. How to add a crate: `docs/architecture/REPO_LAYOUT.md`.
+- `voxel_engine`: Vulkan-only wgpu device, adapter selection that prefers a discrete NVIDIA GPU and logs the choice, headless self-test. `voxel_game`: thin exe that runs it. No window yet (WP-E04).
+- `build_release.bat` now checks for `target\release\voxel_game.exe`. Verified on Linux with software Vulkan only; **not yet run on the 3060 PC**.
+- Branch: `cursor/wp-e01-engine-skeleton-d5f2`
+
 ## 2026-12-11 — WP-T01 voxelize stub
 
 - Added `tools/voxelize/` (Python, stdlib only): closed OBJ mesh → `.vmodel`, 1 cube = 1 inch, block IDs by name from `assets/blocks.toml`.

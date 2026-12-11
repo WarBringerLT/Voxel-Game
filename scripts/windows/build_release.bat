@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
-REM Build release .exe when the Rust workspace exists (Stage 1+).
-REM Until then, fail clearly with next steps — do not invent a fake binary.
+REM Build the release game .exe from the Cargo workspace at the repo root.
+REM Exit codes: 0 = built, 1 = toolchain or build failure, 2 = no Cargo.toml.
 
 set "REPO_ROOT=%~dp0..\.."
 pushd "%REPO_ROOT%" || (
@@ -22,15 +22,7 @@ where cargo >nul 2>&1 || (
 )
 
 if not exist "Cargo.toml" (
-  echo.
-  echo No Cargo.toml at repo root yet — Stage 1 engine/game code has not landed.
-  echo.
-  echo Next steps:
-  echo   1. Read docs\WORK_PACKAGES.md ^(claim WP-E01 / WP-U01^)
-  echo   2. Implement Rust workspace per docs\architecture\REPO_LAYOUT.md
-  echo   3. Re-run this script to produce target\release\*.exe
-  echo.
-  echo Docs-only checkout is expected until Stage 1.
+  echo ERROR: no Cargo.toml at repo root. Run scripts\windows\pull_latest.bat first.
   popd
   exit /b 2
 )
@@ -43,8 +35,21 @@ if errorlevel 1 (
   exit /b 1
 )
 
+REM Binary name = the game package name in game\Cargo.toml.
+set "TARGET_DIR=target"
+if defined CARGO_TARGET_DIR set "TARGET_DIR=%CARGO_TARGET_DIR%"
+for %%I in ("%TARGET_DIR%\release\voxel_game.exe") do set "GAME_EXE=%%~fI"
+
+if not exist "%GAME_EXE%" (
+  echo ERROR: build succeeded but the game .exe was not found at:
+  echo   "%GAME_EXE%"
+  popd
+  exit /b 1
+)
+
 echo.
-echo Build OK. Look under target\release\ for the game .exe
-echo ^(binary name follows the game package — see game/Cargo.toml when present^).
+echo Build OK: "%GAME_EXE%"
+echo Run it from this terminal to see which GPU adapter it selects:
+echo   "%GAME_EXE%" --require-nvidia
 popd
 exit /b 0
