@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes VG-43 (#45, `9de3cf1`) — still bird's-eye on 3060; **VG-44** in flight.
-- **In flight:** horizon-level FP framing (`cursor/fix-horizon-fp-framing-bae9`).
+- **`main`** tip includes VG-44 horizon FP when merged.
+- **In flight:** menu → walkable EventLoop recreate fix (`cursor/fix-event-loop-menu-play-3ecf`, VG-45).
 
 ## Read first (new agents)
 
@@ -22,6 +22,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Cloud agent `3ecf` | menu → walkable EventLoop | VG-45 — single `app::run` session; New/Continue no recreate |
 | Cloud agent `bae9` / `f504` | horizon FP framing | VG-44 — cam basis rays; fix LH up; pitch-0 demo |
 | Cloud agent `bae9` / `f504` | standing eye + grass look | **Merged** #45 (`9de3cf1`) — VG-43 insufficient on 3060 |
 | Cloud agent `cd6a` | WP-E03 | **Merged** #25 (`ea0b86f`) — height map in `voxel-bricks` |

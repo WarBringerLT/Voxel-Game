@@ -126,6 +126,14 @@ pub enum AppError {
 ///
 /// Returns [`ExitReason`] on a clean stop. A fatal error from any thread is
 /// returned as [`Err`].
+///
+/// # One EventLoop per process
+///
+/// winit allows **only one** [`EventLoop`] per process. This function creates
+/// that loop. After it returns, calling [`run`] again fails with
+/// `EventLoop can't be recreated`. Menu → play (and later ESC pause → menu)
+/// must mode-switch inside a single [`run`] — see `game/src/session.rs`.
+/// Direct flags such as `--walkable` call [`run`] once and never recreate it.
 pub fn run<S, R, F>(
     config: AppConfig,
     simulation: S,

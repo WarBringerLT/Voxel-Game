@@ -14,6 +14,8 @@ English UI (**LOCKED**). Structure for Stage 2 / 2b.
 
 Same process: wgpu/NVIDIA init, threads, settings, profile username load → Main Menu.
 
+**One winit EventLoop per process:** splash → Main Menu → in-game (and later ESC pause → Quit to Main Menu) must stay inside a single `app::run`. Recreating the loop after the menu panics (`EventLoop can't be recreated`). See `game/src/session.rs` and [ENGINE.md](../architecture/ENGINE.md).
+
 ## Main Menu
 
 | Entry | Action |

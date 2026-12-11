@@ -1,28 +1,40 @@
 //! In-process splash → Main Menu shell (WP-U01).
 //!
-//! English UI. New Game / Continue enter the walkable test build until
-//! homestead New Game (WP-G01) lands. Load / Multiplayer / Settings are stubs.
-//! Quit exits the process. Text draws through `voxel-perf-hud`'s shared atlas.
+//! English UI. New Game / Continue request play (walkable stub until homestead
+//! New Game / WP-G01). Load / Multiplayer / Settings are stubs. Quit exits.
+//!
+//! **Event-loop invariant:** New Game / Continue must *not* tear down the
+//! winit [`EventLoop`](winit::event_loop::EventLoop). The boot session
+//! ([`crate::session`]) switches mode inside the same `app::run`. Calling
+//! `app::run` again after the menu would panic with
+//! `EventLoop can't be recreated`.
 
-use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use voxel_engine::app::{
-    self, AppConfig, ClearRenderer, ExitReason, Frame, Renderer, Simulation, StepContext,
-    SurfaceInfo,
+    ClearRenderer, Frame, RenderTarget, Renderer, Simulation, StepContext, SurfaceInfo,
 };
 use voxel_engine::input::{KeyCode, MouseButton};
 use voxel_perf_hud::{PanelRenderer, TextBlock, TextLine};
 
-/// What the menu asks the exe to do after the splash/menu window closes.
+/// What the menu asks the boot session to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     /// Stay quit / CI frame limit / window closed.
+    /// Constructed in tests and `enters_play`; runtime Quit calls `request_exit`.
+    #[allow(dead_code)]
     Quit,
     /// Enter the walkable test build (stub New Game until homestead exists).
     NewGame,
     /// Same walkable path for now (newest-save stub).
     Continue,
+}
+
+impl MenuAction {
+    /// New Game / Continue enter play; Quit does not.
+    pub const fn enters_play(self) -> bool {
+        matches!(self, Self::NewGame | Self::Continue)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,21 +94,23 @@ pub struct MenuSnapshot {
     splash_progress: f32,
 }
 
-struct MenuSim {
+/// Simulation for splash → Main Menu. Owned by the boot [`crate::session`].
+pub struct MenuSim {
     phase: Phase,
     splash_ticks: u64,
     splash_duration_ticks: u64,
     selected: usize,
     status: String,
-    outcome: Arc<Mutex<MenuAction>>,
+    /// New Game / Continue — consumed by the session without exiting the loop.
+    play_intent: Arc<Mutex<Option<MenuAction>>>,
     surface_size: Arc<Mutex<(u32, u32)>>,
     logged_menu: bool,
 }
 
 impl MenuSim {
-    fn new(
+    pub fn new(
         skip_splash: bool,
-        outcome: Arc<Mutex<MenuAction>>,
+        play_intent: Arc<Mutex<Option<MenuAction>>>,
         surface_size: Arc<Mutex<(u32, u32)>>,
     ) -> Self {
         let splash_duration_ticks = if skip_splash { 0 } else { 60 }; // ~1 s @ 60 Hz
@@ -110,15 +124,21 @@ impl MenuSim {
             splash_duration_ticks,
             selected: 0,
             status: String::new(),
-            outcome,
+            play_intent,
             surface_size,
             logged_menu: false,
         }
     }
 
-    fn set_outcome(&self, action: MenuAction) {
-        if let Ok(mut guard) = self.outcome.lock() {
-            *guard = action;
+    fn request_quit(&self, step: &StepContext<'_>) {
+        // Quit is the only menu action that ends the one process EventLoop.
+        step.app.request_exit();
+    }
+
+    fn request_play(&self, action: MenuAction) {
+        debug_assert!(action.enters_play());
+        if let Ok(mut guard) = self.play_intent.lock() {
+            *guard = Some(action);
         }
     }
 
@@ -130,13 +150,12 @@ impl MenuSim {
         match Entry::from_index(self.selected) {
             Entry::NewGame => {
                 log::info!("Main Menu: New Game → walkable test build");
-                self.set_outcome(MenuAction::NewGame);
-                step.app.request_exit();
+                // Do not request_exit: winit allows only one EventLoop per process.
+                self.request_play(MenuAction::NewGame);
             }
             Entry::Continue => {
                 log::info!("Main Menu: Continue stub → walkable test build");
-                self.set_outcome(MenuAction::Continue);
-                step.app.request_exit();
+                self.request_play(MenuAction::Continue);
             }
             Entry::LoadSave => {
                 self.status = "Load Save: not available yet".to_owned();
@@ -152,8 +171,7 @@ impl MenuSim {
             }
             Entry::Quit => {
                 log::info!("Main Menu: Quit");
-                self.set_outcome(MenuAction::Quit);
-                step.app.request_exit();
+                self.request_quit(step);
             }
         }
     }
@@ -188,6 +206,19 @@ impl MenuSim {
         } else {
             None
         }
+    }
+
+    /// Selects a menu row (for unit tests).
+    #[cfg(test)]
+    pub fn select_for_test(&mut self, index: usize) {
+        self.selected = index % Entry::ALL.len();
+        self.phase = Phase::MainMenu;
+    }
+
+    /// Activates the current selection (for unit tests).
+    #[cfg(test)]
+    pub fn activate_for_test(&mut self, step: &StepContext<'_>) {
+        self.activate(step);
     }
 }
 
@@ -266,14 +297,15 @@ impl Simulation for MenuSim {
     }
 }
 
-struct MenuRenderer {
+/// Menu clear + atlas text. Also used by the boot session renderer.
+pub struct MenuRenderer {
     clear: ClearRenderer,
     text: PanelRenderer,
     surface_size: Arc<Mutex<(u32, u32)>>,
 }
 
 impl MenuRenderer {
-    fn new(surface: &SurfaceInfo<'_>, surface_size: Arc<Mutex<(u32, u32)>>) -> Self {
+    pub fn new(surface: &SurfaceInfo<'_>, surface_size: Arc<Mutex<(u32, u32)>>) -> Self {
         if let Ok(mut guard) = surface_size.lock() {
             *guard = (surface.width.max(1), surface.height.max(1));
         }
@@ -337,6 +369,29 @@ impl MenuRenderer {
             panel_bg: Some([0.05, 0.07, 0.06, 0.82]),
         }
     }
+
+    /// Draws splash or menu into an existing session frame (any snapshot type).
+    pub fn draw_on_frame<S>(&mut self, frame: &mut Frame<'_, S>, snap: &MenuSnapshot) {
+        if let Ok(mut guard) = self.surface_size.lock() {
+            *guard = (frame.target.width.max(1), frame.target.height.max(1));
+        }
+        self.clear.render(frame);
+        self.encode_text(&mut frame.target, snap);
+    }
+
+    fn encode_text(&mut self, target: &mut RenderTarget<'_>, snap: &MenuSnapshot) {
+        let block = match snap.phase {
+            Phase::Splash => Self::splash_block(snap.splash_progress),
+            Phase::MainMenu => Self::menu_block(snap),
+        };
+        self.text.encode_text_block(
+            target.queue,
+            target.encoder,
+            target.view,
+            (target.width, target.height),
+            &block,
+        );
+    }
 }
 
 impl Renderer<MenuSnapshot> for MenuRenderer {
@@ -347,78 +402,17 @@ impl Renderer<MenuSnapshot> for MenuRenderer {
     }
 
     fn render(&mut self, frame: &mut Frame<'_, MenuSnapshot>) {
-        if let Ok(mut guard) = self.surface_size.lock() {
-            *guard = (frame.target.width.max(1), frame.target.height.max(1));
-        }
-
-        // Golden-hour clear from the engine shell, then menu text on top.
-        self.clear.render(frame);
-
-        let snap = frame.sim.current.as_ref();
-        let block = match snap.phase {
-            Phase::Splash => Self::splash_block(snap.splash_progress),
-            Phase::MainMenu => Self::menu_block(snap),
-        };
-        self.text.encode_text_block(
-            frame.target.queue,
-            frame.target.encoder,
-            frame.target.view,
-            (frame.target.width, frame.target.height),
-            &block,
-        );
-    }
-}
-
-/// Runs splash → Main Menu. Returns the chosen action (Quit on limit / close).
-pub fn run_menu(config: AppConfig) -> Result<MenuAction, ExitCode> {
-    let skip_splash = config.frame_limit.is_some() || config.time_limit.is_some();
-    let outcome = Arc::new(Mutex::new(MenuAction::Quit));
-    let surface_size = Arc::new(Mutex::new((config.width.max(1), config.height.max(1))));
-    let outcome_for_sim = Arc::clone(&outcome);
-    let size_for_sim = Arc::clone(&surface_size);
-    let size_for_render = Arc::clone(&surface_size);
-
-    log::info!(
-        "Voxel-Game {} splash → Main Menu (WP-U01)",
-        env!("CARGO_PKG_VERSION")
-    );
-
-    let result = app::run(
-        config,
-        MenuSim::new(skip_splash, outcome_for_sim, size_for_sim),
-        move |surface: &SurfaceInfo<'_>| {
-            log::info!(
-                "Menu renderer: {}×{} {:?} adapter={}",
-                surface.width,
-                surface.height,
-                surface.format,
-                surface.gpu.adapter_summary().name
-            );
-            MenuRenderer::new(surface, size_for_render)
-        },
-    );
-
-    match result {
-        Ok(reason) => {
-            let action = outcome.lock().map(|g| *g).unwrap_or(MenuAction::Quit);
-            log::info!("Menu exited: {reason:?} → {action:?}");
-            // Frame / time limits are CI smokes: treat as Quit even if a
-            // stale action was set (should not happen).
-            if matches!(reason, ExitReason::FrameLimit) {
-                return Ok(MenuAction::Quit);
-            }
-            Ok(action)
-        }
-        Err(error) => {
-            log::error!("{error}");
-            Err(ExitCode::from(1))
-        }
+        let snap = frame.sim.current.as_ref().clone();
+        self.draw_on_frame(frame, &snap);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxel_engine::app::{AppHandle, StepContext};
+    use voxel_engine::input::InputState;
+    use voxel_engine::threads::Workers;
 
     #[test]
     fn entry_labels_are_english_menu_contract() {
@@ -431,7 +425,50 @@ mod tests {
     }
 
     #[test]
-    fn menu_action_defaults_to_quit() {
-        assert_eq!(MenuAction::Quit, MenuAction::Quit);
+    fn play_actions_enter_play_quit_does_not() {
+        assert!(MenuAction::NewGame.enters_play());
+        assert!(MenuAction::Continue.enters_play());
+        assert!(!MenuAction::Quit.enters_play());
+    }
+
+    #[test]
+    fn continue_and_new_game_do_not_request_event_loop_exit() {
+        let workers = Workers::start(1).expect("workers");
+        let app = AppHandle::detached();
+        let input = InputState::default();
+        let step = StepContext {
+            dt: 1.0 / 60.0,
+            tick: 0,
+            input: &input,
+            app: &app,
+            workers: &workers,
+        };
+
+        let play = Arc::new(Mutex::new(None));
+        let size = Arc::new(Mutex::new((800, 600)));
+        let mut menu = MenuSim::new(true, Arc::clone(&play), size);
+
+        // New Game is index 0.
+        menu.select_for_test(0);
+        menu.activate_for_test(&step);
+        assert!(
+            !app.exit_requested(),
+            "New Game must keep the process EventLoop alive"
+        );
+        assert_eq!(*play.lock().unwrap(), Some(MenuAction::NewGame));
+
+        // Continue is index 1.
+        *play.lock().unwrap() = None;
+        menu.select_for_test(1);
+        menu.activate_for_test(&step);
+        assert!(!app.exit_requested());
+        assert_eq!(*play.lock().unwrap(), Some(MenuAction::Continue));
+
+        // Quit must exit the one EventLoop.
+        menu.select_for_test(5);
+        menu.activate_for_test(&step);
+        assert!(app.exit_requested());
+
+        let _ = workers.shutdown();
     }
 }

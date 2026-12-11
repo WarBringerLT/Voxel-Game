@@ -6,7 +6,7 @@ Stack: Rust, depends on `engine/` (wgpu). Contracts: `docs/ux/*`, `docs/gameplay
 
 ## Splash → Main Menu (WP-U01)
 
-Default boot stays in one process: short splash → **Main Menu** (English).
+Default boot stays in one process **and one winit EventLoop**: short splash → **Main Menu** (English) → New Game / Continue switches into walkable without recreating the loop (`game/src/session.rs`). A second `EventLoop` per process is impossible on winit and was the menu→Continue crash.
 
 | Entry | Action |
 |---|---|
