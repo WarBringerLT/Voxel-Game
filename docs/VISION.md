@@ -27,16 +27,17 @@ House + grass/gold field → free **lawnmower** → **rake/collector** → dump 
 | 11 | MP ≤4 host-auth, Python **:43933**, no auth | **LOCKED** |
 | 12 | Silo: **visual fill**; **£3000 once** at **≥80%** field objective dumped | **LOCKED** |
 | 13 | Networking: **TCP only** | **LOCKED** |
-| 14 | `homestead_01` default envelope **640 m × 640 m** playable | **LOCKED** (raised from 320² for plot/shop density) |
+| 14 | `homestead_01` default envelope **1280 m × 1280 m** playable | **LOCKED** (map-v1 ~2× prior 640²) |
 | 15 | MP session crypto: **X25519 + ChaCha20-Poly1305** + seq replay; framing **VXMP**/zstd/BLAKE3 chunk sync | **LOCKED** (≠ login auth) |
 | 16 | Art direction: golden-hour haze, dense inch foliage, house+barn+red tractor, gold/green/red palette | **LOCKED** — [art/ART_DIRECTION.md](art/ART_DIRECTION.md) |
 | 17 | Realtime **minimap** + full map on **`M`**; FoW **off** in v1 | **LOCKED** — [ux/MAP_UI.md](ux/MAP_UI.md) |
-| 18 | Purchasable irregular **plots**; price by **size × rectangularity**; tiers ~10/15/4–5/3 | **LOCKED** — [gameplay/PLOTS.md](gameplay/PLOTS.md) |
+| 18 | Purchasable irregular **plots**; price by **size × rectangularity**; tiers ~10/15/4–5/3; no fences; sheds on some mid + all large | **LOCKED** — [gameplay/PLOTS.md](gameplay/PLOTS.md) |
 | 19 | Vehicle store + attachment store + mechanic; **config-only** under-hood upgrades (no mesh change v1) | **LOCKED** — [gameplay/SHOPS_AND_UPGRADES.md](gameplay/SHOPS_AND_UPGRADES.md) |
+| 20 | Layout primary ref **07-homestead-map-v1.png**; hills/dips; collection hubs; map art: no labels/vehicles/legend | **LOCKED** — ART_DIRECTION, MAP_UI |
 
 ## Remaining true opens
 
-1. Exact polygon authorship (use map image-gen refs).  
+1. Exact polygon authorship (trace map-v1).  
 2. Keep silo visual fill after £3000 vs reset (default keep).  
 3. Lease fee / plot rate placeholders → balance pass.  
 4. Optional later: TOFU host key pin / blind relay (not v1).  

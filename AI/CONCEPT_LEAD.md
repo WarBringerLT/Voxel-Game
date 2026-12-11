@@ -81,7 +81,7 @@ These are **placeholders** for UI wiring — mark `economy_placeholder = true` i
 
 ### Proposed lock C — homestead layout sketch
 
-Place props so streaming rings and photo mode have readable landmarks. Coordinates in **meters**, origin = map center, +Z north, +X east. Envelope **±320 m** (640×640 playable — updated from ±160 m / 320² once plot/shop density required it). Prefer image-gen orthographic refs in `docs/art/MAP_IMAGE_GEN_PROMPT.md` over the ASCII sketch below for authorship.
+Place props so streaming rings and photo mode have readable landmarks. Coordinates in **meters**, origin = map center, +Z north, +X east. Envelope **±640 m** (**1280×1280** playable — map-v1). **Source of truth:** `docs/art/refs/07-homestead-map-v1.png`. Prefer that image (+ `MAP_IMAGE_GEN_PROMPT.md`) over the outdated ASCII sketch below.
 
 ```
                     N (+Z)

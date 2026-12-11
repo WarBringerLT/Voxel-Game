@@ -6,56 +6,46 @@ Saves **never duplicate** the stock map.
 
 Sole Stage 2+ map until multi-map unlock.
 
-### Default envelope (**UPDATED** — plots/shops pass)
+### Default envelope (**LOCKED** — map-v1 pass)
 
 | Axis | Default | Notes |
 |---|---|---|
-| Horizontal | **640 m × 640 m** playable | Was 320² — too small for ~33 irregular plots + roads + stores; ~4× area |
-| Vertical band | **48 m** useful solids | Headroom for barns / silo |
-| Contents | House, barns/sheds, asphalt + dirt roads, **~10/15/4–5/3** tier plots, bunker silo, vehicle store, attachment store, mechanic | [../gameplay/PLOTS.md](../gameplay/PLOTS.md), [../gameplay/SHOPS_AND_UPGRADES.md](../gameplay/SHOPS_AND_UPGRADES.md), [../art/ART_DIRECTION.md](../art/ART_DIRECTION.md) |
+| Horizontal | **1280 m × 1280 m** playable | **2×** prior 640²; matches owner map-v1 scale |
+| Vertical band | **64 m** useful solids | Headroom for gentle hills + silo tanks |
+| Layout ref | [../art/refs/07-homestead-map-v1.png](../art/refs/07-homestead-map-v1.png) | **Primary** authorship image |
 
-Chunking: [STREAMING.md](STREAMING.md). Budget: [PERFORMANCE.md](PERFORMANCE.md) — 640² raises streaming pressure; keep rim cold; 10–24 GB WS still the target via aggressive LOD + atlas map UI (not a second full-res world).
+### Why 1280 m
 
-### Why not 320 m
+640² still made the SE starter campus feel oversized vs the intended field catalog and collection hubs. Owner iteration: map ~**2× larger**; house/barn read small; dense asphalt + peripheral silos need space. **1280² (~164 ha)** is the design default.
 
-Target sellable catalog ≈ **10 beginner + 15 mid + 4–5 large + 3 huge** plus campus/commercial footprints. At 320² those parcels collapse to toy strips or force dropping the shop yard. **640² (~41 ha)** is the new design default.
+### Contents (from map-v1 + locks)
 
-### Homestead layout sketch (meters, origin = map center, +Z north)
+| Element | Spec |
+|---|---|
+| Starter campus (SE) | Cream house + **one** barn; **no** extra campus sheds; compact |
+| Commercial yard (SW) | Vehicle / attachment / mechanic on asphalt |
+| Roads | **Dense asphalt** network; dirt secondary only |
+| Plots | ~10 beginner / ~15 mid / ~4–5 large / ~3 huge; irregular; **no fences** |
+| Sheds | Some mid + **all** large plots (included in purchase) |
+| Collection points | Grass/bunker silos, wheat, beetroots, other — asphalt access |
+| Terrain | Smooth hills/dips; flat starter fields; no cliffs/holes |
+| Rim | Forest belt; ≥40 m soft skirt |
 
-| Zone | Approx placement | Motif |
-|---|---|---|
-| Farm campus | SE quadrant | Cream house, brown barn, sheds, mower pad |
-| Starter **field objective** | N of campus | A★ grass/gold; owned at start |
-| Bunker silo | N edge of objective | Horizontal concrete bunker |
-| Asphalt spine | W–E / N–S ladder | Links campus ↔ commercial yard |
-| Dirt double-tracks | Into fields | Art-ref ruts; cut plot edges |
-| Commercial yard | W / SW on asphalt | Vehicle store, attachment store, mechanic |
-| Beginner plots | Near campus + dirt spurs | ~10 |
-| Mid plots | Mid ring | ~15 |
-| Large plots | Outer workable belt | ~4–5 |
-| Huge plots | N / NW rim inward of haze skirt | ~3 |
-| Tree / haze skirt | ≥40 m from edge | No buyable critical POIs |
+Detail: [../gameplay/PLOTS.md](../gameplay/PLOTS.md) · [../gameplay/SHOPS_AND_UPGRADES.md](../gameplay/SHOPS_AND_UPGRADES.md) · [../ux/MAP_UI.md](../ux/MAP_UI.md).
 
-Exact polygons via WP-C02 + [../art/MAP_IMAGE_GEN_PROMPT.md](../art/MAP_IMAGE_GEN_PROMPT.md) layout refs.
+Chunking: [STREAMING.md](STREAMING.md). Perf: [PERFORMANCE.md](PERFORMANCE.md) — 1280² is streaming-heavy; atlas map UI; aggressive LOD; keep 10–24 GB WS target.
 
-### Field objective (save fields)
+### Field objective / economy save fields
 
-- `objective_grass_liters`  
-- `dumped_objective_liters`  
-- `silo_stored_liters`, `silo_capacity_liters`  
-- `silo_reward_paid`  
-- Per-plot ownership flags (deltas only — boundaries stay stock)
-
-See [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md) · [../gameplay/PLOTS.md](../gameplay/PLOTS.md).
+- `objective_grass_liters`, `dumped_objective_liters`  
+- `silo_stored_liters`, `silo_capacity_liters`, `silo_reward_paid`  
+- Per-plot ownership + `includes_shed` already in stock  
+- Collection-point fill meters (Stage 3+)
 
 ## Save deltas
 
-Edits, piles, vehicles (tank liters, upgrades), economy, plot ownership, objective/silo flags — **not** stock bricks, plot polygons, settings, or airborne debris (force-settle).
-
-Load: stock by id → stream → apply deltas.
-
-Coop: host slot is truth.
+Edits, piles, vehicles (stats/upgrades), economy, plot ownership — **not** stock bricks, plot polygons, shed meshes, atlas, or airborne debris.
 
 ## Related
 
-[../ux/SAVES.md](../ux/SAVES.md) · [../ux/MAP_UI.md](../ux/MAP_UI.md) · [../multiplayer/ARCHITECTURE.md](../multiplayer/ARCHITECTURE.md)
+[../ux/SAVES.md](../ux/SAVES.md) · [../art/MAP_IMAGE_GEN_PROMPT.md](../art/MAP_IMAGE_GEN_PROMPT.md) · [../multiplayer/ARCHITECTURE.md](../multiplayer/ARCHITECTURE.md)

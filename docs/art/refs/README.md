@@ -11,5 +11,6 @@ Owner-provided stills that define the **look target** for Voxel-Game.
 | [04-tractor-hills-haze.png](04-tractor-hills-haze.png) | Third-person tractor, rolling hills, heavy haze |
 | [05-tractor-barn-house.png](05-tractor-barn-house.png) | Third-person toward house+barn through yellow crop |
 | [06-path-fields-fp.png](06-path-fields-fp.png) | First-person dirt track between meadow + gold field |
+| [07-homestead-map-v1.png](07-homestead-map-v1.png) | **Primary** orthographic layout — 1280² authorship baseline |
 
 Originals also live in the Project store `media/art-refs/` (keep intact).

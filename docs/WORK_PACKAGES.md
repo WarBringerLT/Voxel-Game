@@ -135,7 +135,7 @@ Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully
 ### WP-U05 — Profile username create/change
 
 ### WP-U06 — Minimap + full map on `M`
-- **Docs:** MAP_UI.md (FoW off v1; owned/unowned colours; whole 640² map)  
+- **Docs:** MAP_UI.md (FoW off v1; owned/unowned colours; whole **1280²** map; no atlas labels/fences/vehicles)  
 - **Done when:** realtime minimap; `M` toggles full atlas map; player/vehicle/shop markers  
 - **Depends on:** U01, C05 atlas stub (or flat colour fallback)  
 - **Parallel-safe:** with G* after HUD shell exists
@@ -275,7 +275,7 @@ Docs lane: `docs/multiplayer/{PROTOCOL,PACKET_DESIGN,SECURITY,ARCHITECTURE,UX}.m
 
 ### WP-C05 — Map atlas bake
 - **Docs:** MAP_UI.md  
-- **Done when:** top-down atlas for 640² feeds minimap/full map  
+- **Done when:** top-down atlas for **1280²** feeds minimap/full map (align to map-v1)  
 
 ### WP-C02 note — plot polygons
 Author ~10/15/4–5/3 tiers; use [art/MAP_IMAGE_GEN_PROMPT.md](art/MAP_IMAGE_GEN_PROMPT.md).

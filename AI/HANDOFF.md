@@ -2,17 +2,12 @@
 
 ## Current
 
-- Branch: `cursor/plots-map-shops-upgrades-82df` (docs-only from `main` @ `55edaac`).
-- Scope: plots / map UI / shops / upgrades / 640² envelope / map image-gen prompts.
-- `main` already has Stage 0 art + AI requirements (PRs #1/#2 merged).
+- PR #4: https://github.com/WarBringerLT/Voxel-Game/pull/4 — `cursor/plots-map-shops-upgrades-82df`
+- Map-v1 locked: `docs/art/refs/07-homestead-map-v1.png`; envelope **1280×1280 m**
+- Tracker: **VG-4 should remain For Review** after this docs push (awaiting owner merge/ack)
 
-## Next for other agents
+## Next
 
-1. Owner: generate layout images from `docs/art/MAP_IMAGE_GEN_PROMPT.md` PRIMARY prompt.  
-2. Owner ack D20 (silo keep-fill) still open.  
-3. Do **not** start Stage 1 engine code until WP-D01 / owner says go.  
-4. When coding: WP-U06 map shell can parallel late Stage 2; G07–G09 are Stage 3–4.
-
-## Claims
-
-- This branch owns docs for plots/map/shops until PR merges.
+1. Owner review/merge PR #4.  
+2. Trace polygons from map-v1 (WP-C02).  
+3. No Stage 1 code until owner says go.

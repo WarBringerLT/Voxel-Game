@@ -47,11 +47,13 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 ## World & saves
 
 - Saves **reference a stock map** and store **player deltas only**; **never duplicate** stock maps per save.
-- One Stage 2 map: **`homestead_01`**, default envelope **640 × 640 m** (raised for plot/shop density).
+- One Stage 2 map: **`homestead_01`**, default envelope **1280 × 1280 m** (map-v1 ~2× prior 640 plan).
+- **Primary layout image:** `docs/art/refs/07-homestead-map-v1.png`.
 - Capacity UI = **liters** first (kg optional later via settings).
-- **Bunker silo** = flat concrete **horizontal** silo (naming).
-- **Map UI:** realtime minimap + full map on **`M`**; fog-of-war **off** in v1.
-- **Plots:** purchasable irregular fields; price by **size** and **rectangularity**; ~10 beginner / ~15 mid / ~4–5 large / ~3 huge.
+- **Bunker / collection:** grass bunker silos + wheat/beet/other hubs on asphalt.
+- **Map UI:** realtime minimap + full map on **`M`**; FoW **off**; map art: **no** fences, labels/ha, vehicles, or bottom legend.
+- **Plots:** purchasable irregular fields; price by **size** and **rectangularity**; ~10 / ~15 / ~4–5 / ~3; sheds on some mid + all large (in purchase); compact SE starter (house + one barn).
+- **Terrain:** smooth hills/dips; flat starter fields; no cliffs/holes.
 - **Shops:** vehicle store, attachment store, mechanic; lease early → buy later.
 - **Upgrades:** config-only under-hood (speed, torque, fuel capacity, efficiency) — **no mesh change** in v1.
 
@@ -89,12 +91,13 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 | 11 | MP ≤4, host-auth, Python **:43933**, no auth |
 | 12 | Silo visual fill; **£3000 once** at **≥80%** field objective |
 | 13 | Net **TCP only** |
-| 14 | Envelope **640×640 m** default |
+| 14 | Envelope **1280×1280 m** default |
 | 15 | Lease early → buy later (document now) |
 | 16 | Art: golden-hour dense pastoral; house+barn+red tractor — `docs/art/` |
 | 17 | Minimap + full map **`M`**; FoW off v1 |
-| 18 | Plots: size × rectangularity; tiers ~10/15/4–5/3 |
+| 18 | Plots: size × rectangularity; tiers ~10/15/4–5/3; no fences; shed rules |
 | 19 | Vehicle + attachment stores + mechanic; config-only upgrades |
+| 20 | Layout ref map-v1; hills; collection hubs; map-art cleanliness |
 
 ## Still open (owner must confirm lead proposals)
 

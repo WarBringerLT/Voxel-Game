@@ -15,7 +15,7 @@ Stage 6   Polish; optional FoW setting; mesh upgrade tiers; ferment/compact
 
 ## Locked decisions
 
-See [VISION.md](VISION.md). Includes **640×640 m** `homestead_01`, minimap + **`M`**, plot tiers, shops/mechanic config upgrades.
+See [VISION.md](VISION.md). Includes **1280×1280 m** `homestead_01` (map-v1), minimap + **`M`**, plot tiers, shops/mechanic config upgrades.
 
 ## Remaining opens
 
@@ -31,7 +31,7 @@ Contracts, research, Windows bats, `AI/`, art direction, **plots / map UI / shop
 
 ## Stage 1 — Engine
 
-Rust+wgpu; 8³; march; skips; LOD; cascade shadows; leave-world debris; profiling on 3060; streaming fit for **640²**.
+Rust+wgpu; 8³; march; skips; LOD; cascade shadows; leave-world debris; profiling on 3060; streaming fit for **1280²**.
 
 ## Stage 2 — A★ single-player
 

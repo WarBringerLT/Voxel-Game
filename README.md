@@ -15,7 +15,7 @@ Farming sim on a **custom cube-first** engine (**Rust + wgpu**) — inch cubes, 
 | Shadows | **Cascaded heightfield/brick-mip** default |
 | MP | ≤4, host-auth, Python **:43933**, **TCP only**, no auth yet |
 | Silo | Visual fill; **£3000 once** at **≥80%** field objective dumped |
-| Map envelope | **`homestead_01` 640×640 m** default |
+| Map envelope | **`homestead_01` 1280×1280 m** default |
 
 Windows helpers: [scripts/windows/README.md](scripts/windows/README.md).
 

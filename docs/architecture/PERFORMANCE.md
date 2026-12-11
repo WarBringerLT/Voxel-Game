@@ -118,12 +118,13 @@ Crowd → GPU plans; field-scale → mass piles ([PHYSICS.md](PHYSICS.md)).
 
 ---
 
-## Map size 640×640 m
+## Map size 1280×1280 m
 
-Envelope raise (from 320²) increases chunk count ~4×. Contracts unchanged in spirit:
+Envelope is **~16×** the original 320² area (4× linear vs 320; 2× vs interim 640). Contracts:
 
 - Stream rim cold; do not keep entire fine brick set warm.  
 - Map UI uses **atlas**, not a second march.  
+- Gentle hills are LOD-visible height, not cliff meshes.  
 - Profile working set still **10–24 GB** target — cut LOD / residency before raising the ceiling.
 
 ## Dense foliage (art direction)

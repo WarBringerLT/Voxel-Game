@@ -78,22 +78,23 @@ Tractor third-person is a **core fantasy camera**, not a debug afterthought.
 
 ## Content motifs (homestead_01 target)
 
-Must read in the starter map / Stage 2–5 content (**640×640 m** envelope):
+**Primary layout ref:** [refs/07-homestead-map-v1.png](refs/07-homestead-map-v1.png). Envelope **1280×1280 m**.
 
-- **House** (cream + red roof) + **barn** (brown + red roof) + extra **sheds**  
-- **Red tractor** (and later implements) on asphalt apron  
-- **Asphalt** spine + **dirt double-track** field lanes (roads cut irregular plots)  
-- Dense **wheat / gold crop** + grass fields across tiered **plots**  
-- **Vehicle store**, **attachment store**, **mechanic** garage (commercial yard)  
-- **Bunker silo** (flat horizontal concrete) by A★ objective field  
-- **Sunflower** or similar tall gold block  
-- **Pumpkin patch** on dark soil  
-- **Wildflowers** in green meadow  
-- Landmark **trees** (birch, willow-like, tall poplars)  
-- Gentle **rolling hills** + strip fields fading into haze  
-- Fence lines around irregular parcels (simple posts/rails)
+Must read in the starter map / Stage 2–5 content:
 
-Layout authorship aid: [MAP_IMAGE_GEN_PROMPT.md](MAP_IMAGE_GEN_PROMPT.md) (orthographic top-down prompts).
+- **Compact SE starter:** cream house + **one** barn (red roofs) — **no** extra campus sheds  
+- **Field sheds** on some mid + **all** large plots (sold with land)  
+- **Red tractor** in-game (not on map **art**)  
+- **Dense asphalt** road network (dirt secondary); roads cut irregular plots  
+- **No fence lines** around plots  
+- Dense **wheat / gold** + grass beginners; beet / other crop collection hubs  
+- **Vehicle / attachment / mechanic** commercial yard (SW)  
+- **Collection points:** grass/bunker silos, wheat, beetroots, other — asphalt access  
+- Forest rim, wildflower meadows, optional pumpkin accent  
+- **Smooth hills/dips** (LOD-visible); flat starter fields; no cliffs/holes  
+
+Map **art** rules: no labels/ha text, no vehicles, no bottom legend — [MAP_UI.md](../ux/MAP_UI.md).  
+Prompts: [MAP_IMAGE_GEN_PROMPT.md](MAP_IMAGE_GEN_PROMPT.md).
 
 ---
 

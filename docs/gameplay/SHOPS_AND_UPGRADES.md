@@ -11,27 +11,28 @@ Map markers: [../ux/MAP_UI.md](../ux/MAP_UI.md). Land sales: [PLOTS.md](PLOTS.md
 
 ### Buildings / yards (prebuilt voxels)
 
+Align to [../art/refs/07-homestead-map-v1.png](../art/refs/07-homestead-map-v1.png).
+
 | POI | Motif | Notes |
 |---|---|---|
-| Farmhouse | Cream + red roof | Spawn / save flavour |
-| Main barn | Brown plank + red roof | Storage read; art lock |
-| Extra **sheds** (2–4) | Smaller brown/metal | Equipment parking |
-| **Vehicle store** | Glass/showfront + asphalt apron | Dealership yard |
-| **Attachment store** | Warehouse bay | Implements / collectors |
-| **Mechanic** | Garage door + oil stains | Upgrades UI + service |
-| Bunker silo | Flat horizontal concrete | A★ dump |
-| Optional office/plot board | Small kiosk | Property listings |
+| Farmhouse + **one** barn | Cream / brown + red roofs | Compact SE starter — **no** extra campus sheds |
+| **Field sheds** | Small red-roof | On some mid + **all** large plots (land purchase) |
+| **Vehicle store** | Long halls + asphalt apron | SW commercial yard |
+| **Attachment store** | Warehouse bay | Same yard |
+| **Mechanic** | Garage | Same yard |
+| **Collection hubs** | Bunker silos, grain tanks, crop tips | Spread map-wide; grass/wheat/beet/other |
+| Optional plot board | Kiosk | Property listings |
 
-All are **stock props** (multi-cube models / voxel builds) — not runtime-generated.
+All are **stock props** — not runtime-generated. Map **art** draws empty aprons (**no** vehicles).
 
 ### Roads
 
 | Type | Use |
 |---|---|
-| **Asphalt** | Spine between stores, barn campus, map crossroads |
-| **Dirt double-track** | Field access, pastoral lanes (art refs) |
+| **Asphalt** (primary) | Dense multi-artery network; every plot & collection hub paved access |
+| **Dirt** (secondary) | Minor pastoral accents only |
 
-Roads **cut plot boundaries** (irregular fields). Road solids use palette IDs (extend BLOCKS: e.g. `asphalt`, keep `dirt_track`).
+Roads **cut plot boundaries**. **No fence lines.** Palette: `asphalt`, `dirt_track`, `concrete_silo`.
 
 ---
 

@@ -1,71 +1,76 @@
 # Homestead map — image-generation prompts
 
-**Purpose:** Paste-ready prompts to generate a **clear orthographic top-down** layout reference for authoring `homestead_01` (plots, roads, buildings).  
-**Not** shipping art — design/layout aid. Match [ART_DIRECTION.md](ART_DIRECTION.md) palette & motifs.
+**Purpose:** Paste-ready prompts for orthographic top-down layout refs.  
+**Primary locked layout:** [refs/07-homestead-map-v1.png](refs/07-homestead-map-v1.png) — treat as homestead_01 authorship baseline; iterate from it, do not restart from blank unless regenerating intentionally.
 
-Also mirrored at Project store: `/cursor/stores/self/docs/map-image-gen-prompt.md`.
+Also mirrored: `/cursor/stores/self/docs/map-image-gen-prompt.md`.
 
-**Map contract:** 640×640 m playable; ~10 beginner + ~15 mid + ~4–5 large + ~3 huge irregular plots; asphalt + dirt roads; house, barns/sheds, bunker silo, vehicle store, attachment store, mechanic.
-
----
-
-## PRIMARY (paste this first)
-
-```
-Create a single ultra-clear orthographic top-down farm layout diagram of an entire 640 by 640 meter homestead, viewed straight down from infinite height like an engineering site plan mixed with a cozy voxel farming game overview. No horizon, no perspective foreshortening, no angled 45-degree isometric: true top-down orthographic only. Center the map in frame with a thin margin. North is up. Style: dense inch-scale voxel pastoral farm, readable blocky voxels, saturated golden-hour warmth even in top-down (warm gold crops, lush greens, cream farmhouse, brown barns, bright red roofs, red tractor parked on asphalt, dirt double-track ruts). Soft long shadow stamps slightly offset to the east-southeast so volumes read, plus a gentle warm haze only at the far rim — do not obscure plot boundaries.
-
-LAYOUT REQUIREMENTS (must all appear, labeled with tiny clean sans-serif tags if possible):
-1) ROAD NETWORK: a continuous dark asphalt spine forming a loose “H” or “ladder” through the map connecting a commercial yard to the farm campus; secondary light-brown dirt double-track lanes branching into fields; roads must cut and clip field edges so many plots are irregular (L-shapes, trapezoids, road-notched rectangles), not a perfect grid.
-2) FARM CAMPUS (southeast quadrant preference): cream farmhouse with red roof; large brown barn with red roof; 2–4 smaller sheds; lawnmower pad; short dirt apron.
-3) BUNKER SILO: flat horizontal concrete rectangle (top view looks like a long capsule/rect bunker), placed near the primary starter grass/gold FIELD OBJECTIVE plot north of campus.
-4) COMMERCIAL YARD (west or southwest along asphalt): VEHICLE STORE with show-apron; ATTACHMENT STORE warehouse bay; MECHANIC garage; small parking chevrons on asphalt.
-5) FIELD PLOTS: paint approximately 33 farmland parcels with visible fence-line borders:
-   - ~10 small BEGINNER plots (tight, cheaper-looking, near campus/dirt lanes)
-   - ~15 MID plots (medium, mixed shapes, some road-cut)
-   - ~4–5 LARGE plots
-   - ~3 HUGE plots (dominant fields toward the north/west rim)
-   One mid/large plot beside the silo is the starter objective field — denser saturated gold-green grass texture.
-6) COLOUR CODING FOR AUTHORSHIP: owned-looking starter campus fields in richer green; for-sale fields in warm gold-tan with subtle hatch; locked tree-belt rim in muted grey-green. Keep borders crisp for tracing into polygons.
-7) LANDSCAPE: gentle rolling value changes, birch/white trunk clusters along borders, wildflower speckles in meadows, optional tiny pumpkin patch, no rivers required. Leave ≥40 m soft haze skirt at the outer edge with no critical buildings.
-
-PALETTE LOCK: crop gold #EBB400–#F2D45C, deep grass #3F7D3A–#4B631C, leaf #8DA135, tractor/roof red #D10000–#C43C2C, house cream #F0E6D4, barn wood #6B4423, dirt track #6B5A45, asphalt dark grey, silo concrete light grey, haze #D6C78F.
-
-QUALITY: high resolution, sharp edges, diagram-legible, game-design reference sheet, not photoreal satellite, not muddy, not cyberpunk, not purple neon, not isometric dollhouse tilt. Single image composition, whole map readable at a glance, plot count roughly matching the tiers above.
-```
+**Map contract (post map-v1 iteration):** **1280×1280 m**; ~10/15/4–5/3 plot tiers; dense **asphalt**; smooth hills/dips; collection hubs; compact SE starter (house + one barn, **no** extra campus sheds); sheds on some mid + all large; **no fences, no labels/ha text, no vehicles, no bottom legend**.
 
 ---
 
-## Variation A — cooler authorship / schematic overlay
+## PRIMARY (bake iteration locks — paste this)
 
 ```
-Orthographic top-down 640×640 m voxel farm map, north up, entire homestead in frame. Same content as a farming-sim layout bible: asphalt H-spine, dirt double-tracks cutting irregular fields, cream house + brown barn + sheds SE, horizontal bunker silo by starter gold-green field, vehicle store + attachment store + mechanic on asphalt yard. Emphasize SCHEMATIC clarity: slightly flatter lighting, stronger black fence outlines, numbered plot callouts 01–33 grouped by size (10 small, 15 medium, 5 large, 3 huge), dashed overlays for road centerlines, legend block in the corner (Owned / For sale / Locked / Stores / Silo). Dense voxel texture still visible inside plots but subordinate to boundaries. Golden-hour tint mild. No isometric angle. No fog-of-war. Clean readable design document illustration.
+Create a single ultra-clear orthographic top-down farm layout of an entire 1280 by 1280 meter homestead (about twice the feel of a 640 m map), viewed straight down with zero perspective and zero isometric tilt. North is up. Dense inch-scale voxel pastoral style, saturated golden-hour warmth: gold wheat carpets, lush green starter meadows, cream farmhouse, brown/red-roof barn, bright red field sheds, dark asphalt roads, concrete bunker silos and silver grain tanks, deep forest rim. Soft long shadow stamps to reveal gentle hills and dips. Warm haze only at the far forest rim.
+
+HARD RULES (do not violate):
+- NO fence lines around fields.
+- NO text, NO labels, NO hectare numbers, NO bottom legend, NO watermark, NO UI chrome.
+- NO vehicles, tractors, cars, or machines sitting on roads or yards (empty asphalt aprons OK).
+- NO cliff faces, sinkholes, or broken terrain — only smooth natural hills and shallow dips.
+- Starter/small green fields near the house stay FLAT; larger gold fields may roll over gentle slopes.
+
+LAYOUT (match the locked map-v1 spirit):
+1) SCALE: vast countryside; starter base in the BOTTOM-RIGHT must feel SMALL relative to the whole map.
+2) STARTER CAMPUS (SE): only a cream house with red roof + ONE matching barn/red-roof farm building + tiny garden. REMOVE extra sheds from the starter campus.
+3) ASPHALT: many more asphalt roads — a dense connected network (multiple N–S and E–W arteries, T and cross intersections) with paved spurs into fields and hubs. Dirt tracks optional as minor accents only; asphalt dominates.
+4) COMMERCIAL YARD (SW): large paved vehicle store / attachment store / mechanic complex with long red-roof halls — no vehicles drawn.
+5) COLLECTION POINTS spread across the map, each with asphalt access: grass/bunker silos (horizontal concrete bunkers + vertical tanks), cultivated wheat intake, beetroot/root intake, and at least one other FS-like crop tip. Place hubs toward edges/corners as readable industrial pads (e.g. silo clusters, processing domes) without labels.
+6) FIELD PLOTS (~33 irregular parcels, road-cut, organic shapes):
+   - ~10 small BEGINNER green plots around starter (flat)
+   - ~15 MID gold/green plots — SOME include a single small red-roof shed on the plot
+   - ~4–5 LARGE gold plots — EVERY large plot includes a field shed
+   - ~3 HUGE dominant fields toward outer belts
+7) TREES: dense forest border + clumps between fields; rocky outcrops OK if soft.
+8) COLOUR: crop gold #EBB400–#F2D45C, grass #3F7D3A–#4B631C, roof/shed red #C43C2C–#D10000, house cream #F0E6D4, asphalt dark grey, silo concrete/silver, forest deep green, haze #D6C78F.
+
+QUALITY: high-res, sharp parcel edges for tracing, diagram-legible voxel farm overview, not photoreal satellite, not cyberpunk, not purple, not isometric dollhouse. Single full-map image, no legend bar.
 ```
 
 ---
 
-## Variation B — denser crops / postcard top-down
+## Variation A — hill emphasis
 
 ```
-True orthographic aerial top-down of a lush dense inch-voxel farm countryside square 640 meters on a side, north up. Carpet-like gold wheat and green meadows filling irregular road-cut parcels (~10 tiny, ~15 medium, ~5 large, ~3 huge fields), dirt ruts and asphalt spine, red-roof cream house and brown barn cluster, concrete bunker silo, commercial strip with vehicle dealership, attachment warehouse, mechanic garage, tiny red tractor on the apron. Rich saturated pastoral postcard colours, soft eastern shadow stamps for depth, warm rim haze only, crisp parcel borders still traceable. Not photoreal, not isometric, not low-poly desert. Whole map visible, celebration of golden-hour farming fantasy from directly above.
+Same rules as PRIMARY (1280×1280, orthographic, no fences/text/vehicles/legend). Emphasize smooth rolling hills and shallow valleys across mid/large gold fields with soft shadow modeling; keep SE beginner greens perfectly flat. Dense asphalt grid unchanged. Collection silos and SW commercial yard present. Voxel pastoral golden-hour palette.
 ```
 
 ---
 
-## Variation C — infrastructure-first (roads & POIs)
+## Variation B — collection-hub clarity
 
 ```
-Orthographic engineering-style top-down farm map 640×640 m, north up, prioritizing infrastructure readability for game greybox. Thick asphalt routes forming campus-to-dealership connectivity; thinner dirt double-tracks into fields; POIs as simple labelled footprints: HOUSE, BARN, SHED×3, BUNKER SILO, VEHICLE STORE, ATTACHMENT STORE, MECHANIC. Fields shown as pastel polygons with irregular road notches — about 33 parcels in four size classes (10/15/5/3). Minimal foliage noise so roads and building pads dominate; still use voxel-farm palette (cream, barn brown, roof red, gold/green fields, asphalt grey). Straight-down camera only, high contrast edges, layout authorship sheet.
+Orthographic 1280×1280 voxel farm map, PRIMARY rules. Prioritize readable collection hubs: distinct bunker silo pads, grain tanks, beet/wheat intake yards on asphalt spurs at multiple map edges; still no labels/text. Starter SE compact (house+one barn only). Sheds on some mid and all large plots. No fences, no vehicles, no legend.
+```
+
+---
+
+## Variation C — asphalt density pass
+
+```
+Orthographic top-down 1280×1280 m voxel homestead, PRIMARY hard rules. Maximize connected asphalt coverage (ladder/grid with diagonals only if natural) so every plot and every collection point has paved access. Reduce dirt tracks to near-zero. Compact SE campus, SW dealership, peripheral silos, ~10/15/4–5/3 fields, sheds on some mid + all large, gentle hills, no fences/labels/vehicles/legend.
 ```
 
 ---
 
 ## Usage notes
 
-1. Run **PRIMARY** first; use A/B/C if boundaries or POIs are weak.  
-2. Trace plot polygons in world meters (origin = map center, +Z north, +X east).  
-3. Do not paste generated pixels into the shipping game — rebuild as voxels / atlas per ART_DIRECTION.  
-4. If a model ignores “orthographic,” prepend: `Camera: strict top-down orthographic, pitch −90°, FOV orthographic, zero perspective.`
+1. Prefer iterating from **07-homestead-map-v1.png** + PRIMARY locks over a blank regen.  
+2. Trace plots in meters (origin center, +Z north, +X east) into WP-C02 data.  
+3. Never ship generated pixels as final art — rebuild voxels/atlas per ART_DIRECTION.  
+4. Camera rescue prefix: `strict top-down orthographic, pitch −90°, zero perspective.`
 
 ## Related
 
-[ART_DIRECTION.md](ART_DIRECTION.md) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [../gameplay/PLOTS.md](../gameplay/PLOTS.md) · [../ux/MAP_UI.md](../ux/MAP_UI.md)
+[ART_DIRECTION.md](ART_DIRECTION.md) · [refs/07-homestead-map-v1.png](refs/07-homestead-map-v1.png) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md) · [../gameplay/PLOTS.md](../gameplay/PLOTS.md)
