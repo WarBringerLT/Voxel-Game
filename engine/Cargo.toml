@@ -1,0 +1,15 @@
+[package]
+name = "voxel_engine"
+description = "Voxel-Game cube-first engine (Rust + wgpu on Vulkan)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = "0.4"
+pollster = "1"
+thiserror = "2"
+# Vulkan is the only compiled backend: the stack lock is "Rust + wgpu (Vulkan)"
+# (docs/ux/SETTINGS.md), so DX12/GL/Metal are left out on purpose.
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan"] }

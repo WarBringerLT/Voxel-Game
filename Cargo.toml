@@ -1,0 +1,19 @@
+# Voxel-Game Cargo workspace (WP-E01). Layout rules: docs/architecture/REPO_LAYOUT.md.
+#
+# Adding a crate does not require editing this file: put it in one of the
+# glob directories below. Every subdirectory of a glob directory must be a
+# Cargo package, because Cargo fails on a glob match that has no Cargo.toml.
+[workspace]
+resolver = "3"
+members = [
+    "engine",
+    "game",
+    "engine/crates/*",
+    "tools/crates/*",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+publish = false
