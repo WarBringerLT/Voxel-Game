@@ -1193,9 +1193,41 @@ enum TreeKind {
     Conifer,
 }
 
-/// Leaf puffs (3–5 cube clumps) scattered through an ellipsoid crown.
-/// Same as the original deciduous look; radius is capped a bit so tips stay
-/// closer to the tree (less floating air) without turning into a solid bubble.
+/// Dense connected leaf ball (solid discs). Rays stop at the surface instead
+/// of threading gaps between scattered puffs. One *cluster* in a multi-cluster
+/// crown — not a single full-tree bubble.
+fn leaf_cluster(
+    world: &mut BrickMap,
+    cx: i32,
+    cy: i32,
+    cz: i32,
+    radius: i32,
+    ids: [u16; 2],
+    seed: i32,
+) {
+    let r = radius.max(4);
+    let mut dy = -r;
+    while dy <= r {
+        let t = dy as f32 / r as f32;
+        // Slight radius jitter so stacked discs don't read as one smooth sphere.
+        let j = 0.88 + 0.2 * hash01(cx, dy, cz, seed as u32);
+        // Keep a minimum width near the poles so the tip isn't a pin that
+        // lets a trunk stub read as sticking out.
+        let w = ((r as f32 * (1.0 - t * t).max(0.0).sqrt()) * j)
+            .max(r as f32 * 0.28)
+            .max(3.0) as i32;
+        let id = if hash01(cx, dy, cz, seed as u32 + 1) < 0.55 {
+            ids[0]
+        } else {
+            ids[1]
+        };
+        // Full disc (not a cross) so the cluster is opaque to rays.
+        fill(world, [cx - w, cy + dy, cz - w], [2 * w, 2, 2 * w], id);
+        dy += 2;
+    }
+}
+
+/// Leaf puffs (3–5 cube clumps) scattered through an ellipsoid crown (oak fill).
 #[allow(clippy::too_many_arguments)]
 fn crown(
     world: &mut BrickMap,
@@ -1213,8 +1245,6 @@ fn crown(
         let u = hash01(cx, i, cz, seed as u32);
         let v = hash01(cx, i, cz, seed as u32 + 1);
         let w = hash01(cx, i, cz, seed as u32 + 2);
-        // Uniform in the ellipsoid, biased to the outer shell (leaves are
-        // on the outside of a crown).
         let a = u * std::f32::consts::TAU;
         let cos_t = v * 2.0 - 1.0;
         let sin_t = (1.0 - cos_t * cos_t).sqrt();
@@ -1264,9 +1294,10 @@ fn plant_tree(
     let sc = |v: f32| (v * scale) as i32;
     match kind {
         TreeKind::Birch => {
-            let h = sc(330.0);
+            // Trunk ends under the canopy — no white pole poking out the top.
+            let h = sc(220.0);
             fill(world, [x - 6, base - 4, z - 6], [12, h, 12], p.birch);
-            for y in (base..base + h).step_by(9) {
+            for y in (base..base + h * 75 / 100).step_by(9) {
                 if hash01(x, y, z, 31) < 0.7 {
                     let (min, size) = match (hash01(x, y, z, 32) * 4.0) as i32 {
                         0 => ([x - 6, y, z - 3], [1, 3, 6]),
@@ -1277,65 +1308,71 @@ fn plant_tree(
                     fill(world, min, size, p.log);
                 }
             }
-            let cy = base + h * 62 / 100;
+            let cy = base + h + sc(8.0);
+            let ids = [p.leaves, p.vine];
+            // Short branches; tips stay near the trunk so clusters overlap.
             for b in 0..7 {
                 let a = b as f32 / 7.0 * std::f32::consts::TAU + hash01(x, b, z, 33);
-                let y0 = base + h * 40 / 100 + b * sc(18.0);
-                let r = sc(60.0) as f32;
-                branch(
-                    world,
-                    [x, y0, z],
-                    [
-                        x + (a.cos() * r) as i32,
-                        y0 + sc(50.0),
-                        z + (a.sin() * r) as i32,
-                    ],
-                    4,
-                    p.birch,
-                );
+                let y0 = (base + h * 55 / 100 + b * sc(8.0)).min(base + h - 10);
+                let r = sc(36.0) as f32 * (0.85 + 0.25 * hash01(x, b, z, 35));
+                let tip = [
+                    x + (a.cos() * r) as i32,
+                    (y0 + sc(10.0)).min(cy - sc(4.0)),
+                    z + (a.sin() * r) as i32,
+                ];
+                branch(world, [x, y0, z], tip, 4, p.birch);
+                let cr = sc(28.0) + (hash01(x, b, z, 36) * sc(6.0) as f32) as i32;
+                leaf_cluster(world, tip[0], tip[1], tip[2], cr, ids, x ^ (z + b));
             }
-            // Original puff crown, ~12% tighter so tips don't float as far.
-            crown(
+            // Fat overlapping clusters — connected canopy, trunk tip buried.
+            leaf_cluster(world, x, cy + sc(6.0), z, sc(48.0), ids, x ^ z);
+            leaf_cluster(world, x, cy - sc(18.0), z, sc(42.0), ids, x ^ (z + 1));
+            for i in 0..6 {
+                let a = i as f32 / 6.0 * std::f32::consts::TAU + hash01(x, i, z, 37);
+                let rr = sc(22.0) as f32 * (0.55 + 0.45 * hash01(x, i, z, 38));
+                let px = x + (a.cos() * rr) as i32;
+                let pz = z + (a.sin() * rr) as i32;
+                let py = cy - sc(12.0) + (hash01(x, i, z, 39) * sc(22.0) as f32) as i32;
+                let cr = sc(28.0) + (hash01(x, i, z, 40) * sc(8.0) as f32) as i32;
+                leaf_cluster(world, px, py, pz, cr, ids, x ^ (z * 3 + i));
+            }
+            // Last pass: overwrite the trunk tip with leaves so no white pole.
+            fill(
                 world,
-                x,
-                cy,
-                z,
-                sc(68.0) as f32,
-                sc(105.0) as f32,
-                sc(2400.0),
-                [p.leaves, p.vine],
-                x ^ z,
-                22.0 * scale,
+                [x - 8, base + h - sc(4.0), z - 8],
+                [16, sc(55.0), 16],
+                p.leaves,
             );
         }
         TreeKind::Oak => {
             let h = sc(150.0);
             fill(world, [x - 10, base - 4, z - 10], [20, h, 20], p.log);
-            let cy = base + h + sc(60.0);
+            let cy = base + h + sc(50.0);
+            let ids = [p.vine, p.leaves];
             for b in 0..6 {
                 let a = b as f32 / 6.0 * std::f32::consts::TAU + hash01(x, b, z, 34);
-                let r = sc(80.0) as f32;
-                branch(
-                    world,
-                    [x, base + h - sc(20.0), z],
-                    [
-                        x + (a.cos() * r) as i32,
-                        cy + sc(10.0),
-                        z + (a.sin() * r) as i32,
-                    ],
-                    8,
-                    p.log,
-                );
+                let r = sc(70.0) as f32;
+                let tip = [
+                    x + (a.cos() * r) as i32,
+                    cy + sc(4.0),
+                    z + (a.sin() * r) as i32,
+                ];
+                branch(world, [x, base + h - sc(20.0), z], tip, 8, p.log);
+                // Tip cluster so oak limbs don't poke through the canopy.
+                let cr = sc(30.0) + (hash01(x, b, z, 41) * sc(10.0) as f32) as i32;
+                leaf_cluster(world, tip[0], tip[1], tip[2], cr, ids, x ^ (z + b * 9));
             }
+            leaf_cluster(world, x, cy, z, sc(40.0), ids, x ^ (z * 3));
+            // Light puff fill between clusters (kept under the tip balls).
             crown(
                 world,
                 x,
                 cy,
                 z,
-                sc(110.0) as f32,
-                sc(84.0) as f32,
-                sc(3200.0),
-                [p.vine, p.leaves],
+                sc(100.0) as f32,
+                sc(70.0) as f32,
+                sc(1800.0),
+                ids,
                 x ^ (z * 3),
                 8.0,
             );

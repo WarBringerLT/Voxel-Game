@@ -371,6 +371,12 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Birch/oak restored to the original puff-scatter crown (no solid ellipsoid core); radii/droop ~12% tighter and puff `r` capped at 0.90 so tips stay closer. Conifer unchanged. Also rustfmt for the wheat-hollow test from #58.
 - Branch: `cursor/fix-birch-oak-bubbles-6883`
 
+## 2026-12-11 — Birch dense leaf clusters (ray stop + no tip poles)
+
+- Owner: birch still off; branches/trunk poking the top; scattered leaves force long rays.
+- Birch: short trunk under canopy; tip + apex **dense connected leaf clusters** (solid discs) so primary/shadow rays stop; trunk tip overwritten with leaves. Oak gets tip clusters too. Spruce untouched.
+- Branch: `cursor/birch-leaf-clusters-6883`
+
 ## 2026-12-11 — Marcher skip wins (VG-50)
 
 - **Shadows (grass-column max):** up-facing hits start shadow DDA on **4×** LOD; switch to column-max heightfield past a short contact band (~96 cubes / `0.25× lod_enter`). Medium near DDA band tightened 2400→768. Side faces keep longer brick DDA with 2× at mid range.
