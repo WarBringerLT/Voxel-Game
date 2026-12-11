@@ -27,6 +27,52 @@ struct FrameUniforms {
     screen: [f32; 4],
 }
 
+/// One coloured line for [`PanelRenderer::encode_text_block`] (menus / HUD).
+#[derive(Debug, Clone)]
+pub struct TextLine {
+    pub text: String,
+    /// RGBA 0..1.
+    pub color: [f32; 4],
+}
+
+impl TextLine {
+    pub fn new(text: impl Into<String>, color: [f32; 4]) -> Self {
+        Self {
+            text: text.into(),
+            color,
+        }
+    }
+}
+
+/// Layout for a multi-line text block drawn with the shared bitmap font.
+#[derive(Debug, Clone)]
+pub struct TextBlock {
+    pub lines: Vec<TextLine>,
+    /// Glyph scale in whole pixels (2 = readable at 1080p).
+    pub scale: u32,
+    /// Extra padding inside an optional panel background.
+    pub pad: u32,
+    /// Top-left origin in physical pixels. When [`Self::centered`] is true,
+    /// this is ignored and the block is centred on the target.
+    pub origin: (u32, u32),
+    pub centered: bool,
+    /// Optional semi-transparent panel behind the text.
+    pub panel_bg: Option<[f32; 4]>,
+}
+
+impl Default for TextBlock {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            scale: 2,
+            pad: 16,
+            origin: (12, 12),
+            centered: false,
+            panel_bg: Some([0.05, 0.06, 0.08, 0.72]),
+        }
+    }
+}
+
 pub struct PanelRenderer {
     pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
@@ -227,40 +273,81 @@ impl PanelRenderer {
         if lines.is_empty() {
             return 0;
         }
+        let text_color = [0.92, 0.93, 0.90, 1.0];
+        let block = TextBlock {
+            lines: lines
+                .into_iter()
+                .map(|text| TextLine::new(text, text_color))
+                .collect(),
+            scale: 2,
+            pad: 16,
+            origin: (12, 12),
+            centered: false,
+            panel_bg: Some([0.05, 0.06, 0.08, 0.72]),
+        };
+        self.encode_text_block(queue, encoder, view, target_size, &block)
+    }
+
+    /// Draws an arbitrary multi-line text block with the shared 5×7 atlas.
+    ///
+    /// Used by the perf HUD and by WP-U01 menus so Stage 1 keeps one text
+    /// stack. Composites with `LoadOp::Load`.
+    pub fn encode_text_block(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        target_size: (u32, u32),
+        block: &TextBlock,
+    ) -> u32 {
+        if block.lines.is_empty() {
+            return 0;
+        }
 
         let (tw, th) = target_size;
         if tw == 0 || th == 0 {
             return 0;
         }
 
-        let scale = 2u32; // 2× bitmap pixels for readability at 1080p
-        let pad = 8u32 * scale;
+        let scale = block.scale.max(1);
+        let pad = block.pad;
         let line_h = CELL_H * scale + 2;
         let char_w = CELL_W * scale;
-        let max_cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as u32;
+        let max_cols = block
+            .lines
+            .iter()
+            .map(|l| l.text.chars().count())
+            .max()
+            .unwrap_or(0) as u32;
         let panel_w = pad * 2 + max_cols * char_w;
-        let panel_h = pad * 2 + lines.len() as u32 * line_h;
-        let origin_x = 12u32;
-        let origin_y = 12u32;
+        let panel_h = pad * 2 + block.lines.len() as u32 * line_h;
+        let (origin_x, origin_y) = if block.centered {
+            (
+                tw.saturating_sub(panel_w) / 2,
+                th.saturating_sub(panel_h) / 2,
+            )
+        } else {
+            block.origin
+        };
 
-        let mut verts: Vec<Vertex> = Vec::with_capacity((max_cols as usize + 1) * lines.len() * 6);
+        let mut verts: Vec<Vertex> =
+            Vec::with_capacity((max_cols as usize + 1) * block.lines.len() * 6);
 
-        // Panel background (full-quad, uv unused → solid via color.a and atlas sample of 0).
-        let bg = [0.05, 0.06, 0.08, 0.72];
-        push_solid_quad(
-            &mut verts,
-            origin_x as f32,
-            origin_y as f32,
-            panel_w as f32,
-            panel_h as f32,
-            bg,
-        );
+        if let Some(bg) = block.panel_bg {
+            push_solid_quad(
+                &mut verts,
+                origin_x as f32,
+                origin_y as f32,
+                panel_w as f32,
+                panel_h as f32,
+                bg,
+            );
+        }
 
-        let text_color = [0.92, 0.93, 0.90, 1.0];
-        for (row, line) in lines.iter().enumerate() {
+        for (row, line) in block.lines.iter().enumerate() {
             let mut x = origin_x + pad;
             let y = origin_y + pad + row as u32 * line_h;
-            for ch in line.chars() {
+            for ch in line.text.chars() {
                 let gi = font::glyph_index(ch) as u32;
                 push_glyph_quad(
                     &mut verts,
@@ -269,7 +356,7 @@ impl PanelRenderer {
                     (CELL_W * scale) as f32,
                     (CELL_H * scale) as f32,
                     gi,
-                    text_color,
+                    line.color,
                 );
                 x += char_w;
                 if verts.len() as u64 >= MAX_VERTS {
@@ -294,7 +381,7 @@ impl PanelRenderer {
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("perf_hud"),
+                label: Some("ui_text"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
@@ -314,6 +401,16 @@ impl PanelRenderer {
         // Silence dead-field warnings for retained GPU resources.
         let _ = (&self.atlas_view, &self.sampler);
         count
+    }
+
+    /// Pixel height of one text line at `scale` (matches [`encode_text_block`]).
+    pub fn line_height(scale: u32) -> u32 {
+        CELL_H * scale.max(1) + 2
+    }
+
+    /// Pixel width of one glyph cell at `scale`.
+    pub fn char_width(scale: u32) -> u32 {
+        CELL_W * scale.max(1)
     }
 }
 

@@ -4,9 +4,20 @@ Crate `voxel_game`: the game executable (`target/release/voxel_game.exe`). Farmi
 
 Stack: Rust, depends on `engine/` (wgpu). Contracts: `docs/ux/*`, `docs/gameplay/*`, `docs/multiplayer/*`. Packages: `WP-U*`, `WP-G*`, `WP-V*`, `WP-N03+`.
 
-## Walkable test build (WP-I01)
+## Splash → Main Menu (WP-U01)
 
-Default run loads procedural map **`walkable_test_01`** (WP-C06), uploads bricks to the GPU, ray-marches the world (WP-E06), and runs the first-person player (WP-P00) at 60 Hz with gravity and voxel collision. The F3 performance overlay (WP-E12) is **on by default**.
+Default boot stays in one process: short splash → **Main Menu** (English).
+
+| Entry | Action |
+|---|---|
+| **New Game** | Opens the walkable test build (WP-I01) until homestead New Game (WP-G01) |
+| **Continue** | Same walkable stub (newest-save not implemented yet) |
+| **Load Save** | Stub |
+| **Multiplayer** | Stub |
+| **Settings** | Stub |
+| **Quit** | Exit |
+
+Navigate with **Up/Down** (or **W/S**) + **Enter**, or click. **Escape** / Quit exits. Timed/frame-limited runs skip the splash so CI captures the menu.
 
 ```
 voxel_game [OPTIONS]
@@ -14,7 +25,8 @@ voxel_game [OPTIONS]
 
 | Option | Effect |
 |---|---|
-| *(default)* | Walkable map + player + marcher + F3 overlay |
+| *(default)* | Splash → Main Menu |
+| `--walkable` | Skip menu; walkable map + player + marcher + F3 overlay (WP-I01) |
 | `--march-smoke` | Tiny fly-cam slab (WP-E06 regression only) |
 | `--frames <N>` | Present N frames, then exit 0 |
 | `--seconds <N>` | Run N wall-clock seconds, then exit 0 |
@@ -24,11 +36,11 @@ voxel_game [OPTIONS]
 | `--no-vsync` | Prefer Mailbox/Immediate when available |
 | `--stats <PATH>` | Write frame-time summary on exit |
 | `--capture <PATH>` | Write one presented frame as PPM (needs `--frames` or `--seconds`) |
-| `--demo-input` | Script WASD, look, jump, F3 tap (no mouse grab) |
+| `--demo-input` | Script WASD, look, jump, F3 tap (walkable / march paths) |
 
 Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` for more log detail.
 
-### Interactive
+### Walkable controls (`--walkable` or New Game)
 
 Window title `Voxel-Game (walkable)`. Click to capture the mouse; **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel. **Escape** releases capture, **Escape** again (or close) exits.
 
@@ -37,9 +49,13 @@ Spawn feet at voxel `(0, 1, −20)` facing north (+Z): flat ground, hill, stairs
 ### Owner PC / CI smoke
 
 ```
-voxel_game --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
+# Main Menu present smoke (CI default path)
+voxel_game --frames 60 --width 800 --height 600 --capture out.ppm --stats stats.txt
+
+# Walkable smoke
+voxel_game --walkable --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
 ```
 
-On Linux without a display: `xvfb-run -a voxel_game --frames 60 --demo-input …`.
+On Linux without a display: `xvfb-run -a voxel_game --frames 60 …`.
 
-Splash and main menu are WP-U01; homestead fixture is WP-C02.
+Homestead fixture is WP-C02; full settings pages are WP-U02.

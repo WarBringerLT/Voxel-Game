@@ -49,7 +49,7 @@ pub mod sample;
 pub mod stats;
 
 pub use panel::{DisplayInfo, OverlayCost, PanelModel};
-pub use render::PanelRenderer;
+pub use render::{PanelRenderer, TextBlock, TextLine};
 pub use sample::{HostSample, HostSampler, MetricValue};
 pub use stats::{FrameStats, FrameTimeWindow};
 
