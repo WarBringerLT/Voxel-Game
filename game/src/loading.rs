@@ -115,6 +115,8 @@ pub struct Loaded {
     pub tractor_spawn: SpawnPose,
     /// Machinery park: plough, seed drill, sprayer.
     pub implement_spawns: [SpawnPose; 3],
+    /// Tutorial mower, collector, and trailer bays inside the open barn.
+    pub tutorial_attachment_spawns: [SpawnPose; 3],
 }
 
 /// Loads the stored farm, or builds it (and stores it for next time).
@@ -310,6 +312,7 @@ impl Loading {
                     }),
                     tractor_spawn: meta.tractor_spawn,
                     implement_spawns: meta.implement_spawns,
+                    tutorial_attachment_spawns: meta.tutorial_attachment_spawns,
                 });
             })
             .expect("spawn loader thread");

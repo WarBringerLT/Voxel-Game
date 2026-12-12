@@ -58,7 +58,7 @@ cubes; the same boxes give the wall-check samples while towing.
 
 ## Tutorial grass attachments
 
-Parked west of the yard machinery. The current tractor exposes a rear
+Parked on the barn bays the map already records. The current tractor exposes a rear
 drawbar (`tractor_hitch` / `tractor_rear_hitch`) and a front nose pin
 (`tractor_front_hitch`) so a later tractor pass can reuse the same points.
 

@@ -67,40 +67,16 @@ pub struct ImplementHud {
 }
 
 impl Machinery {
-    pub fn new(tractor_spawn: SpawnPose, implement_spawns: &[SpawnPose; 3]) -> Self {
+    pub fn new(
+        tractor_spawn: SpawnPose,
+        implement_spawns: &[SpawnPose; 3],
+        tutorial_attachment_spawns: &[SpawnPose; 3],
+    ) -> Self {
         let mut implements = Vec::new();
         let mut parts = Vec::new();
         let mut parks = implement_spawns.to_vec();
-        // Tutorial set parks west of the yard machinery, without touching
-        // the map envelope, barn size, or shop layout.
-        let yard = implement_spawns[0];
-        let tutorial = [
-            SpawnPose {
-                position_voxels: [
-                    yard.position_voxels[0] - 220.0,
-                    yard.position_voxels[1],
-                    yard.position_voxels[2] + 90.0,
-                ],
-                yaw_radians: 0.0,
-            },
-            SpawnPose {
-                position_voxels: [
-                    yard.position_voxels[0] - 220.0,
-                    yard.position_voxels[1],
-                    yard.position_voxels[2] - 40.0,
-                ],
-                yaw_radians: 0.0,
-            },
-            SpawnPose {
-                position_voxels: [
-                    yard.position_voxels[0] - 340.0,
-                    yard.position_voxels[1],
-                    yard.position_voxels[2] - 40.0,
-                ],
-                yaw_radians: 0.0,
-            },
-        ];
-        parks.extend(tutorial);
+        // Barn bays from the map. Envelope, barn size, and shops stay as built.
+        parks.extend(tutorial_attachment_spawns.iter().copied());
         for (kind, pose) in ImplementKind::ALL.iter().zip(parks.iter()) {
             let (a, spec) = implement(*kind);
             let state = ImplementState::parked(*kind, pose.position_voxels, pose.yaw_radians);
