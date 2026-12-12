@@ -470,3 +470,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Sparse verge stones and a small yard woodpile. Ground, trees and menus unchanged.
 - Root README rewritten to the current game.
 - Branch: `cursor/flowers-hud-readme-4e20`
+
+## 2026-12-12 — Deeper open spawn barn and tutorial grass fields
+
+- Spawn barn depth is 600 cubes (2.5×). West gates stand open. Tutorial attachment bays (`meta.tutorial_attachment_spawns`) sit on the barn floor, hitch toward the gates. Models are left for the attachment worker.
+- Two ripe hay-grass fields sit north of the farmhouse for the mow tutorial. Map size stays 9216 × 6144. No shops.
+- Plough, seed drill and sprayer parking moved west of the house so the deeper barn does not cover those bays. Generator version 16.
+- Branch: `cursor/starter-barn-tutorial-fields-9906`
