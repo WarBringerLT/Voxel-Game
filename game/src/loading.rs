@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use voxel_bricks::BrickMap;
+use voxel_field::FieldMap;
 use voxel_march::{BrickUploadBatch, batch_all_bricks};
 use voxel_perf_hud::{TextBlock, TextLine};
 use voxel_player::PlayerController;
@@ -42,6 +43,8 @@ fn stage_step(stage: BuildStage) -> usize {
 pub struct Loaded {
     pub world: BrickMap,
     pub player: PlayerController,
+    /// Field overlay scanned from the stock map. Growing columns keep stock look.
+    pub fields: FieldMap,
     /// Respawn pose (feet, yaw) and playable XZ / min-Y bounds.
     pub spawn: ([f32; 3], f32),
     pub bounds: voxel_bricks::VoxelBox,
@@ -96,6 +99,12 @@ impl Loading {
                     world.brick_count(),
                     meta.spawn.position_voxels
                 );
+                let mut fields = FieldMap::from_builtin();
+                let scan = fields.scan_world(&world);
+                log::info!(
+                    "field overlay: {} columns (stock look unchanged until harvest/tillage)",
+                    scan.columns
+                );
                 set(6, 0.0);
                 let batch = batch_all_bricks(&world);
                 set(STEP_UPLOAD, 0.0);
@@ -115,6 +124,7 @@ impl Loading {
                 let _ = tx.send(Loaded {
                     world,
                     player,
+                    fields,
                     spawn: (spawn.position_voxels, spawn.yaw_radians),
                     bounds: meta.bounds,
                 });

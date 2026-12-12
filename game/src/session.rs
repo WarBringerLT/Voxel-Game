@@ -10,6 +10,7 @@ use voxel_bricks::BrickMap;
 use voxel_engine::app::{
     self, AppConfig, ExitReason, Frame, Renderer, Simulation, StepContext, SurfaceInfo,
 };
+use voxel_field::{FieldMap, StampBudget};
 use voxel_march::{CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, upload_channel};
 use voxel_player::PlayerController;
 
@@ -55,6 +56,7 @@ enum SessionMode {
 
 struct WalkablePlay {
     world: BrickMap,
+    fields: FieldMap,
     player: PlayerController,
     upload_queue: UploadQueue,
     logged_motion: bool,
@@ -131,6 +133,7 @@ impl Simulation for BootSim {
                     }
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
                         world: loaded.world,
+                        fields: loaded.fields,
                         player: loaded.player,
                         upload_queue: UploadQueue::with_default_budget(),
                         logged_motion: false,
@@ -195,6 +198,11 @@ impl Simulation for BootSim {
                             PlayerController::with_default_config(play.spawn.0, play.spawn.1);
                         play.player.snap_to_world(&play.world);
                     }
+                    // Idle fields stamp nothing. Harvest / driven tools only
+                    // dirty columns; this budget keeps large fields cheap.
+                    let _ = play
+                        .fields
+                        .stamp_budgeted(&mut play.world, StampBudget::default());
                     play.upload_queue.enqueue_dirty(&mut play.world);
                     let batch = play.upload_queue.take_budgeted();
                     if !batch.is_empty() {
