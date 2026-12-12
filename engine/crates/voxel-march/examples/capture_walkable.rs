@@ -8,7 +8,7 @@
 //! cargo run --release -p voxel-march --example capture_walkable -- out_dir [WIDTH HEIGHT]
 //! ```
 //!
-//! The full farm needs ~2.5 GB of RAM. `CAPTURE_REGION` builds only part of it
+//! The full farm needs several GB of RAM. `CAPTURE_REGION` builds only part of it
 //! (cubes inside match the full map): `;`-separated entries, each
 //! `landmarks` (farmyard, garage, silo, main road) or `x,z,half` (a square of
 //! half-size `half` cubes), e.g. `CAPTURE_REGION='landmarks;2000,800,600'`.

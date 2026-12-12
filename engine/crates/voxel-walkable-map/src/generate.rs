@@ -6,7 +6,8 @@
 //! sunken wheel ruts, crop plots with wildflower margins, a woodland border,
 //! birch avenues and the starter farmyard (house, barn, machine shed,
 //! tractor) in the south-east. The playfield is twice the original
-//! 117 × 78 m farm on each axis (half the 4× farm of PR #66).
+//! 234 × 156 m farm on each axis (about 30% larger; owner, 2026-12-12).
+//! Road curves stay in world coordinates so the starter yard does not move.
 //!
 //! The ground is built brick by brick from per-column rules through the bulk
 //! insert path; trees and buildings are stamped on top with ordinary fills.
@@ -96,6 +97,12 @@ pub struct Landmarks {
     pub garage_shutter: VoxelPos,
     /// A crop cube inside a field (stage look).
     pub crop_sample: VoxelPos,
+    /// Cream wall of the seeds and fertilizer shop.
+    pub seed_shop_wall: VoxelPos,
+    /// Metal wall of the tractor shop.
+    pub tractor_shop_wall: VoxelPos,
+    /// Plank wall of the attachment shop.
+    pub attachment_shop_wall: VoxelPos,
 }
 
 /// Block ids used by the generator (resolved once from `blocks.toml`).
@@ -278,8 +285,9 @@ const RUT_DEPTH: i32 = 3;
 /// Grass / wildflower strip between a plot and its road, track or hedge.
 const MARGIN: i32 = 60;
 
-/// Original 117 × 78 m farm span; its four layout curves are stretched by
-/// this factor (the half-size farm is twice the original on each axis).
+/// Original 117 × 78 m farm span; the road curves that use this factor stay
+/// at the previous farm's world positions. The 30% larger envelope adds land
+/// outside those curves; starter-yard coordinates are unchanged.
 const LAYOUT_SCALE: f32 = 2.0;
 
 // Centrelines (smooth, gently curving). Widths stay real-scale.
@@ -468,6 +476,54 @@ const INTAKE_PAD: Yard = Yard {
 
 const GARAGE: (i32, i32, i32, i32) = (-4180, -3700, -2540, -2180);
 
+/// Seeds and fertilizer shop, north of the main east–west road, west of the
+/// starter campus. Asphalt pad; a short spur joins the main road.
+const SEED_PAD: Yard = Yard {
+    x0: -1560,
+    x1: -840,
+    z0: -560,
+    z1: -80,
+    y: 24,
+};
+const SEED_SHOP: (i32, i32, i32, i32) = (-1460, -980, -480, -180);
+/// X of the seed-shop spur from the main road onto [`SEED_PAD`].
+const SEED_SPUR_X: f32 = -1200.0;
+
+/// Tractor shop on the west road, north of the mechanic pad. Door faces the road.
+const TRACTOR_PAD: Yard = Yard {
+    x0: -3720,
+    x1: -2940,
+    z0: -1700,
+    z1: -1300,
+    y: 24,
+};
+const TRACTOR_SHOP: (i32, i32, i32, i32) = (-3640, -3180, -1640, -1360);
+const TRACTOR_SPUR_Z: f32 = -1500.0;
+
+/// Attachment shop further north on the same west road.
+const ATTACH_PAD: Yard = Yard {
+    x0: -3700,
+    x1: -2940,
+    z0: -760,
+    z1: -300,
+    y: 24,
+};
+const ATTACH_SHOP: (i32, i32, i32, i32) = (-3600, -3160, -700, -380);
+const ATTACH_SPUR_Z: f32 = -530.0;
+
+const SHOP_PADS: [Yard; 3] = [SEED_PAD, TRACTOR_PAD, ATTACH_PAD];
+
+fn on_shop_pad(x: i32, z: i32) -> bool {
+    SHOP_PADS.iter().any(|pad| pad.contains(x, z))
+}
+
+fn shop_outside(x: i32, z: i32) -> f32 {
+    SHOP_PADS
+        .iter()
+        .map(|pad| pad.outside(x, z))
+        .fold(f32::MAX, f32::min)
+}
+
 /// Chamfer distance fields (cubes from each centreline, capped at 255).
 struct Fields {
     road_ew: Vec<u8>,
@@ -558,6 +614,19 @@ impl Fields {
             west_road_x(COMMERCIAL_SPUR_Z),
             |x| (x, COMMERCIAL_SPUR_Z),
         );
+        // Spurs from the west road onto the tractor and attachment pads.
+        rasterise(
+            &mut s,
+            TRACTOR_PAD.x1 as f32 - 20.0,
+            west_road_x(TRACTOR_SPUR_Z),
+            |x| (x, TRACTOR_SPUR_Z),
+        );
+        rasterise(
+            &mut s,
+            ATTACH_PAD.x1 as f32 - 20.0,
+            west_road_x(ATTACH_SPUR_Z),
+            |x| (x, ATTACH_SPUR_Z),
+        );
         let road_ew_seeds = s;
 
         let mut s = vec![false; n];
@@ -577,6 +646,13 @@ impl Fields {
             north_belt_z(INTAKE_SPUR_X),
             INTAKE_PAD.z0 as f32 + 40.0,
             |z| (INTAKE_SPUR_X, z),
+        );
+        // Spur from the main road north onto the seed shop pad.
+        rasterise(
+            &mut s,
+            main_road_z(SEED_SPUR_X),
+            SEED_PAD.z0 as f32 + 40.0,
+            |z| (SEED_SPUR_X, z),
         );
         let road_ns_seeds = s;
 
@@ -769,7 +845,7 @@ impl Fields {
         if FARMYARD.contains(x, z) || COMMERCIAL.contains(x, z) || MACHINERY_PARK.contains(x, z) {
             return Surface::Yard;
         }
-        if SILO_PAD.contains(x, z) || INTAKE_PAD.contains(x, z) {
+        if SILO_PAD.contains(x, z) || INTAKE_PAD.contains(x, z) || on_shop_pad(x, z) {
             return Surface::Hub;
         }
         if let Some((x0, x1, z0, z1, plot_id)) = tutorial_field_at(x, z) {
@@ -795,6 +871,7 @@ impl Fields {
             .min(SILO_PAD.outside(x, z) as i32)
             .min(INTAKE_PAD.outside(x, z) as i32)
             .min(tutorial_outside(x, z) as i32)
+            .min(shop_outside(x, z) as i32)
             - MARGIN;
         if edge < 0 {
             return Surface::Margin;
@@ -836,7 +913,15 @@ impl Fields {
             .min(((x - 2240).max(0) as f32).hypot((z + 1480).max(0) as f32));
         let t = smoothstep(0.0, 700.0, starter);
         let mut y = FARMYARD.y as f32 * (1.0 - t) + h * t;
-        for pad in [COMMERCIAL, SILO_PAD, INTAKE_PAD, MACHINERY_PARK] {
+        for pad in [
+            COMMERCIAL,
+            SILO_PAD,
+            INTAKE_PAD,
+            MACHINERY_PARK,
+            SEED_PAD,
+            TRACTOR_PAD,
+            ATTACH_PAD,
+        ] {
             let u = smoothstep(0.0, 280.0, pad.outside(x, z));
             y = pad.y as f32 * (1.0 - u) + y * u;
         }
@@ -1441,7 +1526,7 @@ fn solid_crown(world: &mut BrickMap, center: [i32; 3], spec: SolidCrownSpec) {
         let j = 0.94 + 0.12 * hash01(cx, dy, cz, seed as u32);
         let wx = (rx * slice * j).round().max(3.0) as i32;
         let wz = (rz * slice * j).round().max(3.0) as i32;
-        let id = if hash01(cx, dy, cz, seed as u32 + 1) < 0.55 {
+        let id = if hash01(cx, dy, cz, (seed as u32).wrapping_add(1)) < 0.55 {
             ids[0]
         } else {
             ids[1]
@@ -1490,20 +1575,20 @@ fn birch_clump(
     // Dense cube stamps — solid mass with a ragged edge (not layered discs).
     let n = ((r * r * 1.8) as i32).clamp(40, 220);
     for i in 0..n {
-        let u = hash01(cx, i, cz, seed as u32 + 3);
-        let v = hash01(cx, i, cz, seed as u32 + 4);
-        let w = hash01(cx, i, cz, seed as u32 + 5);
+        let u = hash01(cx, i, cz, (seed as u32).wrapping_add(3));
+        let v = hash01(cx, i, cz, (seed as u32).wrapping_add(4));
+        let w = hash01(cx, i, cz, (seed as u32).wrapping_add(5));
         let a = u * std::f32::consts::TAU;
         let cos_t = v * 2.0 - 1.0;
         let sin_t = (1.0 - cos_t * cos_t).sqrt();
         // Angular radius wobble so the shell isn't a clean ellipsoid.
-        let lobe = 0.78 + 0.28 * hash01(cx, (a * 8.0) as i32, cz, seed as u32 + 8);
+        let lobe = 0.78 + 0.28 * hash01(cx, (a * 8.0) as i32, cz, (seed as u32).wrapping_add(8));
         let rad = (w.powf(0.4) * lobe).min(0.98);
         let px = cx + (a.cos() * sin_t * rad * rx) as i32;
         let py = cy + (cos_t * rad * ry) as i32;
         let pz = cz + (a.sin() * sin_t * rad * rz) as i32;
-        let s = 4 + (hash01(cx, i, cz, seed as u32 + 6) * 5.0) as i32;
-        let id = if hash01(cx, i, cz, seed as u32 + 7) < 0.55 {
+        let s = 4 + (hash01(cx, i, cz, (seed as u32).wrapping_add(6)) * 5.0) as i32;
+        let id = if hash01(cx, i, cz, (seed as u32).wrapping_add(7)) < 0.55 {
             ids[0]
         } else {
             ids[1]
@@ -1511,20 +1596,20 @@ fn birch_clump(
         fill(world, [px - s / 2, py - s / 2, pz - s / 2], [s, s, s], id);
     }
     // Random surface cut-ins — big AIR bites so the bubble silhouette breaks up.
-    let cuts = 5 + (hash01(cx, 9, cz, seed as u32 + 20) * 4.0) as i32; // 5..8
+    let cuts = 5 + (hash01(cx, 9, cz, (seed as u32).wrapping_add(20)) * 4.0) as i32; // 5..8
     for c in 0..cuts {
-        let a = hash01(cx, c, cz, seed as u32 + 21) * std::f32::consts::TAU;
-        let elev = (hash01(cx, c, cz, seed as u32 + 22) - 0.5) * 1.6;
+        let a = hash01(cx, c, cz, (seed as u32).wrapping_add(21)) * std::f32::consts::TAU;
+        let elev = (hash01(cx, c, cz, (seed as u32).wrapping_add(22)) - 0.5) * 1.6;
         let cos_e = (1.0 - elev * elev).max(0.0).sqrt();
         // Bite from the outer shell inward so the outline gets real notches.
-        let depth = 0.55 + 0.35 * hash01(cx, c, cz, seed as u32 + 26);
+        let depth = 0.55 + 0.35 * hash01(cx, c, cz, (seed as u32).wrapping_add(26));
         let px = cx + (a.cos() * cos_e * rx * depth) as i32;
         let py = cy + (elev * ry * depth) as i32;
         let pz = cz + (a.sin() * cos_e * rz * depth) as i32;
-        let bite = (r * (0.35 + 0.35 * hash01(cx, c, cz, seed as u32 + 23)))
+        let bite = (r * (0.35 + 0.35 * hash01(cx, c, cz, (seed as u32).wrapping_add(23))))
             .round()
             .max(8.0) as i32;
-        let sy = (bite as f32 * (0.55 + 0.5 * hash01(cx, c, cz, seed as u32 + 24)))
+        let sy = (bite as f32 * (0.55 + 0.5 * hash01(cx, c, cz, (seed as u32).wrapping_add(24))))
             .round()
             .max(6.0) as i32;
         fill(
@@ -1552,8 +1637,8 @@ fn crown(
 ) {
     for i in 0..puffs {
         let u = hash01(cx, i, cz, seed as u32);
-        let v = hash01(cx, i, cz, seed as u32 + 1);
-        let w = hash01(cx, i, cz, seed as u32 + 2);
+        let v = hash01(cx, i, cz, (seed as u32).wrapping_add(1));
+        let w = hash01(cx, i, cz, (seed as u32).wrapping_add(2));
         let a = u * std::f32::consts::TAU;
         let cos_t = v * 2.0 - 1.0;
         let sin_t = (1.0 - cos_t * cos_t).sqrt();
@@ -1562,8 +1647,8 @@ fn crown(
         let pz = cz + (a.sin() * sin_t * r * rx) as i32;
         let side = (sin_t * r).powi(2);
         let py = cy + (cos_t * r * ry) as i32 - (side * droop) as i32;
-        let s = 3 + (hash01(cx, i, cz, seed as u32 + 3) * 3.0) as i32;
-        let leaf = if hash01(cx, i, cz, seed as u32 + 4) < 0.55 {
+        let s = 3 + (hash01(cx, i, cz, (seed as u32).wrapping_add(3)) * 3.0) as i32;
+        let leaf = if hash01(cx, i, cz, (seed as u32).wrapping_add(4)) < 0.55 {
             ids[0]
         } else {
             ids[1]
@@ -1902,6 +1987,82 @@ fn build_garage(world: &mut BrickMap, p: &Palette, y0: i32) -> GarageDoorSpec {
     spec
 }
 
+/// Seeds and fertilizer shop: cream walls, red roof, open south door toward
+/// the main road, seed bags and fertilizer bins on the asphalt apron.
+fn build_seed_shop(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
+    let (x0, x1, z0, z1) = SEED_SHOP;
+    let h = 150;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.house);
+    let door_w = 140;
+    let dx0 = (x0 + x1) / 2 - door_w / 2;
+    fill(world, [dx0, y0 + 1, z0], [door_w, 110, 4], AIR);
+    fill(
+        world,
+        [dx0 - 6, y0 + 111, z0 - 1],
+        [door_w + 12, 8, 2],
+        p.roof,
+    );
+    // Seed sacks (hay) and fertilizer drums (concrete) beside the door.
+    for (i, id) in [
+        (0, p.hay),
+        (1, p.hay_ripe),
+        (2, p.concrete),
+        (3, p.concrete),
+    ] {
+        let sx = x0 + 24 + i * 36;
+        fill(world, [sx, y0 + 1, z0 - 28], [22, 18 + i * 2, 18], id);
+    }
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 55, p.roof, p.house);
+    VoxelPos::new(x0, y0 + 40, (z0 + z1) / 2)
+}
+
+/// Tractor shop: long metal hall, tractor-width east door facing the west road.
+fn build_tractor_shop(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
+    let (x0, x1, z0, z1) = TRACTOR_SHOP;
+    let h = 190;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.shed_metal);
+    let door_w = 200;
+    let dz0 = (z0 + z1) / 2 - door_w / 2;
+    fill(world, [x1 - 4, y0 + 1, dz0], [4, 150, door_w], AIR);
+    fill(world, [x1, y0 + 151, dz0 - 8], [3, 10, door_w + 16], p.roof);
+    for x in (x0 + 16..x1 - 16).step_by(18) {
+        fill(world, [x, y0 + 1, z0 - 1], [3, h, 1], p.metal);
+    }
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 60, p.roof, p.shed_metal);
+    VoxelPos::new((x0 + x1) / 2, y0 + 50, z0)
+}
+
+/// Attachment shop: plank warehouse, wide east bay, implement racks on the apron.
+fn build_attachment_shop(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
+    let (x0, x1, z0, z1) = ATTACH_SHOP;
+    let h = 170;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.plank);
+    let door_w = 180;
+    let dz0 = (z0 + z1) / 2 - door_w / 2;
+    fill(world, [x1 - 4, y0 + 1, dz0], [4, 130, door_w], AIR);
+    fill(
+        world,
+        [x1 - 2, y0 + 131, dz0 - 6],
+        [6, 8, door_w + 12],
+        p.house,
+    );
+    // Rack posts and a horizontal beam outside the bay.
+    for z in (z0 + 20..z1 - 20).step_by(40) {
+        fill(world, [x1 + 28, y0 + 1, z], [4, 90, 4], p.fence);
+    }
+    fill(
+        world,
+        [x1 + 28, y0 + 86, z0 + 20],
+        [4, 4, z1 - z0 - 40],
+        p.fence,
+    );
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 50, p.roof, p.plank);
+    VoxelPos::new((x0 + x1) / 2, y0 + 40, z0)
+}
+
 /// True when this column rolled a wildflower in [`column`].
 fn flower_roll(f: &Fields, x: i32, z: i32) -> bool {
     let h = |salt| hash01(x, 0, z, salt);
@@ -2127,6 +2288,7 @@ fn place_plot_buildings(world: &mut BrickMap, f: &Fields, p: &Palette) {
             if FARMYARD.outside(x, z) < 400.0
                 || MACHINERY_PARK.outside(x, z) < 400.0
                 || tutorial_outside(x, z) < 400.0
+                || shop_outside(x, z) < 200.0
             {
                 continue;
             }
@@ -2159,6 +2321,7 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
             && COMMERCIAL.outside(x, z) > 80.0
             && SILO_PAD.outside(x, z) > 80.0
             && INTAKE_PAD.outside(x, z) > 80.0
+            && shop_outside(x, z) > 80.0
             && Fields::border(x, z) > -BORDER + 60
     };
     let mut try_plant =
@@ -2336,6 +2499,9 @@ fn build_region(
     place_plot_buildings(&mut world, &f, &p);
     let silo_grate = build_silo_tank(&mut world, &f, &p);
     let garage_door = build_garage(&mut world, &p, COMMERCIAL.y);
+    let seed_shop_wall = build_seed_shop(&mut world, &p, SEED_PAD.y);
+    let tractor_shop_wall = build_tractor_shop(&mut world, &p, TRACTOR_PAD.y);
+    let attachment_shop_wall = build_attachment_shop(&mut world, &p, ATTACH_PAD.y);
     progress(BuildStage::Vehicles, 0.0);
     // The tractor is a drivable vehicle (`voxel-vehicle`), not baked
     // cubes: record where it parks — in front of the barn doors, nose
@@ -2431,6 +2597,9 @@ fn build_region(
             garage_door.y0 + 20,
             garage_door.z + 1,
         ),
+        seed_shop_wall,
+        tractor_shop_wall,
+        attachment_shop_wall,
         crop_sample: {
             let mut found = VoxelPos::new(spawn_x, spawn_y + 4, spawn_z + 200);
             'crop: for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(16) {
@@ -2524,8 +2693,8 @@ fn build_region(
 impl MapRegion {
     /// Small rectangles that hold every landmark the map tests probe: the
     /// starter farmyard with its fields, road and track, the mechanic
-    /// garage pad, the silo pad with its grate, and a stretch of the main
-    /// road lined with birches. About 0.25 M bricks instead of 2.2 M.
+    /// garage pad, the silo pad with its grate, the three roadside shops,
+    /// and a stretch of the main road lined with birches.
     pub fn landmarks() -> Self {
         let road_x = ROAD_PROBE_X;
         let road_z = main_road_z(road_x as f32).round() as i32;
@@ -2538,6 +2707,9 @@ impl MapRegion {
         )
         .with(pad(COMMERCIAL, 120))
         .with(pad(SILO_PAD, 120))
+        .with(pad(SEED_PAD, 80))
+        .with(pad(TRACTOR_PAD, 80))
+        .with(pad(ATTACH_PAD, 80))
         .with(MapRegion::around(road_x, road_z, 360))
     }
 }

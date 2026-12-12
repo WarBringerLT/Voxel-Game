@@ -70,7 +70,7 @@ After the map loads, the window focuses and the mouse locks for interactive play
 
 **Render Scale** (Settings → Video, 50–100 %) traces the voxel world at a fraction of the window resolution and upscales with a light sharpen — the biggest GPU knob.
 
-The farm is 234 × 156 m (`walkable_test_01`); you spawn in the south-east farmyard facing north.
+The farm is about 304 × 203 m (`walkable_test_01`); you spawn in the south-east farmyard facing north. Roadside shops sell seeds and fertilizer, tractors, and vehicle attachments.
 
 ### Launch arguments for quick tests (people and AI agents)
 

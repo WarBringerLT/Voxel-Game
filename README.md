@@ -1,6 +1,6 @@
 # Voxel-Game
 
-Farming sim on a custom cube-first voxel engine. The world is built from inch cubes in 8³ bricks and drawn with a wgpu ray marcher. The playable farm on `main` is `walkable_test_01` (234 × 156 m). Stock map `homestead_01` keeps the locked 1280 × 1280 m envelope and is not the map New Game loads yet.
+Farming sim on a custom cube-first voxel engine. The world is built from inch cubes in 8³ bricks and drawn with a wgpu ray marcher. The playable farm on `main` is `walkable_test_01` (about 304 × 203 m). Stock map `homestead_01` keeps the locked 1280 × 1280 m envelope and is not the map New Game loads yet.
 
 ## Stack
 

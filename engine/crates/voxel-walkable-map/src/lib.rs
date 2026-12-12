@@ -2,14 +2,14 @@
 //!
 //! Builds a [`BrickMap`] for WP-I01 / WP-P00 whose field / road / woodland
 //! layout is a designed farm (mood from `docs/art/refs/07-homestead-map-v1.png`):
-//! ~234 × 156 m with machinery-width roads and tracks, field plots, a woodland
+//! ~304 × 203 m with machinery-width roads and tracks, field plots, a woodland
 //! border and a real-scale farmyard (house, barn, machine shed, tractor).
 //! Flora (grass tufts, flowers, crops, leaves) is walk-through. **Not** stock
 //! id `homestead_01` (that crate owns the full 1280² envelope).
 //!
 //! # Example
 //!
-//! The full farm ([`build_walkable_map`]) needs about 2.5 GB of RAM. To look at
+//! The full farm ([`build_walkable_map`]) needs several GB of RAM. To look at
 //! part of it, build a [`MapRegion`]; cubes inside match the full build.
 //!
 //! ```
@@ -51,12 +51,13 @@ pub use region::MapRegion;
 /// Stable content id for saves and I01 wiring. **Not** `homestead_01`.
 pub const STOCK_MAP_ID: &str = "walkable_test_01";
 
-/// Map extent in cubes along X / Z (≈ 234 × 156 m): twice the original
-/// 117 × 78 m farm on each axis (half of the 4× farm, a quarter of its
-/// area). Roads stay real width (5 m asphalt, 3.5 m farm tracks) so
-/// machinery fits.
-pub const MAP_SIZE_X: i32 = 9216;
-pub const MAP_SIZE_Z: i32 = 6144;
+/// Map extent in cubes along X / Z (≈ 304 × 203 m): about 30% larger on
+/// each axis than the previous 234 × 156 m farm (owner, 2026-12-12).
+/// Road curves stay in world coordinates so the starter yard, barn and
+/// fields beside the house keep their places; the extra land is the outer
+/// ring. Roads stay real width (5 m asphalt, 3.5 m farm tracks).
+pub const MAP_SIZE_X: i32 = 11968;
+pub const MAP_SIZE_Z: i32 = 8000;
 
 /// Inclusive-min / exclusive-max bounds of every solid placed by [`build_walkable_map`].
 pub const MAP_BOUNDS_MIN: [i32; 3] = [-MAP_SIZE_X / 2, -64, -MAP_SIZE_Z / 2];

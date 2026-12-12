@@ -1,6 +1,6 @@
 //! Build only part of the farm.
 //!
-//! The full farm is about 2.2 M bricks and needs roughly 2.5 GB of RAM to
+//! The full farm is several million bricks and needs several GB of RAM to
 //! build. Tests, captures and tools usually need a few spots (the farmyard,
 //! the silo, one field), so [`build_walkable_map_region`] lays out the whole
 //! map as usual (roads, plots, crop rolls, tree placement) but only writes

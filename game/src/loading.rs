@@ -19,10 +19,11 @@ use crate::map_ui::MapData;
 
 use crate::menu::MenuAction;
 
-/// GPU window kept around the camera. The half-size farm is ~2.2 M bricks,
-/// so a 2.6 M window holds all of it (~1.6 GB atlas with the 64 Ki-brick
-/// capacity steps, inside the RTX 3060 6 GB budget) and walking never
-/// restreams. Larger maps fall back to streaming the window.
+/// GPU window kept around the camera. The 30% larger farm is more bricks
+/// than this window, so play streams the nearest ~2.6 M bricks (~1.6 GB
+/// atlas with the 64 Ki-brick capacity steps, inside the RTX 3060 6 GB
+/// budget). Walking restreams in small batches rather than uploading the
+/// whole map.
 pub const GPU_BRICK_WINDOW: usize = 2_600_000;
 
 /// Bricks streamed in per simulation tick after the window moves (~6 MB).

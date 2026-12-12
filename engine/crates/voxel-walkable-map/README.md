@@ -18,7 +18,7 @@ assert_eq!(meta.stock_map_id, STOCK_MAP_ID);
 // I01: stream `world` to the GPU with `BrickStreamer`, spawn from `meta.spawn`.
 ```
 
-The full farm (234 × 156 m, half the PR #66 farm per axis) is ~2.2 M bricks and needs **about 2.5 GB of RAM** to build; generation is multithreaded (distance fields, ground bricks, plot raster, overview image) and the game stores the result (`load_world_cache` / `save_world_cache`, `saves/cache/`). To build part of it, use a `MapRegion`: the layout (roads, plots, crop rolls, buildings, tree placement) is decided for the whole map, but only cubes inside the region's rectangles are written, and every one of them matches the full build.
+The full farm (about 304 × 203 m, a 30% increase from 234 × 156 m) is several million bricks and needs **several GB of RAM** to build; generation is multithreaded (distance fields, ground bricks, plot raster, overview image) and the game stores the result (`load_world_cache` / `save_world_cache`, `saves/cache/`). To build part of it, use a `MapRegion`: the layout (roads, plots, crop rolls, buildings, tree placement) is decided for the whole map, but only cubes inside the region's rectangles are written, and every one of them matches the full build.
 
 ```rust
 use voxel_walkable_map::{build_walkable_map_region, MapRegion};
@@ -34,7 +34,7 @@ The farm holds more bricks than the GPU atlas, so play streams a window of ~2 M 
 
 ## Layout (designed; mood from `docs/art/refs/07-homestead-map-v1.png`)
 
-Map **18432 × 12288** cubes ≈ **468 × 312 m**, origin at the centre, +Z north. Everything is real scale (1 cube = 1 inch):
+Map **11968 × 8000** cubes ≈ **304 × 203 m**, origin at the centre, +Z north. Everything is real scale (1 cube = 1 inch). The starter farmyard stays where it was; the extra size is outer land, and road curves keep their world positions:
 
 | Feature | Size / notes |
 |---|---|
@@ -48,6 +48,9 @@ Map **18432 × 12288** cubes ≈ **468 × 312 m**, origin at the centre, +Z nort
 | Plot buildings | barns and field sheds on some plots away from the starter fields; no plot fences or labels |
 | Silo (NW pad) | concrete tank with a floor dump grate (`silo_grate`) on the paved pad south of it (`landmarks.silo_grate`) |
 | Mechanic garage (SW pad) | sectional shutter: `apply_garage_door(world, meta.garage_door, open)` runs the door up the opening and back under the ceiling, torsion spring above; `spring_step` eases `open` toward 0 / 1 |
+| Seeds and fertilizer shop | cream hall on an asphalt pad north of the main road, spur from that road |
+| Tractor shop | long metal hall on the west road, north of the mechanic pad |
+| Attachment shop | plank warehouse further north on the west road |
 | Bushes | sparse walk-through `bush_leaf` clumps on margins, verges and woodland edges |
 
 Terrain: long, low swells and dips (walkable everywhere); flattened under roads, the yard, the pads and the starter fields.
@@ -66,7 +69,7 @@ In the farmyard just north of the farmhouse, feet on the gravel (`meta.spawn`), 
 
 ## Timing / residency
 
-Full farm: ~2.2 M bricks, ~2.5 GB of RAM, ~14 s on 2 cores (a few seconds on 12 threads); cache load ~3 s on 2 cores (≈ 600 B per mixed brick plus height tiles and the layout distance fields). The landmarks region: ~0.25 M bricks, ~3 s (most of it the whole-map distance fields). The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`). The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.
+Full farm: **3,870,056 bricks**, ~3.8 GB RSS, ~25 s on 4 cores. The 2.6 M brick GPU window streams around the player so the RTX 3060 atlas stays near the previous ~1.6 GB (nearest 1.5 M bricks reach about 106 m from spawn; 3.5 M reach about 222 m). The landmarks region stays a fraction of the full farm. The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`). The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.
 
 ## Overview map and plots
 

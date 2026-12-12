@@ -166,7 +166,8 @@ fn bounds_and_size_match_constants() {
     assert_eq!(map.meta.bounds.max.x, MAP_BOUNDS_MAX[0]);
     assert_eq!(MAP_BOUNDS_MAX[0] - MAP_BOUNDS_MIN[0], MAP_SIZE_X);
     assert_eq!(MAP_BOUNDS_MAX[2] - MAP_BOUNDS_MIN[2], MAP_SIZE_Z);
-    const { assert!(PLAYFIELD_SIZE_METERS[0] > 230.0 && PLAYFIELD_SIZE_METERS[1] > 150.0) };
+    const { assert!(PLAYFIELD_SIZE_METERS[0] > 300.0 && PLAYFIELD_SIZE_METERS[1] > 200.0) };
+    const { assert!(PLAYFIELD_SIZE_METERS[0] < 310.0 && PLAYFIELD_SIZE_METERS[1] < 204.0) };
 }
 
 #[test]
@@ -213,21 +214,22 @@ fn deterministic() {
     assert_eq!(a.meta, b.meta);
 }
 
-/// Whole-map checks. ~2.5 GB RAM and ~20 s on two cores in release: run
-/// with `cargo test -p voxel-walkable-map --release -- --ignored full_farm`.
+/// Whole-map checks. Several GB of RAM: run with
+/// `cargo test -p voxel-walkable-map --release -- --ignored full_farm`.
 #[test]
-#[ignore = "builds the whole farm (~2.5 GB RAM); run on demand"]
+#[ignore = "builds the whole farm (several GB RAM); run on demand"]
 fn full_farm() {
     let start = Instant::now();
     let map = build_walkable_map(0);
     let took = start.elapsed();
     eprintln!("full farm: {} bricks in {took:?}", map.world.brick_count());
     let bricks = map.world.brick_count();
-    // The half-size farm fits the game's 2.6 M brick GPU window whole, so
-    // walking never restreams (see `game/src/loading.rs`).
+    // About 30% larger on each axis than the ~2.2 M brick farm, so the
+    // count grows with area. The 2.6 M GPU window no longer holds the
+    // whole farm; play streams that window (see `game/src/loading.rs`).
     assert!(
-        (1_500_000..2_600_000).contains(&bricks),
-        "half-size farm should be ~2.2 M bricks, got {bricks}"
+        (2_800_000..4_600_000).contains(&bricks),
+        "30% larger farm should be a few million bricks, got {bricks}"
     );
     assert_eq!(
         map.world.dirty_count(),
@@ -507,4 +509,31 @@ fn silo_grate_and_garage_shutter_exist() {
         shutter == id("metal_gray") || shutter == id("metal_store"),
         "closed shutter is {shutter}"
     );
+}
+
+#[test]
+fn roadside_shops_stand_on_their_aprons() {
+    let map = landmarks_map();
+    let l = map.meta.landmarks;
+    assert_eq!(map.world.get(l.seed_shop_wall), id("house_cream"));
+    assert_eq!(map.world.get(l.tractor_shop_wall), id("metal_store"));
+    assert_eq!(map.world.get(l.attachment_shop_wall), id("barn_plank"));
+    // Each shop door opens onto asphalt within a few metres of the wall.
+    let asphalt = id("asphalt");
+    for (wall, dx, dz) in [
+        (l.seed_shop_wall, 0, -1),
+        (l.tractor_shop_wall, 1, 0),
+        (l.attachment_shop_wall, 1, 0),
+    ] {
+        let found = (1..320).any(|step| {
+            let x = wall.x + dx * step;
+            let z = wall.z + dz * step;
+            map.world
+                .max_solid_y(x, z)
+                .is_some_and(|y| map.world.get(VoxelPos::new(x, y, z)) == asphalt)
+        });
+        assert!(found, "no asphalt apron beside shop wall {wall:?}");
+    }
+    // Starter barn probe is unchanged.
+    assert_eq!(map.world.get(l.barn_wall), id("barn_plank"));
 }
