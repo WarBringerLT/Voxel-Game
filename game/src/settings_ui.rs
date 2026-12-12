@@ -267,7 +267,7 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
-        SettingsCategory::Video => 11,
+        SettingsCategory::Video => 13,
         SettingsCategory::Audio => 5,
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
@@ -310,10 +310,12 @@ fn row_top(category: SettingsCategory, by: f32) -> f32 {
     }
 }
 
-fn row_height(category: SettingsCategory) -> f32 {
+pub fn row_height(category: SettingsCategory) -> f32 {
     match category {
         SettingsCategory::Controls => 26.0,
-        _ => 40.0,
+        // Thirteen video rows need a tighter pitch so Back stays on the board.
+        SettingsCategory::Video => 30.0,
+        SettingsCategory::Audio => 40.0,
     }
 }
 
@@ -429,7 +431,7 @@ pub fn hit_row(
     let (bx, by, bw, bh) = settings_box(surface);
     let top = row_top(category, by);
     let row_h = row_height(category);
-    if x < bx + 24.0 || x > bx + bw - 24.0 || y < top || y > by + bh - 52.0 {
+    if x < bx + 24.0 || x > bx + bw - 24.0 || y < top || y > by + bh - 24.0 {
         return None;
     }
     let local = y - top;
@@ -486,7 +488,7 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
                 max: 2.00,
                 step: 0.05,
             }),
-            9 => Some(SliderSpec {
+            11 => Some(SliderSpec {
                 min: 0.50,
                 max: 1.00,
                 step: 0.05,
@@ -494,6 +496,16 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
             5 => Some(SliderSpec {
                 min: 0.0,
                 max: 6.0,
+                step: 1.0,
+            }),
+            6 => Some(SliderSpec {
+                min: 0.50,
+                max: 2.00,
+                step: 0.05,
+            }),
+            7 => Some(SliderSpec {
+                min: 0.0,
+                max: 16.0,
                 step: 1.0,
             }),
             _ => None,
@@ -523,11 +535,13 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
             2 => settings.fov,
             3 => settings.render_distance,
             4 => settings.lod_distance,
-            9 => settings.render_scale,
+            11 => settings.render_scale,
             5 => FPS_STEPS
                 .iter()
                 .position(|v| *v == settings.max_fps)
                 .unwrap_or(0) as f32,
+            6 => settings.shadow_distance,
+            7 => settings.hq_close_shadow as f32,
             _ => 0.0,
         },
         SettingsCategory::Audio => match row {
@@ -568,11 +582,13 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
             2 => settings.fov = snapped,
             3 => settings.render_distance = snapped,
             4 => settings.lod_distance = snapped,
-            9 => settings.render_scale = snapped,
+            11 => settings.render_scale = snapped,
             5 => {
                 let i = snapped.round().clamp(0.0, 6.0) as usize;
                 settings.max_fps = FPS_STEPS[i];
             }
+            6 => settings.shadow_distance = snapped,
+            7 => settings.hq_close_shadow = snapped.round().clamp(0.0, 16.0) as u32,
             _ => {}
         },
         SettingsCategory::Audio => match row {
@@ -598,8 +614,8 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
         SettingsCategory::Video => match row {
             0 => settings.vsync = !settings.vsync,
             1 => settings.fullscreen = !settings.fullscreen,
-            6 => settings.shadow_technique = settings.shadow_technique().next().as_str().into(),
-            7 => {
+            8 => settings.shadow_technique = settings.shadow_technique().next().as_str().into(),
+            9 => {
                 let next = match settings.shadow_quality() {
                     voxel_march::ShadowQuality::Off => voxel_march::ShadowQuality::Low,
                     voxel_march::ShadowQuality::Low => voxel_march::ShadowQuality::Medium,
@@ -608,7 +624,7 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
                 };
                 settings.shadow_quality = crate::settings::shadow_quality_key(next).into();
             }
-            8 => settings.show_overlay = !settings.show_overlay,
+            10 => settings.show_overlay = !settings.show_overlay,
             _ => {}
         },
         SettingsCategory::Audio => {}
