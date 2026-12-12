@@ -1,53 +1,100 @@
 # Voxel-Game
 
-Farming sim on a **custom cube-first** engine (**Rust + wgpu**) — inch cubes, **8³** bricks, LOD rings, leave-world debris, ground piles, **A★ lawnmower → bunker silo** loop, optional **4-player coop**.
+Farming sim on a custom cube-first voxel engine. The world is built from inch cubes in 8³ bricks and drawn with a wgpu ray marcher. The playable farm on `main` is `walkable_test_01` (234 × 156 m). Stock map `homestead_01` keeps the locked 1280 × 1280 m envelope and is not the map New Game loads yet.
 
-Stage 1 (engine) is in progress. The repo root is a Cargo workspace; the first code is the engine GPU bring-up (WP-E01).
+## Stack
 
-## Build
+- Rust workspace, edition 2024, Rust 1.87 or newer
+- Engine: custom wgpu marcher (Vulkan), 8³ bricks, LOD rings, cascaded shadows
+- Game: `voxel_game` (menus, walkable farm, tractor, implements, map)
+- Session server: Python, TCP port 43933, no login auth
+- Reference machine: RTX 3060 6 GB laptop, Ryzen 5600H, 10–24 GB game RAM
 
-Needs Rust stable (1.87 or newer) and a Vulkan driver.
+## Build and run
 
 ```
 cargo build --release
 cargo test --workspace
 ```
 
-The game binary is `target/release/voxel_game` (`voxel_game.exe` on Windows). Default run opens an in-process splash → Main Menu (WP-U01); **New Game** / **Continue** (or `--walkable`) enter the walkable test build. See [game/README.md](game/README.md). On Windows use [scripts/windows/build_release.bat](scripts/windows/build_release.bat) then `voxel_game.exe --require-nvidia`.
+The binary is `target/release/voxel_game` (`voxel_game.exe` on Windows). Needs a Vulkan driver. `--require-nvidia` fails unless a discrete NVIDIA GPU is selected.
 
-## Locked highlights
+```
+voxel_game
+voxel_game --walkable
+```
 
-| Topic | Lock |
+Windows helpers: `scripts/windows/pull_latest.bat` and `scripts/windows/build_release.bat`. See `scripts/windows/README.md`.
+
+Useful flags: `--frames`, `--seconds`, `--capture`, `--ui-screen`, `--play-shots`, `--test-map`, `--regen-map`, `--no-vsync`, `--width`, `--height`. Details are in `game/README.md`.
+
+## Launcher, menu, settings
+
+Startup stays in one process: a short splash, then the Main Menu. The menu photo is `assets/ui/main_menu.jpg`.
+
+| Item | What it does now |
 |---|---|
-| Stack | **Rust + wgpu** (engine we own) |
-| Ref HW | **RTX 3060 6GB laptop + Ryzen 5600H**; game RAM **10–24 GB**; VRAM-conscious |
-| A★ | House spawn, free **lawnmower**, **rake/collector**, dump at **bunker silo**, **liters** UI |
-| Map | One stock map **`homestead_01`** (delta saves) |
-| Shadows | **Cascaded heightfield/brick-mip** default |
-| MP | ≤4, host-auth, Python **:43933**, **TCP only**, no auth yet |
-| Silo | Visual fill; **£3000 once** at **≥80%** field objective dumped |
-| Map envelope | **`homestead_01` 1280×1280 m** default |
-| Stage 1 brief | [`AI/STAGE1_ASTAR_HANDOFF.md`](AI/STAGE1_ASTAR_HANDOFF.md) · [`docs/STAGE1_VERTICAL_SLICE.md`](docs/STAGE1_VERTICAL_SLICE.md) |
+| New Game | Loads or generates the walkable farm and enters play |
+| Continue | Loads the stored farm (delta saves are not written yet) |
+| Load Save | Stub |
+| Multiplayer | Stub. Host/Join and the rename prompt are not in the client yet |
+| Settings | Video, Audio, Controls. Changes apply immediately. Sliders apply on release |
+| Quit | Exit |
 
-Windows helpers: [scripts/windows/README.md](scripts/windows/README.md).
+Video covers VSync, fullscreen, FOV, render distance, LOD distance, max FPS, shadow distance, HQ close shadow, shadow technique and quality, the F3 overlay, render scale, and the top compass. Audio volumes save even though playback is not wired. Controls lists every bind, rebinds after a listen prompt (Escape cancels), and has mouse sensitivity from −3 to +3.
 
-## Navigate
+Escape in play opens a pause overlay and frees the mouse. A second Escape resumes. Escape does not quit from play.
+
+## Map
+
+**M** opens the top-down farm map. Fields are numbered with size (ha, then a and m² when zoomed). Wheel zooms, drag pans, click selects a plot. The bottom-right minimap turns with the player. Fog of war is off.
+
+The farm has asphalt roads, dirt tracks, a woodland belt, a south-east yard (house, barn, machine shed), a north-west silo pad, and a south-west mechanic garage whose shutter lifts and then slides back when you approach.
+
+## Fields and crops
+
+Each field plot gets one crop and a growing stage when the world is generated: carrots, wheat, potatoes, hay grass, sugarcane, or sunflowers.
+
+The tractor can hitch the plough, seed drill, and fertilizer sprayer in the yard. **H** attaches or detaches, **X** folds, **G** picks the drill seed. An unfolded tool works the strip it is pulled across: plough turns soil, the drill sows ploughed or cultivated ground, the sprayer fertilizes.
+
+Standing on a field, or looking at one, shows the crop, growing stage as `n of m` (each crop has its own stage count), whether that column is fertilized, and an estimated time until grown. Nickname and money sit at the top left. The compass can be turned off in Settings → Video. It shows heading and marks for the tractor and the three implements when they are ahead of you.
+
+Crop meshes stay at the stage rolled for that plot. The grow timer is an estimate for the HUD; crops do not yet advance their voxel stage while you play.
+
+## Saves
+
+The generated farm is cached in `saves/cache/walkable_test_01.vxw` (git-ignored). Later starts load that cache. The cache rebuilds when the generator version or block table changes. `--regen-map` forces a new farm.
+
+Player delta saves, Continue from a real slot, and the £3000 silo reward are designed and not implemented. Stock maps are not copied into saves.
+
+## Multiplayer
+
+The Python server accepts up to four players on TCP 43933, checks usernames (4–16 letters or digits), and rejects a name already in use. The Rust Hello client can connect. In-game Host/Join, world sync, and the name-taken prompt are not in the playable client yet.
+
+```
+python3 -m vxmp_server
+```
+
+See `server/README.md` and `docs/multiplayer/`.
+
+## Not done yet
+
+- Homestead New Game on `homestead_01`
+- Lawnmower, rake/collector, grass piles, bunker fill, and the one-shot £3000 reward
+- Selling, shops, plot purchase, leases
+- Live crop growth that changes the field mesh
+- Audio playback
+- Client multiplayer UI and world sync
+- Delta save slots
+
+## Docs
 
 | Doc | Why |
 |---|---|
-| [docs/VISION.md](docs/VISION.md) | All locks + remaining opens |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Stages incl. 2b MP |
-| [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md) | Parallel lanes / WP-* |
-| [docs/architecture/PERFORMANCE.md](docs/architecture/PERFORMANCE.md) | 3060 budgets |
-| [docs/multiplayer/](docs/multiplayer/) | Coop architecture + protocol |
-| [AI/](AI/) | Agent session cache |
-| [docs/research/](docs/research/) | Voxel / FS / wgpu summaries |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Claim WP + update AI/ |
-
-## Scaffolding
-
-`engine/` and `game/` hold the first Rust crates; `server/vxmp_server/` is the Python MP hello server (WP-N01); `tools/voxelize/` and most of `assets/` are content/tooling. Layout and how to add a crate: [docs/architecture/REPO_LAYOUT.md](docs/architecture/REPO_LAYOUT.md). Implement only after claiming a package.
-
-## Status
-
-Stage 0 docs are complete; Stage 1 engine work is in progress. **WP-I01** walkable and **WP-U01** Main Menu shell are on `main` when merged; Stage 1 exit (LOD, cascades, `homestead_01`, E11) remains in [docs/WORK_PACKAGES.md](docs/WORK_PACKAGES.md).
+| `game/README.md` | Controls, implements, cache, smoke commands |
+| `docs/VISION.md` | Product locks |
+| `docs/ROADMAP.md` | Stages |
+| `docs/architecture/` | Engine, data, performance, saves |
+| `docs/multiplayer/` | Coop protocol |
+| `AI/` | Agent handoff and changelog |
+| `CONTRIBUTING.md` | How to claim work |
