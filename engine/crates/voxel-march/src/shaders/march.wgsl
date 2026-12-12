@@ -27,7 +27,8 @@ struct FrameUniforms {
     ambient_sky: vec4<f32>,
     /// Hemispheric ambient: bounce from the ground (n.y = -1).
     ambient_ground: vec4<f32>,
-    /// x = exposure, y = unused, z = 1 when the shader must sRGB-encode,
+    /// x = exposure, y = primary-ray far clip (cube units; default 8192),
+    /// z = 1 when the shader must sRGB-encode,
     /// w = radians per pixel (pixel footprint for distance fades).
     grade: vec4<f32>,
     tan_half_fov_y: f32,
@@ -1293,7 +1294,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     );
     let origin = frame.camera_pos.xyz;
 
-    let traced = trace_world(origin, dir, frame.max_steps, 8192.0, 1, 0.0);
+    let traced = trace_world(origin, dir, frame.max_steps, max(frame.grade.y, 1.0), 1, 0.0);
     var color: vec3<f32>;
     if (frame.debug_mode == 1u) {
         color = heatmap_color(traced.steps);

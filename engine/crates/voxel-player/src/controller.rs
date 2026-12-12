@@ -54,6 +54,14 @@ impl PlayerController {
         &self.config
     }
 
+    /// Scales the default look speeds. `1.0` is the shipped feel. Negative
+    /// values invert look. `0.0` freezes look.
+    pub fn set_mouse_sensitivity_scale(&mut self, scale: f32) {
+        let base = PlayerConfig::default();
+        self.config.mouse_yaw_sensitivity = base.mouse_yaw_sensitivity * scale;
+        self.config.mouse_pitch_sensitivity = base.mouse_pitch_sensitivity * scale;
+    }
+
     pub fn feet_position(&self) -> [f32; 3] {
         self.feet
     }

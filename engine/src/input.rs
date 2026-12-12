@@ -73,6 +73,11 @@ impl InputState {
         self.keys_released.contains(&key)
     }
 
+    /// Keys that went down since the previous tick.
+    pub fn pressed_keys(&self) -> impl Iterator<Item = KeyCode> + '_ {
+        self.keys_pressed.iter().copied()
+    }
+
     /// `+1.0` when only `positive` is held, `-1.0` when only `negative` is
     /// held, otherwise `0.0`. Example: `axis(KeyCode::KeyS, KeyCode::KeyW)`.
     pub fn axis(&self, negative: KeyCode, positive: KeyCode) -> f32 {

@@ -3,7 +3,7 @@
 ## Current
 
 - **`main`** tip includes #58–#61 (canopy/crop, birch/oak puff fix, marcher skip wins, birch Junopii redesign).
-- **In flight:** none from this agent.
+- **In flight:** menu / pause / settings on `cursor/menu-pause-settings-30ab`. Menu background is `assets/ui/main_menu.jpg`.
 
 ## Read first (new agents)
 

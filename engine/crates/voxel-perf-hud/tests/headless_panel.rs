@@ -225,11 +225,13 @@ fn renders_panel_to_png() {
     let rgba = readback_rgba(ctx, &texture, WIDTH, HEIGHT);
     // Clear colour is (0.08, 0.14, 0.10) ≈ (20, 36, 26). Panel bg is
     // (0.05, 0.06, 0.08) ≈ (13, 15, 20). Text ink is near (235, 237, 230).
-    let idx = ((20 * WIDTH + 20) * 4) as usize;
+    // Sample inside the panel, past the left accent strip. The box is warm
+    // brown, so the check is "brown panel", not the old cool dark fill.
+    let idx = ((40 * WIDTH + 48) * 4) as usize;
     let panel_pixel = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
     assert!(
-        panel_pixel[1] < 28,
-        "expected panel background (darker than clear green) near (20,20), got {panel_pixel:?}"
+        panel_pixel[0] > panel_pixel[2] && panel_pixel[0] > 30 && panel_pixel[1] < 50,
+        "expected warm panel background near (48,40), got {panel_pixel:?}"
     );
     let mut bright = 0u32;
     for y in 12..80 {

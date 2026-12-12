@@ -236,6 +236,8 @@ impl LoadingSnapshot {
             origin: (0, 0),
             centered: true,
             panel_bg: Some([0.05, 0.07, 0.04, 0.86]),
+            glyph_mul: 1.0,
+            panel_border: None,
         }
     }
 }

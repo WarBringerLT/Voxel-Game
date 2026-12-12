@@ -1,0 +1,7 @@
+Liberation Fonts are licensed under the SIL Open Font License, Version 1.1.
+
+Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
+Digitized data copyright (c) 2010 Google Corporation.
+
+The fonts may be bundled and redistributed with this software under the OFL.
+Full license text: https://openfontlicense.org

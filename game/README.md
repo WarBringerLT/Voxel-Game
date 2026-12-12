@@ -14,10 +14,10 @@ Default boot stays in one process **and one winit EventLoop**: short splash → 
 | **Continue** | Same walkable stub (newest-save not implemented yet) |
 | **Load Save** | Stub |
 | **Multiplayer** | Stub |
-| **Settings** | Stub |
+| **Settings** | Video, Audio, and Controls. Changes apply immediately. Sliders apply on release. |
 | **Quit** | Exit |
 
-Navigate with **Up/Down** (or **W/S**) + **Enter**, or click. **Escape** / Quit exits. Timed/frame-limited runs skip the splash so CI captures the menu.
+Navigate with **Up/Down** (or **W/S**) + **Enter**, or click. **Escape** / Quit exits. Timed/frame-limited runs skip the splash so CI captures the menu. The menu photo is `assets/ui/main_menu.jpg`, cover-scaled to the window.
 
 ```
 voxel_game [OPTIONS]
@@ -37,13 +37,15 @@ voxel_game [OPTIONS]
 | `--no-vsync` | Prefer Mailbox/Immediate when available |
 | `--stats <PATH>` | Write frame-time summary on exit |
 | `--capture <PATH>` | Write one presented frame as PPM (needs `--frames` or `--seconds`) |
+| `--capture-frame <N>` | Presented frame to capture (default: 5 before `--frames`, else 60). Walkable captures after map load need a later frame. |
 | `--demo-input` | Script look-down + short WASD / jump / F3 (stays on walkable pad) |
+| `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, or `pause` for captures |
 
 Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` for more log detail.
 
 ### Walkable controls (`--walkable` or New Game)
 
-Window title `Voxel-Game (walkable)`. Click to capture the mouse; **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel; **F4** ray-step heatmap; **F5** cycles shadow technique (Cascades / Ray taps stub / Off — WP-E10). `--shadow cascades|ray-taps|off` sets the start technique. **Escape** releases capture, **Escape** again (or close) exits.
+After the map loads, the window focuses and the mouse locks for interactive play. Unattended `--frames`, `--seconds`, `--capture`, and `--demo-input` runs do not lock the real mouse. **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel (on by default); **F4** ray-step heatmap; **F5** cycles shadow technique. **Escape** opens pause and frees the mouse; **Escape** again resumes. A second Escape does not quit.
 
 Spawn feet at voxel `(0, 1, −20)` facing north (+Z): flat ground, hill, stairs, wall, overhang.
 
