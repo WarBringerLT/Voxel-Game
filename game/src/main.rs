@@ -69,7 +69,7 @@ Options:
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   --shadow <MODE>      Shadow technique: cascades (default) | ray-taps | off (WP-E10)
   --debris-smoke       Cut ~1k leave-world debris over a slab (WP-E09)
-  --ui-screen <NAME>   Force menu|settings-video|settings-audio|settings-controls|pause for captures
+  --ui-screen <NAME>   Force menu|settings-video|settings-audio|settings-controls|settings-rebind|pause for captures
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
@@ -121,6 +121,7 @@ enum UiScreen {
     SettingsVideo,
     SettingsAudio,
     SettingsControls,
+    SettingsRebind,
     Pause,
 }
 
@@ -172,17 +173,18 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--debris-smoke" => cli.debris_smoke = true,
             "--ui-screen" => {
                 let value = args.next().ok_or(
-                    "--ui-screen needs menu|settings-video|settings-audio|settings-controls|pause",
+                    "--ui-screen needs menu|settings-video|settings-audio|settings-controls|settings-rebind|pause",
                 )?;
                 cli.ui_screen = match value.as_str() {
                     "menu" => UiScreen::Default,
                     "settings-video" => UiScreen::SettingsVideo,
                     "settings-audio" => UiScreen::SettingsAudio,
                     "settings-controls" => UiScreen::SettingsControls,
+                    "settings-rebind" => UiScreen::SettingsRebind,
                     "pause" => UiScreen::Pause,
                     other => {
                         return Err(format!(
-                            "--ui-screen expected menu|settings-video|settings-audio|settings-controls|pause, got {other:?}"
+                            "--ui-screen expected menu|settings-video|settings-audio|settings-controls|settings-rebind|pause, got {other:?}"
                         ));
                     }
                 };
@@ -341,6 +343,7 @@ fn run(cli: Cli) -> ExitCode {
         UiScreen::SettingsVideo => crate::menu::MenuShot::SettingsVideo,
         UiScreen::SettingsAudio => crate::menu::MenuShot::SettingsAudio,
         UiScreen::SettingsControls => crate::menu::MenuShot::SettingsControls,
+        UiScreen::SettingsRebind => crate::menu::MenuShot::SettingsRebind,
         _ => crate::menu::MenuShot::Main,
     };
     let pause_shot = cli.ui_screen == UiScreen::Pause;

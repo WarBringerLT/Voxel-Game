@@ -11,7 +11,8 @@ use voxel_perf_hud::{PanelRenderer, TextBlock, TextLine};
 
 use crate::settings::{BindAction, GameSettings, SettingsCategory, key_label};
 use crate::settings_ui::{
-    SettingsUi, SettingsUiOutcome, key_chip_left, settings_box, slider_fraction, slider_track,
+    SettingsUi, SettingsUiOutcome, controls_chip_rect, controls_look_row, controls_row_rect,
+    controls_sensitivity_row, settings_box, slider_fraction, slider_track,
 };
 use crate::ui_draw::UiDraw;
 
@@ -38,6 +39,7 @@ pub enum MenuShot {
     SettingsVideo,
     SettingsAudio,
     SettingsControls,
+    SettingsRebind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,11 +158,16 @@ impl MenuSim {
             ),
             MenuShot::SettingsVideo => (Phase::Settings, SettingsCategory::Video),
             MenuShot::SettingsAudio => (Phase::Settings, SettingsCategory::Audio),
-            MenuShot::SettingsControls => (Phase::Settings, SettingsCategory::Controls),
+            MenuShot::SettingsControls | MenuShot::SettingsRebind => {
+                (Phase::Settings, SettingsCategory::Controls)
+            }
         };
         let mut ui = SettingsUi::default();
         if let Ok(guard) = settings.lock() {
             ui.open(category, &guard);
+        }
+        if shot == MenuShot::SettingsRebind {
+            ui.listening = Some(BindAction::MoveForward);
         }
         Self {
             phase,
@@ -688,64 +695,113 @@ fn draw_value_rows(
 }
 
 fn draw_controls_rows(ui: &mut UiDraw, surface: (u32, u32), snap: &MenuSnapshot) {
-    let (x, y, w, h) = settings_box(surface);
-    let top = y + 128.0;
-    let row_h = 18.0;
-    let visible_bottom = y + h - 56.0;
-    let mut rows: Vec<(String, String, bool)> = BindAction::ALL
+    let (_, by, _, bh) = settings_box(surface);
+    let visible_top = by + 124.0;
+    let visible_bottom = by + bh - 52.0;
+    let mut rows: Vec<(String, String)> = BindAction::ALL
         .iter()
         .map(|action| {
             (
                 action.label().to_string(),
                 key_label(snap.settings.binds.key(*action)),
-                true,
             )
         })
         .collect();
-    rows.push(("Look".into(), "Mouse".into(), false));
+    rows.push(("Look".into(), "Mouse".into()));
     rows.push((
         "Mouse Sensitivity".into(),
         format!("{:.1}", snap.settings.mouse_sensitivity),
-        false,
     ));
-    rows.push(("Back".into(), String::new(), false));
-    for (i, (label, value, bindable)) in rows.iter().enumerate() {
-        let iy = top + i as f32 * row_h - snap.scroll;
-        if iy + row_h < top || iy > visible_bottom {
+    rows.push(("Back".into(), String::new()));
+
+    for (i, (label, value)) in rows.iter().enumerate() {
+        let Some((rx, ry, rw, rh)) = controls_row_rect(surface, i, snap.scroll) else {
+            continue;
+        };
+        if ry + rh < visible_top || ry > visible_bottom {
             continue;
         }
         let selected = snap.settings_row == i;
         let hover = snap.hover == Some(i);
-        if selected || hover {
-            ui.rect(
-                x + 28.0,
-                iy - 2.0,
-                w - 56.0,
-                row_h - 4.0,
-                [0.22, 0.12, 0.06, 0.40],
+        let listening = snap.listening == BindAction::ALL.get(i).copied();
+        ui.rect(rx, ry + 1.0, rw, rh - 2.0, [0.24, 0.14, 0.07, 0.28]);
+        if selected || hover || listening {
+            ui.rect(rx, ry + 1.0, rw, rh - 2.0, [0.18, 0.10, 0.05, 0.55]);
+            ui.rect(rx, ry + 1.0, 3.0, rh - 2.0, [0.86, 0.66, 0.32, 0.95]);
+        }
+        let color = item_color(selected || listening, hover, snap.pressed && hover);
+        let text_size = 16.0;
+        let label_y = ry + (rh - text_size) * 0.5;
+        if i + 1 == rows.len() {
+            let lw = ui.text_width(true, 18.0, label);
+            ui.text(
+                true,
+                18.0,
+                rx + (rw - lw) * 0.5,
+                ry + (rh - 18.0) * 0.5,
+                label,
+                color,
+            );
+            continue;
+        }
+        ui.text(
+            selected || hover,
+            text_size,
+            rx + 12.0,
+            label_y,
+            label,
+            color,
+        );
+        if i == controls_sensitivity_row() {
+            if let Some(frac) = slider_fraction(snap.category, i, &snap.settings)
+                && let Some((sx, _, sw)) = slider_track(surface, snap.category, i)
+            {
+                let track_y = ry + rh * 0.5 - 3.0;
+                ui.rect(sx, track_y, sw, 6.0, [0.16, 0.09, 0.04, 0.95]);
+                ui.rect(sx, track_y - 4.0, 2.0, 14.0, [0.72, 0.54, 0.30, 0.8]);
+                ui.rect(
+                    sx + sw - 2.0,
+                    track_y - 4.0,
+                    2.0,
+                    14.0,
+                    [0.72, 0.54, 0.30, 0.8],
+                );
+                let mid = sx + sw * ((1.0 - -3.0) / 6.0);
+                ui.rect(
+                    mid - 1.0,
+                    track_y - 5.0,
+                    2.0,
+                    16.0,
+                    [0.94, 0.84, 0.55, 0.95],
+                );
+                ui.rect(sx, track_y, sw * frac, 6.0, [0.80, 0.60, 0.30, 0.98]);
+                ui.rect(sx + sw * frac - 6.0, ry + rh * 0.5 - 8.0, 12.0, 16.0, color);
+            }
+            let vw = ui.text_width(false, text_size, value);
+            ui.text(false, text_size, rx + rw - 12.0 - vw, label_y, value, color);
+            continue;
+        }
+        if let Some((cx, cy, cw, ch)) = controls_chip_rect(surface, i, snap.scroll) {
+            let chip = if listening {
+                [0.46, 0.30, 0.12, 0.98]
+            } else if hover && snap.hover_bind.is_some() {
+                [0.34, 0.21, 0.09, 0.96]
+            } else {
+                [0.18, 0.10, 0.05, 0.92]
+            };
+            ui.rect(cx, cy, cw, ch, chip);
+            ui.rect(cx, cy, cw, 1.0, [0.62, 0.44, 0.22, 0.55]);
+            let vw = ui.text_width(true, 14.0, value);
+            ui.text(
+                true,
+                14.0,
+                cx + (cw - vw) * 0.5,
+                cy + (ch - 14.0) * 0.5,
+                value,
+                [0.98, 0.90, 0.68, 1.0],
             );
         }
-        let color = item_color(selected, hover, snap.pressed);
-        ui.text(selected || hover, 14.0, x + 40.0, iy, label, color);
-        if let Some(frac) = slider_fraction(snap.category, i, &snap.settings) {
-            if let Some((sx, _sy, sw)) = slider_track(surface, snap.category, i) {
-                let sy = iy;
-                ui.rect(sx, sy + 8.0, sw, 8.0, [0.18, 0.10, 0.05, 0.9]);
-                // Center mark at sensitivity 1.0, which sits at (1 - -3) / 6.
-                let mid = sx + sw * ((1.0 - -3.0) / 6.0);
-                ui.rect(mid - 1.0, sy + 5.0, 2.0, 14.0, [0.92, 0.82, 0.55, 0.9]);
-                ui.rect(sx, sy + 8.0, sw * frac, 8.0, [0.78, 0.58, 0.28, 0.95]);
-                ui.rect(sx + sw * frac - 5.0, sy + 4.0, 10.0, 16.0, color);
-            }
-        }
-        if !value.is_empty() {
-            let chip_x = key_chip_left(surface);
-            if *bindable {
-                ui.rect(chip_x, iy - 1.0, 150.0, 16.0, [0.20, 0.11, 0.05, 0.85]);
-            }
-            let vw = ui.text_width(false, 14.0, value);
-            ui.text(false, 14.0, x + w - 48.0 - vw, iy, value, color);
-        }
+        let _ = controls_look_row;
     }
 }
 
@@ -760,41 +816,56 @@ fn draw_bind_chrome(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapsho
         );
         let line1 = "Please press any key on your keyboard";
         let line2 = "(Press ESC to Cancel)";
-        let w1 = ui.text_width(true, 26.0, line1);
-        let w2 = ui.text_width(false, 20.0, line2);
-        ui.text(
-            true,
-            26.0,
-            (width as f32 - w1) * 0.5,
-            height as f32 * 0.46,
-            line1,
-            [0.98, 0.92, 0.78, 1.0],
-        );
-        ui.text(
-            false,
-            20.0,
-            (width as f32 - w2) * 0.5,
-            height as f32 * 0.46 + 36.0,
-            line2,
-            [0.90, 0.78, 0.55, 1.0],
-        );
+        let size1 = 28.0;
+        let size2 = 20.0;
+        let gap = 14.0;
+        let (l1, t1, r1, b1) = ui.text_ink(true, size1, line1);
+        let (l2, t2, r2, b2) = ui.text_ink(false, size2, line2);
+        let ink_h1 = b1 - t1;
+        let ink_h2 = b2 - t2;
+        let block_h = ink_h1 + gap + ink_h2;
+        let block_top = (height as f32 - block_h) * 0.5;
+        let x1 = (width as f32 - (r1 - l1)) * 0.5 - l1;
+        let x2 = (width as f32 - (r2 - l2)) * 0.5 - l2;
+        let y1 = block_top - t1;
+        let y2 = block_top + ink_h1 + gap - t2;
+        ui.text(true, size1, x1, y1, line1, [0.98, 0.92, 0.78, 1.0]);
+        ui.text(false, size2, x2, y2, line2, [0.90, 0.78, 0.55, 1.0]);
         return;
     }
     if snap.hover_bind.is_some()
         && let Some((cx, cy)) = snap.cursor
     {
         let tip = "press LMB to change it";
-        let tw = ui.text_width(false, 14.0, tip);
-        let tx = (cx + 16.0).min(width as f32 - tw - 16.0);
-        let ty = (cy + 18.0).min(height as f32 - 28.0);
-        ui.rect(
-            tx - 8.0,
-            ty - 4.0,
-            tw + 16.0,
-            24.0,
-            [0.08, 0.05, 0.03, 0.92],
+        let size = 14.0;
+        let (left, top, right, bottom) = ui.text_ink(false, size, tip);
+        let tw = right - left;
+        let th = bottom - top;
+        let pad_x = 10.0;
+        let pad_y = 6.0;
+        let box_w = tw + pad_x * 2.0;
+        let box_h = th + pad_y * 2.0;
+        let mut bx = cx + 16.0;
+        let mut by = cy + 18.0;
+        if bx + box_w > width as f32 - 8.0 {
+            bx = cx - box_w - 12.0;
+        }
+        if by + box_h > height as f32 - 8.0 {
+            by = cy - box_h - 12.0;
+        }
+        bx = bx.max(8.0);
+        by = by.max(8.0);
+        ui.rect(bx + 2.0, by + 3.0, box_w, box_h, [0.02, 0.01, 0.01, 0.45]);
+        ui.rect(bx, by, box_w, box_h, [0.12, 0.07, 0.03, 0.96]);
+        ui.rect(bx, by, box_w, 1.0, [0.72, 0.52, 0.26, 0.7]);
+        ui.text(
+            false,
+            size,
+            bx + pad_x - left,
+            by + pad_y - top,
+            tip,
+            [0.98, 0.92, 0.76, 1.0],
         );
-        ui.text(false, 14.0, tx, ty, tip, [0.96, 0.90, 0.74, 1.0]);
     }
 }
 
