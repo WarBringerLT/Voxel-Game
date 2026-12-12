@@ -23,6 +23,7 @@ mod session;
 mod settings;
 mod settings_ui;
 mod shots;
+mod tractor_shots;
 mod ui_draw;
 
 use std::process::ExitCode;
@@ -79,6 +80,8 @@ Options:
   --test-map           Build only a small landmarks region (fast; not stored)
   --play-shots <DIR>   Scripted tour after loading (spawn, tractor, cab, chase,
                        map); writes PPM shots to DIR, then exits
+  --tractor-shots <DIR>  Park each new tractor and write PPM shots to DIR,
+                       then exit. Implies --walkable
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   --shadow <MODE>      Shadow technique: cascades (default) | ray-taps | off (WP-E10)
   --debris-smoke       Cut ~1k leave-world debris over a slab (WP-E09)
@@ -210,6 +213,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 let dir = args.next().ok_or("--play-shots needs a folder")?;
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = crate::shots::PLAY_SHOTS.set(dir);
+                cli.walkable = true;
+            }
+            "--tractor-shots" => {
+                let dir = args.next().ok_or("--tractor-shots needs a folder")?;
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = crate::tractor_shots::TRACTOR_SHOTS.set(dir);
                 cli.walkable = true;
             }
             "--test-map" => {
@@ -473,7 +482,8 @@ fn run(cli: Cli) -> ExitCode {
     // Launch-argument overrides apply for this run only and never reach
     // settings.json (test runs must not clobber the player's settings).
     let testing = crate::lod_shots::LOD_SHOTS.get().is_some()
-        || crate::lod_shots::camera_override().is_some();
+        || crate::lod_shots::camera_override().is_some()
+        || crate::tractor_shots::TRACTOR_SHOTS.get().is_some();
     if !cli.overrides.is_empty() || testing {
         crate::settings::NO_SAVE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
