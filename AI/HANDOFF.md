@@ -2,10 +2,9 @@
 
 ## Current
 
-- **`main`** tip includes #65 (field dirt / tillage overlay, `voxel-field`).
-- **Merged:** PR #66 (4× farm). **In flight:** `claude/half-map-vehicles-minimap` — half-size farm (9216 × 6144), world cache, streaming stutter fix, M map + minimap with numbered plots, drivable tractor (`voxel-vehicle`), render scale. See the CHANGELOG entry of 2026-12-12.
-- **Memory rule:** the full farm needs ~2.5 GB RAM and ~15 s on 2 cores to build. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`.
-- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **16** (deeper open spawn barn, tutorial grass fields, west machinery park).
+- **`main`** tip includes the deeper open spawn barn, tutorial grass fields, extra tractors, and tutorial attachments. This branch enlarges the playable farm about 30% to ~304 × 203 m and adds roadside shops for seeds and fertilizer, tractors, and vehicle attachments. The barn and the two tutorial fields stay where `main` placed them.
+- **Memory rule:** the full farm needs several GB of RAM. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`. The 2.6 M brick GPU window streams; the larger farm does not stay fully resident on the RTX 3060.
+- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **17** (30% larger farm and roadside shops).
 
 ## Read first (new agents)
 

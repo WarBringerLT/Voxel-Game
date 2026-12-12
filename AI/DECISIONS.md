@@ -37,7 +37,7 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D34 | `gravel` stays gatherable without pileable; not cut so outside cut→pile path | BLOCKS.md |
 | D35 | v1 Vulkan-only wgpu; non-NVIDIA adapter warned unless `--require-nvidia`; no DX12/GL fallback | SETTINGS.md |
 | D36 | Occupied = non-air; collision solid = `SOLID` flag (equal for IDs 1–29 today) | DATA.md |
-| D37 | Walkable test farm `walkable_test_01` is **234 × 156 m** (half the PR #66 4× farm per axis; owner 2026-12-12). `homestead_01` envelope lock unchanged | voxel-walkable-map README |
+| D37 | Walkable test farm `walkable_test_01` is about **304 × 203 m** (11968 × 8000 cubes). Owner asked for a **30% increase** from the previous 234 × 156 m size (2026-12-12). `homestead_01` envelope lock unchanged | voxel-walkable-map README |
 | D38 | Generated farm is cached locally (`saves/cache/`, git-ignored), keyed by generator version + block table; New Game reuses it | game/README |
 | D39 | Map screen shows plot numbers with sizes (ha / a / m²) — owner request overrides MAP_UI "no ha labels" | MAP_UI.md |
 | D41 | Far LOD: ring 3 brick boxes past ~4 cubes/px and a heightfield field proxy past ~5 cubes/px, both default **on**, toggles on Settings → LOD; launch-arg overrides never saved | `docs/research/FAR_LOD.md`, game README |

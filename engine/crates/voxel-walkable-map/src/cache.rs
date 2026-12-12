@@ -29,7 +29,7 @@ use crate::{MAP_SIZE_X, MAP_SIZE_Z, STOCK_MAP_ID, walkable_solid_table};
 const MAGIC: &[u8; 4] = b"VXWC";
 const FORMAT_VERSION: u32 = 1;
 /// Bump whenever generation output changes for the same seed.
-pub const GENERATOR_VERSION: u32 = 16;
+pub const GENERATOR_VERSION: u32 = 17;
 /// Bricks per compressed chunk.
 const CHUNK_BRICKS: usize = 32_768;
 
@@ -310,6 +310,9 @@ fn write_meta(out: &mut Vec<u8>, m: &WalkableMapMeta) {
         l.silo_grate,
         l.garage_shutter,
         l.crop_sample,
+        l.seed_shop_wall,
+        l.tractor_shop_wall,
+        l.attachment_shop_wall,
     ] {
         put_pos(out, p);
     }
@@ -378,6 +381,9 @@ fn read_meta(r: &mut Reader<'_>) -> Result<WalkableMapMeta, CacheError> {
         silo_grate: p()?,
         garage_shutter: p()?,
         crop_sample: p()?,
+        seed_shop_wall: p()?,
+        tractor_shop_wall: p()?,
+        attachment_shop_wall: p()?,
     };
     let world_seed = r.u64()?;
     let n = r.u32()? as usize;
