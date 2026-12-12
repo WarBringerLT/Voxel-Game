@@ -285,9 +285,9 @@ fn camera_pose_uses_eye_height() {
 fn walkable_map_spawn_stays_grounded() {
     use voxel_walkable_map::{MapRegion, build_walkable_map_region};
 
-    // The full farm needs ~8 GB; the yard around the spawn point is the same
+    // The full farm needs ~2.5 GB; the yard around the spawn point is the same
     // cubes (MapRegion) and is all this test stands on.
-    let map = build_walkable_map_region(0, MapRegion::around(6350, -4810, 256));
+    let map = build_walkable_map_region(0, MapRegion::around(2990, -2090, 256));
     let config = PlayerConfig::realistic_scale();
     let spawn = map.meta.spawn.position_voxels;
     assert!(

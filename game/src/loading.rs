@@ -1,7 +1,7 @@
 //! New Game / Continue loading screen: the farm is built on a worker thread
 //! while the session shows what is happening, then hands over to play.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -10,43 +10,91 @@ use voxel_field::FieldMap;
 use voxel_march::{BrickStreamer, BrickUploadBatch, UPLOAD_CHUNK_BRICKS, batch_brick_positions};
 use voxel_perf_hud::{TextBlock, TextLine};
 use voxel_player::PlayerController;
-use voxel_walkable_map::{BuildStage, WalkableMap, build_walkable_map_with_progress};
+use voxel_walkable_map::{
+    BuildStage, MapRegion, OverviewImage, SpawnPose, WalkableMap, build_walkable_map_region,
+    build_walkable_map_with_progress, load_world_cache, render_overview, save_world_cache,
+};
+
+use crate::map_ui::MapData;
 
 use crate::menu::MenuAction;
 
-/// GPU window kept around the camera. 2 M bricks keeps the atlas near 1.25 GB
-/// after capacity rounding, inside the RTX 3060 6 GB / 2.5 GB atlas budget.
-/// The 64 GB machine can hold the full CPU farm; VRAM cannot.
-pub const GPU_BRICK_WINDOW: usize = 2_000_000;
+/// GPU window kept around the camera. The half-size farm is ~2.2 M bricks,
+/// so a 2.6 M window holds all of it (~1.6 GB atlas with the 64 Ki-brick
+/// capacity steps, inside the RTX 3060 6 GB budget) and walking never
+/// restreams. Larger maps fall back to streaming the window.
+pub const GPU_BRICK_WINDOW: usize = 2_600_000;
 
-/// Bricks streamed in per simulation tick after the window moves (~12 MB).
-/// A 10 m step changes roughly a quarter million bricks, so a restream
-/// finishes in about ten ticks without a long frame.
-pub const STREAM_BRICKS_PER_TICK: usize = 24_000;
+/// Bricks streamed in per simulation tick after the window moves (~6 MB).
+/// Kept small so the render thread applies each tick's batch inside its
+/// per-frame upload budget.
+pub const STREAM_BRICKS_PER_TICK: usize = 10_000;
+
+/// Bricks per batch while loading (~20 MB of records).
+const LOAD_CHUNK_BRICKS: usize = 32_768;
 
 /// Broad steps shown on the loading screen, in order.
-const STEPS: [&str; 9] = [
+const STEPS: [&str; 11] = [
     "Loading save",
+    "Loading the stored farm",
     "Surveying roads and plots",
     "Laying terrain and fields",
     "Building the farmyard",
     "Loading vehicles",
     "Growing trees",
+    "Drawing the farm map",
     "Preparing the world",
     "Sending the world to the graphics card",
     "Spawning player",
 ];
-const STEP_UPLOAD: usize = 7;
-const STEP_SPAWN: usize = 8;
+const STEP_CACHE: usize = 1;
+const STEP_MAP: usize = 7;
+const STEP_PREPARE: usize = 8;
+const STEP_UPLOAD: usize = 9;
+const STEP_SPAWN: usize = 10;
 
 fn stage_step(stage: BuildStage) -> usize {
     match stage {
-        BuildStage::Surveying => 1,
-        BuildStage::Terrain => 2,
-        BuildStage::Farmyard => 3,
-        BuildStage::Vehicles => 4,
-        BuildStage::Trees => 5,
+        BuildStage::Surveying => 2,
+        BuildStage::Terrain => 3,
+        BuildStage::Farmyard => 4,
+        BuildStage::Vehicles => 5,
+        BuildStage::Trees => 6,
     }
+}
+
+/// Set by `--regen-map`: ignore (and rewrite) the stored farm.
+pub static REGEN_MAP: AtomicBool = AtomicBool::new(false);
+/// Set by `--test-map`: build only the small landmarks region (seconds,
+/// for testing; never cached).
+pub static TEST_MAP: AtomicBool = AtomicBool::new(false);
+
+/// Where the generated farm is stored between runs (local only; `saves/`
+/// is git-ignored). `VOXEL_WORLD_CACHE` overrides it. Without that, the
+/// repository's `saves/cache/` is used when the game runs from a checkout
+/// (found from the working directory or the executable's folders), else
+/// the OS config dir.
+pub fn world_cache_path() -> std::path::PathBuf {
+    let file = format!("{}.vxw", voxel_walkable_map::STOCK_MAP_ID);
+    if let Ok(p) = std::env::var("VOXEL_WORLD_CACHE") {
+        return p.into();
+    }
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        roots.extend(exe.ancestors().skip(1).map(|p| p.to_path_buf()));
+    }
+    for root in roots {
+        if root.join("saves").is_dir() && root.join("Cargo.toml").is_file() {
+            return root.join("saves").join("cache").join(file);
+        }
+    }
+    crate::settings::settings_path()
+        .parent()
+        .map(|d| d.join("cache").join(&file))
+        .unwrap_or_else(|| file.into())
 }
 
 /// Built world + player, handed from the worker to the sim.
@@ -61,6 +109,81 @@ pub struct Loaded {
     /// Which bricks are on the GPU; moves with the player.
     pub streamer: BrickStreamer,
     pub garage_door: voxel_walkable_map::GarageDoorSpec,
+    /// Top-down map + numbered plots (map screen, minimap).
+    pub map_data: Arc<MapData>,
+    /// Where the drivable tractor parks.
+    pub tractor_spawn: SpawnPose,
+}
+
+/// Loads the stored farm, or builds it (and stores it for next time).
+fn load_or_build(
+    action: MenuAction,
+    set: &(impl Fn(usize, f32) + Sync),
+) -> (WalkableMap, OverviewImage) {
+    if TEST_MAP.load(Ordering::Relaxed) {
+        log::info!("--test-map: building the small landmarks region only");
+        let map = build_walkable_map_region(0, MapRegion::landmarks());
+        set(STEP_MAP, 0.0);
+        let (width, height, rgba) = render_overview(&map.world);
+        return (
+            map,
+            OverviewImage {
+                width,
+                height,
+                rgba,
+            },
+        );
+    }
+    let path = world_cache_path();
+    if !REGEN_MAP.load(Ordering::Relaxed) && path.is_file() {
+        set(STEP_CACHE, 0.0);
+        let started = std::time::Instant::now();
+        match load_world_cache(&path, |t| set(STEP_CACHE, t)) {
+            Ok(loaded) => {
+                log::info!(
+                    "world cache: loaded {} bricks from {} in {:.1?}",
+                    loaded.0.world.brick_count(),
+                    path.display(),
+                    started.elapsed()
+                );
+                return loaded;
+            }
+            Err(error) => log::warn!("{error}; regenerating the farm"),
+        }
+    }
+    let seed = if action == MenuAction::NewGame {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(1)
+    } else {
+        0
+    };
+    let started = std::time::Instant::now();
+    let map = build_walkable_map_with_progress(seed, |stage, t| set(stage_step(stage), t));
+    log::info!(
+        "generated the farm in {:.1?} ({} worker threads)",
+        started.elapsed(),
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    );
+    set(STEP_MAP, 0.0);
+    let (width, height, rgba) = render_overview(&map.world);
+    let overview = OverviewImage {
+        width,
+        height,
+        rgba,
+    };
+    let started = std::time::Instant::now();
+    match save_world_cache(&path, &map, &overview) {
+        Ok(bytes) => log::info!(
+            "world cache: stored {} MiB at {} in {:.1?} (next start loads it)",
+            bytes >> 20,
+            path.display(),
+            started.elapsed()
+        ),
+        Err(error) => log::warn!("could not store the world cache: {error}"),
+    }
+    (map, overview)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -77,6 +200,8 @@ pub struct Loading {
     ready: Option<Loaded>,
     /// Resident bricks reported by the renderer (GPU side done when > 0).
     gpu_resident: Arc<AtomicU32>,
+    /// Bricks the loader sent for the initial window (`u32::MAX` until known).
+    expected: Arc<AtomicU32>,
     ticks: u64,
 }
 
@@ -92,6 +217,9 @@ impl Loading {
         let (tx, rx) = channel();
         let shared = Arc::clone(&progress);
         gpu_resident.store(0, Ordering::Relaxed);
+        let resident_for_loader = Arc::clone(&gpu_resident);
+        let expected = Arc::new(AtomicU32::new(u32::MAX));
+        let expected_for_poll = Arc::clone(&expected);
         let set = move |step: usize, fraction: f32| {
             if let Ok(mut p) = shared.lock() {
                 *p = Progress { step, fraction };
@@ -102,25 +230,17 @@ impl Loading {
             .spawn(move || {
                 set(0, 0.0);
                 if action == MenuAction::Continue {
-                    log::info!("Continue: no save system yet — starting the stock farm");
+                    log::info!("Continue: no save system yet — loading the stored farm");
                 }
-                let seed = if action == MenuAction::NewGame {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(1)
-                } else {
-                    0
-                };
-                let WalkableMap { world, meta } =
-                    build_walkable_map_with_progress(seed, |stage, t| set(stage_step(stage), t));
+                let (WalkableMap { world, meta }, overview) = load_or_build(action, &set);
                 log::info!(
-                    "map id={} bricks={} spawn feet={:?}",
+                    "map id={} bricks={} spawn feet={:?} plots={}",
                     meta.stock_map_id,
                     world.brick_count(),
-                    meta.spawn.position_voxels
+                    meta.spawn.position_voxels,
+                    meta.plots.plots.len()
                 );
-                set(6, 0.0);
+                set(STEP_PREPARE, 0.0);
                 let scan_start = std::time::Instant::now();
                 let mut fields = FieldMap::from_builtin();
                 let scan = fields.scan_world(&world);
@@ -139,13 +259,31 @@ impl Loading {
                     streamer.radius_cubes() * voxel_bricks::VOXEL_SIZE_M
                 );
                 set(STEP_UPLOAD, 0.0);
-                for chunk in gpu_bricks.chunks(UPLOAD_CHUNK_BRICKS) {
+                // Small chunks with back-pressure: at most a few chunks wait
+                // in the channel (each ~20 MB of records), so the upload
+                // neither balloons RAM nor hands the render thread one huge
+                // batch per frame.
+                let chunk_len = UPLOAD_CHUNK_BRICKS.min(LOAD_CHUNK_BRICKS);
+                let mut sent = 0usize;
+                for (i, chunk) in gpu_bricks.chunks(chunk_len).enumerate() {
                     let batch = batch_brick_positions(&world, chunk);
                     if let Err(error) = upload_tx.send(batch) {
                         log::error!("upload channel closed: {error}");
                         break;
                     }
+                    sent += chunk.len();
+                    set(STEP_UPLOAD, sent as f32 / gpu_bricks.len().max(1) as f32);
+                    let mut waited = 0;
+                    while sent.saturating_sub(resident_for_loader.load(Ordering::Relaxed) as usize)
+                        > 4 * chunk_len
+                        && waited < 30_000
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        waited += 2;
+                    }
+                    let _ = i;
                 }
+                expected.store(sent as u32, Ordering::Relaxed);
                 set(STEP_SPAWN, 0.0);
                 let spawn = meta.spawn;
                 let mut player =
@@ -164,6 +302,11 @@ impl Loading {
                     bounds: meta.bounds,
                     streamer,
                     garage_door: meta.garage_door,
+                    map_data: Arc::new(MapData {
+                        overview,
+                        plots: meta.plots,
+                    }),
+                    tractor_spawn: meta.tractor_spawn,
                 });
             })
             .expect("spawn loader thread");
@@ -173,6 +316,7 @@ impl Loading {
             rx,
             ready: None,
             gpu_resident,
+            expected: expected_for_poll,
             ticks: 0,
         }
     }
@@ -184,7 +328,11 @@ impl Loading {
         if self.ready.is_none() {
             self.ready = self.rx.try_recv().ok();
         }
-        if self.ready.is_some() && self.gpu_resident.load(Ordering::Relaxed) > 0 {
+        // Play starts once the whole initial window is on the GPU, so the
+        // first seconds of play don't stream (and hitch).
+        let expected = self.expected.load(Ordering::Relaxed);
+        let resident = self.gpu_resident.load(Ordering::Relaxed);
+        if self.ready.is_some() && resident > 0 && resident >= expected.min(u32::MAX - 1) {
             return self.ready.take();
         }
         None
@@ -219,8 +367,10 @@ pub struct LoadingSnapshot {
 impl LoadingSnapshot {
     /// Overall progress 0..=1 (terrain is the long step, so it is weighted).
     fn overall(&self) -> f32 {
-        const WEIGHT: [f32; 9] = [0.02, 0.08, 0.45, 0.04, 0.02, 0.17, 0.06, 0.12, 0.04];
-        let before: f32 = WEIGHT[..self.step.min(9)].iter().sum();
+        const WEIGHT: [f32; 11] = [
+            0.02, 0.10, 0.05, 0.36, 0.04, 0.01, 0.12, 0.06, 0.08, 0.12, 0.04,
+        ];
+        let before: f32 = WEIGHT[..self.step.min(11)].iter().sum();
         let here = WEIGHT.get(self.step).copied().unwrap_or(0.0) * self.fraction;
         (before + here).clamp(0.0, 1.0)
     }

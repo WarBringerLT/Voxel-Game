@@ -85,28 +85,7 @@ impl BrickLocalAabb {
         if mask.is_empty() {
             return Self::EMPTY;
         }
-        let mut min = [7u8, 7u8, 7u8];
-        let mut max = [0u8, 0u8, 0u8];
-        for y in 0..8u8 {
-            let word = mask.words()[y as usize];
-            if word == 0 {
-                continue;
-            }
-            for z in 0..8u8 {
-                for x in 0..8u8 {
-                    let bit = (x as u64) + (z as u64) * 8;
-                    if (word >> bit) & 1 == 0 {
-                        continue;
-                    }
-                    min[0] = min[0].min(x);
-                    min[1] = min[1].min(y);
-                    min[2] = min[2].min(z);
-                    max[0] = max[0].max(x);
-                    max[1] = max[1].max(y);
-                    max[2] = max[2].max(z);
-                }
-            }
-        }
+        let (min, max) = voxel_upload::mask_aabb(mask.words());
         Self { min, max }
     }
 
@@ -159,6 +138,23 @@ pub struct ColumnSkipGrid {
     pub tiles_z: u32,
     /// Max solid Y per tile (`i32::MIN` when empty).
     tiles: Vec<i32>,
+    /// A tile value changed since the last GPU write.
+    tiles_touched: bool,
+    /// GPU copy is stale everywhere (new layout).
+    dirty_all: bool,
+    /// Per grid row: dirty column span `[lo, hi]` (`lo > hi` ⇒ clean).
+    dirty_rows: Vec<(u32, u32)>,
+    /// Rows with a dirty span, unordered.
+    dirty_row_list: Vec<u32>,
+    /// Tiles to refresh before the next GPU write.
+    dirty_tiles: Vec<u32>,
+}
+
+/// A run of `i32` words of [`ColumnSkipGrid::gpu_words`] to rewrite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridWordRange {
+    pub start: usize,
+    pub end: usize,
 }
 
 impl ColumnSkipGrid {
@@ -172,6 +168,110 @@ impl ColumnSkipGrid {
             tiles_x: 1,
             tiles_z: 1,
             tiles: vec![i32::MIN],
+            tiles_touched: true,
+            dirty_all: true,
+            dirty_rows: vec![(u32::MAX, 0)],
+            dirty_row_list: Vec::new(),
+            dirty_tiles: Vec::new(),
+        }
+    }
+
+    /// Grows the grid (keeping every column) so brick columns
+    /// `bx0..=bx1 × bz0..=bz1` fit, with `margin` spare columns on each
+    /// side. No-op when they already fit. Growth re-lays the GPU buffer, so
+    /// callers pass a generous margin to grow rarely.
+    pub fn ensure_contains(&mut self, bx0: i32, bz0: i32, bx1: i32, bz1: i32, margin: i32) {
+        if self.contains(bx0, bz0) && self.contains(bx1, bz1) && self.size_x > 1 {
+            return;
+        }
+        let empty = self.size_x <= 1 && self.size_z <= 1;
+        let (ox, oz) = (self.origin_bx, self.origin_bz);
+        let (ex, ez) = (ox + self.size_x as i32 - 1, oz + self.size_z as i32 - 1);
+        let (nx0, nz0, nx1, nz1) = if empty {
+            (bx0 - margin, bz0 - margin, bx1 + margin, bz1 + margin)
+        } else {
+            (
+                if bx0 < ox { bx0 - margin } else { ox },
+                if bz0 < oz { bz0 - margin } else { oz },
+                if bx1 > ex { bx1 + margin } else { ex },
+                if bz1 > ez { bz1 + margin } else { ez },
+            )
+        };
+        let size_x = (nx1 - nx0 + 1) as u32;
+        let size_z = (nz1 - nz0 + 1) as u32;
+        let mut columns = vec![ColumnSkip::EMPTY; (size_x * size_z) as usize];
+        if !empty {
+            for iz in 0..self.size_z {
+                let src = (iz * self.size_x) as usize;
+                let dz = (oz + iz as i32 - nz0) as u32;
+                let dx = (ox - nx0) as u32;
+                let dst = (dz * size_x + dx) as usize;
+                columns[dst..dst + self.size_x as usize]
+                    .copy_from_slice(&self.columns[src..src + self.size_x as usize]);
+            }
+        }
+        self.origin_bx = nx0;
+        self.origin_bz = nz0;
+        self.size_x = size_x;
+        self.size_z = size_z;
+        self.columns = columns;
+        self.dirty_rows = vec![(u32::MAX, 0); size_z as usize];
+        self.dirty_row_list.clear();
+        self.dirty_tiles.clear();
+        self.rebuild_tiles();
+        self.dirty_all = true;
+    }
+
+    /// Refreshes tiles touched since the last call and returns the GPU word
+    /// runs to rewrite (`None` ⇒ rewrite everything).
+    pub fn take_gpu_dirty(&mut self) -> Option<Vec<GridWordRange>> {
+        self.flush_tiles();
+        if std::mem::take(&mut self.dirty_all) {
+            for &row in &self.dirty_row_list {
+                self.dirty_rows[row as usize] = (u32::MAX, 0);
+            }
+            self.dirty_row_list.clear();
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.dirty_row_list.len() + 4);
+        let mut rows = std::mem::take(&mut self.dirty_row_list);
+        rows.sort_unstable();
+        for row in rows {
+            let (lo, hi) = std::mem::replace(&mut self.dirty_rows[row as usize], (u32::MAX, 0));
+            if lo > hi {
+                continue;
+            }
+            let base = (row * self.size_x) as usize * 2;
+            out.push(GridWordRange {
+                start: base + lo as usize * 2,
+                end: base + hi as usize * 2 + 2,
+            });
+        }
+        // Tiles are small: rewrite the whole tile block when any changed.
+        if self.tiles_touched {
+            self.tiles_touched = false;
+            let base = self.columns.len() * 2;
+            out.push(GridWordRange {
+                start: base,
+                end: base + self.tiles.len(),
+            });
+        }
+        Some(out)
+    }
+
+    fn flush_tiles(&mut self) {
+        if self.dirty_tiles.is_empty() {
+            return;
+        }
+        let mut tiles = std::mem::take(&mut self.dirty_tiles);
+        tiles.sort_unstable();
+        tiles.dedup();
+        for t in tiles {
+            let before = self.tiles[t as usize];
+            self.refresh_tile(t % self.tiles_x, t / self.tiles_x);
+            if self.tiles[t as usize] != before {
+                self.tiles_touched = true;
+            }
         }
     }
 
@@ -196,8 +296,21 @@ impl ColumnSkipGrid {
         }
         let ix = (bx - self.origin_bx) as u32;
         let iz = (bz - self.origin_bz) as u32;
-        self.columns[(iz * self.size_x + ix) as usize] = col;
-        self.refresh_tile(ix / TILE_BRICKS as u32, iz / TILE_BRICKS as u32);
+        let slot = &mut self.columns[(iz * self.size_x + ix) as usize];
+        if *slot == col {
+            return;
+        }
+        *slot = col;
+        let span = &mut self.dirty_rows[iz as usize];
+        if span.0 > span.1 {
+            self.dirty_row_list.push(iz);
+            *span = (ix, ix);
+        } else {
+            span.0 = span.0.min(ix);
+            span.1 = span.1.max(ix);
+        }
+        let t = (iz / TILE_BRICKS as u32) * self.tiles_x + ix / TILE_BRICKS as u32;
+        self.dirty_tiles.push(t);
     }
 
     fn refresh_tile(&mut self, tx: u32, tz: u32) {
@@ -266,6 +379,11 @@ impl ColumnSkipGrid {
             tiles_x: 1,
             tiles_z: 1,
             tiles: Vec::new(),
+            tiles_touched: true,
+            dirty_all: true,
+            dirty_rows: vec![(u32::MAX, 0); size_z as usize],
+            dirty_row_list: Vec::new(),
+            dirty_tiles: Vec::new(),
         };
         grid.rebuild_tiles();
         grid
@@ -283,11 +401,10 @@ impl ColumnSkipGrid {
     /// Highest solid cube Y over every column (`None` when the grid is empty).
     /// Rays climbing above this can never hit anything.
     pub fn max_solid_y(&self) -> Option<i32> {
-        self.columns()
-            .iter()
-            .filter(|c| !c.is_empty())
-            .map(|c| c.max_solid_y)
-            .max()
+        // Tiles hold each 8×8 block's max: far fewer values than columns.
+        // Callers read this after `take_gpu_dirty` (tiles flushed); a stale
+        // tile only ever errs high for a frame, never hides geometry.
+        self.tiles.iter().copied().filter(|&t| t != i32::MIN).max()
     }
 
     pub fn columns(&self) -> &[ColumnSkip] {
@@ -297,6 +414,28 @@ impl ColumnSkipGrid {
     /// Max solid Y per coarse tile (`i32::MIN` = empty), row-major.
     pub fn tiles(&self) -> &[i32] {
         &self.tiles
+    }
+
+    /// Length of [`Self::gpu_words`].
+    pub fn gpu_word_count(&self) -> usize {
+        self.columns.len() * 2 + self.tiles.len()
+    }
+
+    /// Words `start..end` of [`Self::gpu_words`] appended to `out`.
+    pub fn gpu_words_range(&self, start: usize, end: usize, out: &mut Vec<i32>) {
+        let col_words = self.columns.len() * 2;
+        for w in start..end {
+            if w < col_words {
+                let c = self.columns[w / 2];
+                out.push(if w % 2 == 0 {
+                    c.min_solid_y
+                } else {
+                    c.max_solid_y
+                });
+            } else {
+                out.push(self.tiles[w - col_words]);
+            }
+        }
     }
 
     /// GPU storage: two i32s per column (min, max), then one i32 per tile.
@@ -312,13 +451,15 @@ impl ColumnSkipGrid {
 }
 
 /// Folds one brick's occupied layers into a column's min/max solid Y.
+/// Only the Y extent matters, so read the eight layer words directly.
 fn fold_brick(col: &mut ColumnSkip, pos: BrickPos, mask: &BrickMask) {
-    let aabb = BrickLocalAabb::from_mask(mask);
-    if aabb.is_empty() {
+    let words = mask.words();
+    let Some(lo) = words.iter().position(|&w| w != 0) else {
         return;
-    }
-    col.include_y(pos.y * BRICK_SIZE + aabb.min[1] as i32);
-    col.include_y(pos.y * BRICK_SIZE + aabb.max[1] as i32);
+    };
+    let hi = words.iter().rposition(|&w| w != 0).unwrap_or(lo);
+    col.include_y(pos.y * BRICK_SIZE + lo as i32);
+    col.include_y(pos.y * BRICK_SIZE + hi as i32);
 }
 
 #[cfg(test)]

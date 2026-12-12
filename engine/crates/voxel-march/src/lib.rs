@@ -38,9 +38,11 @@ pub use cpu_trace::{
 };
 pub use fly::FlyCamera;
 pub use lod::{LodConfig, LodConfigError, LodScale, select_lod, snap_voxel};
-pub use renderer::{MarchHudCounters, MarchRenderer, SceneLighting};
+pub use renderer::{
+    MARCH_DEPTH_FORMAT, MARCH_DEPTH_NEAR, MarchHudCounters, MarchRenderer, SceneLighting,
+};
 pub use shadow::{CascadeSplits, ShadowQuality, ShadowTechnique, heightfield_cascade_lit};
-pub use skip::{BrickLocalAabb, ColumnSkip, ColumnSkipGrid, SkipFlags};
+pub use skip::{BrickLocalAabb, ColumnSkip, ColumnSkipGrid, GridWordRange, SkipFlags};
 pub use upload::{
     BrickGpuUpdate, BrickStreamer, BrickUploadBatch, DeviceLimitRequest, GpuBrickRecord,
     MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks, STREAM_STEP_CUBES, UPLOAD_CHUNK_BRICKS,

@@ -17,6 +17,11 @@ use crate::upload::{
 };
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
+
+/// Depth format of the march pass (reverse-Z: 1 = near, 0 = far / sky).
+pub const MARCH_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Near plane in cube units; must match `DEPTH_NEAR` in `march.wgsl`.
+pub const MARCH_DEPTH_NEAR: f32 = 1.0;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
@@ -162,6 +167,148 @@ pub struct MarchRenderer {
     encode_srgb: bool,
     /// Cached [`ColumnSkipGrid::max_solid_y`](crate::ColumnSkipGrid::max_solid_y).
     world_max_y: i32,
+    /// CPU time one frame may spend applying streamed upload batches.
+    upload_frame_budget: std::time::Duration,
+    /// Depth target sized to the last drawn frame (see [`Self::depth_view`]).
+    depth: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>,
+    /// Fraction of the target resolution the march traces at.
+    render_scale: f32,
+    /// Reduced-resolution colour target while `render_scale < 1`.
+    scene: Option<SceneTarget>,
+    upscale: Upscaler,
+    format: wgpu::TextureFormat,
+}
+
+/// Offscreen colour target for reduced-resolution marching.
+struct SceneTarget {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+    bind: wgpu::BindGroup,
+}
+
+/// Bilinear upscale with a light unsharp mask (scene → swapchain).
+struct Upscaler {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniforms: wgpu::Buffer,
+}
+
+const UPSCALE_SHADER: &str = r#"
+struct U { texel: vec4<f32>, }
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> u: U;
+struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, }
+@vertex fn vs_main(@builtin(vertex_index) i: u32) -> V {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var o: V;
+    o.pos = vec4<f32>(p[i], 0.0, 1.0);
+    o.uv = vec2<f32>(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5);
+    return o;
+}
+@fragment fn fs_main(in: V) -> @location(0) vec4<f32> {
+    let t = u.texel.xy;
+    let c = textureSampleLevel(src, samp, in.uv, 0.0).rgb;
+    let n = textureSampleLevel(src, samp, in.uv + vec2<f32>(0.0, -t.y), 0.0).rgb
+        + textureSampleLevel(src, samp, in.uv + vec2<f32>(0.0, t.y), 0.0).rgb
+        + textureSampleLevel(src, samp, in.uv + vec2<f32>(-t.x, 0.0), 0.0).rgb
+        + textureSampleLevel(src, samp, in.uv + vec2<f32>(t.x, 0.0), 0.0).rgb;
+    // Unsharp mask restores some of the detail the upscale softens.
+    let sharp = c + (c - n * 0.25) * u.texel.z;
+    return vec4<f32>(clamp(sharp, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;
+
+impl Upscaler {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("voxel_march_upscale"),
+            source: wgpu::ShaderSource::Wgsl(UPSCALE_SHADER.into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("voxel_march_upscale_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("voxel_march_upscale_pl"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("voxel_march_upscale"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("voxel_march_upscale_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel_march_upscale_uniforms"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pipeline,
+            layout,
+            sampler,
+            uniforms,
+        }
+    }
 }
 
 impl MarchRenderer {
@@ -287,7 +434,15 @@ impl MarchRenderer {
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            // Writes the hit depth so vehicles / props drawn after the
+            // march are hidden behind voxel geometry.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: MARCH_DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -324,7 +479,169 @@ impl MarchRenderer {
             lighting: SceneLighting::default(),
             encode_srgb: surface.format.remove_srgb_suffix() == surface.format,
             world_max_y: i32::MIN / 2,
+            upload_frame_budget: std::time::Duration::from_millis(4),
+            depth: None,
+            render_scale: 1.0,
+            scene: None,
+            upscale: Upscaler::new(device, surface.format),
+            format: surface.format,
         }
+    }
+
+    /// Traces at `scale` × the target resolution (0.5..=1) and upscales.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.render_scale = scale.clamp(0.5, 1.0);
+    }
+
+    pub fn render_scale(&self) -> f32 {
+        self.render_scale
+    }
+
+    /// Size the march traces at for a `width × height` target.
+    pub fn scene_size(&self, width: u32, height: u32) -> (u32, u32) {
+        if self.render_scale >= 0.999 {
+            return (width.max(1), height.max(1));
+        }
+        (
+            ((width as f32 * self.render_scale).round() as u32).max(1),
+            ((height as f32 * self.render_scale).round() as u32).max(1),
+        )
+    }
+
+    /// Reduced-resolution colour target of the last draw (`None` at full
+    /// resolution: passes then draw straight into the frame).
+    pub fn scene_view(&self) -> Option<&wgpu::TextureView> {
+        self.scene.as_ref().map(|s| &s.view)
+    }
+
+    fn ensure_scene(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        if self.scene.as_ref().is_some_and(|s| s.size == size) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("voxel_march_scene"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel_march_upscale_bg"),
+            layout: &self.upscale.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.upscale.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.upscale.uniforms.as_entire_binding(),
+                },
+            ],
+        });
+        self.scene = Some(SceneTarget {
+            _texture: texture,
+            view,
+            size,
+            bind,
+        });
+    }
+
+    /// Upscales the reduced-resolution scene into the frame (no-op at full
+    /// resolution). Call after every pass that draws into
+    /// [`Self::scene_view`].
+    pub fn present(&self, target: &mut RenderTarget<'_>) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let texel = [
+            1.0 / scene.size.0 as f32,
+            1.0 / scene.size.1 as f32,
+            ((1.0 - self.render_scale) * 1.6).clamp(0.0, 0.6),
+            0.0,
+        ];
+        target
+            .queue
+            .write_buffer(&self.upscale.uniforms, 0, bytemuck::cast_slice(&texel));
+        let mut pass = target
+            .encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("voxel_march_upscale"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        pass.set_pipeline(&self.upscale.pipeline);
+        pass.set_bind_group(0, &scene.bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Reverse-Z depth written by the last [`Self::draw`] (same size as its
+    /// target). Raster passes after the march load it with
+    /// `CompareFunction::Greater`.
+    pub fn depth_view(&self) -> Option<&wgpu::TextureView> {
+        self.depth.as_ref().map(|d| &d.1)
+    }
+
+    fn ensure_depth(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let size = (width.max(1), height.max(1));
+        if self.depth.as_ref().is_some_and(|d| d.2 == size) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("voxel_march_depth"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: MARCH_DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.depth = Some((texture, view, size));
+    }
+
+    /// Vertical field of view in radians.
+    pub fn fov_y_radians(&self) -> f32 {
+        self.fov_y
+    }
+
+    /// `false` drops CPU cell copies once bricks are on the GPU (large
+    /// streamed maps); CPU reference tracing needs the default `true`.
+    pub fn set_retain_cpu_cells(&mut self, retain: bool) {
+        self.resident.set_retain_cells(retain);
+    }
+
+    /// CPU time one frame may spend applying upload batches (loading
+    /// screens raise it; play keeps it small so frames stay even).
+    pub fn set_upload_frame_budget(&mut self, budget: std::time::Duration) {
+        self.upload_frame_budget = budget;
     }
 
     pub fn lighting(&self) -> SceneLighting {
@@ -416,10 +733,16 @@ impl MarchRenderer {
         let mut uploads = 0u32;
         let mut bytes = 0u64;
         let mut changed = false;
+        // Cap the CPU work one frame may spend on uploads; the rest waits in
+        // the channel for the next frame (streaming never stalls a frame).
+        let started = std::time::Instant::now();
         while let Ok(batch) = self.upload_rx.try_recv() {
             bytes += batch.upload_bytes;
             changed |= !batch.updates.is_empty();
-            uploads += self.resident.apply_batch(&batch);
+            uploads += self.resident.apply_batch_owned(batch);
+            if started.elapsed() > self.upload_frame_budget {
+                break;
+            }
         }
         self.hud.uploads_last_frame = uploads;
         self.hud.upload_bytes_last_frame = bytes;
@@ -444,7 +767,7 @@ impl MarchRenderer {
         queue: &wgpu::Queue,
         batch: BrickUploadBatch,
     ) {
-        self.resident.apply_batch(&batch);
+        self.resident.apply_batch_owned(batch);
         self.write_brick_buffers(device, queue);
         self.hud.resident_bricks = self.resident.brick_count;
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
@@ -486,26 +809,56 @@ impl MarchRenderer {
         let high_water = self.resident.slot_high_water();
         let page = self.resident.page_table();
         let mut rebind = false;
-        let mut full = false;
 
-        // Grow (and fully rewrite) when the resident set outgrows a buffer.
+        // Grow when the resident set outgrows the atlas. Only parts whose
+        // size changes are reallocated, and their old contents are copied
+        // GPU-side, so growth never re-uploads the resident set from the
+        // CPU (that was an O(n²) gigabyte stream while loading).
         if high_water > self.atlas_capacity {
-            self.atlas_capacity = high_water.next_power_of_two();
-            self.headers_bufs = std::array::from_fn(|part| {
-                let bricks = header_part_bricks(self.atlas_capacity, part);
-                storage_buffer(
-                    device,
-                    "voxel_march_headers",
-                    std::mem::size_of::<GpuBrickHeader>() as u64 * bricks as u64,
-                )
+            let old_cap = self.atlas_capacity;
+            let new_cap = grow_atlas_capacity(high_water);
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("voxel_march_atlas_grow"),
             });
-            for part in 0..CELL_PARTS {
-                let bricks = part_bricks(self.atlas_capacity, part);
-                self.cells_bufs[part] =
-                    storage_buffer(device, "voxel_march_cells", cell_bytes(bricks));
+            let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
+            for part in 0..HEADER_PARTS {
+                let (old_b, new_b) = (
+                    header_part_bricks(old_cap, part),
+                    header_part_bricks(new_cap, part),
+                );
+                if old_b == new_b {
+                    continue;
+                }
+                let buf = storage_buffer(device, "voxel_march_headers", header_size * new_b as u64);
+                encoder.copy_buffer_to_buffer(
+                    &self.headers_bufs[part],
+                    0,
+                    &buf,
+                    0,
+                    header_size * old_b as u64,
+                );
+                self.headers_bufs[part] = buf;
             }
+            for part in 0..CELL_PARTS {
+                let (old_b, new_b) = (part_bricks(old_cap, part), part_bricks(new_cap, part));
+                if old_b == new_b {
+                    continue;
+                }
+                let buf = storage_buffer(device, "voxel_march_cells", cell_bytes(new_b));
+                if old_b > 0 {
+                    encoder.copy_buffer_to_buffer(
+                        &self.cells_bufs[part],
+                        0,
+                        &buf,
+                        0,
+                        cell_bytes(old_b),
+                    );
+                }
+                self.cells_bufs[part] = buf;
+            }
+            queue.submit([encoder.finish()]);
+            self.atlas_capacity = new_cap;
             rebind = true;
-            full = true;
         }
         if page.len() > self.page_capacity {
             self.page_capacity = page.len();
@@ -519,31 +872,38 @@ impl MarchRenderer {
         self.page_len = page.len();
         if dirty.page_table || rebind {
             queue.write_buffer(&self.page_table_buf, 0, bytemuck::cast_slice(page));
-        }
-
-        // Growth (initial load, a much larger window): one bulk write of the
-        // live prefix. Otherwise write the dirty slots as contiguous runs,
-        // merging runs separated by a few clean slots (rewriting those is
-        // cheaper than another write call). Streaming a new window fills
-        // freed slots lowest-first, so a batch is a few hundred runs, not a
-        // gigabyte rewrite of the whole atlas.
-        if full {
-            if high_water > 0 {
-                self.write_slot_range(queue, 0, high_water);
-            }
         } else {
-            for (start, end) in slot_runs(&dirty.slots, 16) {
-                self.write_slot_range(queue, start, end);
+            // Only the entries that changed, merged into short runs.
+            for (start, end) in slot_runs(&dirty.page_entries, 8) {
+                queue.write_buffer(
+                    &self.page_table_buf,
+                    start as u64 * 4,
+                    bytemuck::cast_slice(&page[start..end]),
+                );
             }
         }
 
+        // Write the dirty slots as contiguous runs, merging runs separated
+        // by a few clean slots (rewriting those is cheaper than another
+        // write call). Streaming a new window fills freed slots
+        // lowest-first, so a batch is a few hundred runs.
+        // Without CPU cell copies a merged run would zero the clean slots
+        // between dirty ones, so runs are exact then.
+        let gap = if self.resident.retain_cells() { 16 } else { 0 };
+        for (start, end) in slot_runs(&dirty.slots, gap) {
+            self.write_slot_range(queue, start, end);
+        }
+        self.resident.release_cells(&dirty.slots);
+
+        let ranges = self.resident.column_grid_mut().take_gpu_dirty();
         self.world_max_y = self
             .resident
             .column_grid()
             .max_solid_y()
             .unwrap_or(i32::MIN / 2);
-        let words = self.resident.column_grid().gpu_words();
-        let need = words.len().max(4) as u64;
+        let grid = self.resident.column_grid();
+        let need = grid.gpu_word_count().max(4) as u64;
+        let mut whole = ranges.is_none();
         if need > self.column_capacity_words {
             self.column_capacity_words = need.next_power_of_two();
             self.column_buf = storage_buffer(
@@ -552,8 +912,23 @@ impl MarchRenderer {
                 self.column_capacity_words * 4,
             );
             rebind = true;
+            whole = true;
         }
-        queue.write_buffer(&self.column_buf, 0, bytemuck::cast_slice(&words));
+        if whole {
+            let words = grid.gpu_words();
+            queue.write_buffer(&self.column_buf, 0, bytemuck::cast_slice(&words));
+        } else if let Some(ranges) = ranges {
+            let mut scratch = Vec::new();
+            for r in ranges {
+                scratch.clear();
+                grid.gpu_words_range(r.start, r.end, &mut scratch);
+                queue.write_buffer(
+                    &self.column_buf,
+                    r.start as u64 * 4,
+                    bytemuck::cast_slice(&scratch),
+                );
+            }
+        }
         if rebind {
             self.bind_group = make_bind_group(
                 device,
@@ -569,7 +944,14 @@ impl MarchRenderer {
     }
 
     /// Records the march pass into `target` (also used by headless tests).
-    pub fn draw(&self, target: &mut RenderTarget<'_>, camera: CameraSnapshot, aspect: f32) {
+    pub fn draw(&mut self, target: &mut RenderTarget<'_>, camera: CameraSnapshot, aspect: f32) {
+        let size = self.scene_size(target.width, target.height);
+        self.ensure_depth(target.device, size.0, size.1);
+        if size != (target.width.max(1), target.height.max(1)) {
+            self.ensure_scene(target.device, size);
+        } else {
+            self.scene = None;
+        }
         let forward = camera.forward();
         let right = camera.right();
         let up = camera.up();
@@ -596,7 +978,7 @@ impl MarchRenderer {
                 light.exposure,
                 self.max_trace,
                 if self.encode_srgb { 1.0 } else { 0.0 },
-                2.0 * tan_half / target.height.max(1) as f32,
+                2.0 * tan_half / size.1 as f32,
             ],
             tan_half_fov_y: tan_half,
             aspect,
@@ -628,7 +1010,7 @@ impl MarchRenderer {
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("voxel_march"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target.view,
+                    view: self.scene.as_ref().map_or(target.view, |s| &s.view),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -641,6 +1023,14 @@ impl MarchRenderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.as_ref().expect("depth ensured").1,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
                 ..Default::default()
             });
         pass.set_pipeline(&self.pipeline);
@@ -662,6 +1052,7 @@ where
         let camera = interpolated_camera(&frame.sim);
         let aspect = frame.target.width as f32 / frame.target.height.max(1) as f32;
         self.draw(&mut frame.target, camera, aspect);
+        self.present(&mut frame.target);
     }
 }
 
@@ -815,9 +1206,22 @@ fn storage_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: size.max(16),
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
+}
+
+/// Atlas capacity for `high_water` slots: powers of two while small (tests,
+/// smoke scenes), then whole 64 Ki-brick steps with ~12% headroom so a
+/// 2.2 M-brick farm reserves ~2.5 M slots instead of 4 M.
+fn grow_atlas_capacity(high_water: usize) -> usize {
+    const STEP: usize = ATLAS_PART_BRICKS / 4;
+    if high_water <= ATLAS_PART_BRICKS {
+        return high_water.next_power_of_two();
+    }
+    (high_water + high_water / 8).div_ceil(STEP) * STEP
 }
 
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {

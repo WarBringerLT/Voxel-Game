@@ -26,7 +26,7 @@ mod stream;
 pub use batch::{
     BrickGpuUpdate, BrickUploadBatch, GpuBrickHeader, GpuBrickRecord, UPLOAD_CHUNK_BRICKS,
     batch_all_bricks, batch_brick_positions, batch_bricks_near, batch_residency_delta,
-    drain_upload_batch, nearest_brick_positions, upload_channel,
+    drain_upload_batch, mask_aabb, nearest_brick_positions, upload_channel,
 };
 pub use budget::{UploadBudget, UploadCounters, UploadQueue};
 pub use limits::{

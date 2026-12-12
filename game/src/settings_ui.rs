@@ -267,7 +267,7 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
-        SettingsCategory::Video => 10,
+        SettingsCategory::Video => 11,
         SettingsCategory::Audio => 5,
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
@@ -486,6 +486,11 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
                 max: 2.00,
                 step: 0.05,
             }),
+            9 => Some(SliderSpec {
+                min: 0.50,
+                max: 1.00,
+                step: 0.05,
+            }),
             5 => Some(SliderSpec {
                 min: 0.0,
                 max: 6.0,
@@ -518,6 +523,7 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
             2 => settings.fov,
             3 => settings.render_distance,
             4 => settings.lod_distance,
+            9 => settings.render_scale,
             5 => FPS_STEPS
                 .iter()
                 .position(|v| *v == settings.max_fps)
@@ -562,6 +568,7 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
             2 => settings.fov = snapped,
             3 => settings.render_distance = snapped,
             4 => settings.lod_distance = snapped,
+            9 => settings.render_scale = snapped,
             5 => {
                 let i = snapped.round().clamp(0.0, 6.0) as usize;
                 settings.max_fps = FPS_STEPS[i];

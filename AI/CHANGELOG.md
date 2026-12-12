@@ -434,3 +434,17 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - Streaming: `voxel_upload::BrickStreamer` picks the 2 M window by brick column (dense column table) instead of sorting all 8.8 M bricks; restream every ~10 m costs a few ms; removals go at once, adds 24 k bricks/tick; edits outside the window stay off the GPU. Renderer writes dirty slots as merged runs instead of rewriting the whole atlas when > 2048 slots change; freed slots are reused lowest-first.
 - `capture_walkable` takes `CAPTURE_REGION` and adds `garage-mid` / `garage-open` views; `capture_fields` builds a region.
 - Branch: `cursor/four-times-map-expansion-edf2`
+
+## 2026-12-12 — Half-size farm, world cache, stutter fix, map (M) + minimap, drivable tractor
+
+Owner asks (after PR #66): stutter every few seconds while running; halve the map; store the generated map locally; optimise GPU/CPU; M map not working; top-down map with numbered plots and sizes; fix/upgrade the tractor ("truck") and make it drivable.
+
+- **Stutter root cause:** every ~10 m of walking the streamer swapped ~250 k bricks; the render thread then rebuilt the whole 2 M-entry page table (any removal) and the whole column skip grid (any batch touching > 4096 columns) and re-uploaded the full skip grid (28 MB) — on one frame. Now: backward-shift deletes in the page table with dirty-entry GPU writes; the skip grid grows (never rebuilds) and patches only touched columns, Y extents from mask words, GPU writes per dirty row; header AABBs by bit tricks; batches moved, not cloned; a 4 ms per-frame upload budget; 10 k bricks / tick streaming; atlas growth copies GPU-side instead of re-uploading. The half-size farm (~2.2 M bricks) fits a 2.6 M window, so walking never restreams at all.
+- **Half map:** `walkable_test_01` is 9216 × 6144 cubes (234 × 156 m). Layout curves at 2× the original farm; south road dropped; farmyard, pads, garage and spawn moved; overview images used to check it.
+- **Generation:** distance fields on four threads, ground brick columns encoded on all cores (`BrickMap::insert_brick`), plot raster and overview parallel. ~14 s on 2 cores (was minutes).
+- **World cache:** `voxel_walkable_map::{save,load}_world_cache` (lz4 chunks, parallel, fingerprinted by generator version + block table); game stores `saves/cache/walkable_test_01.vxw`, loads it on later New Game / Continue; `--regen-map`, `--test-map`.
+- **Map:** `PlotLayout` numbers physical fields with m² / a / ha; `render_overview` draws a hill-shaded, shadow-cast eagle-eye image. Full map on **M** (zoom, pan, click-select, side panel); heading-up minimap with player / tractor markers. Owner overrides MAP_UI "no ha labels" (numbers + sizes asked for).
+- **Tractor:** new crate `voxel-vehicle` — meshed voxel model (face culling, run merging, per-vertex AO, glass + lamps), upgraded tractor (lugged tyres, dished rims, cab with glass, beacon, lights, exhaust, hitch…), kinematic drive on the brick world (wheel ground contacts, pitch/roll, wall collisions, engine, rpm, fuel), player collides with it. Not baked into bricks any more. F enter/exit, E engine, WASD, Space brake, V camera; HUD gauges.
+- **Rendering:** the march writes reverse-Z depth; vehicles raster after it with depth test + contact shadow; Render Scale setting (50–100 %) with sharpened upscale; CPU cell mirror released after upload (−1.2 GB RAM).
+- `--play-shots <dir>` scripted visual tour (works on lavapipe).
+- Branch: `claude/half-map-vehicles-minimap`

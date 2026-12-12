@@ -64,8 +64,13 @@ pub struct ResidentBricks {
     pub peak_brick_count: u32,
     /// Slots whose header/cells changed since [`Self::take_dirty`].
     dirty_slots: Vec<u32>,
-    /// Page table changed since [`Self::take_dirty`].
+    /// Whole page table must be rewritten (resize / rebuild).
     page_dirty: bool,
+    /// Page-table entries changed since [`Self::take_dirty`] (when the
+    /// whole table is not already dirty).
+    page_dirty_entries: Vec<u32>,
+    /// Keep CPU cell copies after upload (see [`Self::set_retain_cells`]).
+    retain_cells: bool,
 }
 
 /// What changed since the last GPU flush ([`ResidentBricks::take_dirty`]).
@@ -73,7 +78,10 @@ pub struct ResidentBricks {
 pub struct ResidentDirty {
     /// Slots to rewrite (header + cells), sorted and deduplicated.
     pub slots: Vec<u32>,
+    /// Rewrite the whole page table.
     pub page_table: bool,
+    /// Otherwise: page-table entries to rewrite, sorted and deduplicated.
+    pub page_entries: Vec<u32>,
 }
 
 impl ResidentBricks {
@@ -88,6 +96,8 @@ impl ResidentBricks {
             peak_brick_count: 0,
             dirty_slots: Vec::new(),
             page_dirty: true,
+            page_dirty_entries: Vec::new(),
+            retain_cells: true,
         }
     }
 
@@ -103,23 +113,42 @@ impl ResidentBricks {
 
     pub fn apply_batch(&mut self, batch: &BrickUploadBatch) -> u32 {
         let mut uploads = 0u32;
-        let mut removed = false;
         for update in &batch.updates {
             if update.removed {
-                removed |= self.remove_brick(update.pos);
+                self.remove_brick(update.pos);
             } else if let Some(record) = &update.record {
                 self.upsert_brick(record.clone());
                 uploads += 1;
             }
         }
-        // Linear probing has no cheap delete: rebuild once per batch that
-        // removed anything. Inserts are placed incrementally.
-        if removed {
-            self.rebuild_page_table();
-        }
-        self.total_upload_bytes += batch.upload_bytes;
-        self.peak_brick_count = self.peak_brick_count.max(self.brick_count);
+        self.finish_batch(batch.upload_bytes);
         uploads
+    }
+
+    /// [`Self::apply_batch`] that moves the records instead of cloning them
+    /// (the render thread owns the batches it receives).
+    pub fn apply_batch_owned(&mut self, batch: BrickUploadBatch) -> u32 {
+        let mut uploads = 0u32;
+        for update in batch.updates {
+            if update.removed {
+                self.remove_brick(update.pos);
+            } else if let Some(record) = update.record {
+                self.upsert_brick(record);
+                uploads += 1;
+            }
+        }
+        self.finish_batch(batch.upload_bytes);
+        uploads
+    }
+
+    fn finish_batch(&mut self, upload_bytes: u64) {
+        self.total_upload_bytes += upload_bytes;
+        self.peak_brick_count = self.peak_brick_count.max(self.brick_count);
+        // Many scattered entry writes cost more than one table write.
+        if self.page_dirty_entries.len() > self.page_table.len() / 8 {
+            self.page_dirty = true;
+            self.page_dirty_entries.clear();
+        }
     }
 
     fn slot_index(&mut self) -> Option<u32> {
@@ -158,7 +187,9 @@ impl ResidentBricks {
         }
     }
 
-    /// Returns true when the brick was resident (page table needs a rebuild).
+    /// Frees the brick's slot and deletes its page-table entry in place
+    /// (backward-shift deletion keeps every other entry reachable within
+    /// its probe bound, so no table rebuild). Returns true when resident.
     fn remove_brick(&mut self, pos: BrickPos) -> bool {
         let Some(slot) = self.pos_to_slot.remove(&pos) else {
             return false;
@@ -166,7 +197,62 @@ impl ResidentBricks {
         self.slots[slot as usize] = None;
         self.free_slots.push(Reverse(slot));
         self.brick_count = self.pos_to_slot.len() as u32;
+        self.page_remove(pos, slot);
         true
+    }
+
+    fn mark_page_entry(&mut self, index: usize) {
+        if !self.page_dirty {
+            self.page_dirty_entries.push(index as u32);
+        }
+    }
+
+    /// Linear-probing delete with backward shift: later entries of the same
+    /// cluster move into the hole when their home slot allows it.
+    fn page_remove(&mut self, pos: BrickPos, slot: u32) {
+        let mask = self.page_mask();
+        let want = slot + 1;
+        let mut i = (mix3_page(pos.x, pos.y, pos.z) as usize) & mask;
+        let mut found = false;
+        for _ in 0..self.page_table.len() {
+            let entry = self.page_table[i];
+            if entry == want {
+                found = true;
+                break;
+            }
+            if entry == 0 {
+                break;
+            }
+            i = (i + 1) & mask;
+        }
+        if !found {
+            // Should not happen; keep the table consistent regardless.
+            self.rebuild_page_table();
+            return;
+        }
+        self.page_table[i] = 0;
+        self.mark_page_entry(i);
+        let mut j = i;
+        loop {
+            j = (j + 1) & mask;
+            let entry = self.page_table[j];
+            if entry == 0 {
+                break;
+            }
+            let Some(Some(record)) = self.slots.get((entry - 1) as usize) else {
+                continue;
+            };
+            let p = record.pos;
+            let home = (mix3_page(p.x, p.y, p.z) as usize) & mask;
+            // Move when the hole lies on the probe path home..=j.
+            if (j.wrapping_sub(home) & mask) >= (j.wrapping_sub(i) & mask) {
+                self.page_table[i] = entry;
+                self.page_table[j] = 0;
+                self.mark_page_entry(i);
+                self.mark_page_entry(j);
+                i = j;
+            }
+        }
     }
 
     fn page_mask(&self) -> usize {
@@ -178,11 +264,11 @@ impl ResidentBricks {
     fn page_insert(&mut self, pos: BrickPos, slot: u32) -> bool {
         let mask = self.page_mask();
         let mut probe = (mix3_page(pos.x, pos.y, pos.z) as usize) & mask;
-        self.page_dirty = true;
         for _ in 0..MAX_PAGE_PROBES {
             let entry = &mut self.page_table[probe];
             if *entry == 0 {
                 *entry = slot + 1;
+                self.mark_page_entry(probe);
                 return true;
             }
             probe = (probe + 1) & mask;
@@ -195,6 +281,8 @@ impl ResidentBricks {
     fn rebuild_page_table(&mut self) {
         let entries: Vec<(BrickPos, u32)> =
             self.pos_to_slot.iter().map(|(&p, &s)| (p, s)).collect();
+        self.page_dirty = true;
+        self.page_dirty_entries.clear();
         loop {
             self.page_table.fill(0);
             if entries
@@ -225,9 +313,17 @@ impl ResidentBricks {
         let mut slots = std::mem::take(&mut self.dirty_slots);
         slots.sort_unstable();
         slots.dedup();
+        let mut page_entries = std::mem::take(&mut self.page_dirty_entries);
+        page_entries.sort_unstable();
+        page_entries.dedup();
+        let page_table = std::mem::take(&mut self.page_dirty);
+        if page_table {
+            page_entries.clear();
+        }
         ResidentDirty {
             slots,
-            page_table: std::mem::take(&mut self.page_dirty),
+            page_table,
+            page_entries,
         }
     }
 
@@ -243,8 +339,10 @@ impl ResidentBricks {
     /// Packed cells for one slot ([`CELL_WORDS_PER_BRICK`] words; zero when free).
     pub fn cells_at(&self, slot: u32) -> Vec<u32> {
         let mut words = vec![0u32; CELL_WORDS_PER_BRICK];
-        if let Some(Some(record)) = self.slots.get(slot as usize) {
-            pack_cells(&record.cells, &mut words);
+        if let Some(Some(record)) = self.slots.get(slot as usize)
+            && let Some(cells) = &record.cells
+        {
+            pack_cells(cells, &mut words);
         }
         words
     }
@@ -297,9 +395,9 @@ impl ResidentBricks {
         let start = start.min(end);
         let mut words = vec![0u32; (end - start) * CELL_WORDS_PER_BRICK];
         for (i, maybe) in self.slots[start..end].iter().enumerate() {
-            if let Some(record) = maybe {
+            if let Some(cells) = maybe.as_ref().and_then(|r| r.cells.as_ref()) {
                 let base = i * CELL_WORDS_PER_BRICK;
-                pack_cells(&record.cells, &mut words[base..base + CELL_WORDS_PER_BRICK]);
+                pack_cells(cells, &mut words[base..base + CELL_WORDS_PER_BRICK]);
             }
         }
         words
@@ -326,6 +424,31 @@ impl ResidentBricks {
             .filter_map(|slot| slot.as_ref().map(|r| (r.pos, &r.mask)))
     }
 
+    /// Whether slots keep their CPU cell copy after [`Self::release_cells`].
+    pub fn retain_cells(&self) -> bool {
+        self.retain_cells
+    }
+
+    /// `false`: the renderer drops each slot's 512-byte CPU cell copy once
+    /// it is on the GPU (≈ 1.2 GB saved for a 2.2 M-brick farm). The GPU
+    /// atlas is then the only copy, so writes must cover exactly the dirty
+    /// slots. CPU reference tracing needs `true` (the default).
+    pub fn set_retain_cells(&mut self, retain: bool) {
+        self.retain_cells = retain;
+    }
+
+    /// Drops the CPU cells of `slots` (no-op while retaining).
+    pub fn release_cells(&mut self, slots: &[u32]) {
+        if self.retain_cells {
+            return;
+        }
+        for &slot in slots {
+            if let Some(Some(record)) = self.slots.get_mut(slot as usize) {
+                record.cells = None;
+            }
+        }
+    }
+
     /// Slots still available under [`MAX_RESIDENT_BRICKS`].
     pub fn free_slot_count(&self) -> usize {
         MAX_RESIDENT_BRICKS as usize - self.brick_count as usize
@@ -340,7 +463,7 @@ impl ResidentBricks {
         if !record.mask.get(index) {
             return None;
         }
-        Some(u16::from(record.cells[index]))
+        Some(u16::from(record.cells.as_ref()?[index]))
     }
 }
 
@@ -363,5 +486,130 @@ pub fn page_hash(pos: BrickPos) -> usize {
 impl Default for ResidentBricks {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batch::{BrickGpuUpdate, GpuBrickRecord};
+    use voxel_bricks::BrickMask;
+
+    fn record(pos: BrickPos) -> GpuBrickRecord {
+        let mut cells = [0u8; BRICK_VOXELS];
+        cells[0] = 1;
+        let mut mask = BrickMask::EMPTY;
+        mask.set(0, true);
+        GpuBrickRecord {
+            pos,
+            revision: 1,
+            mask,
+            cells: Some(Box::new(cells)),
+        }
+    }
+
+    /// Shader-style lookup: probe from home until an empty entry.
+    fn lookup(r: &ResidentBricks, pos: BrickPos) -> Option<u32> {
+        let table = r.page_table();
+        let mask = table.len() - 1;
+        let mut probe = (mix3_page(pos.x, pos.y, pos.z) as usize) & mask;
+        for _ in 0..MAX_PAGE_PROBES {
+            let e = table[probe];
+            if e == 0 {
+                return None;
+            }
+            if r.slots[(e - 1) as usize].as_ref().map(|r| r.pos) == Some(pos) {
+                return Some(e - 1);
+            }
+            probe = (probe + 1) & mask;
+        }
+        None
+    }
+
+    #[test]
+    fn deletes_keep_every_brick_reachable_without_rebuilds() {
+        let mut r = ResidentBricks::new();
+        let mut state = 99u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut live: Vec<BrickPos> = Vec::new();
+        for round in 0..40 {
+            let mut updates = Vec::new();
+            for _ in 0..1500 {
+                let v = next();
+                let pos = BrickPos::new(
+                    (v % 97) as i32 - 48,
+                    ((v >> 8) % 7) as i32,
+                    ((v >> 16) % 89) as i32 - 44,
+                );
+                updates.push(BrickGpuUpdate {
+                    pos,
+                    removed: false,
+                    record: Some(record(pos)),
+                });
+            }
+            // Remove roughly half of what is live.
+            for (i, &pos) in live.iter().enumerate() {
+                if (i as u64 + round).is_multiple_of(2) {
+                    updates.push(BrickGpuUpdate {
+                        pos,
+                        removed: true,
+                        record: None,
+                    });
+                }
+            }
+            r.apply_batch_owned(BrickUploadBatch {
+                updates,
+                upload_bytes: 0,
+            });
+            let _ = r.take_dirty();
+            live = r.pos_to_slot.keys().copied().collect();
+            for &pos in &live {
+                assert_eq!(lookup(&r, pos), r.pos_to_slot.get(&pos).copied(), "{pos:?}");
+            }
+            let used = r.page_table().iter().filter(|&&e| e != 0).count();
+            assert_eq!(used, live.len());
+        }
+    }
+
+    #[test]
+    fn small_edits_report_page_entries_not_whole_table() {
+        let mut r = ResidentBricks::new();
+        let a = BrickPos::new(1, 2, 3);
+        r.apply_batch_owned(BrickUploadBatch {
+            updates: vec![BrickGpuUpdate {
+                pos: a,
+                removed: false,
+                record: Some(record(a)),
+            }],
+            upload_bytes: 0,
+        });
+        let first = r.take_dirty();
+        assert!(first.page_table, "fresh table uploads whole");
+        let b = BrickPos::new(4, 5, 6);
+        r.apply_batch_owned(BrickUploadBatch {
+            updates: vec![
+                BrickGpuUpdate {
+                    pos: b,
+                    removed: false,
+                    record: Some(record(b)),
+                },
+                BrickGpuUpdate {
+                    pos: a,
+                    removed: true,
+                    record: None,
+                },
+            ],
+            upload_bytes: 0,
+        });
+        let d = r.take_dirty();
+        assert!(!d.page_table);
+        assert!(!d.page_entries.is_empty() && d.page_entries.len() <= 4);
+        assert_eq!(lookup(&r, b), Some(r.pos_to_slot[&b]));
+        assert_eq!(lookup(&r, a), None);
     }
 }

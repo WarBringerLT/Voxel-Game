@@ -8,13 +8,17 @@
 //! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
 //! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
+mod drive;
+mod hud;
 mod loading;
+mod map_ui;
 mod menu;
 mod overlay;
 mod pause;
 mod session;
 mod settings;
 mod settings_ui;
+mod shots;
 mod ui_draw;
 
 use std::process::ExitCode;
@@ -66,6 +70,11 @@ Options:
   --capture-frame <N>  Capture this presented frame (default: 5 before --frames, else 60)
   --demo-input         Script WASD / look / jump (for unattended walkable tests)
   --walkable           Skip menu; enter walkable test build directly (WP-I01)
+  --regen-map          Regenerate the farm instead of loading the stored one
+                       (saves/cache/; rebuilt automatically when stale)
+  --test-map           Build only a small landmarks region (fast; not stored)
+  --play-shots <DIR>   Scripted tour after loading (spawn, tractor, cab, chase,
+                       map); writes PPM shots to DIR, then exits
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   --shadow <MODE>      Shadow technique: cascades (default) | ray-taps | off (WP-E10)
   --debris-smoke       Cut ~1k leave-world debris over a slab (WP-E09)
@@ -78,8 +87,11 @@ Main Menu: hover / click, or Up/Down + Enter. Escape / Quit exits.
 Settings: Video, Audio, and Controls. Sliders apply on release. Keys rebind.
 
 Walkable controls: after the map loads the window focuses and the mouse locks.
-WASD move, Shift sprint, Space jump, mouse look, F3 toggles the perf overlay
-(on by default), F4 toggles the ray-step heatmap, F5 cycles shadows.
+WASD move, Shift sprint, Space jump, mouse look, M full map (wheel zoom,
+drag pan, click a plot), F3 toggles the perf overlay (on by default), F4
+toggles the ray-step heatmap, F5 cycles shadows.
+Tractor: look at it up close and press F. W/S throttle / brake then reverse,
+A/D steer, Space hard brake, E engine on/off, V cab / chase camera, F exit.
 Escape opens pause and frees the mouse; Escape again resumes and re-locks.
 A second Escape does not quit. Close the window to quit.
 
@@ -163,6 +175,18 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--no-vsync" => cli.vsync = false,
             "--demo-input" => cli.demo_input = true,
             "--walkable" => cli.walkable = true,
+            "--regen-map" => {
+                crate::loading::REGEN_MAP.store(true, std::sync::atomic::Ordering::Relaxed)
+            }
+            "--play-shots" => {
+                let dir = args.next().ok_or("--play-shots needs a folder")?;
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = crate::shots::PLAY_SHOTS.set(dir);
+                cli.walkable = true;
+            }
+            "--test-map" => {
+                crate::loading::TEST_MAP.store(true, std::sync::atomic::Ordering::Relaxed)
+            }
             "--march-smoke" => cli.march_smoke = true,
             "--shadow" => {
                 let value = args.next().ok_or("--shadow needs cascades|ray-taps|off")?;
@@ -1085,7 +1109,7 @@ mod tests {
     }
 
     /// One farm build shared by this module's tests. The full farm needs
-    /// ~8 GB of RAM, so this builds the landmarks region (farmyard, spawn,
+    /// ~2.5 GB of RAM, so this builds the landmarks region (farmyard, spawn,
     /// garage, silo; cubes match the full map).
     fn shared_map() -> &'static WalkableMap {
         static MAP: std::sync::OnceLock<WalkableMap> = std::sync::OnceLock::new();

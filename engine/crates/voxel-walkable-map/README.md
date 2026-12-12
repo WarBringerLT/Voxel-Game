@@ -18,7 +18,7 @@ assert_eq!(meta.stock_map_id, STOCK_MAP_ID);
 // I01: stream `world` to the GPU with `BrickStreamer`, spawn from `meta.spawn`.
 ```
 
-The full farm is ~8.8 M bricks and needs **about 8 GB of RAM** to build (the owner PC has 64 GB; CI runners have 7). To build part of it, use a `MapRegion`: the layout (roads, plots, crop rolls, buildings, tree placement) is decided for the whole map, but only cubes inside the region's rectangles are written, and every one of them matches the full build.
+The full farm (234 × 156 m, half the PR #66 farm per axis) is ~2.2 M bricks and needs **about 2.5 GB of RAM** to build; generation is multithreaded (distance fields, ground bricks, plot raster, overview image) and the game stores the result (`load_world_cache` / `save_world_cache`, `saves/cache/`). To build part of it, use a `MapRegion`: the layout (roads, plots, crop rolls, buildings, tree placement) is decided for the whole map, but only cubes inside the region's rectangles are written, and every one of them matches the full build.
 
 ```rust
 use voxel_walkable_map::{build_walkable_map_region, MapRegion};
@@ -66,4 +66,12 @@ In the farmyard just north of the farmhouse, feet on the gravel (`meta.spawn`), 
 
 ## Timing / residency
 
-Full farm: ~8.8 M bricks and ~7–8 GB of RAM (≈ 600 B per mixed brick plus height tiles and the layout distance fields). The landmarks region: ~0.3 M bricks, ~1.5 GB peak, ~7–9 s (most of it the whole-map distance fields). The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`). The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.
+Full farm: ~2.2 M bricks, ~2.5 GB of RAM, ~14 s on 2 cores (a few seconds on 12 threads); cache load ~3 s on 2 cores (≈ 600 B per mixed brick plus height tiles and the layout distance fields). The landmarks region: ~0.25 M bricks, ~3 s (most of it the whole-map distance fields). The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`). The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.
+
+## Overview map and plots
+
+`meta.plots` (`PlotLayout`) numbers every physically bounded field (reading order, north-west first) with its area in m² / a / ha and a label pixel; `render_overview(&world)` draws the hill-shaded, shadow-cast top-down image (4 cubes per pixel, north-up). The game's map screen (`M`) and minimap draw both. `examples/overview_dump.rs` writes them to disk for eyeballing.
+
+## Tractor
+
+The tractor is no longer baked into the bricks: `meta.tractor_spawn` says where it parks, and `voxel-vehicle` drives and draws it.

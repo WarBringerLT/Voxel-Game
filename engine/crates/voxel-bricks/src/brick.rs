@@ -326,6 +326,122 @@ impl Brick {
         }
     }
 
+    /// Appends a compact, versionless byte form (world cache files). The
+    /// revision is not stored: a loaded brick starts at revision 1.
+    pub fn write_bytes(&self, out: &mut Vec<u8>) {
+        match &self.storage {
+            Storage::Constant(id) => {
+                out.push(BrickEncoding::Constant as u8);
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+            Storage::Palette {
+                palette,
+                len,
+                cells,
+            } => {
+                out.push(BrickEncoding::Palette as u8);
+                out.push(*len);
+                for id in &palette[..*len as usize] {
+                    out.extend_from_slice(&id.to_le_bytes());
+                }
+                for w in self.mask.words() {
+                    out.extend_from_slice(&w.to_le_bytes());
+                }
+                out.extend_from_slice(&cells[..]);
+            }
+            Storage::Raw(cells) => {
+                out.push(BrickEncoding::Raw as u8);
+                for w in self.mask.words() {
+                    out.extend_from_slice(&w.to_le_bytes());
+                }
+                for id in cells.iter() {
+                    out.extend_from_slice(&id.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    /// Reads one brick written by [`Self::write_bytes`]; returns it and the
+    /// bytes consumed. `None` on truncated or malformed input.
+    pub fn read_bytes(data: &[u8]) -> Option<(Self, usize)> {
+        let tag = *data.first()?;
+        let u16_at = |i: usize| -> Option<u16> {
+            Some(u16::from_le_bytes([*data.get(i)?, *data.get(i + 1)?]))
+        };
+        let mask_at = |i: usize| -> Option<BrickMask> {
+            let bytes = data.get(i..i + 64)?;
+            let mut words = [0u64; 8];
+            for (k, w) in words.iter_mut().enumerate() {
+                *w = u64::from_le_bytes(bytes[k * 8..k * 8 + 8].try_into().ok()?);
+            }
+            Some(BrickMask::from_words(words))
+        };
+        match tag {
+            0 => {
+                let id = u16_at(1)?;
+                if id == AIR {
+                    return None;
+                }
+                Some((Self::constant(id), 3))
+            }
+            1 => {
+                let len = *data.get(1)?;
+                if len == 0 || len > 16 {
+                    return None;
+                }
+                let mut palette = [AIR; 16];
+                let mut at = 2;
+                for slot in palette.iter_mut().take(len as usize) {
+                    *slot = u16_at(at)?;
+                    at += 2;
+                }
+                let mask = mask_at(at)?;
+                at += 64;
+                let src = data.get(at..at + BRICK_VOXELS)?;
+                if src.iter().any(|&c| c >= len) || mask.is_empty() {
+                    return None;
+                }
+                let mut cells = Box::new([0u8; BRICK_VOXELS]);
+                cells.copy_from_slice(src);
+                at += BRICK_VOXELS;
+                Some((
+                    Self {
+                        revision: 1,
+                        mask,
+                        storage: Storage::Palette {
+                            palette,
+                            len,
+                            cells,
+                        },
+                    },
+                    at,
+                ))
+            }
+            2 => {
+                let mask = mask_at(1)?;
+                let mut at = 65;
+                let src = data.get(at..at + BRICK_VOXELS * 2)?;
+                if mask.is_empty() {
+                    return None;
+                }
+                let mut cells = Box::new([AIR; BRICK_VOXELS]);
+                for (i, c) in cells.iter_mut().enumerate() {
+                    *c = u16::from_le_bytes([src[i * 2], src[i * 2 + 1]]);
+                }
+                at += BRICK_VOXELS * 2;
+                Some((
+                    Self {
+                        revision: 1,
+                        mask,
+                        storage: Storage::Raw(cells),
+                    },
+                    at,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// True when the brick holds no non-air cells and should be dropped.
     pub const fn is_empty(&self) -> bool {
         self.mask.is_empty()
@@ -547,6 +663,35 @@ fn encode(cells: &[BlockId; BRICK_VOXELS]) -> Option<(BrickMask, Storage)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_round_trip_every_encoding() {
+        let mut mixed = [AIR; BRICK_VOXELS];
+        for (i, c) in mixed.iter_mut().enumerate() {
+            *c = (i % 5) as BlockId;
+        }
+        let mut raw = [AIR; BRICK_VOXELS];
+        for (i, c) in raw.iter_mut().enumerate() {
+            *c = (i % 40) as BlockId;
+        }
+        for brick in [
+            Brick::constant(9),
+            Brick::from_cells(&mixed).unwrap(),
+            Brick::from_cells(&raw).unwrap(),
+        ] {
+            let mut bytes = Vec::new();
+            brick.write_bytes(&mut bytes);
+            bytes.push(0xAB); // trailing data is left alone
+            let (back, used) = Brick::read_bytes(&bytes).unwrap();
+            assert_eq!(used, bytes.len() - 1);
+            assert_eq!(back.encoding(), brick.encoding());
+            assert_eq!(back.mask(), brick.mask());
+            for i in 0..BRICK_VOXELS {
+                assert_eq!(back.get(i), brick.get(i));
+            }
+            assert!(Brick::read_bytes(&bytes[..used - 1]).is_none());
+        }
+    }
 
     #[test]
     fn constant_brick_reads_and_expands() {

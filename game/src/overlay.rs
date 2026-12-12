@@ -76,9 +76,13 @@ pub fn handle_debug_toggles(
     }
 }
 
-/// March pass + WP-E12 perf overlay composited on top.
+/// March pass + vehicles + WP-E12 perf overlay composited on top.
 pub struct MarchOverlayRenderer {
     march: MarchRenderer,
+    vehicles: voxel_vehicle::VehicleDrawer,
+    tractor_mesh: voxel_vehicle::MeshId,
+    /// Vehicles to draw this frame (set by the session before `render`).
+    pending_vehicles: Vec<voxel_vehicle::VehicleInstance>,
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
@@ -98,6 +102,8 @@ impl MarchOverlayRenderer {
         initial_shadow: ShadowTechnique,
     ) -> Self {
         let mut march = MarchRenderer::new(surface, upload_rx, BlockTable::builtin());
+        // The GPU atlas is the only cell copy the game needs (saves ~1.2 GB).
+        march.set_retain_cpu_cells(false);
         march.upload_initial(surface.device, surface.queue, initial);
         march.set_shadow_technique(initial_shadow);
         shadow_technique.store(initial_shadow.pack(), Ordering::Relaxed);
@@ -106,8 +112,21 @@ impl MarchOverlayRenderer {
             march.hud.resident_bricks,
             initial_shadow.label()
         );
+        let started = std::time::Instant::now();
+        let mut vehicles = voxel_vehicle::VehicleDrawer::new(surface.device, surface.format);
+        let mesh = voxel_vehicle::build_mesh(&voxel_vehicle::tractor_model());
+        let tractor_mesh = vehicles.add_mesh(surface.device, &mesh);
+        log::info!(
+            "tractor mesh: {} vertices, {} triangles ({:.1?})",
+            mesh.vertices.len(),
+            mesh.indices.len() / 3,
+            started.elapsed()
+        );
         Self {
             march,
+            vehicles,
+            tractor_mesh,
+            pending_vehicles: Vec::new(),
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
             heatmap_enabled,
@@ -122,8 +141,23 @@ impl MarchOverlayRenderer {
     /// Ingests pending brick uploads without drawing (loading screen).
     /// Returns the resident brick count.
     pub fn poll_uploads(&mut self, target: &voxel_engine::app::RenderTarget<'_>) -> u32 {
+        // Nothing else draws while loading: spend most of the frame on it.
+        self.march
+            .set_upload_frame_budget(std::time::Duration::from_millis(120));
         self.march.poll_uploads(target.device, target.queue);
+        self.march
+            .set_upload_frame_budget(std::time::Duration::from_millis(4));
         self.march.hud.resident_bricks
+    }
+
+    /// Mesh handle of the tractor model.
+    pub fn tractor_mesh(&self) -> voxel_vehicle::MeshId {
+        self.tractor_mesh
+    }
+
+    /// Vehicles drawn by the next [`Renderer::render`] call.
+    pub fn set_vehicles(&mut self, vehicles: Vec<voxel_vehicle::VehicleInstance>) {
+        self.pending_vehicles = vehicles;
     }
 
     /// Live graphics knobs from the settings menu. Defaults keep the shipped look.
@@ -135,6 +169,7 @@ impl MarchOverlayRenderer {
             .set_lod_distance_scale(settings.render_distance * settings.lod_distance);
         self.march.set_shadow_technique(settings.shadow_technique());
         self.march.set_shadow_quality(settings.shadow_quality());
+        self.march.set_render_scale(settings.render_scale);
         self.shadow_technique
             .store(settings.shadow_technique().pack(), Ordering::Relaxed);
     }
@@ -152,7 +187,34 @@ where
         {
             self.march.set_shadow_technique(tech);
         }
-        self.march.render(frame);
+        // March (possibly at reduced resolution), vehicles into the same
+        // scene target against the march depth, then upscale to the frame.
+        self.march
+            .poll_uploads(frame.target.device, frame.target.queue);
+        let a = frame.sim.previous.march_camera();
+        let b = frame.sim.current.march_camera();
+        let camera = a.lerp(b, frame.sim.alpha);
+        let aspect = frame.target.width as f32 / frame.target.height.max(1) as f32;
+        self.march.draw(&mut frame.target, camera, aspect);
+        if !self.pending_vehicles.is_empty()
+            && let Some(depth) = self.march.depth_view()
+        {
+            let size = self
+                .march
+                .scene_size(frame.target.width, frame.target.height);
+            let color = self.march.scene_view().unwrap_or(frame.target.view);
+            self.vehicles.draw(
+                &mut frame.target,
+                color,
+                size,
+                depth,
+                camera,
+                self.march.fov_y_radians(),
+                &self.march.lighting(),
+                &self.pending_vehicles,
+            );
+        }
+        self.march.present(&mut frame.target);
 
         let enabled = self.overlay_enabled.load(Ordering::Relaxed);
         self.overlay.set_enabled(enabled);

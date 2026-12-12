@@ -33,9 +33,9 @@ fn main() {
     let queue = ctx.queue();
 
     let built = Instant::now();
-    // The 4x farm needs ~8 GB to build and is larger than the GPU atlas;
+    // The whole farm takes ~2.5 GB and seconds to build;
     // the plot this frames (and its neighbours) is the same cubes as a region.
-    let mut map = build_walkable_map_region(0, MapRegion::around(1100, 250, 700));
+    let mut map = build_walkable_map_region(0, MapRegion::around(-3610, -80, 700));
     let mut fields = FieldMap::from_builtin();
     let scan = fields.scan_world(&map.world);
     eprintln!(
@@ -49,7 +49,7 @@ fn main() {
     // Pick a field column in the large plot north of the main road.
     let sample = fields
         .iter_cells()
-        .find(|((x, z), _)| *x > 850 && *x < 1400 && *z > 80 && *z < 420)
+        .find(|((x, z), _)| *x > -3860 && *x < -3310 && *z > -250 && *z < 90)
         .map(|(k, _)| k)
         .expect("field column");
     eprintln!("sample field column {sample:?}");

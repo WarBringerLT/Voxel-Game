@@ -1,7 +1,7 @@
 //! Field overlay: scan, harvest stubs, tillage width, sink, stamp budget.
 //!
-//! The full farm needs ~8 GB of RAM, so these tests share one build of a
-//! field block (one large plot round x 900–1200, z ≈ 200, and a corner of
+//! The full farm takes ~2.5 GB of RAM, so these tests share one build of a
+//! field block (one large sugarcane plot round x −3660, z ≈ −130, and a corner of
 //! the starter farm) and clone it per test. Cubes inside a region match the full map.
 
 use std::sync::OnceLock;
@@ -21,7 +21,7 @@ fn id(name: &str) -> u16 {
 fn region() -> MapRegion {
     // A large sugarcane plot, plus a corner of the starter farm with road
     // verges, margins and a track (unworked grass).
-    MapRegion::around(1050, 200, 600).with(MapRegion::around(6000, -4200, 200))
+    MapRegion::around(-3660, -130, 600).with(MapRegion::around(2640, -1250, 200))
 }
 
 fn shared() -> &'static (WalkableMap, FieldMap) {
@@ -103,14 +103,14 @@ fn plough_width_follows_attachment_and_raises_soil() {
     let spec = AttachmentSpec::plough();
     let half = spec.width_cubes * 0.5;
     // Drive east along a harvested strip north of the farmyard.
-    let z = 200;
+    let z = -130;
     let from = DrivePose {
-        x: 900.0,
+        x: -3810.0,
         z: z as f32,
         yaw: std::f32::consts::FRAC_PI_2,
     };
     let to = DrivePose {
-        x: 1_200.0,
+        x: -3510.0,
         z: z as f32,
         yaw: std::f32::consts::FRAC_PI_2,
     };
@@ -127,7 +127,7 @@ fn plough_width_follows_attachment_and_raises_soil() {
     let mut outside = 0;
     let mut raised = 0;
     let mut harvested_neighbour_y = None;
-    for x in 920..1180 {
+    for x in -3790..-3530 {
         for dz in -80..80 {
             let zz = z + dz;
             let Some(cover) = fields.cover(x, zz) else {
@@ -164,10 +164,10 @@ fn harrow_needs_plough_and_smooths() {
     let (mut map, mut fields) = scanned_map();
     fields.harvest_all_growing();
     fields.stamp_all(&mut map.world);
-    let z = 220;
+    let z = -110;
     fields.work_rect(
-        900,
-        1200,
+        -3810,
+        -3510,
         z,
         std::f32::consts::FRAC_PI_2,
         AttachmentSpec::plough(),
@@ -176,8 +176,8 @@ fn harrow_needs_plough_and_smooths() {
 
     // Harrow only the ploughed pass, slightly narrower? Use harrow width.
     fields.work_rect(
-        920,
-        1180,
+        -3790,
+        -3530,
         z,
         std::f32::consts::FRAC_PI_2,
         AttachmentSpec::harrow(),
@@ -190,7 +190,7 @@ fn harrow_needs_plough_and_smooths() {
     let mut n_p = 0;
     let mut harrow_y = Vec::new();
     let mut plough_y = Vec::new();
-    for x in 940..1160 {
+    for x in -3770..-3550 {
         if fields.cover(x, z) == Some(Cover::Harrowed) {
             n_h += 1;
             let y = map.world.max_solid_y(x, z).unwrap();
@@ -221,7 +221,7 @@ fn harrow_needs_plough_and_smooths() {
 fn wrong_tool_does_not_plough_growing_crop() {
     let (_map, mut fields) = scanned_map();
     let growing_before = fields.count_cover(Cover::Growing);
-    fields.work_rect(900, 1100, 200, 0.0, AttachmentSpec::plough());
+    fields.work_rect(-3810, -3610, -130, 0.0, AttachmentSpec::plough());
     assert_eq!(fields.count_cover(Cover::Ploughed), 0);
     assert_eq!(fields.count_cover(Cover::Growing), growing_before);
 }
@@ -242,17 +242,17 @@ fn tyres_sink_in_plough_and_mud_and_kick_dirt() {
     let (mut map, mut fields) = scanned_map();
     fields.harvest_all_growing();
     fields.stamp_all(&mut map.world);
-    let z = 180;
+    let z = -150;
     fields.work_rect(
-        900,
-        1100,
+        -3810,
+        -3610,
         z,
         std::f32::consts::FRAC_PI_2,
         AttachmentSpec::plough(),
     );
     fields.stamp_all(&mut map.world);
 
-    let plough_sink = fields.tyre_response(1000, z).sink_cubes;
+    let plough_sink = fields.tyre_response(-3710, z).sink_cubes;
     let stubble_sink = fields
         .iter_cells()
         .find(|(_, c)| c.cover == Cover::Harvested)
@@ -262,9 +262,9 @@ fn tyres_sink_in_plough_and_mud_and_kick_dirt() {
     assert!(stubble_sink < plough_sink);
 
     // Paint a mud patch.
-    fields.set_cover(1000, z, Cover::Mud);
+    fields.set_cover(-3710, z, Cover::Mud);
     fields.stamp_all(&mut map.world);
-    assert!(fields.tyre_response(1000, z).sink_cubes > plough_sink);
+    assert!(fields.tyre_response(-3710, z).sink_cubes > plough_sink);
     let _ = map.world.drain_dirty();
 
     let mut debris = DebrisStore::new();
@@ -273,7 +273,7 @@ fn tyres_sink_in_plough_and_mud_and_kick_dirt() {
         &map.world,
         &mut debris,
         voxel_field::DriveDirt {
-            x: 1000.0,
+            x: -3710.0,
             z: z as f32,
             yaw: 0.0,
             speed: 40.0,
@@ -315,13 +315,13 @@ fn unworked_grass_stays_grass() {
 #[test]
 fn whole_plot_registers_including_furrows() {
     let (map, fields) = shared();
-    // The plot round (1050, 200) is sugarcane on seed 0. Every column
+    // The plot round (-3660, -130) is sugarcane on seed 0. Every column
     // (crop, bare soil or furrow) is a field column of that crop, so a
     // plough pass leaves no unworked stripes.
     let dirt = id("dirt");
     let mut furrows = 0;
-    for x in 950..1150 {
-        for z in 150..250 {
+    for x in -3760..-3560 {
+        for z in -180..-80 {
             let cell = fields
                 .cell(x, z)
                 .unwrap_or_else(|| panic!("({x}, {z}) is not a field column"));

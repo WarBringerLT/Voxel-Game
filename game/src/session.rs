@@ -15,12 +15,18 @@ use voxel_march::{CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, uploa
 use voxel_player::PlayerController;
 use voxel_walkable_map::{apply_garage_door, spring_step};
 
+use crate::drive::{Tractor, VehicleHud, lerp_state};
 use crate::loading::{Loading, LoadingSnapshot};
+use crate::map_ui::{
+    MapData, MapMarkers, MapRenderer, MapView, draw_full_map_overlay, draw_minimap_overlay,
+    minimap_transform, world_to_map,
+};
 use crate::menu::{MenuAction, MenuRenderer, MenuShot, MenuSim, MenuSnapshot, draw_pause_overlay};
 use crate::overlay::{
     MarchOverlayRenderer, handle_debug_toggles, new_overlay_flag, player_input_from_step,
 };
 use crate::pause::{PauseOutcome, PauseState};
+use crate::settings::BindAction;
 use crate::settings::GameSettings;
 use crate::ui_draw::UiDraw;
 
@@ -36,6 +42,17 @@ struct PlaySnapshot {
     camera: CameraSnapshot,
     pause: PauseState,
     settings: GameSettings,
+    map_data: Arc<MapData>,
+    map_view: MapView,
+    markers: MapMarkers,
+    tractor: voxel_vehicle::VehicleState,
+    tractor_lamps: bool,
+    beacon_phase: f32,
+    /// Set while driving: gauges to draw.
+    vehicle_hud: Option<VehicleHud>,
+    prompt: Option<&'static str>,
+    /// Seconds in play (map pulse).
+    time: f32,
 }
 
 impl MarchView for SessionSnapshot {
@@ -68,6 +85,11 @@ struct WalkablePlay {
     streamer: voxel_march::BrickStreamer,
     garage_door: voxel_walkable_map::GarageDoorSpec,
     garage_open: f32,
+    map_data: Arc<MapData>,
+    map_view: MapView,
+    tractor: Tractor,
+    prompt: Option<&'static str>,
+    time: f32,
 }
 
 struct BootSim {
@@ -148,6 +170,11 @@ impl Simulation for BootSim {
                         streamer: loaded.streamer,
                         garage_door: loaded.garage_door,
                         garage_open: 0.0,
+                        map_data: loaded.map_data,
+                        map_view: MapView::default(),
+                        tractor: Tractor::new(loaded.tractor_spawn),
+                        prompt: None,
+                        time: 0.0,
                     }));
                 }
             }
@@ -168,12 +195,48 @@ impl Simulation for BootSim {
                     .lock()
                     .map(|s| (s.binds.clone(), s.mouse_sensitivity))
                     .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0));
+                play.time += step.dt;
+                // Full map (M): opens over play, frees the mouse; M or Esc
+                // closes it (Esc does not also open pause).
+                let mut map_consumed_esc = false;
+                if !play.pause.open {
+                    let toggle = step.input.key_pressed(binds.key(BindAction::Map));
+                    let esc = step.input.key_pressed(binds.key(BindAction::Pause));
+                    if toggle || (esc && play.map_view.open) {
+                        map_consumed_esc = esc;
+                        let at = if play.tractor.occupied {
+                            play.tractor.state.pos
+                        } else {
+                            play.player.feet_position()
+                        };
+                        if play.map_view.open {
+                            play.map_view.open = false;
+                        } else {
+                            play.map_view.toggle(world_to_map(at[0], at[2]));
+                        }
+                        log::info!(
+                            "map {}",
+                            if play.map_view.open {
+                                "opened"
+                            } else {
+                                "closed"
+                            }
+                        );
+                        if self.allow_mouse_lock {
+                            step.app.set_cursor_captured(!play.map_view.open);
+                        }
+                    }
+                    if play.map_view.open {
+                        let screen = self.surface_size.lock().map(|g| *g).unwrap_or((1920, 1080));
+                        play.map_view.handle_input(step, &play.map_data, screen);
+                    }
+                }
                 handle_debug_toggles(
                     step,
                     &self.overlay_enabled,
                     &self.heatmap_enabled,
                     &self.shadow_technique,
-                    play.pause.open,
+                    play.pause.open || play.map_view.open,
                     &binds,
                 );
                 play.player.set_mouse_sensitivity_scale(sensitivity);
@@ -183,22 +246,72 @@ impl Simulation for BootSim {
                     if settings.show_overlay != before {
                         settings.save();
                     }
-                    match play.pause.tick(step, &mut settings, self.allow_mouse_lock) {
-                        PauseOutcome::MainMenu => leave_to_menu = true,
-                        PauseOutcome::Quit => step.app.request_exit(),
-                        PauseOutcome::None => {}
+                    if !map_consumed_esc {
+                        match play.pause.tick(step, &mut settings, self.allow_mouse_lock) {
+                            PauseOutcome::MainMenu => leave_to_menu = true,
+                            PauseOutcome::Quit => step.app.request_exit(),
+                            PauseOutcome::None => {}
+                        }
                     }
                 }
                 if !play.pause.open {
-                    let input = player_input_from_step(step, &binds);
-                    play.player.fixed_update(step.dt, &input, &play.world);
-                    let feet = play.player.feet_position();
+                    let mut input = player_input_from_step(step, &binds);
+                    if play.map_view.open {
+                        input = voxel_player::PlayerInput::default();
+                    }
+                    let interact = !play.map_view.open
+                        && step.input.key_pressed(binds.key(BindAction::Interact));
+                    play.prompt = None;
+                    let scripted = crate::shots::tick(
+                        step,
+                        play.time,
+                        &mut play.player,
+                        &mut play.tractor,
+                        &play.world,
+                        &mut play.map_view,
+                        &play.map_data,
+                    );
+                    if scripted {
+                        // The tour drives the tractor itself this tick.
+                    } else if play.tractor.occupied {
+                        let controls = (!play.map_view.open).then_some((step, &binds, sensitivity));
+                        play.tractor.tick(controls, &play.world, step.dt);
+                        if interact && play.tractor.state.speed.abs() < 1.5 {
+                            play.player = play.tractor.exit(&play.world, sensitivity);
+                        } else if interact {
+                            play.prompt = Some("Slow down to get out");
+                        }
+                    } else {
+                        play.tractor.tick(None, &play.world, step.dt);
+                        let boxes = play.tractor.boxes();
+                        let solid = voxel_vehicle::WithVehicles {
+                            world: &play.world,
+                            boxes: &boxes,
+                        };
+                        play.player.fixed_update(step.dt, &input, &solid);
+                        let pose = play.player.camera_pose();
+                        let cam = CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch);
+                        let f = cam.forward();
+                        if play.tractor.in_reach(pose.eye, [f.x, f.y, f.z]) {
+                            play.prompt = Some("Press F to drive the tractor");
+                            if interact {
+                                play.tractor.enter();
+                                play.prompt = None;
+                            }
+                        }
+                    }
+                    let feet = if play.tractor.occupied {
+                        play.tractor.state.pos
+                    } else {
+                        play.player.feet_position()
+                    };
                     let b = play.bounds;
-                    let out = feet[0] < b.min.x as f32
-                        || feet[0] >= b.max.x as f32
-                        || feet[2] < b.min.z as f32
-                        || feet[2] >= b.max.z as f32
-                        || feet[1] < b.min.y as f32;
+                    let out = !play.tractor.occupied
+                        && (feet[0] < b.min.x as f32
+                            || feet[0] >= b.max.x as f32
+                            || feet[2] < b.min.z as f32
+                            || feet[2] >= b.max.z as f32
+                            || feet[1] < b.min.y as f32);
                     if out {
                         log::info!("left the map at {feet:?}: respawning");
                         play.player =
@@ -272,10 +385,35 @@ impl Simulation for BootSim {
             SessionMode::Walkable(play) => {
                 let pose = play.player.camera_pose();
                 let settings = self.settings.lock().map(|s| s.clone()).unwrap_or_default();
+                let camera = if play.tractor.occupied {
+                    play.tractor.camera(&play.world)
+                } else {
+                    CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch)
+                };
+                let feet = play.player.feet_position();
                 SessionSnapshot::Walkable(Box::new(PlaySnapshot {
-                    camera: CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch),
+                    camera,
                     pause: play.pause.clone(),
                     settings,
+                    map_data: Arc::clone(&play.map_data),
+                    map_view: play.map_view,
+                    markers: MapMarkers {
+                        player: if play.tractor.occupied {
+                            play.tractor.state.pos
+                        } else {
+                            feet
+                        },
+                        player_yaw: camera.yaw,
+                        tractor: play.tractor.state.pos,
+                        tractor_yaw: play.tractor.state.yaw,
+                        driving: play.tractor.occupied,
+                    },
+                    tractor: play.tractor.state.clone(),
+                    tractor_lamps: play.tractor.state.engine_on,
+                    beacon_phase: play.tractor.beacon_phase(),
+                    vehicle_hud: play.tractor.occupied.then(|| play.tractor.hud()),
+                    prompt: play.prompt,
+                    time: play.time,
                 }))
             }
         }
@@ -285,6 +423,7 @@ impl Simulation for BootSim {
 struct BootRenderer {
     menu: MenuRenderer,
     walkable: MarchOverlayRenderer,
+    map: MapRenderer,
     ui: UiDraw,
     gpu_resident: Arc<AtomicU32>,
     settings: Arc<Mutex<GameSettings>>,
@@ -318,9 +457,59 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 SessionSnapshot::Walkable(play) => play.clone(),
                 _ => return,
             };
+            // Vehicles, interpolated between the last two sim ticks.
+            let prev_tractor = match frame.sim.previous.as_ref() {
+                SessionSnapshot::Walkable(p) => p.tractor.clone(),
+                _ => play.tractor.clone(),
+            };
+            let tractor = lerp_state(&prev_tractor, &play.tractor, frame.sim.alpha);
+            self.walkable
+                .set_vehicles(vec![voxel_vehicle::VehicleInstance {
+                    mesh: self.walkable.tractor_mesh(),
+                    model: tractor.model_matrix(),
+                    lamps_on: play.tractor_lamps,
+                    beacon_phase: play.beacon_phase,
+                }]);
             self.walkable.render(frame);
+
+            let screen = (frame.target.width, frame.target.height);
+            self.map
+                .ensure_uploaded(frame.target.device, frame.target.queue, &play.map_data);
+            self.ui.begin();
+            if play.map_view.open {
+                let t = play.map_view.transform(&play.map_data, screen);
+                self.map.draw(
+                    &mut frame.target,
+                    0,
+                    &t,
+                    &play.map_data,
+                    play.map_view.selected,
+                    play.map_view.hover,
+                    play.time,
+                );
+                draw_full_map_overlay(
+                    &mut self.ui,
+                    screen,
+                    &t,
+                    &play.map_view,
+                    &play.map_data,
+                    &play.markers,
+                );
+            } else if !play.pause.open {
+                let t = minimap_transform(screen, play.markers.player, play.camera.yaw);
+                self.map
+                    .draw(&mut frame.target, 1, &t, &play.map_data, 0, 0, play.time);
+                draw_minimap_overlay(&mut self.ui, &t, &play.map_data, &play.markers);
+                if let Some(hud) = &play.vehicle_hud {
+                    crate::hud::draw_vehicle_hud(&mut self.ui, screen, hud);
+                } else {
+                    crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
+                }
+                if let Some(text) = play.prompt {
+                    crate::hud::draw_prompt(&mut self.ui, screen, text);
+                }
+            }
             if play.pause.open {
-                self.ui.begin();
                 let settings_snap = play.pause.settings_open.then(|| {
                     let shown = play.pause.ui.shown(&play.settings).clone();
                     MenuSnapshot::settings_view(shown, &play.pause.ui)
@@ -334,6 +523,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     play.pause.pressed,
                     settings_snap.as_ref(),
                 );
+            }
+            {
                 self.ui.encode(
                     frame.target.queue,
                     frame.target.encoder,
@@ -435,6 +626,7 @@ pub fn run_boot(
                     shadow,
                 ),
                 ui: UiDraw::new(surface.device, surface.queue, surface.format),
+                map: MapRenderer::new(surface.device, surface.format),
                 gpu_resident: Arc::clone(&gpu_resident_render),
                 settings: settings_for_render,
             }
@@ -469,10 +661,38 @@ mod tests {
 
     #[test]
     fn walkable_snapshot_implements_march_view() {
+        let spec = voxel_vehicle::tractor_spec();
         let snap = SessionSnapshot::Walkable(Box::new(PlaySnapshot {
             camera: CameraSnapshot::TEST_OVER_SLAB,
             pause: PauseState::default(),
             settings: GameSettings::default(),
+            map_data: Arc::new(MapData {
+                overview: voxel_walkable_map::OverviewImage {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![0; 4],
+                },
+                plots: voxel_walkable_map::PlotLayout {
+                    width: 1,
+                    height: 1,
+                    ids: vec![0],
+                    plots: Vec::new(),
+                },
+            }),
+            map_view: MapView::default(),
+            markers: MapMarkers {
+                player: [0.0; 3],
+                player_yaw: 0.0,
+                tractor: [0.0; 3],
+                tractor_yaw: 0.0,
+                driving: false,
+            },
+            tractor: voxel_vehicle::VehicleState::parked(&spec, [0.0; 3], 0.0),
+            tractor_lamps: false,
+            beacon_phase: 0.0,
+            vehicle_hud: None,
+            prompt: None,
+            time: 0.0,
         }));
         assert_eq!(snap.march_camera(), CameraSnapshot::TEST_OVER_SLAB);
     }

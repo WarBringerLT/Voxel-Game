@@ -3,8 +3,9 @@
 ## Current
 
 - **`main`** tip includes #65 (field dirt / tillage overlay, `voxel-field`).
-- **In flight:** PR #66 `cursor/four-times-map-expansion-edf2` — 4× walkable farm (18432 × 12288 cubes), crops with stages, silo grate, garage shutter, 2 M brick GPU streaming window. Rebased on #65 and reviewed; see the CHANGELOG entry "Review of the 4× farm".
-- **Memory rule:** the full farm needs ~8 GB RAM to build. Tests and captures must use `MapRegion` (`build_walkable_map_region`); never call `build_walkable_map` from a test that CI runs.
+- **Merged:** PR #66 (4× farm). **In flight:** `claude/half-map-vehicles-minimap` — half-size farm (9216 × 6144), world cache, streaming stutter fix, M map + minimap with numbered plots, drivable tractor (`voxel-vehicle`), render scale. See the CHANGELOG entry of 2026-12-12.
+- **Memory rule:** the full farm needs ~2.5 GB RAM and ~15 s on 2 cores to build. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`.
+- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm.
 
 ## Read first (new agents)
 
@@ -15,7 +16,7 @@
 
 ## Next
 
-1. On the owner PC: New Game load time and RAM for the 4× farm (build + field scan), FPS and restream hitching while walking; `cargo test -p voxel-walkable-map --release -- --ignored full_farm`.
+1. On the owner PC: first New Game (generate + store) and second (cache load) times; FPS while running / driving (no restream hitch expected); try Render Scale 75 %; drive the tractor round the farm (collisions, slopes, fuel); `voxel_game --play-shots shots/` for a quick visual check.
 1. Re-verify 3060 farm FPS after #60/#61.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).

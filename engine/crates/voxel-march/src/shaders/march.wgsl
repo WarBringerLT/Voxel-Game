@@ -1321,8 +1321,28 @@ fn heatmap_color(steps: u32) -> vec3<f32> {
     return mix(vec3<f32>(0.95, 0.85, 0.15), vec3<f32>(0.95, 0.15, 0.08), u);
 }
 
+/// Near plane (cube units) of the reverse-Z depth the march writes so later
+/// raster passes (vehicles, props) depth-test against the voxel world.
+/// Must match `voxel_march::MARCH_DEPTH_NEAR`.
+const DEPTH_NEAR: f32 = 1.0;
+
+struct FragOut {
+    @location(0) color: vec4<f32>,
+    /// Reverse-Z: `near / view_z` (1 at the near plane, 0 at infinity / sky).
+    @builtin(frag_depth) depth: f32,
+}
+
 @fragment
-fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VertexOut) -> FragOut {
+    var out: FragOut;
+    out.color = march_color(in);
+    out.depth = march_depth;
+    return out;
+}
+
+var<private> march_depth: f32 = 0.0;
+
+fn march_color(in: VertexOut) -> vec4<f32> {
     // UV from clip xy (`uv = pos * 0.5 + 0.5`) with wgpu Y-up → NDC `uv*2-1`
     // (no extra Y flip). +ndc.y aims along cam_up (sky when pitch ≈ 0).
     let ndc = in.uv * 2.0 - 1.0;
@@ -1336,6 +1356,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let origin = frame.camera_pos.xyz;
 
     let traced = trace_world(origin, dir, frame.max_steps, max(frame.grade.y, 1.0), 1, 0.0);
+    if (traced.hit.w >= 0.0) {
+        let view_z = max(traced.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
+        march_depth = clamp(DEPTH_NEAR / view_z, 0.0, 1.0);
+    }
     var color: vec3<f32>;
     if (frame.debug_mode == 1u) {
         color = heatmap_color(traced.steps);

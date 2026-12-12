@@ -1,6 +1,6 @@
 //! Walkable farm map acceptance: build time, spawn, landmarks, layout, size.
 //!
-//! The full farm needs about 8 GB of RAM, more than a CI runner has, so these
+//! The full farm needs about 2.5 GB of RAM and many seconds, so these
 //! tests build [`MapRegion::landmarks`] (every cube inside it matches the full
 //! build). `full_farm` checks the whole map and is ignored by default: run it
 //! on a machine with 16 GB or more with `cargo test -- --ignored`.
@@ -67,7 +67,8 @@ fn landmarks_are_the_right_blocks() {
     let l = map.meta.landmarks;
     assert_eq!(w.get(l.house_wall), id("house_cream"));
     assert_eq!(w.get(l.barn_wall), id("barn_plank"));
-    assert_eq!(w.get(l.tractor_body), id("tractor_red"));
+    // The tractor is a drivable vehicle now, not baked cubes.
+    assert_eq!(w.get(l.tractor_body), AIR);
     assert_eq!(w.get(l.road_surface), id("asphalt"));
     let rut = w.get(l.track_rut);
     assert!(
@@ -163,7 +164,7 @@ fn bounds_and_size_match_constants() {
     assert_eq!(map.meta.bounds.max.x, MAP_BOUNDS_MAX[0]);
     assert_eq!(MAP_BOUNDS_MAX[0] - MAP_BOUNDS_MIN[0], MAP_SIZE_X);
     assert_eq!(MAP_BOUNDS_MAX[2] - MAP_BOUNDS_MIN[2], MAP_SIZE_Z);
-    const { assert!(PLAYFIELD_SIZE_METERS[0] > 450.0 && PLAYFIELD_SIZE_METERS[1] > 300.0) };
+    const { assert!(PLAYFIELD_SIZE_METERS[0] > 230.0 && PLAYFIELD_SIZE_METERS[1] > 150.0) };
 }
 
 #[test]
@@ -181,7 +182,7 @@ fn no_holes_in_the_ground() {
 #[test]
 fn region_matches_a_larger_region_exactly() {
     // A cube inside a region is the same whatever else is built around it.
-    let small = MapRegion::around(6000, -4200, 120);
+    let small = MapRegion::around(2640, -1480, 120);
     let a = build_walkable_map_region(0, small.clone());
     let map = landmarks_map();
     assert_eq!(a.meta.spawn, map.meta.spawn);
@@ -210,20 +211,21 @@ fn deterministic() {
     assert_eq!(a.meta, b.meta);
 }
 
-/// Whole-map checks. ~8 GB RAM and a minute or two in release: run with
-/// `cargo test -p voxel-walkable-map --release -- --ignored full_farm`.
+/// Whole-map checks. ~2.5 GB RAM and ~20 s on two cores in release: run
+/// with `cargo test -p voxel-walkable-map --release -- --ignored full_farm`.
 #[test]
-#[ignore = "needs about 8 GB of RAM; CI runners have 7"]
+#[ignore = "builds the whole farm (~2.5 GB RAM); run on demand"]
 fn full_farm() {
     let start = Instant::now();
     let map = build_walkable_map(0);
     let took = start.elapsed();
     eprintln!("full farm: {} bricks in {took:?}", map.world.brick_count());
     let bricks = map.world.brick_count();
-    // Larger than the 2 M brick play window, so play has to stream.
+    // The half-size farm fits the game's 2.6 M brick GPU window whole, so
+    // walking never restreams (see `game/src/loading.rs`).
     assert!(
-        bricks > voxel_upload::MAX_RESIDENT_BRICKS as usize / 2,
-        "expanded map should be large enough to need streaming, got {bricks}"
+        (1_500_000..2_600_000).contains(&bricks),
+        "half-size farm should be ~2.2 M bricks, got {bricks}"
     );
     assert_eq!(
         map.world.dirty_count(),
