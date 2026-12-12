@@ -44,7 +44,7 @@ Map **18432 × 12288** cubes ≈ **468 × 312 m**, origin at the centre, +Z nort
 | Plots | carrots, wheat, potatoes, hay grass, sugarcane, sunflowers; each plot gets a random crop and growing stage; wildflower margins with stemmed blooms, a center, and leaves |
 | Woodland belt | ~5.5 m round the edge (birch / oak / conifer) |
 | Birch avenue | both sides of the main E–W road |
-| Farmyard (SE) | two-storey farmhouse, plank barn (tractor-width doors), open machine shed, red tractor |
+| Farmyard (SE) | two-storey farmhouse, deep plank barn with open west gates, open machine shed, red tractor. Tutorial mower / collector / trailer bays sit inside the barn (`meta.tutorial_attachment_spawns`). Plough, drill and sprayer park west of the house. Two ripe hay-grass fields sit north of the house for the mow tutorial. |
 | Plot buildings | barns and field sheds on some plots away from the starter fields; no plot fences or labels |
 | Silo (NW pad) | concrete tank with a floor dump grate (`silo_grate`) on the paved pad south of it (`landmarks.silo_grate`) |
 | Mechanic garage (SW pad) | sectional shutter: `apply_garage_door(world, meta.garage_door, open)` runs the door up the opening and back under the ceiling, torsion spring above; `spring_step` eases `open` toward 0 / 1 |

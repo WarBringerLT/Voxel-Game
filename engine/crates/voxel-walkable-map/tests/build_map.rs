@@ -413,6 +413,90 @@ fn wildflowers_have_a_center_and_a_leaf() {
 }
 
 #[test]
+fn spawn_barn_is_deep_with_open_gates() {
+    let map = landmarks_map();
+    let plank = id("barn_plank");
+    let (x0, x1, z0, z1) = (3540, 4140, -2660, -2200);
+    assert_eq!(x1 - x0, 600, "barn depth should be 2.5× the old 240 cubes");
+    assert_eq!(map.world.get(map.meta.landmarks.barn_wall), plank);
+    let y = 24 + 40;
+    let mid_z = (z0 + z1) / 2;
+    // Gate opening is air so a tractor can drive in.
+    assert_eq!(
+        map.world.get(VoxelPos::new(x0, y, mid_z)),
+        voxel_bricks::AIR
+    );
+    // Interior well past the old east wall is still barn air over concrete.
+    assert_eq!(
+        map.world.get(VoxelPos::new(4000, y, mid_z)),
+        voxel_bricks::AIR
+    );
+    assert_eq!(
+        map.world.get(VoxelPos::new(4000, 24, mid_z)),
+        id("concrete_silo")
+    );
+    for pose in map.meta.tutorial_attachment_spawns {
+        let [x, y, z] = pose.position_voxels;
+        assert!(
+            (x0 as f32 + 8.0..x1 as f32 - 8.0).contains(&x)
+                && (z0 as f32 + 8.0..z1 as f32 - 8.0).contains(&z),
+            "tutorial bay {x},{z} is outside the barn"
+        );
+        assert_eq!(
+            map.world
+                .get(VoxelPos::new(x as i32, y as i32 + 20, z as i32)),
+            voxel_bricks::AIR,
+            "tutorial bay should be open air"
+        );
+    }
+    for pose in map.meta.implement_spawns {
+        let [x, _, z] = pose.position_voxels;
+        let inside = (x0 as f32..x1 as f32).contains(&x) && (z0 as f32..z1 as f32).contains(&z);
+        assert!(
+            !inside,
+            "machinery park pose {x},{z} must stay outside the barn"
+        );
+    }
+}
+
+#[test]
+fn two_grown_grass_fields_sit_by_the_house() {
+    let map = build_walkable_map_region(0, MapRegion::around(3400, -1540, 420));
+    let hay = id("crop_hay_ripe");
+    let mut grown = [0usize; 2];
+    let fields = [(2860, 3380, -1760, -1320), (3440, 3960, -1760, -1320)];
+    for (i, &(x0, x1, z0, z1)) in fields.iter().enumerate() {
+        for z in (z0 + 20..z1 - 20).step_by(12) {
+            for x in (x0 + 20..x1 - 20).step_by(12) {
+                let Some(top) = map.world.max_solid_y(x, z) else {
+                    continue;
+                };
+                let stalk = map.world.get(VoxelPos::new(x, top + 4, z));
+                if stalk == hay {
+                    grown[i] += 1;
+                }
+            }
+        }
+        assert!(
+            grown[i] >= 40,
+            "tutorial field {i} should be grown hay grass, hits {}",
+            grown[i]
+        );
+    }
+    let tutorial: Vec<_> = map
+        .meta
+        .plot_crops
+        .iter()
+        .filter(|p| p.plot_id == 0x00A0_0001 || p.plot_id == 0x00A0_0002)
+        .collect();
+    assert_eq!(tutorial.len(), 2);
+    for plot in tutorial {
+        assert_eq!(plot.crop, voxel_walkable_map::CropKind::HayGrass);
+        assert_eq!(plot.stage, voxel_walkable_map::GrowthStage::Ripe);
+    }
+}
+
+#[test]
 fn silo_grate_and_garage_shutter_exist() {
     let map = landmarks_map();
     let g = map.meta.landmarks.silo_grate;
