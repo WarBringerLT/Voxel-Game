@@ -420,6 +420,11 @@ struct Fields {
     drive: Vec<u8>,
     track: Vec<u8>,
     seed: u64,
+    /// Layout key → the key of the physical field it belongs to (the
+    /// smallest key in that field). Line extensions that cross a field
+    /// without a road or track split it into several keys; folding them
+    /// here gives every stock field one crop, stage and row direction.
+    canon: std::collections::HashMap<u32, u32>,
 }
 
 /// Marks every cube along `curve(t)` for `t` in `t0..t1` (step ½ cube).
@@ -560,13 +565,97 @@ impl Fields {
             )
         });
 
-        Self {
+        let mut f = Self {
             road_ew,
             road_ns,
             drive,
             track,
             seed,
+            canon: Default::default(),
+        };
+        f.canon = f.unify_plot_keys();
+        f
+    }
+
+    /// Joins layout keys that touch inside one physical field (4-cube
+    /// raster, same as the overview's plot raster). Union–find over keys;
+    /// each set maps to its smallest key.
+    fn unify_plot_keys(&self) -> std::collections::HashMap<u32, u32> {
+        use std::collections::HashMap;
+        const STEP: i32 = crate::overview::OVERVIEW_CUBES_PER_PX;
+        let w = (MAP_W / STEP) as usize;
+        let h = (MAP_D / STEP) as usize;
+        // Key + 1 per pixel (0 = not a field), rows split across workers.
+        let mut keys = vec![0u32; w * h];
+        let rows_per = h.div_ceil(worker_count());
+        std::thread::scope(|scope| {
+            for (chunk, rows) in keys.chunks_mut(rows_per * w).enumerate() {
+                scope.spawn(move || {
+                    for (i, k) in rows.iter_mut().enumerate() {
+                        let row = chunk * rows_per + i / w;
+                        let col = i % w;
+                        let x = X0 + col as i32 * STEP + STEP / 2;
+                        let z = Z0 + row as i32 * STEP + STEP / 2;
+                        if let Surface::Plot { plot_id, .. } = self.surface(x, z) {
+                            *k = plot_id + 1;
+                        }
+                    }
+                });
+            }
+        });
+        let mut parent: HashMap<u32, u32> = HashMap::new();
+        fn find(parent: &mut HashMap<u32, u32>, k: u32) -> u32 {
+            let mut r = k;
+            while let Some(&p) = parent.get(&r) {
+                if p == r {
+                    break;
+                }
+                r = p;
+            }
+            // Path compression.
+            let mut c = k;
+            while c != r {
+                let next = parent[&c];
+                parent.insert(c, r);
+                c = next;
+            }
+            r
         }
+        let union = |parent: &mut HashMap<u32, u32>, a: u32, b: u32| {
+            parent.entry(a).or_insert(a);
+            parent.entry(b).or_insert(b);
+            let (ra, rb) = (find(parent, a), find(parent, b));
+            if ra != rb {
+                let (lo, hi) = (ra.min(rb), ra.max(rb));
+                parent.insert(hi, lo);
+            }
+        };
+        for row in 0..h {
+            for col in 0..w {
+                let k = keys[row * w + col];
+                if k == 0 {
+                    continue;
+                }
+                union(&mut parent, k - 1, k - 1);
+                if col + 1 < w {
+                    let r = keys[row * w + col + 1];
+                    if r != 0 && r != k {
+                        union(&mut parent, k - 1, r - 1);
+                    }
+                }
+                if row + 1 < h {
+                    let d = keys[(row + 1) * w + col];
+                    if d != 0 && d != k {
+                        union(&mut parent, k - 1, d - 1);
+                    }
+                }
+            }
+        }
+        let all: Vec<u32> = parent.keys().copied().collect();
+        all.into_iter()
+            .map(|k| (k, find(&mut parent, k)))
+            .filter(|(k, r)| k != r)
+            .collect()
     }
 
     fn idx(x: i32, z: i32) -> usize {
@@ -640,7 +729,9 @@ impl Fields {
         if edge < 0 {
             return Surface::Margin;
         }
-        let (plot_id, rows_x) = plot_at(x, z);
+        let raw = plot_at(x, z);
+        let plot_id = self.canon.get(&raw).copied().unwrap_or(raw);
+        let rows_x = plot_rows_x(plot_id);
         let assigned = assign_plot(plot_id, self.seed);
         Surface::Plot {
             crop: assigned.crop,
@@ -694,8 +785,14 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Which plot `(x, z)` sits in (by side of each road / track).
-fn plot_at(x: i32, z: i32) -> (u32, bool) {
+/// Drill-row direction of a field (by its key).
+fn plot_rows_x(key: u32) -> bool {
+    hash01(key as i32, 0, 0, 90) < 0.5
+}
+
+/// Layout key of `(x, z)`: which side of each road / track it is on.
+/// Several keys can make up one physical field (see `Fields::canon`).
+fn plot_at(x: i32, z: i32) -> u32 {
     let (fx, fz) = (x as f32, z as f32);
     let key: u32 = u32::from(fz > main_road_z(fx))
         | (u32::from(fz > north_belt_z(fx)) << 2)
@@ -710,7 +807,7 @@ fn plot_at(x: i32, z: i32) -> (u32, bool) {
         | (u32::from(fz > track_e_z(fx)) << 11)
         | (u32::from(fx > track_f_x(fz)) << 12)
         | (u32::from(fz > track_g_z(fx)) << 13);
-    (key, hash01(key as i32, 0, 0, 90) < 0.5)
+    key
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2166,3 +2263,44 @@ pub const PLAYFIELD_SIZE_METERS: [f32; 2] = [
     MAP_W as f32 * voxel_bricks::VOXEL_SIZE_M,
     MAP_D as f32 * voxel_bricks::VOXEL_SIZE_M,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every stock field is one crop: touching field columns always share
+    /// the field key (so crop, stage and row direction), even where a
+    /// road or track's line runs on across the field.
+    #[test]
+    fn touching_field_columns_share_one_crop() {
+        let f = Fields::build(0);
+        let step = 8;
+        let mut pairs = 0;
+        let mut joined = 0;
+        for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(step) {
+            for x in (X0 + BORDER..X0 + MAP_W - BORDER).step_by(step) {
+                let Surface::Plot { plot_id, crop, .. } = f.surface(x, z) else {
+                    continue;
+                };
+                for (nx, nz) in [(x + step as i32, z), (x, z + step as i32)] {
+                    if let Surface::Plot {
+                        plot_id: other,
+                        crop: other_crop,
+                        ..
+                    } = f.surface(nx, nz)
+                    {
+                        pairs += 1;
+                        assert_eq!(plot_id, other, "field split at ({x}, {z})");
+                        assert_eq!(crop, other_crop);
+                        if plot_at(x, z) != plot_at(nx, nz) {
+                            joined += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(pairs > 10_000);
+        // The stock layout does have line extensions across fields.
+        assert!(joined > 0, "no split fields were joined");
+    }
+}

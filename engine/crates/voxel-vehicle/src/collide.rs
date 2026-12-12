@@ -24,7 +24,8 @@ pub struct YawBox {
 }
 
 impl YawBox {
-    fn contains(&self, p: [f32; 3]) -> bool {
+    /// True when world point `p` is inside the box.
+    pub fn contains(&self, p: [f32; 3]) -> bool {
         if p[1] < self.y0 || p[1] >= self.y1 {
             return false;
         }
@@ -87,26 +88,61 @@ pub fn vehicle_boxes(spec: &DriveSpec, state: &VehicleState) -> [YawBox; 2] {
     ]
 }
 
-/// Collision box of an implement (its folded body; booms and wings that
-/// stick out when unfolded are left walk-through).
-pub fn implement_box(
-    spec: &crate::implements::ImplementSpec,
+/// Collision boxes of an implement in its current pose: one yaw box per
+/// part, oriented with the part (a swung plough beam gets a diagonal box,
+/// unfolded wings their own boxes), sized to the part's filled cubes.
+/// Wheel spin is ignored so the boxes do not breathe while rolling.
+pub fn implement_boxes(
+    parts: &crate::articulated::Articulated,
     state: &crate::implements::ImplementState,
-) -> YawBox {
-    let (s, c) = state.yaw.sin_cos();
-    let fwd = [s, c];
-    let right = [c, -s];
-    let z0 = spec.z_range[0];
-    let z1 = spec.hitch[2] - 20.0;
-    let mid = (z0 + z1) * 0.5;
-    YawBox {
-        center: [state.pos[0] + fwd[0] * mid, state.pos[2] + fwd[1] * mid],
-        fwd,
-        right,
-        half: [spec.half_width_closed, (z1 - z0) * 0.5],
-        y0: state.pos[1] + 6.0,
-        y1: state.pos[1] + spec.height,
+) -> Vec<YawBox> {
+    use glam::Vec3;
+    let mut pose = state.pose();
+    pose.rolled = 0.0;
+    let world = state.matrix() * glam::Mat4::from_translation(-Vec3::from(parts.origin));
+    let deltas = parts.deltas(pose);
+    let mut out = Vec::with_capacity(parts.parts.len());
+    for (part, d) in parts.parts.iter().zip(deltas) {
+        let Some((lo, hi)) = part.model.frame_bounds() else {
+            continue;
+        };
+        let m = world * d;
+        let axis = m.transform_vector3(Vec3::X);
+        let len = (axis.x * axis.x + axis.z * axis.z).sqrt();
+        let right = if len > 1e-3 {
+            [axis.x / len, axis.z / len]
+        } else {
+            let (s, c) = state.yaw.sin_cos();
+            [c, -s]
+        };
+        let fwd = [-right[1], right[0]];
+        let mut r = [f32::MAX, f32::MIN];
+        let mut f = [f32::MAX, f32::MIN];
+        let mut y = [f32::MAX, f32::MIN];
+        for corner in 0..8 {
+            let p = Vec3::new(
+                if corner & 1 == 0 { lo[0] } else { hi[0] } as f32,
+                if corner & 2 == 0 { lo[1] } else { hi[1] } as f32,
+                if corner & 4 == 0 { lo[2] } else { hi[2] } as f32,
+            );
+            let w = m.transform_point3(p);
+            let pr = w.x * right[0] + w.z * right[1];
+            let pf = w.x * fwd[0] + w.z * fwd[1];
+            r = [r[0].min(pr), r[1].max(pr)];
+            f = [f[0].min(pf), f[1].max(pf)];
+            y = [y[0].min(w.y), y[1].max(w.y)];
+        }
+        let (cr, cf) = ((r[0] + r[1]) * 0.5, (f[0] + f[1]) * 0.5);
+        out.push(YawBox {
+            center: [right[0] * cr + fwd[0] * cf, right[1] * cr + fwd[1] * cf],
+            fwd,
+            right,
+            half: [(r[1] - r[0]) * 0.5, (f[1] - f[0]) * 0.5],
+            y0: y[0],
+            y1: y[1],
+        });
     }
+    out
 }
 
 /// The brick world plus vehicle bodies, for player movement.

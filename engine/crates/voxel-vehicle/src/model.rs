@@ -102,6 +102,39 @@ impl VoxelModel {
         m
     }
 
+    /// Tight bounds of the filled cells in the authoring frame: `(min,
+    /// max)` with `max` exclusive. `None` for an empty model.
+    pub fn frame_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
+        let mut lo = [i32::MAX; 3];
+        let mut hi = [i32::MIN; 3];
+        for z in 0..self.size[2] {
+            for y in 0..self.size[1] {
+                for x in 0..self.size[0] {
+                    if self.get(x, y, z) != 0 {
+                        for (a, v) in [x, y, z].into_iter().enumerate() {
+                            lo[a] = lo[a].min(v);
+                            hi[a] = hi[a].max(v + 1);
+                        }
+                    }
+                }
+            }
+        }
+        (lo[0] <= hi[0]).then(|| {
+            (
+                [
+                    lo[0] + self.origin[0],
+                    lo[1] + self.origin[1],
+                    lo[2] + self.origin[2],
+                ],
+                [
+                    hi[0] + self.origin[0],
+                    hi[1] + self.origin[1],
+                    hi[2] + self.origin[2],
+                ],
+            )
+        })
+    }
+
     /// Copies the palette of `other` (parts of one vehicle share colours).
     pub fn with_palette(mut self, other: &VoxelModel) -> Self {
         self.palette = other.palette.clone();

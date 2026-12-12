@@ -23,7 +23,7 @@ pub const SIDE_PANEL_W: f32 = 380.0;
 /// Most the full map zooms in (× fit-to-screen).
 pub const MAX_ZOOM: f32 = 14.0;
 /// Minimap diameter (screen pixels at 1080p; scales with height).
-const MINIMAP_D: f32 = 280.0;
+pub const MINIMAP_D: f32 = 280.0;
 /// Map pixels per screen pixel on the minimap (≈ 70 m across).
 const MINIMAP_SCALE: f32 = 2.6;
 

@@ -157,7 +157,16 @@ impl FieldMap {
                 _ => return false,
             },
         };
-        self.set_worked(x, z, next, along_x)
+        let changed = self.set_worked(x, z, next, along_x);
+        if changed
+            && kind == AttachmentKind::Seeder
+            && let Some(crop) = self.seed_crop()
+        {
+            // The column now holds what was sown, whatever grew there
+            // before: one field can carry several crops side by side.
+            self.assign_crop(x, z, crop);
+        }
+        changed
     }
 
     /// Works the ground swept by a tool bar moving from `prev` to `cur`

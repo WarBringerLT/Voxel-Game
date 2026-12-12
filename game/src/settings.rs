@@ -43,6 +43,7 @@ pub enum BindAction {
     VehicleCamera,
     Hitch,
     Fold,
+    SeedType,
     MenuUp,
     MenuDown,
     MenuUpAlt,
@@ -53,7 +54,7 @@ pub enum BindAction {
 }
 
 impl BindAction {
-    pub const ALL: [BindAction; 23] = [
+    pub const ALL: [BindAction; 24] = [
         BindAction::MoveForward,
         BindAction::MoveBack,
         BindAction::MoveLeft,
@@ -70,6 +71,7 @@ impl BindAction {
         BindAction::VehicleCamera,
         BindAction::Hitch,
         BindAction::Fold,
+        BindAction::SeedType,
         BindAction::MenuUp,
         BindAction::MenuDown,
         BindAction::MenuUpAlt,
@@ -97,6 +99,7 @@ impl BindAction {
             BindAction::VehicleCamera => "Vehicle Camera",
             BindAction::Hitch => "Attach / Detach Implement",
             BindAction::Fold => "Fold / Unfold Implement",
+            BindAction::SeedType => "Seed Type (Seed Drill)",
             BindAction::MenuUp => "Menu Up",
             BindAction::MenuDown => "Menu Down",
             BindAction::MenuUpAlt => "Menu Up (alternate)",
@@ -133,6 +136,8 @@ pub struct ControlBinds {
     pub hitch: String,
     #[serde(default = "default_fold_key")]
     pub fold: String,
+    #[serde(default = "default_seed_key")]
+    pub seed_type: String,
     pub menu_up: String,
     pub menu_down: String,
     pub menu_up_alt: String,
@@ -161,6 +166,7 @@ impl Default for ControlBinds {
             vehicle_camera: default_vehicle_camera_key(),
             hitch: default_hitch_key(),
             fold: default_fold_key(),
+            seed_type: default_seed_key(),
             menu_up: key_id(KeyCode::ArrowUp),
             menu_down: key_id(KeyCode::ArrowDown),
             menu_up_alt: key_id(KeyCode::KeyW),
@@ -195,6 +201,7 @@ impl ControlBinds {
             BindAction::VehicleCamera => KeyCode::KeyV,
             BindAction::Hitch => KeyCode::KeyH,
             BindAction::Fold => KeyCode::KeyX,
+            BindAction::SeedType => KeyCode::KeyG,
             BindAction::MenuUp => KeyCode::ArrowUp,
             BindAction::MenuDown => KeyCode::ArrowDown,
             BindAction::MenuUpAlt => KeyCode::KeyW,
@@ -223,6 +230,7 @@ impl ControlBinds {
             BindAction::VehicleCamera => &self.vehicle_camera,
             BindAction::Hitch => &self.hitch,
             BindAction::Fold => &self.fold,
+            BindAction::SeedType => &self.seed_type,
             BindAction::MenuUp => &self.menu_up,
             BindAction::MenuDown => &self.menu_down,
             BindAction::MenuUpAlt => &self.menu_up_alt,
@@ -251,6 +259,7 @@ impl ControlBinds {
             BindAction::VehicleCamera => &mut self.vehicle_camera,
             BindAction::Hitch => &mut self.hitch,
             BindAction::Fold => &mut self.fold,
+            BindAction::SeedType => &mut self.seed_type,
             BindAction::MenuUp => &mut self.menu_up,
             BindAction::MenuDown => &mut self.menu_down,
             BindAction::MenuUpAlt => &mut self.menu_up_alt,
@@ -301,6 +310,9 @@ fn default_hitch_key() -> String {
 }
 fn default_fold_key() -> String {
     key_id(KeyCode::KeyX)
+}
+fn default_seed_key() -> String {
+    key_id(KeyCode::KeyG)
 }
 
 pub fn key_id(key: KeyCode) -> String {

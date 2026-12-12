@@ -305,9 +305,12 @@ pub fn draw_implement_hud(
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
     let w = 300.0 * k;
     let line = 22.0 * k;
-    let h = line * 5.0 + 22.0 * k;
-    let x = screen.0 as f32 - w - 24.0 * k;
-    let y = screen.1 as f32 - h - 24.0 * k;
+    let rows_n = if hud.seed.is_some() { 6.0 } else { 5.0 };
+    let h = line * rows_n + 22.0 * k;
+    // Left of the minimap (bottom right), bottom-aligned with it.
+    let minimap = crate::map_ui::MINIMAP_D * k + 22.0 * k;
+    let x = screen.0 as f32 - minimap - w - 16.0 * k;
+    let y = screen.1 as f32 - h - 22.0 * k;
     ui.rect(x, y, w, h, PANEL);
     let pad = 12.0 * k;
     let mut ty = y + pad;
@@ -329,7 +332,7 @@ pub fn draw_implement_hud(
         color,
     );
     ty += line + 4.0 * k;
-    let rows = [
+    let mut rows = vec![
         format!("Working width  {:.1} m", hud.width_m),
         format!("Speed limit    {:.0} km/h", hud.limit_kmh),
         format!(
@@ -339,8 +342,12 @@ pub fn draw_implement_hud(
         ),
         "X fold / unfold    H detach".to_string(),
     ];
+    if let Some(seed) = hud.seed {
+        rows.insert(3, format!("Seed           {seed}  (G)"));
+    }
+    let keys_row = rows.len() - 1;
     for (i, r) in rows.iter().enumerate() {
-        let c = if i == 3 { DIM } else { INK };
+        let c = if i == keys_row { DIM } else { INK };
         ui.text(false, 15.0 * k, x + pad, ty, r, c);
         ty += line;
     }
