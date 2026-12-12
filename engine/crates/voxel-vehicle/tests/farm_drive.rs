@@ -1,5 +1,5 @@
 //! The parked tractor drives on the real farm: out of the yard and up the
-//! drive, and stops at a building wall.
+//! drive, then through the open barn gates and up to the back wall.
 
 use voxel_vehicle::{DriveInput, VehicleState, tractor_spec};
 use voxel_walkable_map::{MapRegion, build_walkable_map_region};
@@ -42,15 +42,22 @@ fn tractor_leaves_the_yard_north_and_stops_at_the_barn() {
         &bumps[..bumps.len().min(5)]
     );
 
-    // As parked (nose east toward the barn doors' wall): it stops at it.
+    // As parked (nose east toward the open barn gates): it drives in and
+    // stops at the back wall. Rear-axle centre; nose is `front_overhang`
+    // ahead.
     let mut s = start;
     s.engine_on = true;
     for _ in 0..(60 * 8) {
         s.step(&spec, &go, 1.0 / 60.0, &map.world);
     }
     assert!(
-        s.pos[0] < 3540.0 - 100.0,
-        "stopped before the barn: {:?}",
+        s.pos[0] > 3540.0,
+        "drove through the open barn gates: {:?}",
+        s.pos
+    );
+    assert!(
+        s.pos[0] + spec.front_overhang < 4140.0,
+        "stopped before the barn back wall: {:?}",
         s.pos
     );
 }
