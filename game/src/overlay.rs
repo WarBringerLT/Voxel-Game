@@ -6,10 +6,11 @@ use std::sync::mpsc::Receiver;
 
 use voxel_blocks::BlockTable;
 use voxel_engine::app::{Frame, Renderer, StepContext, SurfaceInfo};
-use voxel_engine::input::KeyCode;
 use voxel_march::{MarchRenderer, MarchView, ShadowTechnique};
 use voxel_perf_hud::{DisplayInfo, PerfOverlay};
 use voxel_player::PlayerInput;
+
+use crate::settings::{BindAction, ControlBinds};
 
 /// Shared on/off for the F3 overlay (sim toggles, render reads).
 pub fn new_overlay_flag() -> Arc<AtomicBool> {
@@ -26,12 +27,18 @@ pub fn apply_f3_toggle(flag: &AtomicBool, f3_pressed: bool) -> bool {
     }
 }
 
-pub fn player_input_from_step(step: &StepContext<'_>) -> PlayerInput {
+pub fn player_input_from_step(step: &StepContext<'_>, binds: &ControlBinds) -> PlayerInput {
     PlayerInput {
-        move_x: step.input.axis(KeyCode::KeyA, KeyCode::KeyD),
-        move_z: step.input.axis(KeyCode::KeyS, KeyCode::KeyW),
-        jump: step.input.key_pressed(KeyCode::Space),
-        sprint: step.input.key_down(KeyCode::ShiftLeft),
+        move_x: step.input.axis(
+            binds.key(BindAction::MoveLeft),
+            binds.key(BindAction::MoveRight),
+        ),
+        move_z: step.input.axis(
+            binds.key(BindAction::MoveBack),
+            binds.key(BindAction::MoveForward),
+        ),
+        jump: step.input.key_pressed(binds.key(BindAction::Jump)),
+        sprint: step.input.key_down(binds.key(BindAction::Sprint)),
         look_delta: step.input.mouse_delta(),
     }
 }
@@ -41,25 +48,28 @@ pub fn handle_debug_toggles(
     overlay_enabled: &AtomicBool,
     heatmap_enabled: &AtomicBool,
     shadow_technique: &AtomicU32,
+    pause_open: bool,
+    binds: &ControlBinds,
 ) {
-    if step.input.key_pressed(KeyCode::F3) {
+    if step.input.key_pressed(binds.key(BindAction::Overlay)) {
         let on = apply_f3_toggle(overlay_enabled, true);
         log::info!("F3: performance overlay {}", if on { "on" } else { "off" });
     }
-    if step.input.key_pressed(KeyCode::F4) {
+    if step.input.key_pressed(binds.key(BindAction::Heatmap)) {
         let on = apply_f3_toggle(heatmap_enabled, true);
         log::info!("F4: ray-step heatmap {}", if on { "on" } else { "off" });
     }
-    if step.input.key_pressed(KeyCode::F5) {
+    if step.input.key_pressed(binds.key(BindAction::CycleShadows)) {
         let cur = ShadowTechnique::from_packed(shadow_technique.load(Ordering::Relaxed))
             .unwrap_or(ShadowTechnique::Cascades);
         let next = cur.next();
         shadow_technique.store(next.pack(), Ordering::Relaxed);
         log::info!("F5: shadow technique → {}", next.label());
     }
-    if step
-        .input
-        .mouse_button_pressed(voxel_engine::input::MouseButton::Left)
+    if !pause_open
+        && step
+            .input
+            .mouse_button_pressed(voxel_engine::input::MouseButton::Left)
         && !step.input.cursor_captured()
     {
         step.app.set_cursor_captured(true);
@@ -114,6 +124,19 @@ impl MarchOverlayRenderer {
     pub fn poll_uploads(&mut self, target: &voxel_engine::app::RenderTarget<'_>) -> u32 {
         self.march.poll_uploads(target.device, target.queue);
         self.march.hud.resident_bricks
+    }
+
+    /// Live graphics knobs from the settings menu. Defaults keep the shipped look.
+    pub fn apply_settings(&mut self, settings: &crate::settings::GameSettings) {
+        self.march.set_fov_degrees(settings.fov);
+        self.march
+            .set_render_distance_scale(settings.render_distance);
+        self.march
+            .set_lod_distance_scale(settings.render_distance * settings.lod_distance);
+        self.march.set_shadow_technique(settings.shadow_technique());
+        self.march.set_shadow_quality(settings.shadow_quality());
+        self.shadow_technique
+            .store(settings.shadow_technique().pack(), Ordering::Relaxed);
     }
 }
 

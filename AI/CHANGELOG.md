@@ -393,3 +393,12 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - **Primary LOD** defaults unchanged (384/288) — look lock.
 - Lavapipe 960×540 proxy vs main marcher: mean **269→213 ms (−21%)**; standing −10%, farmyard −30%. Captures: store `media/window-verify/march-skip-*`.
 - Branch: `cursor/marcher-skip-wins-0eaa`
+
+## 2026-12-12 — Main menu, pause, and settings
+
+- Main menu uses the owner photo `assets/ui/main_menu.jpg` (farm road, birch row, barn, wheat), cover-scaled to the window, with a brown notice-board and hover/press text.
+- ESC pause is a 30% tint. The first Escape opens pause and frees the mouse; the second Escape resumes and re-locks. Escape does not quit.
+- Settings from the menu and from pause: Video, Audio, and Controls. Sliders apply on release. Controls lists current actions, rebinds a key after a listen prompt (Escape cancels), and has a mouse sensitivity slider from -3 to +3 in 0.2 steps, default 1.0.
+- After the map loads, interactive play focuses the window and locks the mouse. Frame/second/capture/demo runs do not.
+- F3 overlay stays on by default, with a smaller warm panel.
+- Branch: `cursor/menu-pause-settings-30ab`

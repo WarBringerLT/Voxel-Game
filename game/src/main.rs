@@ -11,7 +11,11 @@
 mod loading;
 mod menu;
 mod overlay;
+mod pause;
 mod session;
+mod settings;
+mod settings_ui;
+mod ui_draw;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -59,22 +63,25 @@ Options:
   --no-vsync           Prefer Mailbox/Immediate present when available
   --stats <PATH>       Write frame-time summary to PATH on exit
   --capture <PATH>     Write one presented frame (PPM); needs --frames or --seconds
+  --capture-frame <N>  Capture this presented frame (default: 5 before --frames, else 60)
   --demo-input         Script WASD / look / jump (for unattended walkable tests)
   --walkable           Skip menu; enter walkable test build directly (WP-I01)
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   --shadow <MODE>      Shadow technique: cascades (default) | ray-taps | off (WP-E10)
   --debris-smoke       Cut ~1k leave-world debris over a slab (WP-E09)
+  --ui-screen <NAME>   Force menu|settings-video|settings-audio|settings-controls|pause for captures
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
 
-Main Menu: Up/Down (or W/S) + Enter, or click an entry. Escape / Quit exits.
+Main Menu: hover / click, or Up/Down + Enter. Escape / Quit exits.
+Settings: Video, Audio, and Controls. Sliders apply on release. Keys rebind.
 
-Walkable controls: click to capture the mouse, WASD move, Shift sprint,
-Space jump, mouse look, F3 toggles the perf overlay (on by default), F4 toggles
-the ray-step heatmap (WP-E07), F5 cycles shadow technique Cascades/Ray taps/Off
-(WP-E10; full Settings UI is WP-U02), Escape releases capture then exits, close
-the window to quit.
+Walkable controls: after the map loads the window focuses and the mouse locks.
+WASD move, Shift sprint, Space jump, mouse look, F3 toggles the perf overlay
+(on by default), F4 toggles the ray-step heatmap, F5 cycles shadows.
+Escape opens pause and frees the mouse; Escape again resumes and re-locks.
+A second Escape does not quit. Close the window to quit.
 
 Unattended menu smoke (CI):
   voxel_game --frames 60 --width 800 --height 600 --capture out.ppm
@@ -98,11 +105,23 @@ struct Cli {
     vsync: bool,
     stats: Option<String>,
     capture: Option<String>,
+    capture_frame: Option<u64>,
     demo_input: bool,
     walkable: bool,
     march_smoke: bool,
     shadow: ShadowTechnique,
     debris_smoke: bool,
+    ui_screen: UiScreen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum UiScreen {
+    #[default]
+    Default,
+    SettingsVideo,
+    SettingsAudio,
+    SettingsControls,
+    Pause,
 }
 
 impl Default for Cli {
@@ -116,11 +135,13 @@ impl Default for Cli {
             vsync: true,
             stats: None,
             capture: None,
+            capture_frame: None,
             demo_input: false,
             walkable: false,
             march_smoke: false,
             shadow: ShadowTechnique::Cascades,
             debris_smoke: false,
+            ui_screen: UiScreen::Default,
         }
     }
 }
@@ -149,6 +170,23 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 })?;
             }
             "--debris-smoke" => cli.debris_smoke = true,
+            "--ui-screen" => {
+                let value = args.next().ok_or(
+                    "--ui-screen needs menu|settings-video|settings-audio|settings-controls|pause",
+                )?;
+                cli.ui_screen = match value.as_str() {
+                    "menu" => UiScreen::Default,
+                    "settings-video" => UiScreen::SettingsVideo,
+                    "settings-audio" => UiScreen::SettingsAudio,
+                    "settings-controls" => UiScreen::SettingsControls,
+                    "pause" => UiScreen::Pause,
+                    other => {
+                        return Err(format!(
+                            "--ui-screen expected menu|settings-video|settings-audio|settings-controls|pause, got {other:?}"
+                        ));
+                    }
+                };
+            }
             "--adapter" => {
                 cli.policy.name_filter = Some(args.next().ok_or("--adapter needs a value")?);
             }
@@ -187,6 +225,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             }
             "--capture" => {
                 cli.capture = Some(args.next().ok_or("--capture needs a path")?);
+            }
+            "--capture-frame" => {
+                let value = args.next().ok_or("--capture-frame needs a frame index")?;
+                cli.capture_frame = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("--capture-frame needs an integer, got {value:?}"))?,
+                );
             }
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -249,7 +295,9 @@ fn build_script(cli: &Cli) -> Option<InputScript> {
 
 fn capture_frame_index(cli: &Cli) -> Option<(u64, String)> {
     let path = cli.capture.as_ref()?.clone();
-    let index = cli.frames.map(|n| n.saturating_sub(5).max(1)).unwrap_or(60);
+    let index = cli
+        .capture_frame
+        .unwrap_or_else(|| cli.frames.map(|n| n.saturating_sub(5).max(1)).unwrap_or(60));
     Some((index, path))
 }
 
@@ -281,21 +329,35 @@ fn run(cli: Cli) -> ExitCode {
     if cli.march_smoke {
         return run_march_smoke(cli);
     }
-    if cli.walkable {
-        return run_walkable(cli);
-    }
-
-    // Default: splash → Main Menu → play in one EventLoop (never recreate).
+    // Default and --walkable share one EventLoop session so pause / settings /
+    // mouse lock stay on the same path. --walkable skips the menu.
     let config = app_config_from_cli(&cli, "Voxel-Game");
-    let menu_config = {
-        let mut c = config;
-        c.script = None;
-        c.capture_cursor = false;
-        c
+    let mut menu_config = config;
+    if !cli.walkable {
+        menu_config.script = None;
+        menu_config.capture_cursor = false;
+    }
+    let shot = match cli.ui_screen {
+        UiScreen::SettingsVideo => crate::menu::MenuShot::SettingsVideo,
+        UiScreen::SettingsAudio => crate::menu::MenuShot::SettingsAudio,
+        UiScreen::SettingsControls => crate::menu::MenuShot::SettingsControls,
+        _ => crate::menu::MenuShot::Main,
     };
-    session::run_boot(menu_config, cli.shadow)
+    let pause_shot = cli.ui_screen == UiScreen::Pause;
+    let allow_mouse_lock =
+        cli.frames.is_none() && cli.seconds.is_none() && !cli.demo_input && cli.capture.is_none();
+    let direct_play = cli.walkable || pause_shot;
+    session::run_boot(
+        menu_config,
+        cli.shadow,
+        shot,
+        pause_shot,
+        allow_mouse_lock,
+        direct_play,
+    )
 }
 
+#[allow(dead_code)]
 fn run_walkable(cli: Cli) -> ExitCode {
     log::info!(
         "Voxel-Game {} walkable test build (WP-I01)",
@@ -345,8 +407,10 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 &self.overlay_enabled,
                 &self.heatmap_enabled,
                 &self.shadow_technique,
+                false,
+                &crate::settings::ControlBinds::default(),
             );
-            let input = player_input_from_step(step);
+            let input = player_input_from_step(step, &crate::settings::ControlBinds::default());
             self.player.fixed_update(step.dt, &input, &self.world);
             self.upload_queue.enqueue_dirty(&mut self.world);
             let batch = self.upload_queue.take_budgeted();
@@ -597,6 +661,8 @@ fn run_debris_smoke(cli: Cli) -> ExitCode {
                 &self.overlay_enabled,
                 &self.heatmap_enabled,
                 &self.shadow_technique,
+                false,
+                &crate::settings::ControlBinds::default(),
             );
             self.cam.integrate(step.input, step.dt);
             self.debris.fixed_update(step.dt, &self.world, &self.config);
@@ -722,6 +788,8 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
                 &self.overlay_enabled,
                 &self.heatmap_enabled,
                 &self.shadow_technique,
+                false,
+                &crate::settings::ControlBinds::default(),
             );
             self.cam.integrate(step.input, step.dt);
             let move_x = step.input.axis(KeyCode::KeyA, KeyCode::KeyD);

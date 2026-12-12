@@ -47,6 +47,10 @@ pub(crate) struct Shared {
     pub want_capture: AtomicBool,
     pub want_fullscreen: AtomicBool,
     pub want_vsync: AtomicBool,
+    /// Main thread focuses the window, then clears this.
+    pub want_focus: AtomicBool,
+    /// 0 = unlimited. Applied by the render thread after present.
+    pub max_fps: std::sync::atomic::AtomicU32,
 
     pub input: Mutex<InputCollector>,
     pub stats: Mutex<StatsCollector>,
@@ -177,6 +181,21 @@ impl AppHandle {
 
     pub fn vsync(&self) -> bool {
         self.shared.want_vsync.load(Ordering::Acquire)
+    }
+
+    /// Asks the main thread to focus the window on the next event-loop turn.
+    pub fn request_focus(&self) {
+        self.shared.want_focus.store(true, Ordering::Release);
+        self.shared.wake();
+    }
+
+    /// Caps present rate. `0` means unlimited (the default).
+    pub fn set_max_fps(&self, fps: u32) {
+        self.shared.max_fps.store(fps, Ordering::Release);
+    }
+
+    pub fn max_fps(&self) -> u32 {
+        self.shared.max_fps.load(Ordering::Acquire)
     }
 
     /// Live frame-time statistics.

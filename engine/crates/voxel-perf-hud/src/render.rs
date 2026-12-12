@@ -58,6 +58,10 @@ pub struct TextBlock {
     pub centered: bool,
     /// Optional semi-transparent panel behind the text.
     pub panel_bg: Option<[f32; 4]>,
+    /// Multiplies glyph size. `1.0` is the historical bitmap scale.
+    pub glyph_mul: f32,
+    /// Optional 2 px frame around the panel.
+    pub panel_border: Option<[f32; 4]>,
 }
 
 impl Default for TextBlock {
@@ -69,6 +73,8 @@ impl Default for TextBlock {
             origin: (12, 12),
             centered: false,
             panel_bg: Some([0.05, 0.06, 0.08, 0.72]),
+            glyph_mul: 1.0,
+            panel_border: None,
         }
     }
 }
@@ -273,17 +279,20 @@ impl PanelRenderer {
         if lines.is_empty() {
             return 0;
         }
-        let text_color = [0.92, 0.93, 0.90, 1.0];
+        let text_color = [0.93, 0.91, 0.82, 1.0];
         let block = TextBlock {
             lines: lines
                 .into_iter()
                 .map(|text| TextLine::new(text, text_color))
                 .collect(),
+            // ~20% smaller than the first-pass scale-2 panel.
             scale: 2,
-            pad: 16,
-            origin: (12, 12),
+            pad: 12,
+            origin: (14, 14),
             centered: false,
-            panel_bg: Some([0.05, 0.06, 0.08, 0.72]),
+            panel_bg: Some([0.07, 0.05, 0.03, 0.82]),
+            glyph_mul: 0.8,
+            panel_border: Some([0.78, 0.58, 0.28, 0.92]),
         };
         self.encode_text_block(queue, encoder, view, target_size, &block)
     }
@@ -310,9 +319,14 @@ impl PanelRenderer {
         }
 
         let scale = block.scale.max(1);
+        let mul = if block.glyph_mul > 0.1 {
+            block.glyph_mul
+        } else {
+            1.0
+        };
         let pad = block.pad;
-        let line_h = CELL_H * scale + 2;
-        let char_w = CELL_W * scale;
+        let line_h = ((CELL_H as f32 * scale as f32 * mul) + 2.0).round() as u32;
+        let char_w = ((CELL_W as f32 * scale as f32 * mul).round() as u32).max(1);
         let max_cols = block
             .lines
             .iter()
@@ -333,6 +347,16 @@ impl PanelRenderer {
         let mut verts: Vec<Vertex> =
             Vec::with_capacity((max_cols as usize + 1) * block.lines.len() * 6);
 
+        if let Some(border) = block.panel_border {
+            push_solid_quad(
+                &mut verts,
+                origin_x.saturating_sub(2) as f32,
+                origin_y.saturating_sub(2) as f32,
+                panel_w as f32 + 4.0,
+                panel_h as f32 + 4.0,
+                border,
+            );
+        }
         if let Some(bg) = block.panel_bg {
             push_solid_quad(
                 &mut verts,
@@ -341,6 +365,14 @@ impl PanelRenderer {
                 panel_w as f32,
                 panel_h as f32,
                 bg,
+            );
+            push_solid_quad(
+                &mut verts,
+                origin_x as f32,
+                origin_y as f32,
+                4.0,
+                panel_h as f32,
+                [0.86, 0.64, 0.28, 0.95],
             );
         }
 
@@ -353,8 +385,8 @@ impl PanelRenderer {
                     &mut verts,
                     x as f32,
                     y as f32,
-                    (CELL_W * scale) as f32,
-                    (CELL_H * scale) as f32,
+                    CELL_W as f32 * scale as f32 * mul,
+                    CELL_H as f32 * scale as f32 * mul,
                     gi,
                     line.color,
                 );

@@ -148,6 +148,10 @@ pub struct MarchRenderer {
     upload_rx: Receiver<BrickUploadBatch>,
     pub hud: MarchHudCounters,
     fov_y: f32,
+    /// Primary-ray far clip in cube units. Default 8192 keeps the shipped look.
+    max_trace: f32,
+    /// Extra LOD ring scale from the LOD Distance setting (1 = default).
+    lod_distance_scale: f32,
     heatmap: bool,
     skips: SkipFlags,
     lod: LodConfig,
@@ -292,6 +296,8 @@ impl MarchRenderer {
                 ..MarchHudCounters::default()
             },
             fov_y: 70.0_f32.to_radians(),
+            max_trace: 8192.0,
+            lod_distance_scale: 1.0,
             heatmap: false,
             skips: SkipFlags::ALL,
             lod: LodConfig::default(),
@@ -341,6 +347,25 @@ impl MarchRenderer {
 
     pub fn lod_config(&self) -> LodConfig {
         self.lod
+    }
+
+    /// Vertical FOV in degrees. Settings allow the default 70° up to +20% (84°).
+    pub fn set_fov_degrees(&mut self, degrees: f32) {
+        self.fov_y = degrees.clamp(70.0, 84.0).to_radians();
+    }
+
+    pub fn fov_degrees(&self) -> f32 {
+        self.fov_y.to_degrees()
+    }
+
+    /// Scales the primary-ray far clip. `1.0` keeps the current 8192 look.
+    pub fn set_render_distance_scale(&mut self, scale: f32) {
+        self.max_trace = (8192.0 * scale.clamp(0.5, 1.5)).max(256.0);
+    }
+
+    /// Scales LOD ring radii without changing the default silhouette at 1.0.
+    pub fn set_lod_distance_scale(&mut self, scale: f32) {
+        self.lod_distance_scale = scale.clamp(0.5, 2.0);
     }
 
     /// SETTINGS shadow technique (default [`ShadowTechnique::Cascades`]).
@@ -537,7 +562,7 @@ impl MarchRenderer {
             ambient_ground: v4(light.ambient_ground),
             grade: [
                 light.exposure,
-                0.0,
+                self.max_trace,
                 if self.encode_srgb { 1.0 } else { 0.0 },
                 2.0 * tan_half / target.height.max(1) as f32,
             ],
@@ -553,8 +578,8 @@ impl MarchRenderer {
             height_origin_bz: grid.origin_bz,
             height_size_x: grid.size_x,
             height_size_z: grid.size_z,
-            lod_enter: self.lod.gpu_radii().0,
-            lod_exit: self.lod.gpu_radii().1,
+            lod_enter: self.lod.gpu_radii().0 * self.lod_distance_scale,
+            lod_exit: self.lod.gpu_radii().1 * self.lod_distance_scale,
             shadow_technique: self.shadow_technique.pack(),
             shadow_quality: self.shadow_quality.pack(),
             world_max_y: self.world_max_y,

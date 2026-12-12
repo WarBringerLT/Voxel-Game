@@ -70,7 +70,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use handle::{Shared, SnapshotSlot, lock};
@@ -354,6 +354,10 @@ where
             return;
         };
 
+        if self.shared.want_focus.swap(false, Ordering::AcqRel) {
+            window.focus_window();
+        }
+
         let want_fs = self.shared.want_fullscreen.load(Ordering::Acquire);
         if want_fs != self.applied_fullscreen {
             if want_fs {
@@ -546,17 +550,8 @@ where
                     if pressed || released {
                         lock(&self.shared.input).key(code, pressed);
                     }
-                    // Escape releases capture; a second Escape exits so a
-                    // headless / captured run is always escapable.
-                    if pressed && code == KeyCode::Escape {
-                        if self.shared.want_capture.load(Ordering::Acquire) || self.applied_capture
-                        {
-                            self.shared.want_capture.store(false, Ordering::Release);
-                            self.apply_window_requests();
-                        } else {
-                            self.request_close(ExitReason::Requested);
-                        }
-                    }
+                    // Escape is delivered as a key. The game owns pause /
+                    // menu behaviour; a second Escape must not quit.
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {

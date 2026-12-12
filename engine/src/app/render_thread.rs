@@ -212,6 +212,15 @@ impl<S: Send + Sync + 'static, R: Renderer<S>> RenderThread<S, R> {
                 }
             }
 
+            let max_fps = shared.max_fps.load(Ordering::Acquire);
+            if max_fps > 0 {
+                let budget = Duration::from_secs_f64(1.0 / f64::from(max_fps));
+                let spent = last_frame.elapsed();
+                if spent < budget {
+                    thread::sleep(budget - spent);
+                }
+            }
+
             frame_index += 1;
             {
                 let mut collector = lock(&shared.stats);
