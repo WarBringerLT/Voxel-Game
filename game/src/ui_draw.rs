@@ -10,7 +10,7 @@ const SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Bold.
 const MENU_JPG: &[u8] = include_bytes!("../../assets/ui/main_menu.jpg");
 
 const ATLAS: u32 = 1024;
-const MAX_VERTS: usize = 24_000;
+const MAX_VERTS: usize = 120_000;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -303,6 +303,53 @@ impl UiDraw {
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
         push_solid(&mut self.verts, x, y, w, h, color);
+    }
+
+    /// Solid triangle (gauge needles, map markers).
+    pub fn tri(&mut self, a: [f32; 2], b: [f32; 2], c: [f32; 2], color: [f32; 4]) {
+        let u = -1.0;
+        for p in [a, b, c] {
+            self.verts.push(Vertex {
+                pos_uv: [p[0], p[1], u, u],
+                color,
+            });
+        }
+    }
+
+    /// Thick line segment (two triangles).
+    pub fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32, color: [f32; 4]) {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-4);
+        let n = [-d[1] / l * width * 0.5, d[0] / l * width * 0.5];
+        let p0 = [a[0] + n[0], a[1] + n[1]];
+        let p1 = [b[0] + n[0], b[1] + n[1]];
+        let p2 = [b[0] - n[0], b[1] - n[1]];
+        let p3 = [a[0] - n[0], a[1] - n[1]];
+        self.tri(p0, p1, p2, color);
+        self.tri(p0, p2, p3, color);
+    }
+
+    /// Ring arc from `a0` to `a1` radians (0 = right, clockwise on screen).
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(
+        &mut self,
+        c: [f32; 2],
+        r_in: f32,
+        r_out: f32,
+        a0: f32,
+        a1: f32,
+        segments: usize,
+        color: [f32; 4],
+    ) {
+        let n = segments.max(1);
+        for i in 0..n {
+            let t0 = a0 + (a1 - a0) * i as f32 / n as f32;
+            let t1 = a0 + (a1 - a0) * (i + 1) as f32 / n as f32;
+            let p = |t: f32, r: f32| [c[0] + t.cos() * r, c[1] + t.sin() * r];
+            let (i0, o0, i1, o1) = (p(t0, r_in), p(t0, r_out), p(t1, r_in), p(t1, r_out));
+            self.tri(i0, o0, o1, color);
+            self.tri(i0, o1, i1, color);
+        }
     }
 
     pub fn notice_board(&mut self, x: f32, y: f32, w: f32, h: f32) {

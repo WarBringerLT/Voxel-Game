@@ -830,6 +830,48 @@ impl BrickMap {
         }
     }
 
+    /// Bulk path for prebuilt bricks (parallel generators, cache loads):
+    /// like [`insert_brick_cells`](Self::insert_brick_cells) without the
+    /// per-cell encode, which callers do on worker threads.
+    pub fn insert_brick(&mut self, pos: BrickPos, brick: Brick) {
+        if brick.is_empty() {
+            return;
+        }
+        let existed = self.bricks.insert(pos, brick).is_some();
+        let revision = self.bricks[&pos].revision();
+        self.brick_y_min = self.brick_y_min.min(pos.y);
+        self.brick_y_max = self.brick_y_max.max(pos.y);
+        self.dirty.insert(pos, revision);
+        if existed {
+            self.refresh_brick_columns(pos);
+            return;
+        }
+        let brick = &self.bricks[&pos];
+        let words = *brick.mask().words();
+        let min = pos.min_voxel();
+        for lz in 0..crate::BRICK_SIZE {
+            for lx in 0..crate::BRICK_SIZE {
+                let bit = 1u64 << (lx + 8 * lz);
+                for ly in (0..crate::BRICK_SIZE).rev() {
+                    if words[ly as usize] & bit == 0 {
+                        continue;
+                    }
+                    let index = crate::voxel_index_in_brick([lx as u32, ly as u32, lz as u32]);
+                    if self.solid.is_solid(brick.get(index)) {
+                        self.height
+                            .raise(ColumnPos::new(min.x + lx, min.z + lz), min.y + ly);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reserves room for `additional` more bricks (bulk loads).
+    pub fn reserve(&mut self, additional: usize) {
+        self.bricks.reserve(additional);
+    }
+
     fn refresh_brick_columns(&mut self, pos: BrickPos) {
         let min = pos.min_voxel();
         let mut columns = Vec::with_capacity(64);

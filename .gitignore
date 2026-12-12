@@ -8,3 +8,7 @@ Thumbs.db
 /out/
 /.vs/
 /.idea/
+
+# Local generated-world caches (also under saves/, which is ignored)
+/cache/
+*.vxw

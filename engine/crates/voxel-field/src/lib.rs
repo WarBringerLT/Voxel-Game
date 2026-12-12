@@ -17,7 +17,7 @@ mod work;
 pub use crop::{CropKind, CropPalette, ResidueRecipe};
 pub use drive::{DirtKick, DriveDirt, TyreResponse, kick_drive_dirt, tyre_response_for};
 pub use map::{Cover, FieldCell, FieldMap, ScanStats, StampBudget, StampStats, surface_id};
-pub use stamp::{cover_surface, support_y};
+pub use stamp::{FURROW_WIDTH, SEED_ROW_SPACING, cover_surface, support_y};
 pub use work::{AttachmentKind, AttachmentSpec, DrivePose, WorkReport};
 
 /// Default plough working width (~3.0 m).

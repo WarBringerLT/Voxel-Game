@@ -37,6 +37,12 @@ pub enum BindAction {
     Overlay,
     Heatmap,
     CycleShadows,
+    Map,
+    Interact,
+    Engine,
+    VehicleCamera,
+    Hitch,
+    Fold,
     MenuUp,
     MenuDown,
     MenuUpAlt,
@@ -47,7 +53,7 @@ pub enum BindAction {
 }
 
 impl BindAction {
-    pub const ALL: [BindAction; 17] = [
+    pub const ALL: [BindAction; 23] = [
         BindAction::MoveForward,
         BindAction::MoveBack,
         BindAction::MoveLeft,
@@ -58,6 +64,12 @@ impl BindAction {
         BindAction::Overlay,
         BindAction::Heatmap,
         BindAction::CycleShadows,
+        BindAction::Map,
+        BindAction::Interact,
+        BindAction::Engine,
+        BindAction::VehicleCamera,
+        BindAction::Hitch,
+        BindAction::Fold,
         BindAction::MenuUp,
         BindAction::MenuDown,
         BindAction::MenuUpAlt,
@@ -79,6 +91,12 @@ impl BindAction {
             BindAction::Overlay => "Performance Overlay",
             BindAction::Heatmap => "Ray-step Heatmap",
             BindAction::CycleShadows => "Cycle Shadows",
+            BindAction::Map => "Map",
+            BindAction::Interact => "Enter / Exit Vehicle",
+            BindAction::Engine => "Vehicle Engine On / Off",
+            BindAction::VehicleCamera => "Vehicle Camera",
+            BindAction::Hitch => "Attach / Detach Implement",
+            BindAction::Fold => "Fold / Unfold Implement",
             BindAction::MenuUp => "Menu Up",
             BindAction::MenuDown => "Menu Down",
             BindAction::MenuUpAlt => "Menu Up (alternate)",
@@ -103,6 +121,18 @@ pub struct ControlBinds {
     pub overlay: String,
     pub heatmap: String,
     pub cycle_shadows: String,
+    #[serde(default = "default_map_key")]
+    pub map: String,
+    #[serde(default = "default_interact_key")]
+    pub interact: String,
+    #[serde(default = "default_engine_key")]
+    pub engine: String,
+    #[serde(default = "default_vehicle_camera_key")]
+    pub vehicle_camera: String,
+    #[serde(default = "default_hitch_key")]
+    pub hitch: String,
+    #[serde(default = "default_fold_key")]
+    pub fold: String,
     pub menu_up: String,
     pub menu_down: String,
     pub menu_up_alt: String,
@@ -125,6 +155,12 @@ impl Default for ControlBinds {
             overlay: key_id(KeyCode::F3),
             heatmap: key_id(KeyCode::F4),
             cycle_shadows: key_id(KeyCode::F5),
+            map: default_map_key(),
+            interact: default_interact_key(),
+            engine: default_engine_key(),
+            vehicle_camera: default_vehicle_camera_key(),
+            hitch: default_hitch_key(),
+            fold: default_fold_key(),
             menu_up: key_id(KeyCode::ArrowUp),
             menu_down: key_id(KeyCode::ArrowDown),
             menu_up_alt: key_id(KeyCode::KeyW),
@@ -153,6 +189,12 @@ impl ControlBinds {
             BindAction::Overlay => KeyCode::F3,
             BindAction::Heatmap => KeyCode::F4,
             BindAction::CycleShadows => KeyCode::F5,
+            BindAction::Map => KeyCode::KeyM,
+            BindAction::Interact => KeyCode::KeyF,
+            BindAction::Engine => KeyCode::KeyE,
+            BindAction::VehicleCamera => KeyCode::KeyV,
+            BindAction::Hitch => KeyCode::KeyH,
+            BindAction::Fold => KeyCode::KeyX,
             BindAction::MenuUp => KeyCode::ArrowUp,
             BindAction::MenuDown => KeyCode::ArrowDown,
             BindAction::MenuUpAlt => KeyCode::KeyW,
@@ -175,6 +217,12 @@ impl ControlBinds {
             BindAction::Overlay => &self.overlay,
             BindAction::Heatmap => &self.heatmap,
             BindAction::CycleShadows => &self.cycle_shadows,
+            BindAction::Map => &self.map,
+            BindAction::Interact => &self.interact,
+            BindAction::Engine => &self.engine,
+            BindAction::VehicleCamera => &self.vehicle_camera,
+            BindAction::Hitch => &self.hitch,
+            BindAction::Fold => &self.fold,
             BindAction::MenuUp => &self.menu_up,
             BindAction::MenuDown => &self.menu_down,
             BindAction::MenuUpAlt => &self.menu_up_alt,
@@ -197,6 +245,12 @@ impl ControlBinds {
             BindAction::Overlay => &mut self.overlay,
             BindAction::Heatmap => &mut self.heatmap,
             BindAction::CycleShadows => &mut self.cycle_shadows,
+            BindAction::Map => &mut self.map,
+            BindAction::Interact => &mut self.interact,
+            BindAction::Engine => &mut self.engine,
+            BindAction::VehicleCamera => &mut self.vehicle_camera,
+            BindAction::Hitch => &mut self.hitch,
+            BindAction::Fold => &mut self.fold,
             BindAction::MenuUp => &mut self.menu_up,
             BindAction::MenuDown => &mut self.menu_down,
             BindAction::MenuUpAlt => &mut self.menu_up_alt,
@@ -228,6 +282,25 @@ impl ControlBinds {
             }
         }
     }
+}
+
+fn default_map_key() -> String {
+    key_id(KeyCode::KeyM)
+}
+fn default_interact_key() -> String {
+    key_id(KeyCode::KeyF)
+}
+fn default_engine_key() -> String {
+    key_id(KeyCode::KeyE)
+}
+fn default_vehicle_camera_key() -> String {
+    key_id(KeyCode::KeyV)
+}
+fn default_hitch_key() -> String {
+    key_id(KeyCode::KeyH)
+}
+fn default_fold_key() -> String {
+    key_id(KeyCode::KeyX)
 }
 
 pub fn key_id(key: KeyCode) -> String {
@@ -433,6 +506,15 @@ pub struct GameSettings {
     pub mouse_sensitivity: f32,
     #[serde(default)]
     pub binds: ControlBinds,
+    /// 0.50–1.00: fraction of the window's resolution the ray marcher
+    /// renders at (upscaled with a sharpening filter). The biggest GPU
+    /// knob: 0.75 traces ~44% fewer rays.
+    #[serde(default = "default_render_scale")]
+    pub render_scale: f32,
+}
+
+fn default_render_scale() -> f32 {
+    1.0
 }
 
 impl Default for GameSettings {
@@ -455,6 +537,7 @@ impl Default for GameSettings {
             ambient_volume: 0.70,
             mouse_sensitivity: 1.0,
             binds: ControlBinds::default(),
+            render_scale: 1.0,
         }
     }
 }
@@ -464,6 +547,7 @@ impl GameSettings {
         self.fov = self.fov.clamp(DEFAULT_FOV, MAX_FOV);
         self.render_distance = self.render_distance.clamp(0.50, 1.50);
         self.lod_distance = self.lod_distance.clamp(0.50, 2.00);
+        self.render_scale = snap_step(self.render_scale, 0.50, 1.00, 0.05);
         self.shadow_distance = snap_step(self.shadow_distance, 0.50, 2.00, 0.05);
         self.hq_close_shadow = self.hq_close_shadow.min(16);
         self.master_volume = self.master_volume.clamp(0.0, 1.0);

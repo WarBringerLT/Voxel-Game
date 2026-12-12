@@ -25,3 +25,7 @@ opt-level = 3
 
 [profile.dev.package.voxel-walkable-map]
 opt-level = 3
+
+# The tractor model is built and meshed at startup (millions of cells).
+[profile.dev.package.voxel-vehicle]
+opt-level = 3

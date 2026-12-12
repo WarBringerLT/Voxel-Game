@@ -1,0 +1,358 @@
+//! In-play HUD: vehicle gauges (speedometer, tachometer, fuel), the
+//! interaction prompt and a small crosshair.
+
+use crate::drive::VehicleHud;
+use crate::ui_draw::UiDraw;
+
+const INK: [f32; 4] = [0.96, 0.94, 0.88, 1.0];
+const DIM: [f32; 4] = [0.62, 0.60, 0.54, 1.0];
+const RED: [f32; 4] = [0.95, 0.22, 0.14, 1.0];
+const AMBER: [f32; 4] = [1.0, 0.70, 0.12, 1.0];
+const GREEN: [f32; 4] = [0.40, 0.86, 0.42, 1.0];
+const PANEL: [f32; 4] = [0.04, 0.035, 0.03, 0.72];
+
+/// Dial sweep: 225° clockwise from lower-left (screen angles, y down).
+const SWEEP_START: f32 = std::f32::consts::PI * 0.75;
+const SWEEP: f32 = std::f32::consts::PI * 1.5;
+
+#[allow(clippy::too_many_arguments)]
+fn dial(
+    ui: &mut UiDraw,
+    c: [f32; 2],
+    r: f32,
+    value: f32,
+    max: f32,
+    major: u32,
+    red_from: Option<f32>,
+    label_every: u32,
+    scale_label: f32,
+) {
+    // Face.
+    ui.arc(c, 0.0, r, 0.0, std::f32::consts::TAU, 48, PANEL);
+    ui.arc(
+        c,
+        r - 3.0,
+        r,
+        0.0,
+        std::f32::consts::TAU,
+        48,
+        [0.75, 0.56, 0.26, 0.9],
+    );
+    // Red zone.
+    if let Some(red) = red_from {
+        let a0 = SWEEP_START + SWEEP * (red / max);
+        ui.arc(
+            c,
+            r * 0.80,
+            r * 0.88,
+            a0,
+            SWEEP_START + SWEEP,
+            12,
+            [0.85, 0.15, 0.1, 0.9],
+        );
+    }
+    // Ticks + numbers.
+    let ticks = major * 2;
+    for i in 0..=ticks {
+        let f = i as f32 / ticks as f32;
+        let a = SWEEP_START + SWEEP * f;
+        let (s, co) = a.sin_cos();
+        let long = i % 2 == 0;
+        let (r0, r1) = if long {
+            (r * 0.74, r * 0.9)
+        } else {
+            (r * 0.82, r * 0.9)
+        };
+        ui.line(
+            [c[0] + co * r0, c[1] + s * r0],
+            [c[0] + co * r1, c[1] + s * r1],
+            if long { 2.5 } else { 1.5 },
+            INK,
+        );
+        if long && (i / 2) % label_every == 0 {
+            let v = (max * f / scale_label).round() as u32;
+            let txt = v.to_string();
+            let size = (r * 0.15).clamp(10.0, 18.0);
+            let w = ui.text_width(false, size, &txt);
+            let rr = r * 0.58;
+            ui.text(
+                false,
+                size,
+                c[0] + co * rr - w * 0.5,
+                c[1] + s * rr - size * 0.55,
+                &txt,
+                INK,
+            );
+        }
+    }
+    // Needle.
+    let f = (value / max).clamp(0.0, 1.04);
+    let a = SWEEP_START + SWEEP * f;
+    let (s, co) = a.sin_cos();
+    let tip = [c[0] + co * r * 0.86, c[1] + s * r * 0.86];
+    let side = [-s * 3.5, co * 3.5];
+    let tail = [c[0] - co * r * 0.14, c[1] - s * r * 0.14];
+    ui.tri(
+        [tail[0] + side[0], tail[1] + side[1]],
+        tip,
+        [tail[0] - side[0], tail[1] - side[1]],
+        RED,
+    );
+    ui.arc(
+        c,
+        0.0,
+        r * 0.08,
+        0.0,
+        std::f32::consts::TAU,
+        16,
+        [0.2, 0.2, 0.22, 1.0],
+    );
+}
+
+/// Speedometer + tachometer + fuel gauge + status, bottom-left... centre.
+pub fn draw_vehicle_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &VehicleHud) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let r = 92.0 * k;
+    let base_y = screen.1 as f32 - r - 28.0 * k;
+    let cx = screen.0 as f32 * 0.5;
+    let speed_c = [cx - r * 1.15, base_y];
+    let rpm_c = [cx + r * 1.15, base_y];
+    // Speed: 0..50 km/h, labels every 10.
+    dial(ui, speed_c, r, hud.speed_kmh.abs(), 50.0, 5, None, 1, 1.0);
+    let spd = format!("{:.0}", hud.speed_kmh.abs());
+    let size = 30.0 * k;
+    let w = ui.text_width(true, size, &spd);
+    ui.text(
+        true,
+        size,
+        speed_c[0] - w * 0.5,
+        speed_c[1] + r * 0.26,
+        &spd,
+        INK,
+    );
+    let unit = "km/h";
+    let uw = ui.text_width(false, 13.0 * k, unit);
+    ui.text(
+        false,
+        13.0 * k,
+        speed_c[0] - uw * 0.5,
+        speed_c[1] + r * 0.58,
+        unit,
+        DIM,
+    );
+
+    // Tachometer: ×100 rpm labels.
+    dial(
+        ui,
+        rpm_c,
+        r,
+        hud.rpm,
+        2500.0,
+        5,
+        Some(hud.max_rpm * 0.92),
+        1,
+        100.0,
+    );
+    let rl = "rpm ×100";
+    let rw = ui.text_width(false, 13.0 * k, rl);
+    ui.text(
+        false,
+        13.0 * k,
+        rpm_c[0] - rw * 0.5,
+        rpm_c[1] + r * 0.58,
+        rl,
+        DIM,
+    );
+    // Gear indicator in the tacho.
+    let gear_color = match hud.gear {
+        "R" => AMBER,
+        "F" => GREEN,
+        _ => DIM,
+    };
+    let gw = ui.text_width(true, 28.0 * k, hud.gear);
+    ui.text(
+        true,
+        28.0 * k,
+        rpm_c[0] - gw * 0.5,
+        rpm_c[1] + r * 0.22,
+        hud.gear,
+        gear_color,
+    );
+
+    // Fuel gauge: vertical bar between the dials.
+    let fw = 26.0 * k;
+    let fh = r * 1.5;
+    let fx = cx - fw * 0.5;
+    let fy = base_y - fh * 0.55;
+    ui.rect(fx - 4.0, fy - 4.0, fw + 8.0, fh + 8.0, PANEL);
+    ui.rect(fx, fy, fw, fh, [0.12, 0.11, 0.10, 0.9]);
+    let fill = hud.fuel_frac.clamp(0.0, 1.0);
+    let fuel_color = if fill < 0.12 {
+        RED
+    } else if fill < 0.25 {
+        AMBER
+    } else {
+        GREEN
+    };
+    ui.rect(
+        fx + 3.0,
+        fy + 3.0 + (fh - 6.0) * (1.0 - fill),
+        fw - 6.0,
+        (fh - 6.0) * fill,
+        fuel_color,
+    );
+    for q in 1..4 {
+        let ty = fy + fh * q as f32 / 4.0;
+        ui.rect(fx, ty, fw * 0.35, 2.0, INK);
+    }
+    ui.text(
+        true,
+        14.0 * k,
+        fx + fw * 0.5 - 5.0 * k,
+        fy - 22.0 * k,
+        "F",
+        DIM,
+    );
+    ui.text(
+        true,
+        14.0 * k,
+        fx + fw * 0.5 - 5.0 * k,
+        fy + fh + 6.0 * k,
+        "E",
+        DIM,
+    );
+    let litres = format!("{:.0} L", hud.fuel_l);
+    let lw = ui.text_width(false, 13.0 * k, &litres);
+    ui.text(
+        false,
+        13.0 * k,
+        cx - lw * 0.5,
+        fy + fh + 26.0 * k,
+        &litres,
+        INK,
+    );
+    if fill < 0.12 {
+        let warn = "LOW FUEL";
+        let ww = ui.text_width(true, 16.0 * k, warn);
+        ui.text(true, 16.0 * k, cx - ww * 0.5, fy - 48.0 * k, warn, RED);
+    }
+
+    // Engine lamp + controls strip.
+    let (engine_text, engine_color) = if hud.engine_on {
+        ("ENGINE ON", GREEN)
+    } else if hud.fuel_l <= 0.0 {
+        ("OUT OF FUEL", RED)
+    } else {
+        ("ENGINE OFF — press E", AMBER)
+    };
+    let ew = ui.text_width(true, 16.0 * k, engine_text);
+    let ey = base_y - r - 34.0 * k;
+    ui.rect(cx - ew * 0.5 - 10.0, ey - 4.0, ew + 20.0, 26.0 * k, PANEL);
+    ui.text(true, 16.0 * k, cx - ew * 0.5, ey, engine_text, engine_color);
+    let help = if hud.chase {
+        "W/S drive · A/D steer · Space brake · E engine · F exit · V cab view"
+    } else {
+        "W/S drive · A/D steer · Space brake · E engine · F exit · V chase view"
+    };
+    let hw = ui.text_width(false, 14.0 * k, help);
+    ui.text(
+        false,
+        14.0 * k,
+        screen.0 as f32 * 0.5 - hw * 0.5,
+        screen.1 as f32 - 22.0 * k,
+        help,
+        DIM,
+    );
+}
+
+/// Centred prompt (e.g. "Press F to drive the tractor").
+pub fn draw_prompt(ui: &mut UiDraw, screen: (u32, u32), text: &str) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let size = 20.0 * k;
+    let w = ui.text_width(true, size, text);
+    let x = screen.0 as f32 * 0.5 - w * 0.5;
+    let y = screen.1 as f32 * 0.5 + 60.0 * k;
+    ui.rect(x - 14.0, y - 8.0, w + 28.0, size + 16.0, PANEL);
+    ui.text(true, size, x, y, text, INK);
+}
+
+/// Small crosshair dot so "look at the tractor" is aimable.
+pub fn draw_crosshair(ui: &mut UiDraw, screen: (u32, u32), active: bool) {
+    let c = [screen.0 as f32 * 0.5, screen.1 as f32 * 0.5];
+    let color = if active {
+        [1.0, 0.86, 0.4, 0.95]
+    } else {
+        [1.0, 1.0, 1.0, 0.55]
+    };
+    ui.arc(
+        c,
+        0.0,
+        3.0,
+        0.0,
+        std::f32::consts::TAU,
+        12,
+        [0.0, 0.0, 0.0, 0.5],
+    );
+    ui.arc(c, 0.0, 2.0, 0.0, std::f32::consts::TAU, 12, color);
+}
+
+/// Hitched implement: name, fold state, width, speed limit, keys, work done.
+pub fn draw_implement_hud(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    hud: &crate::machinery::ImplementHud,
+) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let w = 300.0 * k;
+    let line = 22.0 * k;
+    let h = line * 5.0 + 22.0 * k;
+    let x = screen.0 as f32 - w - 24.0 * k;
+    let y = screen.1 as f32 - h - 24.0 * k;
+    ui.rect(x, y, w, h, PANEL);
+    let pad = 12.0 * k;
+    let mut ty = y + pad;
+    ui.text(true, 19.0 * k, x + pad, ty, hud.name, INK);
+    let (status, color) = if hud.working {
+        (hud.effect.to_string(), GREEN)
+    } else if hud.state.starts_with("Folded") {
+        (hud.state.clone(), DIM)
+    } else {
+        (hud.state.clone(), AMBER)
+    };
+    let sw = ui.text_width(false, 15.0 * k, &status);
+    ui.text(
+        false,
+        15.0 * k,
+        x + w - pad - sw,
+        ty + 3.0 * k,
+        &status,
+        color,
+    );
+    ty += line + 4.0 * k;
+    let rows = [
+        format!("Working width  {:.1} m", hud.width_m),
+        format!("Speed limit    {:.0} km/h", hud.limit_kmh),
+        format!(
+            "Worked         {:.2} ha  ({:.0} m²)",
+            hud.worked_ha,
+            hud.worked_ha * 10_000.0
+        ),
+        "X fold / unfold    H detach".to_string(),
+    ];
+    for (i, r) in rows.iter().enumerate() {
+        let c = if i == 3 { DIM } else { INK };
+        ui.text(false, 15.0 * k, x + pad, ty, r, c);
+        ty += line;
+    }
+}
+
+/// Short action notice above the dials ("Plough attached").
+pub fn draw_notice(ui: &mut UiDraw, screen: (u32, u32), text: &str) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let size = 18.0 * k;
+    let w = ui.text_width(true, size, text);
+    let x = screen.0 as f32 * 0.5 - w * 0.5;
+    let y = screen.1 as f32 - 300.0 * k;
+    ui.rect(x - 12.0, y - 7.0, w + 24.0, size + 14.0, PANEL);
+    ui.text(true, size, x, y, text, INK);
+}

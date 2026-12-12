@@ -906,6 +906,10 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
         ),
         ("Shadow Quality".into(), settings.shadow_quality.clone()),
         ("Performance Overlay".into(), on_off(settings.show_overlay)),
+        (
+            "Render Scale".into(),
+            format!("{:.0}%", settings.render_scale * 100.0),
+        ),
         ("Back".into(), String::new()),
     ]
 }

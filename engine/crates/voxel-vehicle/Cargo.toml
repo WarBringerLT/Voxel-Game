@@ -1,0 +1,20 @@
+[package]
+name = "voxel-vehicle"
+description = "Drivable voxel vehicles: meshed voxel models, tractor model, drive physics on the brick world, raster pass after the marcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+log = "0.4"
+voxel-bricks = { path = "../voxel-bricks" }
+voxel-march = { path = "../voxel-march" }
+voxel-player = { path = "../voxel-player" }
+voxel_engine = { path = "../.." }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+[dev-dependencies]
+voxel-walkable-map = { path = "../voxel-walkable-map" }

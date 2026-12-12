@@ -14,6 +14,7 @@ Leaf crates on the engine side of the workspace (for example the block table and
 | `voxel-stream` | WP-S01 | Chunk residency rings + load/unload hysteresis |
 | `voxel-debris` | WP-E09 | Leave-world debris entities + instance draw (no per-frame brick dirty) |
 | `voxel-field` | field dirt | Harvest stubs, tillage stamps, tyre sink / drive dirt (map generator untouched) |
+| `voxel-vehicle` | vehicles | Meshed voxel vehicles (tractor), drive physics on the brick world, raster pass over the march depth |
 
 Rules:
 

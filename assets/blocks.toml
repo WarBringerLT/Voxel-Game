@@ -61,4 +61,8 @@ blocks = [
   { id = 42, name = "crop_sunflower_head", base_color = "#E8C43A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 50, sell_price = 4 },
   { id = 43, name = "bush_leaf",        base_color = "#3A6B32", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 70, sell_price = 1 },
   { id = 44, name = "silo_grate",       base_color = "#5A6168", flags = ["SOLID"], mass_g = 2400, sell_price = 0 },
+  { id = 45, name = "soil_sown",        base_color = "#6A4C34", flags = ["SOLID", "REPLACEABLE"], mass_g = 1150, sell_price = 0 },
+  { id = 46, name = "soil_seed_row",    base_color = "#40291A", flags = ["SOLID", "REPLACEABLE"], mass_g = 1150, sell_price = 0 },
+  { id = 47, name = "soil_fertilized",  base_color = "#2F2318", flags = ["SOLID", "REPLACEABLE"], mass_g = 1200, sell_price = 0 },
+  { id = 48, name = "fertilizer_granule", base_color = "#E2DED0", flags = ["SOLID", "REPLACEABLE"], mass_g = 1000, sell_price = 0 },
 ]

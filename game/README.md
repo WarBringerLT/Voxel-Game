@@ -40,6 +40,9 @@ voxel_game [OPTIONS]
 | `--capture-frame <N>` | Presented frame to capture (default: 5 before `--frames`, else 60). Walkable captures after map load need a later frame. |
 | `--demo-input` | Script look-down + short WASD / jump / F3 (stays on walkable pad) |
 | `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, `settings-rebind`, or `pause` for captures |
+| `--regen-map` | Regenerate the farm instead of loading the stored one (it also rebuilds by itself when the generator or block table changed) |
+| `--test-map` | Build only the small landmarks region (spawn yard, tractor, silo, garage, a road) in seconds; never stored. For quick visual checks |
+| `--play-shots <DIR>` | After loading, a scripted tour writes PPM shots to DIR (spawn, each implement folded / unfolded, hitching and unfolding the plough, ploughing, sowing and fertilizing a strip, the worked strip) and exits. Works on software Vulkan |
 
 Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` for more log detail.
 
@@ -47,7 +50,17 @@ Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` f
 
 After the map loads, the window focuses and the mouse locks for interactive play. Unattended `--frames`, `--seconds`, `--capture`, and `--demo-input` runs do not lock the real mouse. **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel (on by default); **F4** ray-step heatmap; **F5** cycles shadow technique. **Escape** opens pause and frees the mouse; **Escape** again resumes. A second Escape does not quit.
 
-Spawn feet at voxel `(0, 1, −20)` facing north (+Z): flat ground, hill, stairs, wall, overhang.
+**Map.** A minimap (bottom right) turns with you and shows the tractor and the plot you stand on. **M** opens the full top-down map: every field is numbered with its size (ha, then a and m² when zoomed in); mouse wheel zooms about the cursor, drag pans, click selects a plot (side panel: crop, stage, ha / a / m²). **M** or **Escape** closes it.
+
+**Tractor.** Walk up to it, look at it and press **F**. **E** starts / stops the engine. **W** accelerates; **S** brakes gently, then reverses once stopped (W brakes while rolling back); **A / D** steer (less lock at speed); **Space** brakes hard. **V** switches the cab view and the chase camera; mouse looks around. **F** gets out (slow down first). HUD: speedometer (km/h), tachometer with gear (F / N / R), fuel gauge with litres and a low-fuel warning; an empty tank stops the engine (fuel stations come later). All keys are rebindable under Settings → Controls.
+
+**Implements.** The machinery park east of the barn holds a 6-furrow semi-mounted **plough** (4.0 m), a trailed **seed drill** (4.0 m, wings fold to 3.0 m) and a trailed **fertilizer sprayer** (8.0 m boom). Reverse the tractor's drawbar up to an implement's drawbar eye (the HUD counts down the distance from ~6 m) and press **H** to attach; **H** again detaches when stopped. **X** folds / unfolds (plough 4 s, drill 3.5 s, sprayer 5 s, animated). Implements trail on their own wheels and swing in behind on turns. Weight slows the tractor: folded caps are 25 / 25 / 30 km/h, unfolded working caps 12 / 15 / 18 km/h, and the plough's draft drags hardest. Only an unfolded implement pulled forward works the ground under it: plough → furrowed soil with clods (any field, standing crops too), seed drill → seedbed with drill rows (ploughed or cultivated soil only), sprayer → fertilized soil (dark, with granules). The bottom-right panel shows the hitched implement, its state, width, speed limit and the area worked. **H** and **X** are rebindable.
+
+**World cache.** The first New Game generates the farm (multithreaded) and stores it in `saves/cache/walkable_test_01.vxw` (git-ignored; set `VOXEL_WORLD_CACHE` to move it). Later starts load it in seconds. Delete the file or pass `--regen-map` for a fresh farm.
+
+**Render Scale** (Settings → Video, 50–100 %) traces the voxel world at a fraction of the window resolution and upscales with a light sharpen — the biggest GPU knob.
+
+The farm is 234 × 156 m (`walkable_test_01`); you spawn in the south-east farmyard facing north.
 
 ### Owner PC / CI smoke
 

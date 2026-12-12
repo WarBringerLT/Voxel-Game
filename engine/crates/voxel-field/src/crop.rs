@@ -117,6 +117,10 @@ pub struct CropPalette {
     pub soil_mud: BlockId,
     pub dirt: BlockId,
     pub soil_tilled: BlockId,
+    pub soil_sown: BlockId,
+    pub seed_row: BlockId,
+    pub soil_fertilized: BlockId,
+    pub fertilizer_granule: BlockId,
     /// Stem / head ids per crop, resolved once so stamps do not re-lookup the table.
     residue: [(BlockId, BlockId); 8],
 }
@@ -149,7 +153,16 @@ impl CropPalette {
         }
         let soil_tilled = id("soil_tilled");
         let mut field_surfaces = vec![soil_tilled];
-        for name in ["soil_ploughed", "soil_harrowed", "soil_mud", "field_soil"] {
+        for name in [
+            "soil_ploughed",
+            "soil_harrowed",
+            "soil_mud",
+            "field_soil",
+            "soil_sown",
+            "soil_seed_row",
+            "soil_fertilized",
+            "fertilizer_granule",
+        ] {
             let bid = id(name);
             if bid != 0 {
                 field_surfaces.push(bid);
@@ -192,6 +205,10 @@ impl CropPalette {
             soil_mud: id("soil_mud"),
             dirt: id("dirt"),
             soil_tilled,
+            soil_sown: named("soil_sown", id("soil_harrowed")),
+            seed_row: named("soil_seed_row", id("soil_ploughed")),
+            soil_fertilized: named("soil_fertilized", id("soil_mud")),
+            fertilizer_granule: named("fertilizer_granule", id("sand")),
             residue,
         }
     }

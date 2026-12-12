@@ -14,7 +14,9 @@ pub struct GpuBrickRecord {
     pub pos: BrickPos,
     pub revision: u32,
     pub mask: BrickMask,
-    pub cells: [u8; BRICK_VOXELS],
+    /// 8-bit cells; `None` once the resident set released its CPU copy
+    /// after the GPU write ([`crate::ResidentBricks::set_retain_cells`]).
+    pub cells: Option<Box<[u8; BRICK_VOXELS]>>,
 }
 
 impl GpuBrickRecord {
@@ -30,7 +32,7 @@ impl GpuBrickRecord {
             pos,
             revision: brick.revision(),
             mask: *brick.mask(),
-            cells,
+            cells: Some(Box::new(cells)),
         }
     }
 
@@ -234,32 +236,38 @@ pub struct GpuBrickHeader {
 /// Inclusive local solid AABB inside an 8³ brick (`max < min` ⇒ empty).
 /// Duplicated here so `voxel-upload` stays free of `voxel-march` / E07 deps.
 fn local_aabb_from_mask(mask: &voxel_bricks::BrickMask) -> ([u8; 3], [u8; 3]) {
-    if mask.is_empty() {
+    mask_aabb(mask.words())
+}
+
+/// Inclusive local solid AABB from the eight 64-bit layer words (bit
+/// `x + 8z` of word `y`). Bit tricks instead of a 512-cube walk: header
+/// building runs for every streamed brick.
+pub fn mask_aabb(words: &[u64; 8]) -> ([u8; 3], [u8; 3]) {
+    let mut plane = 0u64;
+    let (mut y0, mut y1) = (8u8, 0u8);
+    for (y, &w) in words.iter().enumerate() {
+        if w != 0 {
+            plane |= w;
+            y0 = y0.min(y as u8);
+            y1 = y as u8;
+        }
+    }
+    if plane == 0 {
         return ([255, 255, 255], [0, 0, 0]);
     }
-    let mut min = [7u8, 7u8, 7u8];
-    let mut max = [0u8, 0u8, 0u8];
-    for y in 0..8u8 {
-        let word = mask.words()[y as usize];
-        if word == 0 {
-            continue;
-        }
-        for z in 0..8u8 {
-            for x in 0..8u8 {
-                let bit = u64::from(x) + u64::from(z) * 8;
-                if (word >> bit) & 1 == 0 {
-                    continue;
-                }
-                min[0] = min[0].min(x);
-                min[1] = min[1].min(y);
-                min[2] = min[2].min(z);
-                max[0] = max[0].max(x);
-                max[1] = max[1].max(y);
-                max[2] = max[2].max(z);
-            }
+    let (mut z0, mut z1) = (8u8, 0u8);
+    let mut rows = 0u8;
+    for z in 0..8u8 {
+        let row = (plane >> (z * 8)) as u8;
+        if row != 0 {
+            rows |= row;
+            z0 = z0.min(z);
+            z1 = z;
         }
     }
-    (min, max)
+    let x0 = rows.trailing_zeros() as u8;
+    let x1 = 7 - rows.leading_zeros() as u8;
+    ([x0, y0, z0], [x1, y1, z1])
 }
 
 impl GpuBrickHeader {
@@ -301,5 +309,35 @@ mod header_size {
     #[test]
     fn gpu_brick_header_matches_wgsl() {
         assert_eq!(std::mem::size_of::<GpuBrickHeader>(), 112);
+    }
+
+    /// The bit-trick AABB matches a plain walk over every cube.
+    #[test]
+    fn mask_aabb_matches_cube_walk() {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for case in 0..300 {
+            let mut mask = BrickMask::EMPTY;
+            let n = case % 9;
+            for _ in 0..n {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                mask.set((state % 512) as usize, true);
+            }
+            let (mut lo, mut hi) = ([255u8; 3], [0u8; 3]);
+            for i in 0..512usize {
+                if mask.get(i) {
+                    let p = [(i % 8) as u8, (i / 64) as u8, ((i / 8) % 8) as u8];
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+            }
+            if n == 0 {
+                hi = [0; 3];
+            }
+            assert_eq!(mask_aabb(mask.words()), (lo, hi), "case {case}");
+        }
     }
 }

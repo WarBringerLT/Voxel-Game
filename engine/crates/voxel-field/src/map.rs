@@ -17,6 +17,8 @@ pub enum Cover {
     Ploughed = 3,
     Harrowed = 4,
     Mud = 5,
+    /// Drilled seedbed: fine soil with seed rows along the driving line.
+    Sown = 6,
 }
 
 impl Cover {
@@ -27,6 +29,7 @@ impl Cover {
             3 => Some(Self::Ploughed),
             4 => Some(Self::Harrowed),
             5 => Some(Self::Mud),
+            6 => Some(Self::Sown),
             _ => None,
         }
     }
@@ -39,7 +42,17 @@ pub struct FieldCell {
     pub cover: Cover,
     /// Last stamped ground top (solid Y). `i32::MIN` if never stamped.
     pub ground_y: i32,
+    /// A fertilizer pass covered this column.
+    pub fertilized: bool,
+    /// Furrows / seed rows run along X (else along Z): the direction the
+    /// tool was driven when it last worked the column.
+    pub rows_along_x: bool,
 }
+
+/// Meta bit: fertilized.
+const FERTILIZED: u8 = 0x40;
+/// Meta bit: furrows / rows along X.
+const ROWS_ALONG_X: u8 = 0x80;
 
 /// Result of a load-time field scan.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -118,6 +131,8 @@ fn unpack(meta: u8, ground: i16) -> Option<FieldCell> {
         } else {
             i32::from(ground)
         },
+        fertilized: meta & FERTILIZED != 0,
+        rows_along_x: meta & ROWS_ALONG_X != 0,
     })
 }
 
@@ -404,9 +419,49 @@ impl FieldMap {
         if m == 0 || (m >> 3) & 7 == cover as u8 {
             return false;
         }
-        tile.meta[i] = (m & 7) | ((cover as u8) << 3);
+        tile.meta[i] = (m & (7 | FERTILIZED | ROWS_ALONG_X)) | ((cover as u8) << 3);
         self.dirty.push_back((x, z));
         true
+    }
+
+    /// Sets the cover written by a driven tool, with the row direction of
+    /// that pass. Returns true when the column changed.
+    pub fn set_worked(&mut self, x: i32, z: i32, cover: Cover, rows_along_x: bool) -> bool {
+        let (key, i) = tile_key(x, z);
+        let Some(tile) = self.tiles.get_mut(&key) else {
+            return false;
+        };
+        let m = tile.meta[i];
+        if m == 0 || (m >> 3) & 7 == cover as u8 {
+            return false;
+        }
+        let dir = if rows_along_x { ROWS_ALONG_X } else { 0 };
+        tile.meta[i] = (m & (7 | FERTILIZED)) | dir | ((cover as u8) << 3);
+        self.dirty.push_back((x, z));
+        true
+    }
+
+    /// Marks a column fertilized. Returns true when it was not already.
+    pub fn fertilize(&mut self, x: i32, z: i32) -> bool {
+        let (key, i) = tile_key(x, z);
+        let Some(tile) = self.tiles.get_mut(&key) else {
+            return false;
+        };
+        let m = tile.meta[i];
+        if m == 0 || m & FERTILIZED != 0 {
+            return false;
+        }
+        tile.meta[i] = m | FERTILIZED;
+        self.dirty.push_back((x, z));
+        true
+    }
+
+    /// Registered columns that are fertilized.
+    pub fn count_fertilized(&self) -> usize {
+        self.tiles
+            .values()
+            .map(|t| t.meta.iter().filter(|&&m| m & FERTILIZED != 0).count())
+            .sum()
     }
 
     fn set_ground(&mut self, x: i32, z: i32, y: i32) {
@@ -507,5 +562,6 @@ pub fn surface_id(palette: &CropPalette, cover: Cover) -> BlockId {
         Cover::Ploughed => palette.soil_ploughed,
         Cover::Harrowed => palette.soil_harrowed,
         Cover::Mud => palette.soil_mud,
+        Cover::Sown => palette.soil_sown,
     }
 }

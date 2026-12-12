@@ -5,8 +5,8 @@
 //! smooth asphalt roads sized for farm machinery, dirt farm tracks with
 //! sunken wheel ruts, crop plots with wildflower margins, a woodland border,
 //! birch avenues and the starter farmyard (house, barn, machine shed,
-//! tractor) in the south-east. The playfield is four times the previous
-//! 117 × 78 m farm on each axis.
+//! tractor) in the south-east. The playfield is twice the original
+//! 117 × 78 m farm on each axis (half the 4× farm of PR #66).
 //!
 //! The ground is built brick by brick from per-column rules through the bulk
 //! insert path; trees and buildings are stamped on top with ordinary fills.
@@ -19,6 +19,7 @@ use voxel_bricks::{
 
 use crate::crops::{CropBlocks, CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
 use crate::garage::{GarageDoorSpec, apply_garage_door};
+use crate::overview::{PlotLayout, PlotSample, build_plot_layout};
 use crate::region::{self, ClipGuard, MapRegion};
 use crate::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, MAP_SIZE_X, MAP_SIZE_Z, STOCK_MAP_ID};
 
@@ -49,6 +50,13 @@ pub struct WalkableMapMeta {
     pub plot_crops: Vec<PlotCrop>,
     /// Mechanic shutter geometry (runtime open/close).
     pub garage_door: GarageDoorSpec,
+    /// Numbered field plots and their raster (map screen / minimap).
+    pub plots: PlotLayout,
+    /// Where the drivable tractor parks (rear-axle centre on the ground).
+    pub tractor_spawn: SpawnPose,
+    /// Machinery park: plough, seed drill, sprayer (axle on the ground,
+    /// drawbars facing north toward the yard's open side).
+    pub implement_spawns: [SpawnPose; 3],
 }
 
 /// Player start: feet on the top face of the surface voxel, facing +Z north.
@@ -69,7 +77,8 @@ pub struct Landmarks {
     pub house_wall: VoxelPos,
     /// A cube in the barn wall.
     pub barn_wall: VoxelPos,
-    /// A cube in the tractor body.
+    /// A cube inside the parked tractor's body (air in the brick world:
+    /// the tractor is a vehicle, not baked cubes).
     pub tractor_body: VoxelPos,
     /// Top asphalt cube of a road.
     pub road_surface: VoxelPos,
@@ -107,8 +116,6 @@ struct Palette {
     plank: u16,
     fence: u16,
     glass: u16,
-    tractor: u16,
-    tyre: u16,
     metal: u16,
     asphalt: u16,
     concrete: u16,
@@ -152,8 +159,6 @@ impl Palette {
             plank: id("barn_plank"),
             fence: id("fence_wood"),
             glass: id("metal_store"),
-            tractor: id("tractor_red"),
-            tyre: id("asphalt"),
             metal: id("metal_gray"),
             asphalt: id("asphalt"),
             concrete: id("concrete_silo"),
@@ -263,8 +268,9 @@ const RUT_DEPTH: i32 = 3;
 /// Grass / wildflower strip between a plot and its road, track or hedge.
 const MARGIN: i32 = 60;
 
-/// Previous farm span; layout curves are stretched by this factor.
-const LAYOUT_SCALE: f32 = 4.0;
+/// Original 117 × 78 m farm span; its four layout curves are stretched by
+/// this factor (the half-size farm is twice the original on each axis).
+const LAYOUT_SCALE: f32 = 2.0;
 
 // Centrelines (smooth, gently curving). Widths stay real-scale.
 fn main_road_z(x: f32) -> f32 {
@@ -274,41 +280,44 @@ fn north_road_x(z: f32) -> f32 {
     LAYOUT_SCALE * (520.0 + 150.0 * ((z / LAYOUT_SCALE) * 0.0014 - 0.3).sin())
 }
 fn drive_x(z: f32) -> f32 {
-    6760.0 + 30.0 * (z * 0.001).sin()
+    3400.0 + 30.0 * (z * 0.001).sin()
 }
 fn track_a_x(z: f32) -> f32 {
     LAYOUT_SCALE * (-950.0 + 90.0 * ((z / LAYOUT_SCALE) * 0.0016).sin())
 }
 fn track_b_z(x: f32) -> f32 {
-    LAYOUT_SCALE * (720.0 + 80.0 * ((x / LAYOUT_SCALE) * 0.0012 + 1.0).sin())
+    LAYOUT_SCALE * (660.0 + 60.0 * ((x / LAYOUT_SCALE) * 0.0012 + 1.0).sin())
 }
 fn track_c_x(z: f32) -> f32 {
     LAYOUT_SCALE * (-250.0 + 70.0 * ((z / LAYOUT_SCALE) * 0.002 + 0.5).sin())
 }
+/// Farm track just north of the starter yard (west road → drive).
 fn track_d_z(x: f32) -> f32 {
-    LAYOUT_SCALE * (-1010.0 + 60.0 * ((x / LAYOUT_SCALE) * 0.0015).sin())
-}
-fn south_road_z(x: f32) -> f32 {
-    -4200.0 + 140.0 * (x * 0.00028).sin()
+    -1880.0 + 40.0 * (x * 0.00075).sin()
 }
 fn north_belt_z(x: f32) -> f32 {
-    3600.0 + 160.0 * (x * 0.00025 + 0.7).sin()
+    1800.0 + 80.0 * (x * 0.0005 + 0.7).sin()
 }
 fn west_road_x(z: f32) -> f32 {
-    -5600.0 + 180.0 * (z * 0.0003).sin()
+    -2800.0 + 90.0 * (z * 0.0006).sin()
 }
 fn east_road_x(z: f32) -> f32 {
-    4200.0 + 110.0 * (z * 0.00032 + 0.4).sin()
+    2100.0 + 55.0 * (z * 0.00064 + 0.4).sin()
 }
 fn track_e_z(x: f32) -> f32 {
-    -2400.0 + 90.0 * (x * 0.0004).sin()
+    -1200.0 + 45.0 * (x * 0.0008).sin()
 }
 fn track_f_x(z: f32) -> f32 {
-    1800.0 + 80.0 * (z * 0.00045).sin()
+    300.0 + 40.0 * (z * 0.0009).sin()
 }
 fn track_g_z(x: f32) -> f32 {
-    1400.0 + 70.0 * (x * 0.00038 + 1.1).sin()
+    700.0 + 35.0 * (x * 0.00076 + 1.1).sin()
 }
+/// Z of the spur from the commercial pad east to the west road.
+const COMMERCIAL_SPUR_Z: f32 = -2260.0;
+/// X of the spurs north from the belt road to the silo / intake pads.
+const SILO_SPUR_X: f32 = -3700.0;
+const INTAKE_SPUR_X: f32 = 3400.0;
 
 /// What a column's surface is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -365,43 +374,44 @@ impl Yard {
 /// SE starter farmyard (house + barn + machine shed + tractor). Same real
 /// size as the previous farm; sits in the south-east of the larger map.
 const FARMYARD: Yard = Yard {
-    x0: 6200,
-    x1: 7240,
-    z0: -5480,
-    z1: -4760,
+    x0: 2840,
+    // East end: the machinery park (plough, seed drill, sprayer).
+    x1: 4320,
+    z0: -2760,
+    z1: -2040,
     y: 24,
 };
 /// Farmhouse / barn / machine-shed footprints `(x0, x1, z0, z1)`.
-const HOUSE: (i32, i32, i32, i32) = (6280, 6620, -5120, -4860);
-const BARN: (i32, i32, i32, i32) = (6900, 7140, -5380, -4920);
-const SHED: (i32, i32, i32, i32) = (6280, 6800, -5460, -5240);
+const HOUSE: (i32, i32, i32, i32) = (2920, 3260, -2400, -2140);
+const BARN: (i32, i32, i32, i32) = (3540, 3780, -2660, -2200);
+const SHED: (i32, i32, i32, i32) = (2920, 3440, -2740, -2520);
 
 /// SW mechanic / commercial pad.
 const COMMERCIAL: Yard = Yard {
-    x0: -7600,
-    x1: -6400,
-    z0: -5000,
-    z1: -4000,
+    x0: -4300,
+    x1: -3100,
+    z0: -2760,
+    z1: -1760,
     y: 24,
 };
 /// NW silo collection pad.
 const SILO_PAD: Yard = Yard {
-    x0: -7200,
-    x1: -6000,
-    z0: 3800,
-    z1: 5000,
+    x0: -4200,
+    x1: -3200,
+    z0: 2040,
+    z1: 2800,
     y: 24,
 };
 /// NE crop-intake pad.
 const INTAKE_PAD: Yard = Yard {
-    x0: 6200,
-    x1: 7400,
-    z0: 3800,
-    z1: 4900,
+    x0: 2900,
+    x1: 3900,
+    z0: 2040,
+    z1: 2800,
     y: 24,
 };
 
-const GARAGE: (i32, i32, i32, i32) = (-7480, -7000, -4780, -4420);
+const GARAGE: (i32, i32, i32, i32) = (-4180, -3700, -2540, -2180);
 
 /// Chamfer distance fields (cubes from each centreline, capped at 255).
 struct Fields {
@@ -480,26 +490,35 @@ impl Fields {
 
         let mut s = vec![false; n];
         rasterise(&mut s, xa, xb, |x| (x, main_road_z(x)));
-        rasterise(&mut s, xa, xb, |x| (x, south_road_z(x)));
         rasterise(&mut s, xa, xb, |x| (x, north_belt_z(x)));
-        let road_ew = chamfer(&s);
+        // Spur from the commercial pad east to the west road.
+        rasterise(
+            &mut s,
+            COMMERCIAL.x1 as f32 - 40.0,
+            west_road_x(COMMERCIAL_SPUR_Z),
+            |x| (x, COMMERCIAL_SPUR_Z),
+        );
+        let road_ew_seeds = s;
 
         let mut s = vec![false; n];
         let junction = main_road_z(north_road_x(0.0));
         rasterise(&mut s, junction - 20.0, zb, |z| (north_road_x(z), z));
         rasterise(&mut s, za, zb, |z| (west_road_x(z), z));
         rasterise(&mut s, za, zb, |z| (east_road_x(z), z));
-        // Spurs into collection / commercial pads.
-        rasterise(&mut s, COMMERCIAL.z1 as f32, south_road_z(-7000.0), |z| {
-            (-7000.0, z)
-        });
-        rasterise(&mut s, north_belt_z(-6600.0), SILO_PAD.z0 as f32, |z| {
-            (-6600.0, z)
-        });
-        rasterise(&mut s, north_belt_z(6800.0), INTAKE_PAD.z0 as f32, |z| {
-            (6800.0, z)
-        });
-        let road_ns = chamfer(&s);
+        // Spurs into the collection pads.
+        rasterise(
+            &mut s,
+            north_belt_z(SILO_SPUR_X),
+            SILO_PAD.z0 as f32 + 40.0,
+            |z| (SILO_SPUR_X, z),
+        );
+        rasterise(
+            &mut s,
+            north_belt_z(INTAKE_SPUR_X),
+            INTAKE_PAD.z0 as f32 + 40.0,
+            |z| (INTAKE_SPUR_X, z),
+        );
+        let road_ns_seeds = s;
 
         let mut s = vec![false; n];
         let top = main_road_z(drive_x(0.0));
@@ -509,14 +528,7 @@ impl Fields {
             top.max(FARMYARD.z1 as f32),
             |z| (drive_x(z), z),
         );
-        // Drive continues south to the south road so the starter stays connected.
-        rasterise(
-            &mut s,
-            south_road_z(6760.0),
-            FARMYARD.z0 as f32 + 40.0,
-            |z| (drive_x(z), z),
-        );
-        let drive = chamfer(&s);
+        let drive_seeds = s;
 
         let mut s = vec![false; n];
         rasterise(&mut s, main_road_z(track_a_x(0.0)), zb, |z| {
@@ -526,11 +538,27 @@ impl Fields {
         rasterise(&mut s, za, main_road_z(track_c_x(0.0)), |z| {
             (track_c_x(z), z)
         });
-        rasterise(&mut s, xa, drive_x(-4000.0), |x| (x, track_d_z(x)));
+        rasterise(&mut s, west_road_x(-1880.0), drive_x(-1880.0), |x| {
+            (x, track_d_z(x))
+        });
         rasterise(&mut s, xa, xb, |x| (x, track_e_z(x)));
         rasterise(&mut s, za, zb, |z| (track_f_x(z), z));
         rasterise(&mut s, xa, xb, |x| (x, track_g_z(x)));
-        let track = chamfer(&s);
+        let track_seeds = s;
+
+        // The four distance fields are independent: one thread each.
+        let (road_ew, road_ns, drive, track) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| chamfer(&road_ew_seeds));
+            let b = scope.spawn(|| chamfer(&road_ns_seeds));
+            let c = scope.spawn(|| chamfer(&drive_seeds));
+            let d = chamfer(&track_seeds);
+            (
+                a.join().expect("chamfer"),
+                b.join().expect("chamfer"),
+                c.join().expect("chamfer"),
+                d,
+            )
+        });
 
         Self {
             road_ew,
@@ -641,8 +669,8 @@ impl Fields {
         // Starter campus and the beginner fields around it stay flat.
         let starter = FARMYARD
             .outside(x, z)
-            .min(((x - 5600).max(0) as f32).hypot((z + 4200).max(0) as f32));
-        let t = smoothstep(0.0, 900.0, starter);
+            .min(((x - 2240).max(0) as f32).hypot((z + 1480).max(0) as f32));
+        let t = smoothstep(0.0, 700.0, starter);
         let mut y = FARMYARD.y as f32 * (1.0 - t) + h * t;
         for pad in [COMMERCIAL, SILO_PAD, INTAKE_PAD] {
             let u = smoothstep(0.0, 280.0, pad.outside(x, z));
@@ -670,7 +698,6 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 fn plot_at(x: i32, z: i32) -> (u32, bool) {
     let (fx, fz) = (x as f32, z as f32);
     let key: u32 = u32::from(fz > main_road_z(fx))
-        | (u32::from(fz > south_road_z(fx)) << 1)
         | (u32::from(fz > north_belt_z(fx)) << 2)
         | (u32::from(fx > north_road_x(fz)) << 3)
         | (u32::from(fx > west_road_x(fz)) << 4)
@@ -876,7 +903,80 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
     c
 }
 
-/// Builds every ground brick of the map through the bulk insert path.
+/// Worker threads for the parallel build passes.
+pub(crate) fn worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 32)
+}
+
+/// Encodes the ground bricks of one brick column into `out`.
+fn ground_column_bricks(
+    f: &Fields,
+    p: &Palette,
+    bx: i32,
+    bz: i32,
+    cells: &mut Vec<[BlockId; BRICK_VOXELS]>,
+    out: &mut Vec<(BrickPos, voxel_bricks::Brick)>,
+) {
+    const APRON: usize = 10;
+    let mut tops = [[0i32; APRON]; APRON];
+    let mut cols = [[None::<Column>; 8]; 8];
+    let x0 = bx * CELL;
+    let z0 = bz * CELL;
+    for (iz, row) in tops.iter_mut().enumerate() {
+        for (ix, t) in row.iter_mut().enumerate() {
+            *t = f.ground_top(x0 + ix as i32 - 1, z0 + iz as i32 - 1);
+        }
+    }
+    let mut lo = i32::MAX;
+    let mut hi = i32::MIN;
+    for lz in 0..8usize {
+        for lx in 0..8usize {
+            let top = tops[lz + 1][lx + 1];
+            let lowest = top
+                .min(tops[lz][lx + 1])
+                .min(tops[lz + 2][lx + 1])
+                .min(tops[lz + 1][lx])
+                .min(tops[lz + 1][lx + 2]);
+            let c = column(f, p, x0 + lx as i32, z0 + lz as i32, top, lowest);
+            lo = lo.min(c.bottom);
+            hi = hi.max(c.highest());
+            cols[lz][lx] = Some(c);
+        }
+    }
+    let by0 = lo.div_euclid(CELL);
+    let by1 = hi.div_euclid(CELL);
+    cells.clear();
+    cells.resize((by1 - by0 + 1) as usize, [AIR; BRICK_VOXELS]);
+    for (lz, row) in cols.iter().enumerate() {
+        for (lx, col) in row.iter().enumerate() {
+            let c = col.expect("column");
+            for y in c.bottom..=c.highest() {
+                let id = c.at(y);
+                if id == AIR {
+                    continue;
+                }
+                let by = y.div_euclid(CELL);
+                let ly = y.rem_euclid(CELL) as u32;
+                let index = voxel_bricks::voxel_index_in_brick([lx as u32, ly, lz as u32]);
+                cells[(by - by0) as usize][index] = id;
+            }
+        }
+    }
+    for (i, brick) in cells.iter().enumerate() {
+        // All-air mid stacks (hollow crop interiors) are dropped — no empty
+        // atlas slots.
+        if let Some(b) = voxel_bricks::Brick::from_cells(brick) {
+            out.push((BrickPos::new(bx, by0 + i as i32, bz), b));
+        }
+    }
+}
+
+/// Builds every ground brick of the map. Worker threads lay and encode
+/// brick columns in parallel; this thread inserts them (the map itself is
+/// single-writer) as chunks arrive.
 fn lay_ground(
     world: &mut BrickMap,
     f: &Fields,
@@ -884,66 +984,45 @@ fn lay_ground(
     region: &MapRegion,
     progress: &mut dyn FnMut(f32),
 ) {
-    const APRON: usize = 10;
-    let mut tops = [[0i32; APRON]; APRON];
-    let mut cols = [[None::<Column>; 8]; 8];
-    let mut cells = vec![[AIR; BRICK_VOXELS]; 0];
+    const CHUNK: usize = 2048;
     let columns = region.brick_columns();
-    let report_every = (columns.len() / 256).max(1);
-    for (n, &(bx, bz)) in columns.iter().enumerate() {
-        if n % report_every == 0 {
-            progress(n as f32 / columns.len() as f32);
-        }
-        {
-            let x0 = bx * CELL;
-            let z0 = bz * CELL;
-            for (iz, row) in tops.iter_mut().enumerate() {
-                for (ix, t) in row.iter_mut().enumerate() {
-                    *t = f.ground_top(x0 + ix as i32 - 1, z0 + iz as i32 - 1);
-                }
-            }
-            let mut lo = i32::MAX;
-            let mut hi = i32::MIN;
-            for lz in 0..8usize {
-                for lx in 0..8usize {
-                    let top = tops[lz + 1][lx + 1];
-                    let lowest = top
-                        .min(tops[lz][lx + 1])
-                        .min(tops[lz + 2][lx + 1])
-                        .min(tops[lz + 1][lx])
-                        .min(tops[lz + 1][lx + 2]);
-                    let c = column(f, p, x0 + lx as i32, z0 + lz as i32, top, lowest);
-                    lo = lo.min(c.bottom);
-                    hi = hi.max(c.highest());
-                    cols[lz][lx] = Some(c);
-                }
-            }
-            let by0 = lo.div_euclid(CELL);
-            let by1 = hi.div_euclid(CELL);
-            cells.clear();
-            cells.resize((by1 - by0 + 1) as usize, [AIR; BRICK_VOXELS]);
-            for (lz, row) in cols.iter().enumerate() {
-                for (lx, col) in row.iter().enumerate() {
-                    let c = col.expect("column");
-                    for y in c.bottom..=c.highest() {
-                        let id = c.at(y);
-                        if id == AIR {
-                            continue;
-                        }
-                        let by = y.div_euclid(CELL);
-                        let ly = y.rem_euclid(CELL) as u32;
-                        let index = voxel_bricks::voxel_index_in_brick([lx as u32, ly, lz as u32]);
-                        cells[(by - by0) as usize][index] = id;
+    let total = columns.len().max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) =
+        std::sync::mpsc::sync_channel::<Vec<(BrickPos, voxel_bricks::Brick)>>(worker_count() * 2);
+    world.reserve(columns.len() * 3);
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count() {
+            let tx = tx.clone();
+            let (next, columns) = (&next, &columns);
+            scope.spawn(move || {
+                let mut cells = Vec::new();
+                loop {
+                    let start = next.fetch_add(CHUNK, std::sync::atomic::Ordering::Relaxed);
+                    if start >= columns.len() {
+                        break;
+                    }
+                    let end = (start + CHUNK).min(columns.len());
+                    let mut out = Vec::with_capacity((end - start) * 3);
+                    for &(bx, bz) in &columns[start..end] {
+                        ground_column_bricks(f, p, bx, bz, &mut cells, &mut out);
+                    }
+                    if tx.send(out).is_err() {
+                        break;
                     }
                 }
-            }
-            for (i, brick) in cells.iter().enumerate() {
-                // All-air mid stacks (hollow crop interiors) are dropped by
-                // insert_brick_cells — no empty atlas slots.
-                world.insert_brick_cells(BrickPos::new(bx, by0 + i as i32, bz), brick);
-            }
+            });
         }
-    }
+        drop(tx);
+        let mut done_cols = 0usize;
+        for chunk in rx {
+            for (pos, brick) in chunk {
+                world.insert_brick(pos, brick);
+            }
+            done_cols += CHUNK;
+            progress((done_cols as f32 / total as f32).min(1.0));
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1158,179 +1237,6 @@ fn build_barn(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
     VoxelPos::new(x1 - 2, y0 + 60, z0 + 40)
 }
 
-/// Red farm tractor (~4.6 × 2.4 × 2.9 m): round lugged tyres, yellow-less
-/// classic red body with grille, lights, fenders, cab pillars and exhaust.
-/// Nose points toward +X.
-fn park_tractor(world: &mut BrickMap, p: &Palette, x: i32, y: i32, z: i32) -> VoxelPos {
-    let wheel = |world: &mut BrickMap, cx: i32, cy: i32, z0: i32, r: i32, width: i32| {
-        // Voxel disc per slice: tyre with lugs, steel rim, hub.
-        for dz in 0..width {
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    let d2 = dx * dx + dy * dy;
-                    if d2 > r * r {
-                        continue;
-                    }
-                    let d = (d2 as f32).sqrt();
-                    let rim = r as f32 * 0.62;
-                    let id = if d > rim {
-                        // Chevron lugs: every few degrees the outer ring stands proud.
-                        let ang = (dy as f32).atan2(dx as f32);
-                        let lug =
-                            ((ang * 9.0 + dz as f32 * 0.25).sin() > 0.3) || d < r as f32 - 2.0;
-                        if !lug {
-                            continue;
-                        }
-                        p.tyre
-                    } else if d > rim - 3.0 || dz == 0 || dz == width - 1 {
-                        p.metal
-                    } else if d < 5.0 {
-                        p.tractor
-                    } else {
-                        continue;
-                    };
-                    region::set(world, VoxelPos::new(cx + dx, cy + dy, z0 + dz), id);
-                }
-            }
-        }
-    };
-    let (rear_r, front_r) = (36, 22);
-    let rear_x = x + 40;
-    let front_x = x + 150;
-    // Track width ~2 m: wheels outside the body.
-    let body_z0 = z - 26;
-    let body_z1 = z + 26;
-    wheel(world, rear_x, y + rear_r, body_z0 - 30, rear_r, 26);
-    wheel(world, rear_x, y + rear_r, body_z1 + 4, rear_r, 26);
-    wheel(world, front_x, y + front_r, body_z0 - 20, front_r, 16);
-    wheel(world, front_x, y + front_r, body_z1 + 4, front_r, 16);
-    // Axles.
-    fill(
-        world,
-        [rear_x - 3, y + rear_r - 3, body_z0 - 30],
-        [6, 6, body_z1 - body_z0 + 60],
-        p.metal,
-    );
-    fill(
-        world,
-        [front_x - 3, y + front_r - 3, body_z0 - 20],
-        [6, 6, body_z1 - body_z0 + 40],
-        p.metal,
-    );
-    // Chassis + engine block.
-    fill(
-        world,
-        [x + 10, y + 26, body_z0 + 6],
-        [170, 18, body_z1 - body_z0 - 12],
-        p.metal,
-    );
-    // Bonnet (tapers toward the nose) and grille.
-    for i in 0..110 {
-        let narrow = i / 22;
-        fill(
-            world,
-            [x + 80 + i, y + 44, body_z0 + 4 + narrow],
-            [1, 40 - narrow, body_z1 - body_z0 - 8 - 2 * narrow],
-            p.tractor,
-        );
-    }
-    fill(
-        world,
-        [x + 189, y + 30, body_z0 + 10],
-        [3, 46, body_z1 - body_z0 - 20],
-        p.metal,
-    );
-    for k in 0..6 {
-        fill(
-            world,
-            [x + 191, y + 34 + k * 7, body_z0 + 10],
-            [1, 2, body_z1 - body_z0 - 20],
-            p.tyre,
-        );
-    }
-    // Headlights + front weights.
-    fill(world, [x + 186, y + 70, body_z0 + 6], [5, 8, 8], p.house);
-    fill(world, [x + 186, y + 70, body_z1 - 14], [5, 8, 8], p.house);
-    fill(
-        world,
-        [x + 192, y + 18, body_z0 + 2],
-        [14, 20, body_z1 - body_z0 - 4],
-        p.metal,
-    );
-    // Rear fenders over the big wheels.
-    for side in [body_z0 - 32, body_z1 + 2] {
-        for i in 0..=20 {
-            let a = std::f32::consts::PI * i as f32 / 20.0;
-            let fx = rear_x + ((rear_r + 6) as f32 * a.cos()) as i32;
-            let fy = y + rear_r + ((rear_r + 6) as f32 * a.sin()) as i32;
-            fill(world, [fx - 4, fy, side], [8, 4, 30], p.tractor);
-        }
-    }
-    // Cab: floor, corner pillars, glass, roof with overhang.
-    let (cx0, cx1) = (x + 8, x + 80);
-    let cy0 = y + 60;
-    let cy1 = y + 118;
-    fill(
-        world,
-        [cx0, cy0 - 6, body_z0 - 2],
-        [cx1 - cx0, 6, body_z1 - body_z0 + 4],
-        p.tractor,
-    );
-    for (px, pz) in [
-        (cx0, body_z0 - 2),
-        (cx1 - 4, body_z0 - 2),
-        (cx0, body_z1 - 2),
-        (cx1 - 4, body_z1 - 2),
-    ] {
-        fill(world, [px, cy0, pz], [4, cy1 - cy0, 4], p.tyre);
-    }
-    fill(
-        world,
-        [cx0 + 4, cy0, body_z0 - 1],
-        [cx1 - cx0 - 8, cy1 - cy0, 1],
-        p.glass,
-    );
-    fill(
-        world,
-        [cx0 + 4, cy0, body_z1],
-        [cx1 - cx0 - 8, cy1 - cy0, 1],
-        p.glass,
-    );
-    fill(
-        world,
-        [cx1 - 1, cy0, body_z0 + 2],
-        [1, cy1 - cy0, body_z1 - body_z0 - 4],
-        p.glass,
-    );
-    fill(
-        world,
-        [cx0, cy0, body_z0 + 2],
-        [1, cy1 - cy0, body_z1 - body_z0 - 4],
-        p.glass,
-    );
-    fill(
-        world,
-        [cx0 - 6, cy1, body_z0 - 8],
-        [cx1 - cx0 + 12, 5, body_z1 - body_z0 + 16],
-        p.tractor,
-    );
-    fill(
-        world,
-        [cx0 - 6, cy1 + 5, body_z0 - 8],
-        [cx1 - cx0 + 12, 2, body_z1 - body_z0 + 16],
-        p.house,
-    );
-    // Seat + steering wheel inside.
-    fill(world, [cx0 + 14, cy0, z - 8], [16, 12, 16], p.tyre);
-    fill(world, [cx0 + 14, cy0 + 12, z - 8], [4, 18, 16], p.tyre);
-    fill(world, [cx0 + 48, cy0 + 22, z - 7], [2, 12, 14], p.tyre);
-    // Exhaust stack + steps.
-    fill(world, [x + 150, y + 84, body_z0 + 12], [4, 50, 4], p.tyre);
-    fill(world, [x + 18, y + 30, body_z0 - 6], [24, 3, 6], p.metal);
-    // Three-point hitch at the back.
-    fill(world, [x - 10, y + 22, z - 18], [18, 6, 36], p.metal);
-    VoxelPos::new(x + 120, y + 60, z)
-}
 // ---------------------------------------------------------------------------
 // Trees
 // ---------------------------------------------------------------------------
@@ -1760,8 +1666,8 @@ fn build_plot_barn(world: &mut BrickMap, p: &Palette, x0: i32, z0: i32, y0: i32)
 
 /// Vertical silo tank, dump grate, and a short bunker lip.
 fn build_silo_tank(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
-    let cx = -6600;
-    let cz = 4400;
+    let cx = (SILO_PAD.x0 + SILO_PAD.x1) / 2;
+    let cz = (SILO_PAD.z0 + SILO_PAD.z1) / 2 + 40;
     let y0 = f.ground_top(cx, cz);
     let r = 90;
     let h = 280;
@@ -2025,6 +1931,19 @@ impl BuildStage {
     }
 }
 
+/// Movement solidity for the farm: blocks are solid except walk-through
+/// flora (grass tufts, flowers, crops, leaves). World caches rebuild their
+/// [`BrickMap`] with this table.
+pub fn walkable_solid_table() -> SolidTable {
+    let table = BlockTable::builtin();
+    let p = Palette::load(table);
+    let mut solid = SolidTable::from_block_table(table);
+    for id in p.flora() {
+        solid.set_solid(id, false);
+    }
+    solid
+}
+
 /// Builds the walkable farm map. `seed` rolls plot crops and stages.
 pub fn build_walkable_map(seed: u64) -> WalkableMap {
     build_walkable_map_with_progress(seed, |_, _| {})
@@ -2042,7 +1961,7 @@ pub fn build_walkable_map_with_progress(
 /// rolls, buildings and trees are decided for the whole map, so every cube
 /// inside the region matches [`build_walkable_map`]; the rest stays empty.
 ///
-/// Meant for tests, captures and tools: the full farm needs about 8 GB of
+/// Meant for tests, captures and tools: the full farm needs about 2.5 GB of
 /// RAM, a few small rectangles a fraction of that. `meta` is the full map's,
 /// except `landmarks.crop_sample`, which is searched inside the region.
 pub fn build_walkable_map_region(seed: u64, region: MapRegion) -> WalkableMap {
@@ -2057,11 +1976,7 @@ fn build_region(
     let _clip = ClipGuard::new(&region);
     let table = BlockTable::builtin();
     let p = Palette::load(table);
-    let mut solid = SolidTable::from_block_table(table);
-    for id in p.flora() {
-        solid.set_solid(id, false);
-    }
-    let mut world = BrickMap::with_solid(solid);
+    let mut world = BrickMap::with_solid(walkable_solid_table());
 
     progress(BuildStage::Surveying, 0.0);
     let f = Fields::build(seed);
@@ -2079,8 +1994,23 @@ fn build_region(
     let silo_grate = build_silo_tank(&mut world, &f, &p);
     let garage_door = build_garage(&mut world, &p, COMMERCIAL.y);
     progress(BuildStage::Vehicles, 0.0);
-    // In front of the barn doors, nose toward the barn.
-    let tractor_body = park_tractor(&mut world, &p, 6660, y0 + 1, -5150);
+    // The tractor is a drivable vehicle (`voxel-vehicle`), not baked
+    // cubes: record where it parks — in front of the barn doors, nose
+    // (+X) toward the barn, rear axle on the yard.
+    let tractor_spawn = SpawnPose {
+        position_voxels: [3340.0, (y0 + 1) as f32, -2430.0],
+        yaw_radians: std::f32::consts::FRAC_PI_2,
+    };
+    let tractor_body = VoxelPos::new(3420, y0 + 60, -2430);
+    let park = |x: f32, z: f32| SpawnPose {
+        position_voxels: [x, (y0 + 1) as f32, z],
+        yaw_radians: 0.0,
+    };
+    let implement_spawns = [
+        park(3950.0, -2560.0),
+        park(4085.0, -2470.0),
+        park(4235.0, -2460.0),
+    ];
     progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
     plant_bushes(&mut world, &f, &p);
@@ -2112,8 +2042,8 @@ fn build_region(
 
     // Spawn in the yard just north of the farmhouse, facing the road and
     // the fields beyond it.
-    let spawn_x = 6350;
-    let spawn_z = -4810;
+    let spawn_x = FARMYARD.x0 + 150;
+    let spawn_z = FARMYARD.z1 - 50;
     let spawn_y = f.ground_top(spawn_x, spawn_z) + 1;
     let spawn = SpawnPose {
         position_voxels: [spawn_x as f32 + 0.5, spawn_y as f32, spawn_z as f32 + 0.5],
@@ -2163,6 +2093,20 @@ fn build_region(
         },
     };
 
+    let plots = build_plot_layout(|x, z| match f.surface(x, z) {
+        Surface::Plot {
+            plot_id,
+            crop,
+            stage,
+            ..
+        } => Some(PlotSample {
+            key: plot_id,
+            crop,
+            stage,
+        }),
+        _ => None,
+    });
+
     let mut plot_crops = Vec::new();
     let mut seen = Vec::new();
     for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(64) {
@@ -2186,6 +2130,9 @@ fn build_region(
             world_seed: seed,
             plot_crops,
             garage_door,
+            plots,
+            tractor_spawn,
+            implement_spawns,
         },
     }
 }
@@ -2194,20 +2141,25 @@ impl MapRegion {
     /// Small rectangles that hold every landmark the map tests probe: the
     /// starter farmyard with its fields, road and track, the mechanic
     /// garage pad, the silo pad with its grate, and a stretch of the main
-    /// road lined with birches. About 0.5 M bricks instead of 8.8 M.
+    /// road lined with birches. About 0.25 M bricks instead of 2.2 M.
     pub fn landmarks() -> Self {
         let road_x = ROAD_PROBE_X;
         let road_z = main_road_z(road_x as f32).round() as i32;
         let pad = |y: Yard, m: i32| MapRegion::rect(y.x0 - m, y.z0 - m, y.x1 + m, y.z1 + m);
-        MapRegion::rect(5600, FARMYARD.z0 - 80, FARMYARD.x1 + 160, -3600)
-            .with(pad(COMMERCIAL, 120))
-            .with(pad(SILO_PAD, 120))
-            .with(MapRegion::around(road_x, road_z, 360))
+        MapRegion::rect(
+            FARMYARD.x0 - 600,
+            FARMYARD.z0 - 80,
+            FARMYARD.x1 + 160,
+            FARMYARD.z1 + 1160,
+        )
+        .with(pad(COMMERCIAL, 120))
+        .with(pad(SILO_PAD, 120))
+        .with(MapRegion::around(road_x, road_z, 360))
     }
 }
 
 /// X of the main-road probe in [`Landmarks::road_surface`].
-const ROAD_PROBE_X: i32 = 520;
+const ROAD_PROBE_X: i32 = -1200;
 
 /// Map size along X / Z in metres.
 pub const PLAYFIELD_SIZE_METERS: [f32; 2] = [

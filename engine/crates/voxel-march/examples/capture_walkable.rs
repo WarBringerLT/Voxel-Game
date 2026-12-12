@@ -8,7 +8,7 @@
 //! cargo run --release -p voxel-march --example capture_walkable -- out_dir [WIDTH HEIGHT]
 //! ```
 //!
-//! The full farm needs ~8 GB of RAM. `CAPTURE_REGION` builds only part of it
+//! The full farm needs ~2.5 GB of RAM. `CAPTURE_REGION` builds only part of it
 //! (cubes inside match the full map): `;`-separated entries, each
 //! `landmarks` (farmyard, garage, silo, main road) or `x,z,half` (a square of
 //! half-size `half` cubes), e.g. `CAPTURE_REGION='landmarks;2000,800,600'`.
@@ -76,7 +76,7 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
         // Aerial over the farmyard looking north-west across the plots.
         (
             "aerial",
-            CameraSnapshot::new([7200.0, 780.0, -6200.0], -0.85, -0.48),
+            CameraSnapshot::new([3840.0, 780.0, -3640.0], -0.85, -0.48),
         ),
         (
             "expanded",
@@ -85,39 +85,39 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
         // Standing eye (~1.6 m) at spawn in the farmyard, looking north.
         (
             "standing",
-            CameraSnapshot::new([6350.0, 87.0, -4810.0], 0.0, -0.04),
+            CameraSnapshot::new([2990.0, 87.0, -2090.0], 0.0, -0.04),
         ),
         (
             "silo",
-            CameraSnapshot::new([-6600.0, 78.0, 4060.0], 0.0, -0.16),
+            CameraSnapshot::new([-3700.0, 78.0, 2080.0], 0.0, -0.16),
         ),
         (
             "garage",
-            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+            CameraSnapshot::new([-3940.0, 72.0, -2680.0], 0.0, 0.02),
         ),
         // Same framing with the shutter part-way (lifting and rolling back)
         // and fully open on its ceiling track.
         (
             "garage-mid",
-            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+            CameraSnapshot::new([-3940.0, 72.0, -2680.0], 0.0, 0.02),
         ),
         (
             "garage-open",
-            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+            CameraSnapshot::new([-3940.0, 72.0, -2680.0], 0.0, 0.02),
         ),
         (
             "crops",
-            CameraSnapshot::new([2000.0, 70.0, 800.0], 0.2, -0.08),
+            CameraSnapshot::new([1000.0, 70.0, 400.0], 0.2, -0.08),
         ),
-        // Third-person over the yard toward the house, barn and tractor.
+        // Third-person over the yard toward the house and barn.
         (
             "farmyard",
-            CameraSnapshot::new([6000.0, 300.0, -4500.0], 2.35, -0.35),
+            CameraSnapshot::new([2640.0, 300.0, -1940.0], 2.35, -0.35),
         ),
         // Low along the main road, west.
         (
             "road",
-            CameraSnapshot::new([800.0, 110.0, -1280.0], -1.45, -0.08),
+            CameraSnapshot::new([400.0, 110.0, -420.0], -1.45, -0.08),
         ),
     ]
 }
@@ -278,7 +278,7 @@ fn main() {
         resident = kept;
         if bench > 0 {
             // GPU time proxy: N frames back-to-back, wait idle, no readback.
-            let draw = |renderer: &MarchRenderer| {
+            let draw = |renderer: &mut MarchRenderer| {
                 let mut encoder =
                     device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
                 renderer.draw(
@@ -302,10 +302,10 @@ fn main() {
                     })
                     .expect("poll");
             };
-            draw(&renderer); // warm-up (pipeline compile)
+            draw(&mut renderer); // warm-up (pipeline compile)
             let t0 = Instant::now();
             for _ in 0..bench {
-                draw(&renderer);
+                draw(&mut renderer);
             }
             eprintln!(
                 "bench {name}: {:.1} ms/frame",

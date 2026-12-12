@@ -131,7 +131,16 @@ fn coalesce_keeps_latest_revision_only() {
 
     let batch = queue.take_budgeted();
     assert_eq!(batch.updates.len(), 1);
-    assert_eq!(batch.updates[0].record.as_ref().unwrap().cells[0], 9);
+    assert_eq!(
+        batch.updates[0]
+            .record
+            .as_ref()
+            .unwrap()
+            .cells
+            .as_ref()
+            .unwrap()[0],
+        9
+    );
 }
 
 #[test]

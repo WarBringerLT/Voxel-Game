@@ -15,7 +15,8 @@ Plots: [../gameplay/PLOTS.md](../gameplay/PLOTS.md). Art: [../art/ART_DIRECTION.
 | **Fog of war** | **Off** | See all for-sale land & collection hubs |
 | Minimap | **On** | Orientation on large map |
 | Full map key | **`M`** | Owner request |
-| Map **art** decorations | **No** fence lines, **no** hectare/labels text, **no** vehicles, **no** bottom legend | Owner iteration on map-v1 |
+| Map **art** decorations | **No** fence lines, **no** vehicles, **no** bottom legend baked into the image | Owner iteration on map-v1 |
+| Plot labels | **Number + size** (ha; a and m² when zoomed) drawn as UI over the map (owner 2026-12-12, D39) | Clickable numbered plots |
 | Runtime markers | Player / peers / owned vehicles **as UI sprites** OK | Distinct from baked map art |
 | Pause under full map | Soft tick | SP feel |
 | North | North-up full map; minimap follows yaw | Classic |

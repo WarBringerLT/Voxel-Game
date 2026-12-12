@@ -3,7 +3,7 @@
 //! Page-table hashing lives in `voxel-upload` (`mix3_page`) and **must match**
 //! `shaders/march.wgsl` (blank-render #30).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use voxel_bricks::BrickPos;
 use voxel_upload::ResidentBricks as UploadResident;
@@ -45,43 +45,57 @@ impl ResidentBricks {
     }
 
     pub fn apply_batch(&mut self, batch: &BrickUploadBatch) -> u32 {
-        let uploads = self.inner.apply_batch(batch);
+        self.apply_batch_owned(batch.clone())
+    }
+
+    /// Applies a batch the caller owns (no record clones). The column skip
+    /// grid is patched per touched column — never rebuilt from the whole
+    /// resident set — so streaming a new window costs work proportional to
+    /// the batch, not to the 2 M resident bricks.
+    pub fn apply_batch_owned(&mut self, batch: BrickUploadBatch) -> u32 {
+        if batch.updates.is_empty() {
+            return self.inner.apply_batch_owned(batch);
+        }
+        let mut touched: Vec<(i32, i32)> = Vec::with_capacity(batch.updates.len() / 2 + 1);
+        let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        let moves: Vec<(BrickPos, bool)> =
+            batch.updates.iter().map(|u| (u.pos, u.removed)).collect();
+        let uploads = self.inner.apply_batch_owned(batch);
         self.brick_count = self.inner.brick_count;
         self.total_upload_bytes = self.inner.total_upload_bytes;
-        if batch.updates.is_empty() {
-            return uploads;
-        }
-        let mut touched = HashSet::new();
-        for update in &batch.updates {
-            let key = (update.pos.x, update.pos.z);
-            touched.insert(key);
+        for (pos, _) in moves {
+            let key = (pos.x, pos.z);
             let ys = self.stacks.entry(key).or_default();
-            let resident = self.inner.has_brick(update.pos);
-            match (ys.iter().position(|&y| y == update.pos.y), resident) {
-                (None, true) => ys.push(update.pos.y),
+            let resident = self.inner.has_brick(pos);
+            match (ys.iter().position(|&y| y == pos.y), resident) {
+                (None, true) => ys.push(pos.y),
                 (Some(i), false) => {
                     ys.swap_remove(i);
                 }
                 _ => {}
             }
-        }
-        // Small edit batches patch their columns; big loads (or edits that
-        // grow the footprint) rebuild the whole grid once.
-        let inside = touched
-            .iter()
-            .all(|&(bx, bz)| self.column_grid.contains(bx, bz));
-        if inside && touched.len() < 4096 {
-            for (bx, bz) in touched {
-                let ys = self.stacks.get(&(bx, bz)).cloned().unwrap_or_default();
-                let inner = &self.inner;
-                let stack = ys.iter().filter_map(|&y| {
-                    let pos = BrickPos::new(bx, y, bz);
-                    inner.record_at(pos).map(|r| (pos, &r.mask))
-                });
-                self.column_grid.set_column(bx, bz, stack);
+            if !resident && ys.is_empty() {
+                self.stacks.remove(&key);
             }
-        } else {
-            self.rebuild_column_grid();
+            touched.push(key);
+            x0 = x0.min(pos.x);
+            z0 = z0.min(pos.z);
+            x1 = x1.max(pos.x);
+            z1 = z1.max(pos.z);
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        // Grow with a wide margin so a walking window rarely re-lays the
+        // GPU grid (it stops growing once it covers the map).
+        self.column_grid.ensure_contains(x0, z0, x1, z1, 256);
+        let inner = &self.inner;
+        for (bx, bz) in touched {
+            let stack = self.stacks.get(&(bx, bz));
+            let bricks = stack.into_iter().flatten().filter_map(|&y| {
+                let pos = BrickPos::new(bx, y, bz);
+                inner.record_at(pos).map(|r| (pos, &r.mask))
+            });
+            self.column_grid.set_column(bx, bz, bricks);
         }
         uploads
     }
@@ -148,8 +162,22 @@ impl ResidentBricks {
         self.inner.cell_at_voxel(voxel)
     }
 
-    fn rebuild_column_grid(&mut self) {
-        self.column_grid = ColumnSkipGrid::from_bricks(self.inner.iter_masks());
+    /// See [`voxel_upload::ResidentBricks::set_retain_cells`].
+    pub fn set_retain_cells(&mut self, retain: bool) {
+        self.inner.set_retain_cells(retain);
+    }
+
+    pub fn retain_cells(&self) -> bool {
+        self.inner.retain_cells()
+    }
+
+    pub fn release_cells(&mut self, slots: &[u32]) {
+        self.inner.release_cells(slots);
+    }
+
+    /// Mutable grid for the renderer's dirty-range GPU writes.
+    pub fn column_grid_mut(&mut self) -> &mut ColumnSkipGrid {
+        &mut self.column_grid
     }
 }
 
@@ -167,5 +195,62 @@ mod tests {
     fn gpu_brick_header_matches_wgsl_112_bytes() {
         // pos(16) + mask(64) + aabb_min(16) + aabb_max(16) — synced since WP-E07.
         assert_eq!(std::mem::size_of::<GpuBrickHeader>(), 112);
+    }
+
+    /// Incremental column patches match a from-scratch grid after a
+    /// streaming-style mix of adds and removals, and GPU dirty ranges cover
+    /// every changed word.
+    #[test]
+    fn incremental_grid_matches_full_rebuild() {
+        use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
+        use voxel_upload::batch_all_bricks;
+        let mut map = BrickMap::new();
+        map.fill(
+            VoxelBox::new(VoxelPos::new(-200, 0, -200), VoxelPos::new(200, 12, 200)),
+            1,
+        )
+        .unwrap();
+        map.fill(
+            VoxelBox::new(VoxelPos::new(16, 12, 16), VoxelPos::new(24, 70, 30)),
+            1,
+        )
+        .unwrap();
+        let _ = map.drain_dirty();
+        let mut resident = ResidentBricks::new();
+        resident.apply_batch_owned(batch_all_bricks(&map));
+        let mut mirror = resident.column_grid().gpu_words();
+        let _ = resident.column_grid_mut().take_gpu_dirty();
+        // Remove the tower and a strip, then add a new tall brick.
+        map.fill(
+            VoxelBox::new(VoxelPos::new(16, 12, 16), VoxelPos::new(24, 70, 30)),
+            0,
+        )
+        .unwrap();
+        map.fill(
+            VoxelBox::new(VoxelPos::new(-200, 0, 0), VoxelPos::new(200, 12, 8)),
+            0,
+        )
+        .unwrap();
+        map.set(VoxelPos::new(-100, 90, -100), 1);
+        resident.apply_batch_owned(voxel_upload::drain_upload_batch(&mut map));
+        let ranges = resident
+            .column_grid_mut()
+            .take_gpu_dirty()
+            .expect("no re-layout for edits inside the grid");
+        let grid = resident.column_grid();
+        let mut scratch = Vec::new();
+        for r in ranges {
+            scratch.clear();
+            grid.gpu_words_range(r.start, r.end, &mut scratch);
+            mirror[r.start..r.end].copy_from_slice(&scratch);
+        }
+        assert_eq!(mirror, grid.gpu_words(), "dirty ranges missed a change");
+        let full = ColumnSkipGrid::from_bricks(map.iter_bricks().map(|(p, b)| (p, b.mask())));
+        for bz in -26..26 {
+            for bx in -26..26 {
+                assert_eq!(grid.column(bx, bz), full.column(bx, bz), "({bx},{bz})");
+            }
+        }
+        assert_eq!(grid.max_solid_y(), full.max_solid_y());
     }
 }

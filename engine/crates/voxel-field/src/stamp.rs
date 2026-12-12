@@ -23,16 +23,24 @@ pub fn stamp_column(
     top = strip_worked_raise(world, palette, x, z, top);
     clear_flora(world, palette, x, z, top);
 
-    match cell.cover {
-        Cover::Growing => top,
+    // Across-row coordinate: furrows and seed rows run along the pass.
+    let across = if cell.rows_along_x { z } else { x };
+    let ground = match cell.cover {
+        Cover::Growing => return top,
         Cover::Harvested => {
             set_surface(world, x, z, top, palette.soil_tilled, palette.dirt);
             stamp_residue(world, palette, x, z, top, cell);
             top
         }
         Cover::Ploughed => {
-            let raise = plough_raise(x, z);
+            let raise = plough_raise(x, z, across);
+            // Freshly turned clods: mostly dark furrow soil, some lighter
+            // subsoil turned up on the ridge crests.
             paint_raise(world, x, z, top, raise, palette.soil_ploughed, palette.dirt);
+            let crest = furrow_phase(across) > 0.55;
+            if crest && hash01(x, z, 22) < 0.28 && palette.dirt != 0 {
+                world.set(VoxelPos::new(x, top + raise, z), palette.dirt);
+            }
             top + raise
         }
         Cover::Harrowed => {
@@ -44,9 +52,64 @@ pub fn stamp_column(
             set_surface(world, x, z, top, palette.soil_mud, palette.dirt);
             top
         }
+        Cover::Sown => {
+            // Fine raked seedbed one cube up; every 5th cube (12.7 cm row
+            // spacing) a drilled row sits in a shallow slot.
+            if across.rem_euclid(SEED_ROW_SPACING) == 0 {
+                paint_raise(world, x, z, top, 0, palette.seed_row, palette.dirt);
+                top
+            } else {
+                paint_raise(world, x, z, top, 1, palette.soil_sown, palette.dirt);
+                top + 1
+            }
+        }
+    };
+    if cell.fertilized {
+        stamp_fertilizer(world, palette, x, z, ground, cell.cover);
+    }
+    ground
+}
+
+/// Seed-row spacing in cubes (12.7 cm, a common cereal drill spacing).
+pub const SEED_ROW_SPACING: i32 = 5;
+/// Furrow (one plough body's slice) width in cubes (~40 cm).
+pub const FURROW_WIDTH: i32 = 16;
+
+/// 0..1 position across one furrow slice (0 = open furrow, 1 = crest).
+fn furrow_phase(across: i32) -> f32 {
+    let t = across.rem_euclid(FURROW_WIDTH) as f32 / FURROW_WIDTH as f32;
+    // Asymmetric slice: the mouldboard lays soil over steeply on one side.
+    if t < 0.65 { t / 0.65 } else { (1.0 - t) / 0.35 }
+}
+
+/// Fertilizer look: granules lying on the soil and a darker, moist top.
+fn stamp_fertilizer(
+    world: &mut BrickMap,
+    palette: &CropPalette,
+    x: i32,
+    z: i32,
+    top: i32,
+    cover: Cover,
+) {
+    if cover == Cover::Growing {
+        return;
+    }
+    let pos = VoxelPos::new(x, top, z);
+    let current = world.get(pos);
+    if current == palette.seed_row {
+        return;
+    }
+    let roll = hash01(x, z, 31);
+    if roll < 0.06 {
+        world.set(pos, palette.fertilizer_granule);
+    } else if roll < 0.40 {
+        world.set(pos, palette.soil_fertilized);
     }
 }
 
+/// Removes an earlier stamp's raised soil and restores the base cube, so
+/// restamping (plough → seed → fertilize) keeps the field at its level
+/// instead of sinking a cube per pass.
 fn strip_worked_raise(
     world: &mut BrickMap,
     palette: &CropPalette,
@@ -54,17 +117,38 @@ fn strip_worked_raise(
     z: i32,
     mut top: i32,
 ) -> i32 {
-    for _ in 0..8 {
+    let mut lowest = None;
+    for _ in 0..10 {
         let id = world.get(VoxelPos::new(x, top, z));
-        if id == palette.soil_ploughed || id == palette.soil_harrowed || id == palette.soil_mud {
-            world.set(VoxelPos::new(x, top, z), AIR);
-            top -= 1;
-            if top < -64 {
-                break;
-            }
-        } else {
+        let worked = id == palette.soil_ploughed
+            || id == palette.soil_harrowed
+            || id == palette.soil_mud
+            || id == palette.soil_sown
+            || id == palette.seed_row
+            || id == palette.soil_fertilized
+            || id == palette.fertilizer_granule;
+        // A clod is plain dirt stamped on top of ploughed soil.
+        let clod =
+            id == palette.dirt && world.get(VoxelPos::new(x, top - 1, z)) == palette.soil_ploughed;
+        if !(worked || clod) {
             break;
         }
+        world.set(VoxelPos::new(x, top, z), AIR);
+        lowest = Some(top);
+        top -= 1;
+        if top < -64 {
+            break;
+        }
+    }
+    if let Some(base) = lowest {
+        // The lowest removed cube was the original ground top.
+        let ground = if palette.soil_tilled != 0 {
+            palette.soil_tilled
+        } else {
+            palette.dirt
+        };
+        world.set(VoxelPos::new(x, base, z), ground);
+        return base;
     }
     world.max_solid_y(x, z).unwrap_or(top)
 }
@@ -120,9 +204,12 @@ fn stamp_residue(
     }
 }
 
-fn plough_raise(x: i32, z: i32) -> i32 {
-    // Uneven ridges: 3–7 cubes (~8–18 cm) so plough reads raised vs stubble.
-    3 + (hash01(x, z, 21) * 5.0) as i32
+/// Furrow ridge height: 1–7 cubes (2.5–18 cm) across each furrow slice,
+/// with a little clod noise, so ploughed land shows parallel ridges.
+fn plough_raise(x: i32, z: i32, across: i32) -> i32 {
+    let ridge = 1.0 + furrow_phase(across) * 5.0;
+    let noise = hash01(x, z, 21) * 1.6 - 0.5;
+    (ridge + noise).round().clamp(1.0, 7.0) as i32
 }
 
 fn paint_raise(
