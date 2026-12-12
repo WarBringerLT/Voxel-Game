@@ -17,6 +17,9 @@ pub struct GpuBrickRecord {
     /// 8-bit cells; `None` once the resident set released its CPU copy
     /// after the GPU write ([`crate::ResidentBricks::set_retain_cells`]).
     pub cells: Option<Box<[u8; BRICK_VOXELS]>>,
+    /// Far-LOD colour summary ([`brick_summary`]); computed while the cells
+    /// are still on the CPU so headers rebuilt later keep it.
+    pub summary: [u32; 2],
 }
 
 impl GpuBrickRecord {
@@ -28,10 +31,12 @@ impl GpuBrickRecord {
             debug_assert!(src < 256, "GPU atlas stores 8-bit block ids");
             *dst = src as u8;
         }
+        let mask = *brick.mask();
         Self {
             pos,
             revision: brick.revision(),
-            mask: *brick.mask(),
+            summary: brick_summary(&mask, &cells),
+            mask,
             cells: Some(Box::new(cells)),
         }
     }
@@ -39,6 +44,91 @@ impl GpuBrickRecord {
     pub fn payload_bytes(&self) -> u64 {
         brick_payload_bytes()
     }
+}
+
+/// Two most common ids in `counts` and the first one's share (0–255) of
+/// their combined count. `(0, 0, 0)` when nothing was counted.
+fn top_two(counts: &[u16; 256]) -> (u32, u32, u32) {
+    let (mut a, mut b) = (0usize, 0usize);
+    for id in 1..256 {
+        let c = counts[id];
+        if c > counts[a] {
+            b = a;
+            a = id;
+        } else if c > counts[b] && id != a {
+            b = id;
+        }
+    }
+    let (ca, cb) = (u32::from(counts[a]), u32::from(counts[b]));
+    if ca == 0 {
+        return (0, 0, 0);
+    }
+    let b = if cb == 0 { a } else { b };
+    let frac = (ca * 255 + (ca + cb) / 2) / (ca + cb).max(1);
+    (a as u32, b as u32, frac.min(255))
+}
+
+/// Far-LOD colour summary of one brick, packed for the GPU header
+/// (`aabb_min.w`, `aabb_max.w`). The far rings colour a whole brick (or a
+/// whole column) from these instead of probing cubes:
+///
+/// * word 0 — what you see from **above**: the two most common topmost
+///   block ids over the 64 cube columns (`a | b << 8`), `a`'s share
+///   (`<< 16`) and the share of cube columns that hold anything
+///   (coverage, `<< 24`; 255 = every column).
+/// * word 1 — what you see from the **side**: the two most common ids of
+///   the cubes among each column's top three that have air beside them
+///   inside the brick (stalks, walls; not flat ground) (`a | b << 8`),
+///   `a`'s share (`<< 16`) and relief (`<< 24`: 4 × that cube count,
+///   capped at 255; 0 ⇒ flat, nothing to see from the side).
+pub fn brick_summary(mask: &BrickMask, cells: &[u8; BRICK_VOXELS]) -> [u32; 2] {
+    let words = mask.words();
+    if words.iter().all(|&w| w == 0) {
+        return [0, 0];
+    }
+    let mut top = [0u16; 256];
+    let mut side = [0u16; 256];
+    let mut covered = 0u32;
+    let mut exposed = 0u32;
+    // Cubes with air on an x/z neighbour inside the brick, per layer.
+    let mut open = [0u64; 8];
+    const NOT_X0: u64 = 0xFEFE_FEFE_FEFE_FEFE;
+    const NOT_X7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    for (y, &w) in words.iter().enumerate() {
+        let solid_l = ((w << 1) & NOT_X0) | !NOT_X0; // neighbour at x-1 (edge ⇒ solid)
+        let solid_r = ((w >> 1) & NOT_X7) | !NOT_X7; // neighbour at x+1
+        let solid_n = (w >> 8) | (0xFFu64 << 56); // z+1
+        let solid_s = (w << 8) | 0xFF; // z-1
+        open[y] = w & !(solid_l & solid_r & solid_n & solid_s);
+    }
+    for xz in 0..64usize {
+        let mut seen = 0;
+        for y in (0..8usize).rev() {
+            if (words[y] >> xz) & 1 == 0 {
+                continue;
+            }
+            let id = cells[xz + 64 * y] as usize;
+            if seen == 0 {
+                top[id] += 1;
+                covered += 1;
+            }
+            if (open[y] >> xz) & 1 == 1 {
+                side[id] += 1;
+                exposed += 1;
+            }
+            seen += 1;
+            if seen == 3 {
+                break;
+            }
+        }
+    }
+    let (ta, tb, tf) = top_two(&top);
+    let (sa, sb, sf) = top_two(&side);
+    let cov = (covered * 255 + 32) / 64;
+    [
+        ta | tb << 8 | tf << 16 | cov << 24,
+        sa | sb << 8 | sf << 16 | (exposed * 4).min(255) << 24,
+    ]
 }
 
 /// Incremental upload batch drained from [`BrickMap`] dirty tracking.
@@ -291,13 +381,13 @@ impl GpuBrickHeader {
                 u32::from(aabb_min[0]),
                 u32::from(aabb_min[1]),
                 u32::from(aabb_min[2]),
-                0,
+                record.summary[0],
             ],
             aabb_max: [
                 u32::from(aabb_max[0]),
                 u32::from(aabb_max[1]),
                 u32::from(aabb_max[2]),
-                0,
+                record.summary[1],
             ],
         }
     }
@@ -309,6 +399,56 @@ mod header_size {
     #[test]
     fn gpu_brick_header_matches_wgsl() {
         assert_eq!(std::mem::size_of::<GpuBrickHeader>(), 112);
+    }
+
+    #[test]
+    fn summary_reads_top_and_side_ids() {
+        let mut mask = BrickMask::EMPTY;
+        let mut cells = [0u8; BRICK_VOXELS];
+        // Soil (id 3) floor at y = 0 everywhere; wheat (id 20) stalks of
+        // height 4 on a quarter of the columns.
+        for xz in 0..64usize {
+            mask.set(xz, true);
+            cells[xz] = 3;
+            if xz % 4 == 0 {
+                for y in 1..5usize {
+                    mask.set(xz + 64 * y, true);
+                    cells[xz + 64 * y] = 20;
+                }
+            }
+        }
+        let [top, side] = brick_summary(&mask, &cells);
+        assert_eq!(top & 0xFF, 3, "most columns show soil on top");
+        assert_eq!((top >> 8) & 0xFF, 20);
+        assert_eq!(top >> 24, 255, "every column is covered");
+        assert!(((top >> 16) & 0xFF) > 180);
+        // Side: only the stalks stand free; the soil floor is flat.
+        assert_eq!(side & 0xFF, 20);
+        assert_eq!((side >> 16) & 0xFF, 255);
+        assert_eq!(side >> 24, 192, "16 stalks × 3 exposed cubes × 4");
+        // Flat full brick: nothing to see from the side.
+        let full = BrickMask::FULL;
+        let [_, flat] = brick_summary(&full, &[7u8; BRICK_VOXELS]);
+        assert_eq!(flat, 0);
+        assert_eq!(brick_summary(&BrickMask::EMPTY, &cells), [0, 0]);
+    }
+
+    #[test]
+    fn summary_coverage_counts_columns() {
+        let mut mask = BrickMask::EMPTY;
+        let mut cells = [0u8; BRICK_VOXELS];
+        for xz in 0..16usize {
+            mask.set(xz + 64 * 7, true);
+            cells[xz + 64 * 7] = 9;
+        }
+        let [top, side] = brick_summary(&mask, &cells);
+        assert_eq!(top & 0xFF, 9);
+        assert_eq!((top >> 8) & 0xFF, 9, "single id repeats in slot b");
+        assert_eq!((top >> 16) & 0xFF, 255);
+        assert_eq!(top >> 24, 64, "16 of 64 columns");
+        // A 16-cube strip on row z = 0..1 stands free on its open side.
+        assert_eq!(side & 0xFF, 9);
+        assert!(side >> 24 > 0);
     }
 
     /// The bit-trick AABB matches a plain walk over every cube.

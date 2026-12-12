@@ -14,7 +14,7 @@ Default boot stays in one process **and one winit EventLoop**: short splash → 
 | **Continue** | Same walkable stub (newest-save not implemented yet) |
 | **Load Save** | Stub |
 | **Multiplayer** | Stub |
-| **Settings** | Video, Audio, and Controls. Changes apply immediately. Sliders apply on release. |
+| **Settings** | Video, LOD, Audio, and Controls. Changes apply immediately. Sliders apply on release. |
 | **Quit** | Exit |
 
 Navigate with **Up/Down** (or **W/S**) + **Enter**, or click. **Escape** / Quit exits. Timed/frame-limited runs skip the splash so CI captures the menu. The menu photo is `assets/ui/main_menu.jpg`, cover-scaled to the window.
@@ -43,6 +43,13 @@ voxel_game [OPTIONS]
 | `--regen-map` | Regenerate the farm instead of loading the stored one (it also rebuilds by itself when the generator or block table changed) |
 | `--test-map` | Build only the small landmarks region (spawn yard, tractor, silo, garage, a road) in seconds; never stored. For quick visual checks |
 | `--play-shots <DIR>` | After loading, a scripted tour writes PPM shots to DIR (spawn, each implement folded / unfolded, hitching and unfolding the plough, ploughing, sowing and fertilizing a strip, the worked strip) and exits. Works on software Vulkan |
+| `--far-lod on\|off` | Both far LODs (brick boxes + field proxy) for this run |
+| `--brick-lod on\|off` / `--field-proxy on\|off` | One far LOD at a time |
+| `--far-lod-distance <0.5–2>` / `--lod-distance <0.5–2>` / `--render-distance <0.5–2>` / `--render-scale <0.5–1>` | Same as the settings sliders |
+| `--lod-tint` | Tint pixels by LOD (blue 2×, green 4×, orange brick boxes, magenta field proxy) |
+| `--no-overlay` | Hide the F3 panel |
+| `--camera dx,dy,dz,yaw,pitch` | Free camera, meters from the spawn feet, degrees (implies `--walkable`) |
+| `--lod-shots <DIR>` (+ `--lod-views`, `--lod-configs`) | Far-LOD A/B tour: PPM + `lod_report.txt` timings, then exit (implies `--walkable`) |
 
 Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` for more log detail.
 
@@ -63,6 +70,28 @@ After the map loads, the window focuses and the mouse locks for interactive play
 **Render Scale** (Settings → Video, 50–100 %) traces the voxel world at a fraction of the window resolution and upscales with a light sharpen — the biggest GPU knob.
 
 The farm is 234 × 156 m (`walkable_test_01`); you spawn in the south-east farmyard facing north.
+
+### Launch arguments for quick tests (people and AI agents)
+
+Settings overrides apply to **this run only** and are never written to
+`settings.json` (any override, `--camera` or `--lod-shots` turns saving off,
+logged once as `settings not saved`). All runs below end on their own.
+
+| Goal | Command |
+|---|---|
+| Fast map (seconds), 640×360, no vsync | `voxel_game --walkable --test-map --no-vsync --width 640 --height 360 --seconds 20 --stats st.txt` |
+| A/B far LOD on vs off | same + `--far-lod off` (or `on`), compare `frame_ms avg` in `st.txt` |
+| See which LOD draws what | `--lod-tint` (blue 2×, green 4×, orange brick boxes, magenta field proxy) |
+| Look from somewhere else | `--camera 0,25,0,-45,-10` = 25 m above spawn, facing north-west, 10° down. Axes: +X east, +Y up, +Z north; yaw 0 north, 90 east |
+| Full A/B tour with shots + timings | `voxel_game --test-map --no-vsync --width 640 --height 360 --lod-shots out/` → `out/<view>_<config>.ppm`, `out/lod_report.txt` |
+| Shorter tour | add `--lod-views rise_25m,aerial_70m --lod-configs off,both,tint` |
+| Settings tab screenshot | `voxel_game --frames 60 --width 1280 --height 720 --ui-screen settings-lod --capture lod.ppm` |
+
+Tour views (offsets from spawn): `eye_north`, `eye_west` (standing), `rise_25m`
+(25 m up, NW), `aerial_70m` (70 m up, 20 m south). Configs: `off`, `boxes`,
+`proxy`, `both`, `tint`. On software Vulkan (lavapipe, Linux CI) a full tour
+takes ~5 min with `--test-map`; frame times are only comparable within one
+run. Captures are PPM; convert with any image tool.
 
 ### Owner PC / CI smoke
 

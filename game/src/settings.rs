@@ -20,6 +20,8 @@ pub const MAX_FOV: f32 = 84.0;
 pub enum SettingsCategory {
     #[default]
     Video,
+    /// Far LOD switches (brick boxes, field proxy, distance, debug tint).
+    Lod,
     Audio,
     Controls,
 }
@@ -494,7 +496,7 @@ pub struct GameSettings {
     pub fullscreen: bool,
     /// Vertical FOV in degrees. Clamped to [`DEFAULT_FOV`]..=[`MAX_FOV`].
     pub fov: f32,
-    /// 0.50–1.50. `1.0` keeps the current march far clip and LOD rings.
+    /// 0.50–2.00. `1.0` keeps the current march far clip and LOD rings.
     pub render_distance: f32,
     /// 0.50–2.00. Extra LOD ring scale on top of render distance.
     pub lod_distance: f32,
@@ -523,12 +525,32 @@ pub struct GameSettings {
     /// knob: 0.75 traces ~44% fewer rays.
     #[serde(default = "default_render_scale")]
     pub render_scale: f32,
+    /// Far LOD ring 3: distant bricks are drawn as one box each.
+    #[serde(default = "default_true")]
+    pub far_brick_lod: bool,
+    /// Far field proxy: distant fields / ground columns are one prism each.
+    #[serde(default = "default_true")]
+    pub field_proxy: bool,
+    /// 0.50–2.00: scales where the two far LODs start (1 = by pixel size).
+    #[serde(default = "default_one")]
+    pub far_lod_distance: f32,
+    /// Tints the picture by LOD ring (debug; see docs/research/FAR_LOD.md).
+    #[serde(default)]
+    pub lod_debug_tint: bool,
     /// Top compass and nearby gear marks. On by default.
     #[serde(default = "default_compass")]
     pub show_compass: bool,
 }
 
 fn default_render_scale() -> f32 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f32 {
     1.0
 }
 
@@ -557,6 +579,10 @@ impl Default for GameSettings {
             mouse_sensitivity: 1.0,
             binds: ControlBinds::default(),
             render_scale: 1.0,
+            far_brick_lod: true,
+            field_proxy: true,
+            far_lod_distance: 1.0,
+            lod_debug_tint: false,
             show_compass: true,
         }
     }
@@ -565,7 +591,8 @@ impl Default for GameSettings {
 impl GameSettings {
     pub fn clamp(&mut self) {
         self.fov = self.fov.clamp(DEFAULT_FOV, MAX_FOV);
-        self.render_distance = self.render_distance.clamp(0.50, 1.50);
+        self.render_distance = self.render_distance.clamp(0.50, 2.00);
+        self.far_lod_distance = snap_step(self.far_lod_distance, 0.50, 2.00, 0.05);
         self.lod_distance = self.lod_distance.clamp(0.50, 2.00);
         self.render_scale = snap_step(self.render_scale, 0.50, 1.00, 0.05);
         self.shadow_distance = snap_step(self.shadow_distance, 0.50, 2.00, 0.05);
@@ -586,6 +613,15 @@ impl GameSettings {
 
     pub fn shadow_technique(&self) -> ShadowTechnique {
         ShadowTechnique::parse(&self.shadow_technique).unwrap_or(ShadowTechnique::Cascades)
+    }
+
+    /// Far LOD switches for the marcher.
+    pub fn far_lod(&self) -> voxel_march::FarLod {
+        voxel_march::FarLod {
+            brick_boxes: self.far_brick_lod,
+            field_proxy: self.field_proxy,
+            distance_scale: self.far_lod_distance,
+        }
     }
 
     pub fn shadow_quality(&self) -> ShadowQuality {
@@ -611,6 +647,10 @@ impl GameSettings {
     }
 
     pub fn save(&self) {
+        if NO_SAVE.load(std::sync::atomic::Ordering::Relaxed) {
+            log::info!("settings not saved: launched with settings overrides");
+            return;
+        }
         let path = settings_path();
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -663,6 +703,83 @@ fn config_dir() -> PathBuf {
 }
 
 /// Test helper: round-trip through a temp file.
+/// Set when the CLI overrides settings: the run must not overwrite the
+/// player's `settings.json` with test values.
+pub static NO_SAVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Launch-argument overrides (`--far-lod`, `--render-scale`, …) applied on
+/// top of the loaded `settings.json` for this run only. See game/README.md
+/// "Launch arguments for quick tests".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettingsOverrides {
+    pub far_brick_lod: Option<bool>,
+    pub field_proxy: Option<bool>,
+    pub far_lod_distance: Option<f32>,
+    pub lod_debug_tint: Option<bool>,
+    pub render_distance: Option<f32>,
+    pub lod_distance: Option<f32>,
+    pub render_scale: Option<f32>,
+    pub show_overlay: Option<bool>,
+}
+
+/// Overrides from the command line (set once at startup).
+pub static OVERRIDES: std::sync::OnceLock<SettingsOverrides> = std::sync::OnceLock::new();
+
+impl SettingsOverrides {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Writes every given value into `s` and re-clamps.
+    pub fn apply(&self, s: &mut GameSettings) {
+        if let Some(v) = self.far_brick_lod {
+            s.far_brick_lod = v;
+        }
+        if let Some(v) = self.field_proxy {
+            s.field_proxy = v;
+        }
+        if let Some(v) = self.far_lod_distance {
+            s.far_lod_distance = v;
+        }
+        if let Some(v) = self.lod_debug_tint {
+            s.lod_debug_tint = v;
+        }
+        if let Some(v) = self.render_distance {
+            s.render_distance = v;
+        }
+        if let Some(v) = self.lod_distance {
+            s.lod_distance = v;
+        }
+        if let Some(v) = self.render_scale {
+            s.render_scale = v;
+        }
+        if let Some(v) = self.show_overlay {
+            s.show_overlay = v;
+        }
+        s.clamp();
+    }
+}
+
+/// Parses `on|off|true|false|1|0`.
+pub fn parse_on_off(flag: &str, value: &str) -> Result<bool, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Ok(true),
+        "off" | "false" | "0" | "no" => Ok(false),
+        _ => Err(format!("{flag} expected on|off, got {value:?}")),
+    }
+}
+
+/// Parses a number in `min..=max`.
+pub fn parse_ranged(flag: &str, value: &str, min: f32, max: f32) -> Result<f32, String> {
+    let v: f32 = value
+        .parse()
+        .map_err(|_| format!("{flag} needs a number, got {value:?}"))?;
+    if !(min..=max).contains(&v) {
+        return Err(format!("{flag} must be in {min}..={max}, got {v}"));
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 pub fn save_to(settings: &GameSettings, path: &std::path::Path) {
     let _ = fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
@@ -689,6 +806,48 @@ mod tests {
         assert_eq!(s.mouse_sensitivity, 1.0);
         assert_eq!(s.binds.key(BindAction::MoveForward), KeyCode::KeyW);
         assert_eq!(s.binds.key(BindAction::Pause), KeyCode::Escape);
+        assert!(s.far_brick_lod && s.field_proxy && !s.lod_debug_tint);
+        assert_eq!(s.far_lod_distance, 1.0);
+    }
+
+    #[test]
+    fn overrides_apply_and_clamp() {
+        let o = SettingsOverrides {
+            far_brick_lod: Some(false),
+            field_proxy: Some(false),
+            far_lod_distance: Some(1.5),
+            lod_debug_tint: Some(true),
+            render_scale: Some(0.5),
+            ..SettingsOverrides::default()
+        };
+        assert!(!o.is_empty());
+        let mut s = GameSettings::default();
+        o.apply(&mut s);
+        assert!(!s.far_brick_lod && !s.field_proxy && s.lod_debug_tint);
+        assert_eq!(s.far_lod_distance, 1.5);
+        assert_eq!(s.render_scale, 0.5);
+        assert_eq!(s.fov, DEFAULT_FOV, "untouched fields stay");
+        assert!(SettingsOverrides::default().is_empty());
+        assert!(parse_on_off("--x", "ON").unwrap());
+        assert!(parse_on_off("--x", "maybe").is_err());
+        assert!(parse_ranged("--x", "3", 0.5, 2.0).is_err());
+        assert_eq!(parse_ranged("--x", "1.25", 0.5, 2.0).unwrap(), 1.25);
+    }
+
+    #[test]
+    fn old_settings_files_get_far_lod_defaults() {
+        let mut v = serde_json::to_value(GameSettings::default()).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        for k in [
+            "far_brick_lod",
+            "field_proxy",
+            "far_lod_distance",
+            "lod_debug_tint",
+        ] {
+            obj.remove(k);
+        }
+        let s: GameSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(s, GameSettings::default());
     }
 
     #[test]
@@ -716,7 +875,7 @@ mod tests {
         };
         s.clamp();
         assert_eq!(s.fov, MAX_FOV);
-        assert_eq!(s.render_distance, 1.50);
+        assert_eq!(s.render_distance, 2.00);
         let mut shadow = GameSettings {
             shadow_distance: 9.0,
             hq_close_shadow: 40,

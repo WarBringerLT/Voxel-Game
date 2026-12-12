@@ -276,6 +276,7 @@ impl Simulation for BootSim {
                     let interact = !play.map_view.open
                         && step.input.key_pressed(binds.key(BindAction::Interact));
                     play.prompt = None;
+                    crate::lod_shots::tick(step, &self.settings);
                     let scripted = crate::shots::tick(
                         step,
                         play.time,
@@ -403,7 +404,9 @@ impl Simulation for BootSim {
             SessionMode::Walkable(play) => {
                 let pose = play.player.camera_pose();
                 let settings = self.settings.lock().map(|s| s.clone()).unwrap_or_default();
-                let camera = if play.machinery.tractor.occupied {
+                let camera = if let Some(cam) = crate::lod_shots::camera_override() {
+                    cam.snapshot(play.spawn.0)
+                } else if play.machinery.tractor.occupied {
                     play.machinery.tractor.camera(&play.world)
                 } else {
                     CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch)
@@ -644,6 +647,10 @@ pub fn run_boot(
     let surface_size = Arc::new(Mutex::new((config.width.max(1), config.height.max(1))));
     let mut loaded = GameSettings::load();
     loaded.shadow_technique = shadow.as_str().into();
+    if let Some(o) = crate::settings::OVERRIDES.get() {
+        o.apply(&mut loaded);
+        log::info!("settings overrides from launch arguments: {o:?}");
+    }
     let settings = Arc::new(Mutex::new(loaded));
 
     let (upload_tx, upload_rx) = upload_channel();

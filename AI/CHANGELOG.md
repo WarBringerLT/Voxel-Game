@@ -456,6 +456,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `--play-shots <dir>` scripted visual tour (works on lavapipe).
 - Branch: `claude/half-map-vehicles-minimap`
 
+## 2026-12-12 — Far LOD: brick boxes + field proxy, LOD settings tab, test launch args
+
+- `voxel-upload`: `brick_summary` (top / side ids, coverage, relief) in header spare words `aabb_min.w` / `aabb_max.w`.
+- `voxel-march`: ring 3 (8× brick boxes) and the field proxy (heightfield-safe columns as one prism; `ColumnSkip::overhang`, GPU min word biased by `PROXY_SAFE_BIAS`). Footprint-based start distances (`FarLod`), `FrameUniforms` 288 → 304 B, LOD debug tint (`debug_mode` 2). `shade()` now has one `sun_visibility` call site (near/far surfaces split into `near_surface` / `far_albedo`); two call sites crashed lavapipe.
+- `voxel_game`: Settings → **LOD** tab; Render Distance to 200 %; launch args `--far-lod`, `--brick-lod`, `--field-proxy`, `--far-lod-distance`, `--lod-tint`, `--render-distance`, `--lod-distance`, `--render-scale`, `--no-overlay`, `--camera`, `--lod-shots` (+ `--lod-views`, `--lod-configs`), `--ui-screen settings-lod`. Overrides never write `settings.json`.
+- Docs: `docs/research/FAR_LOD.md`, game README "Launch arguments for quick tests", SETTINGS LOD table, D41.
+
 ## 2026-12-12 — Flowers, field HUD, compass, README
 
 - Wildflowers are short stemmed plants with a small bloom, a contrasting center, and one or two leaves. Height, color (red, blue, yellow, white) and bloom shape vary. Generator version 10. New walk-through blocks `flower_yellow` 49 and `flower_white` 50.

@@ -218,6 +218,8 @@ impl MarchOverlayRenderer {
         self.march
             .set_shadow_distance_scale(settings.shadow_distance);
         self.march.set_hq_shadow_level(settings.hq_close_shadow);
+        self.march.set_far_lod(settings.far_lod());
+        self.march.set_lod_debug(settings.lod_debug_tint);
         self.shadow_technique
             .store(settings.shadow_technique().pack(), Ordering::Relaxed);
     }

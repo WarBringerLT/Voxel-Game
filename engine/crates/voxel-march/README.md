@@ -63,4 +63,14 @@ app::run(config, sim, move |surface: &SurfaceInfo<'_>| {
 
 See crate-root rustdoc for [`MarchView`], [`MarchHudCounters`], [`SkipFlags`], [`LodConfig`], [`ShadowTechnique`], and CPU [`trace_brick_map`].
 
+## Far LOD (ring 3 + field proxy)
+
+| Piece | Behaviour |
+|---|---|
+| Ring 3 (8×) | Past ~4 cubes/pixel a brick is its tight solid AABB, coloured from the header summary (no cube DDA). Bricks with < 16 solid cubes are see-through |
+| Field proxy | Past ~5 cubes/pixel (±8 % per column) heightfield-safe brick columns (`ColumnSkip::overhang ≤ 16`) are one prism from column min to max; no page probes while marching |
+| API | `MarchRenderer::set_far_lod(FarLod)`, `set_lod_debug(bool)` (`debug_mode` 2 tint) |
+
+Details and numbers: [docs/research/FAR_LOD.md](../../../docs/research/FAR_LOD.md).
+
 **Non-scope here:** LOD rings 2–3 (4× / heightfield), debris (E09). Upload caps: `voxel-upload`.
