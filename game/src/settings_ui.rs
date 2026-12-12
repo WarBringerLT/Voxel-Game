@@ -269,6 +269,8 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
         SettingsCategory::Video => 14,
+        // Brick boxes, field proxy, far LOD distance, debug tint, Back.
+        SettingsCategory::Lod => 5,
         SettingsCategory::Audio => 5,
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
@@ -323,6 +325,7 @@ pub fn row_height(category: SettingsCategory) -> f32 {
         SettingsCategory::Controls => 26.0,
         // Fourteen video rows need a tighter pitch so Back stays on the board.
         SettingsCategory::Video => 28.0,
+        SettingsCategory::Lod => 40.0,
         SettingsCategory::Audio => 40.0,
     }
 }
