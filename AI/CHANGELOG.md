@@ -455,3 +455,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - **Rendering:** the march writes reverse-Z depth; vehicles raster after it with depth test + contact shadow; Render Scale setting (50–100 %) with sharpened upscale; CPU cell mirror released after upload (−1.2 GB RAM).
 - `--play-shots <dir>` scripted visual tour (works on lavapipe).
 - Branch: `claude/half-map-vehicles-minimap`
+
+## 2026-12-12 — Flowers, field HUD, compass, README
+
+- Wildflowers are short stemmed plants with a small bloom, a contrasting center, and one or two leaves. Height, color (red, blue, yellow, white) and bloom shape vary. Generator version 10. New walk-through blocks `flower_yellow` 49 and `flower_white` 50.
+- Play HUD shows field crop, stage `n of m`, fertilized state and a grow estimate when looking at or standing on a field. Nickname and money sit top-left. A top compass is on by default, toggleable in Settings → Video, and marks the tractor and implements.
+- Sparse verge stones and a small yard woodpile. Ground, trees and menus unchanged.
+- Root README rewritten to the current game.
+- Branch: `cursor/flowers-hud-readme-4e20`

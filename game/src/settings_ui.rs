@@ -267,7 +267,7 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
-        SettingsCategory::Video => 13,
+        SettingsCategory::Video => 14,
         SettingsCategory::Audio => 5,
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
@@ -313,8 +313,8 @@ fn row_top(category: SettingsCategory, by: f32) -> f32 {
 pub fn row_height(category: SettingsCategory) -> f32 {
     match category {
         SettingsCategory::Controls => 26.0,
-        // Thirteen video rows need a tighter pitch so Back stays on the board.
-        SettingsCategory::Video => 30.0,
+        // Fourteen video rows need a tighter pitch so Back stays on the board.
+        SettingsCategory::Video => 28.0,
         SettingsCategory::Audio => 40.0,
     }
 }
@@ -625,6 +625,7 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
                 settings.shadow_quality = crate::settings::shadow_quality_key(next).into();
             }
             10 => settings.show_overlay = !settings.show_overlay,
+            12 => settings.show_compass = !settings.show_compass,
             _ => {}
         },
         SettingsCategory::Audio => {}

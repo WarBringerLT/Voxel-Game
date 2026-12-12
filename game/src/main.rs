@@ -9,6 +9,7 @@
 //! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
 mod drive;
+mod field_hud;
 mod hud;
 mod loading;
 mod machinery;
@@ -16,6 +17,7 @@ mod map_ui;
 mod menu;
 mod overlay;
 mod pause;
+mod profile;
 mod session;
 mod settings;
 mod settings_ui;

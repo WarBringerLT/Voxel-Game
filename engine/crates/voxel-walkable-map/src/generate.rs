@@ -107,6 +107,8 @@ struct Palette {
     wheat_stem: u16,
     flower_red: u16,
     flower_blue: u16,
+    flower_yellow: u16,
+    flower_white: u16,
     vine: u16,
     leaves: u16,
     log: u16,
@@ -150,6 +152,8 @@ impl Palette {
             wheat_stem: id("crop_gold"),
             flower_red: id("flower_red"),
             flower_blue: id("flower_blue"),
+            flower_yellow: id("flower_yellow"),
+            flower_white: id("flower_white"),
             vine: id("vine_green"),
             leaves: id("leaves"),
             log: id("wood_log"),
@@ -200,12 +204,14 @@ impl Palette {
 
     /// Plants the player walks through (movement ignores them; they still
     /// render and are cuttable).
-    fn flora(&self) -> [u16; 20] {
+    fn flora(&self) -> [u16; 22] {
         [
             self.scrub,
             self.vine,
             self.flower_red,
             self.flower_blue,
+            self.flower_yellow,
+            self.flower_white,
             self.wheat_head,
             self.wheat_stem,
             self.leaves,
@@ -879,17 +885,13 @@ impl Column {
         self.stem_h = h;
     }
 
-    fn flower(&mut self, p: &Palette, stem_h: i32, pick: f32) {
+    /// Flower columns keep a short vine so the ground pass stays cheap.
+    /// [`plant_flowers`] replaces that stub with a stem, bloom, center and leaves.
+    fn flower(&mut self, p: &Palette, stem_h: i32, _pick: f32) {
         self.stem = p.vine;
-        self.stem_h = stem_h;
-        self.head = if pick < 0.45 {
-            p.flower_red
-        } else if pick < 0.8 {
-            p.flower_blue
-        } else {
-            p.wheat_head
-        };
-        self.head_h = 2;
+        self.stem_h = stem_h.max(1);
+        self.head = p.vine;
+        self.head_h = 0;
     }
 }
 
@@ -1833,6 +1835,178 @@ fn build_garage(world: &mut BrickMap, p: &Palette, y0: i32) -> GarageDoorSpec {
     spec
 }
 
+/// True when this column rolled a wildflower in [`column`].
+fn flower_roll(f: &Fields, x: i32, z: i32) -> bool {
+    let h = |salt| hash01(x, 0, z, salt);
+    match f.surface(x, z) {
+        Surface::Wood => h(10) >= 0.18 && h(10) < 0.182,
+        Surface::Margin => h(14) < 0.007,
+        _ => false,
+    }
+}
+
+fn put_flora(world: &mut BrickMap, x: i32, y: i32, z: i32, id: BlockId) {
+    let pos = VoxelPos::new(x, y, z);
+    if world.is_solid_at(pos) {
+        return;
+    }
+    region::set(world, pos, id);
+}
+
+/// A side leaf may replace a grass blade, but never ground, crops, or a bloom.
+fn put_leaf(world: &mut BrickMap, x: i32, y: i32, z: i32, id: BlockId) {
+    let pos = VoxelPos::new(x, y, z);
+    let here = world.get(pos);
+    if here != AIR && here != id {
+        let table = voxel_blocks::BlockTable::builtin();
+        let vine = table.by_name("vine_green").map(|b| b.id);
+        let scrub = table.by_name("scrub").map(|b| b.id);
+        if Some(here) != vine && Some(here) != scrub {
+            return;
+        }
+    }
+    region::set(world, pos, id);
+}
+
+/// Minecraft-like wildflowers: varied stem, a small bloom, a visible center,
+/// and one or two leaves. Sparse enough to scatter on the 3060.
+fn plant_flowers(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
+    for &[x0, z0, x1, z1] in region.rects() {
+        for z in z0..z1 {
+            for x in x0..x1 {
+                if !flower_roll(f, x, z) {
+                    continue;
+                }
+                let top = f.ground_top(x, z);
+                // Clear the cheap vine stub left by the ground pass.
+                for y in (top + 1)..=(top + 12) {
+                    let pos = VoxelPos::new(x, y, z);
+                    let id = world.get(pos);
+                    if id == p.vine
+                        || id == p.flower_red
+                        || id == p.flower_blue
+                        || id == p.wheat_head
+                    {
+                        region::set(world, pos, AIR);
+                    }
+                }
+                let pick = hash01(x, 1, z, 16);
+                let shape = hash01(x, 2, z, 31);
+                // Stems clear the margin grass (tufts reach about 6 cubes) so
+                // the bloom, center and leaves stay visible above the lawn.
+                let (petal, center, stem_h, leaves) = if pick < 0.34 {
+                    // Short poppy.
+                    (p.flower_red, p.flower_yellow, 6 + (shape * 3.0) as i32, 1)
+                } else if pick < 0.62 {
+                    // Taller cornflower.
+                    (p.flower_blue, p.flower_white, 9 + (shape * 4.0) as i32, 2)
+                } else if pick < 0.82 {
+                    // Buttercup, just above the grass.
+                    (p.flower_yellow, p.flower_red, 5 + (shape * 2.0) as i32, 1)
+                } else {
+                    // Daisy.
+                    (p.flower_white, p.flower_yellow, 7 + (shape * 3.0) as i32, 2)
+                };
+                for i in 1..=stem_h {
+                    put_flora(world, x, top + i, z, p.vine);
+                }
+                let bloom_y = top + stem_h + 1;
+                // Small plus bloom with a contrasting center on top.
+                put_flora(world, x, bloom_y, z, petal);
+                if shape > 0.35 {
+                    put_flora(world, x + 1, bloom_y, z, petal);
+                    put_flora(world, x - 1, bloom_y, z, petal);
+                }
+                if shape > 0.7 {
+                    put_flora(world, x, bloom_y, z + 1, petal);
+                }
+                put_flora(world, x, bloom_y + 1, z, center);
+
+                // Leaves sit above the trimmed fringe, below the bloom, in the
+                // brighter leaf green. Each leaf is a short blade with a droop
+                // at the tip so it reads as a leaf, not another grass cube.
+                let leaf_y = top + (stem_h / 2).max(4);
+                let dir = if hash01(x, 3, z, 32) < 0.5 { 1 } else { -1 };
+                put_leaf(world, x + dir, leaf_y, z, p.leaves);
+                put_leaf(world, x + dir * 2, leaf_y, z, p.leaves);
+                put_leaf(world, x + dir * 2, leaf_y - 1, z, p.leaves);
+                if leaves > 1 {
+                    put_leaf(world, x, leaf_y + 1, z - dir, p.leaves);
+                    put_leaf(world, x, leaf_y + 1, z - dir * 2, p.leaves);
+                    put_leaf(world, x, leaf_y, z - dir * 2, p.leaves);
+                }
+                // Clear blades out to the leaf tips so the leaves sit in open
+                // air. Ground tops stay.
+                trim_blades_beside_flower(world, f, p, x, z);
+            }
+        }
+    }
+}
+
+/// Cut neighboring grass blades down to two cubes so a flower stem and its
+/// leaves read above the lawn. Does not change the ground block.
+fn trim_blades_beside_flower(world: &mut BrickMap, f: &Fields, p: &Palette, x: i32, z: i32) {
+    for dz in -2..=2 {
+        for dx in -2..=2 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let nx = x + dx;
+            let nz = z + dz;
+            if flower_roll(f, nx, nz) {
+                continue;
+            }
+            let top = f.ground_top(nx, nz);
+            // Leave a two-cube fringe. Anything taller hides a leaf tip.
+            for y in (top + 3)..=(top + 14) {
+                let pos = VoxelPos::new(nx, y, nz);
+                let id = world.get(pos);
+                if id == p.vine || id == p.scrub {
+                    region::set(world, pos, AIR);
+                }
+            }
+        }
+    }
+}
+
+/// Sparse stones on the verge. Does not touch road, plot, or yard ground.
+fn scatter_verge_pebbles(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
+    for &[x0, z0, x1, z1] in region.rects() {
+        for z in (z0..z1).step_by(3) {
+            for x in (x0..x1).step_by(3) {
+                if !matches!(f.surface(x, z), Surface::Verge) {
+                    continue;
+                }
+                if hash01(x, 4, z, 140) > 0.045 {
+                    continue;
+                }
+                let y = f.ground_top(x, z) + 1;
+                let pos = VoxelPos::new(x, y, z);
+                if world.get(pos) == AIR {
+                    region::set(world, pos, p.stone);
+                }
+            }
+        }
+    }
+}
+
+/// A small woodpile beside the machine shed. Yard gravel and buildings stay.
+fn place_yard_woodpile(world: &mut BrickMap, p: &Palette, y0: i32) {
+    let x0 = SHED.0 - 28;
+    let z0 = SHED.2 + 18;
+    for row in 0..3 {
+        for col in 0..5 {
+            let h = 3 - row;
+            for dy in 0..h {
+                let pos = VoxelPos::new(x0 + col * 4, y0 + 1 + dy + row, z0 + row * 3);
+                if !world.is_solid_at(pos) {
+                    region::set(world, pos, p.log);
+                }
+            }
+        }
+    }
+}
+
 /// Sparse noclipped bushes on margins and woodland edges.
 fn plant_bushes(world: &mut BrickMap, f: &Fields, p: &Palette) {
     let step = 220;
@@ -2111,6 +2285,9 @@ fn build_region(
     progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
     plant_bushes(&mut world, &f, &p);
+    plant_flowers(&mut world, &f, &p, &region);
+    scatter_verge_pebbles(&mut world, &f, &p, &region);
+    place_yard_woodpile(&mut world, &p, y0);
     progress(BuildStage::Trees, 1.0);
 
     // Probes for tests: the main road's carriageway (off the centre dashes)

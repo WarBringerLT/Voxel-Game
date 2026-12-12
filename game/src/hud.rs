@@ -10,6 +10,7 @@ const RED: [f32; 4] = [0.95, 0.22, 0.14, 1.0];
 const AMBER: [f32; 4] = [1.0, 0.70, 0.12, 1.0];
 const GREEN: [f32; 4] = [0.40, 0.86, 0.42, 1.0];
 const PANEL: [f32; 4] = [0.04, 0.035, 0.03, 0.72];
+const COMPASS_PANEL: [f32; 4] = [0.05, 0.045, 0.04, 0.92];
 
 /// Dial sweep: 225° clockwise from lower-left (screen angles, y down).
 const SWEEP_START: f32 = std::f32::consts::PI * 0.75;
@@ -350,6 +351,115 @@ pub fn draw_implement_hud(
         let c = if i == keys_row { DIM } else { INK };
         ui.text(false, 15.0 * k, x + pad, ty, r, c);
         ty += line;
+    }
+}
+
+/// Nickname and money, top-left under the perf overlay.
+pub fn draw_identity(ui: &mut UiDraw, screen: (u32, u32), name: &str, money: &str) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let x = 18.0 * k;
+    let y = 78.0 * k;
+    let w = 220.0 * k;
+    ui.rect(x, y, w, 52.0 * k, PANEL);
+    ui.text(true, 16.0 * k, x + 12.0 * k, y + 6.0 * k, name, INK);
+    ui.text(false, 15.0 * k, x + 12.0 * k, y + 28.0 * k, money, AMBER);
+}
+
+/// Top-of-screen compass. Marks are gear the farm already has.
+pub fn draw_compass(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    yaw: f32,
+    marks: &[crate::field_hud::CompassMark],
+) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let w = 460.0 * k;
+    let h = 36.0 * k;
+    let x = screen.0 as f32 * 0.5 - w * 0.5;
+    let y = 14.0 * k;
+    ui.rect(x, y, w, h, COMPASS_PANEL);
+    let mid = x + w * 0.5;
+    // Heading strip: N at yaw 0 (+Z). Always draw the nearest cardinal so a
+    // heading between two marks still shows a letter.
+    let heading = yaw;
+    let mut nearest = ("N", f32::MAX);
+    for (label, angle) in [
+        ("N", 0.0),
+        ("E", std::f32::consts::FRAC_PI_2),
+        ("S", std::f32::consts::PI),
+        ("W", -std::f32::consts::FRAC_PI_2),
+    ] {
+        let mut rel = angle - heading;
+        while rel > std::f32::consts::PI {
+            rel -= std::f32::consts::TAU;
+        }
+        while rel < -std::f32::consts::PI {
+            rel += std::f32::consts::TAU;
+        }
+        if rel.abs() < nearest.1 {
+            nearest = (label, rel.abs());
+        }
+        if rel.abs() > 1.15 {
+            continue;
+        }
+        let px = mid + rel / 1.15 * (w * 0.46);
+        let size = (18.0 * k).max(12.0);
+        let tw = ui.text_width(true, size, label);
+        ui.text(true, size, px - tw * 0.5, y + 4.0 * k, label, INK);
+    }
+    if nearest.1 > 1.15 {
+        let size = (18.0 * k).max(12.0);
+        let tw = ui.text_width(true, size, nearest.0);
+        ui.text(true, size, mid - tw * 0.5, y + 4.0 * k, nearest.0, INK);
+    }
+    // Heading tick sits under the letters so it does not cut through N.
+    ui.rect(mid - 1.0, y + h * 0.62, 2.0, h * 0.32, AMBER);
+    for mark in marks {
+        let px = mid + mark.bearing / 1.15 * (w * 0.46);
+        let tw = ui.text_width(true, 13.0 * k, mark.label);
+        ui.text(
+            true,
+            13.0 * k,
+            px - tw * 0.5,
+            y + 20.0 * k,
+            mark.label,
+            GREEN,
+        );
+    }
+}
+
+/// Field card while looking at or standing on a field.
+pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_hud::FieldHud) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let w = 250.0 * k;
+    let h = 108.0 * k;
+    let x = 18.0 * k;
+    let y = 142.0 * k;
+    ui.rect(x, y, w, h, PANEL);
+    ui.text(true, 17.0 * k, x + 12.0 * k, y + 8.0 * k, &field.crop, INK);
+    let fert = if field.fertilized {
+        "Fertilized"
+    } else {
+        "Not fertilized"
+    };
+    let rows = [
+        format!("Stage     {}", field.stage),
+        fert.to_string(),
+        format!("Grow      {}", field.eta),
+    ];
+    for (i, row) in rows.iter().enumerate() {
+        ui.text(
+            false,
+            14.0 * k,
+            x + 12.0 * k,
+            y + 34.0 * k + i as f32 * 22.0 * k,
+            row,
+            if i == 1 && field.fertilized {
+                GREEN
+            } else {
+                INK
+            },
+        );
     }
 }
 

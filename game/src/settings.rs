@@ -523,10 +523,17 @@ pub struct GameSettings {
     /// knob: 0.75 traces ~44% fewer rays.
     #[serde(default = "default_render_scale")]
     pub render_scale: f32,
+    /// Top compass and nearby gear marks. On by default.
+    #[serde(default = "default_compass")]
+    pub show_compass: bool,
 }
 
 fn default_render_scale() -> f32 {
     1.0
+}
+
+fn default_compass() -> bool {
+    true
 }
 
 impl Default for GameSettings {
@@ -550,6 +557,7 @@ impl Default for GameSettings {
             mouse_sensitivity: 1.0,
             binds: ControlBinds::default(),
             render_scale: 1.0,
+            show_compass: true,
         }
     }
 }
@@ -677,6 +685,7 @@ mod tests {
         assert_eq!(s.hq_close_shadow, 1);
         assert_eq!(s.max_fps, 0);
         assert!(s.show_overlay);
+        assert!(s.show_compass);
         assert_eq!(s.mouse_sensitivity, 1.0);
         assert_eq!(s.binds.key(BindAction::MoveForward), KeyCode::KeyW);
         assert_eq!(s.binds.key(BindAction::Pause), KeyCode::Escape);

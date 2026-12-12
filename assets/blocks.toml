@@ -65,4 +65,6 @@ blocks = [
   { id = 46, name = "soil_seed_row",    base_color = "#40291A", flags = ["SOLID", "REPLACEABLE"], mass_g = 1150, sell_price = 0 },
   { id = 47, name = "soil_fertilized",  base_color = "#2F2318", flags = ["SOLID", "REPLACEABLE"], mass_g = 1200, sell_price = 0 },
   { id = 48, name = "fertilizer_granule", base_color = "#E2DED0", flags = ["SOLID", "REPLACEABLE"], mass_g = 1000, sell_price = 0 },
+  { id = 49, name = "flower_yellow",   base_color = "#E8C43A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
+  { id = 50, name = "flower_white",    base_color = "#F4F0E4", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
 ]
