@@ -46,6 +46,7 @@ struct PlaySnapshot {
     map_view: MapView,
     markers: MapMarkers,
     tractor: voxel_vehicle::VehicleState,
+    extra_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
     implements: Vec<voxel_vehicle::ImplementState>,
     implement_hud: Option<crate::machinery::ImplementHud>,
     notice: Option<String>,
@@ -58,6 +59,8 @@ struct PlaySnapshot {
     time: f32,
     nickname: String,
     money: String,
+    money_pence: i64,
+    shop: crate::shop::ShopUi,
     field: Option<crate::field_hud::FieldHud>,
     compass: Vec<crate::field_hud::CompassMark>,
 }
@@ -99,6 +102,7 @@ struct WalkablePlay {
     time: f32,
     nickname: String,
     money_pence: i64,
+    shop: crate::shop::ShopUi,
 }
 
 struct BootSim {
@@ -113,6 +117,7 @@ struct BootSim {
     allow_mouse_lock: bool,
     pause_shot: bool,
     surface_size: Arc<Mutex<(u32, u32)>>,
+    shop_capture_requested: bool,
 }
 
 impl BootSim {
@@ -190,6 +195,7 @@ impl Simulation for BootSim {
                         time: 0.0,
                         nickname: crate::profile::nickname(),
                         money_pence: crate::profile::money_pence(),
+                        shop: crate::shop::ShopUi::default(),
                     }));
                 }
             }
@@ -199,10 +205,32 @@ impl Simulation for BootSim {
                 }
                 if !play.entered {
                     play.entered = true;
-                    if self.allow_mouse_lock && !play.pause.open {
+                    if let Some(kind) = crate::shop::SHOP_SHOT.get().copied() {
+                        let stand = kind.stand();
+                        play.player = PlayerController::with_default_config(stand.feet, stand.yaw);
+                        play.player.snap_to_world(&play.world);
+                        play.streamer
+                            .update(&play.world, play.player.feet_position());
+                        play.shop.open_shop(kind);
+                        step.app.request_focus();
+                        step.app.set_cursor_captured(false);
+                        log::info!("Shop capture: {} at {:?}", kind.title(), stand.feet);
+                    } else if self.allow_mouse_lock && !play.pause.open {
                         step.app.request_focus();
                         step.app.set_cursor_captured(true);
                         log::info!("Map loaded: focused window and locked mouse");
+                    }
+                }
+                if crate::shop::SHOP_SHOT.get().is_some()
+                    && play.time >= 1.2
+                    && play.shop.open.is_some()
+                    && !step.app.capture_pending()
+                    && !self.shop_capture_requested
+                {
+                    if let Some(path) = crate::shop::SHOP_CAPTURE.get() {
+                        self.shop_capture_requested = true;
+                        step.app.capture_next_frame(path.clone());
+                        log::info!("Shop buy screen capture → {path}");
                     }
                 }
                 let (binds, sensitivity) = self
@@ -214,7 +242,7 @@ impl Simulation for BootSim {
                 // Full map (M): opens over play, frees the mouse; M or Esc
                 // closes it (Esc does not also open pause).
                 let mut map_consumed_esc = false;
-                if !play.pause.open {
+                if !play.pause.open && play.shop.open.is_none() {
                     let toggle = step.input.key_pressed(binds.key(BindAction::Map));
                     let esc = step.input.key_pressed(binds.key(BindAction::Pause));
                     if toggle || (esc && play.map_view.open) {
@@ -251,7 +279,7 @@ impl Simulation for BootSim {
                     &self.overlay_enabled,
                     &self.heatmap_enabled,
                     &self.shadow_technique,
-                    play.pause.open || play.map_view.open,
+                    play.pause.open || play.map_view.open || play.shop.open.is_some(),
                     &binds,
                 );
                 play.player.set_mouse_sensitivity_scale(sensitivity);
@@ -261,7 +289,7 @@ impl Simulation for BootSim {
                     if settings.show_overlay != before {
                         settings.save();
                     }
-                    if !map_consumed_esc {
+                    if !map_consumed_esc && play.shop.open.is_none() {
                         match play.pause.tick(step, &mut settings, self.allow_mouse_lock) {
                             PauseOutcome::MainMenu => leave_to_menu = true,
                             PauseOutcome::Quit => step.app.request_exit(),
@@ -270,11 +298,30 @@ impl Simulation for BootSim {
                     }
                 }
                 if !play.pause.open {
+                    if let Ok(size) = self.surface_size.lock() {
+                        play.shop.surface = *size;
+                    }
+                    if play.shop.open.is_some() {
+                        if self.allow_mouse_lock {
+                            step.app.set_cursor_captured(false);
+                        }
+                        let (tick, next) =
+                            play.shop
+                                .tick(step, &binds, play.money_pence, &mut play.machinery);
+                        play.money_pence = next;
+                        if matches!(tick, crate::shop::ShopTick::Bought) {
+                            play.machinery.settle_bought(&play.world);
+                        }
+                        if matches!(tick, crate::shop::ShopTick::Closed) && self.allow_mouse_lock {
+                            step.app.set_cursor_captured(true);
+                        }
+                    }
                     let mut input = player_input_from_step(step, &binds);
-                    if play.map_view.open {
+                    if play.map_view.open || play.shop.open.is_some() {
                         input = voxel_player::PlayerInput::default();
                     }
                     let interact = !play.map_view.open
+                        && play.shop.open.is_none()
                         && step.input.key_pressed(binds.key(BindAction::Interact));
                     play.prompt = None;
                     crate::lod_shots::tick(step, &self.settings);
@@ -313,10 +360,23 @@ impl Simulation for BootSim {
                         let pose = play.player.camera_pose();
                         let cam = CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch);
                         let f = cam.forward();
-                        if play.machinery.tractor.in_reach(pose.eye, [f.x, f.y, f.z]) {
+                        if play.shop.open.is_some() {
+                            // Shop menu owns F / clicks.
+                        } else if play.machinery.tractor.in_reach(pose.eye, [f.x, f.y, f.z]) {
                             play.prompt = Some("Press F to drive the tractor".into());
                             if interact {
                                 play.machinery.tractor.enter();
+                                play.prompt = None;
+                            }
+                        } else if let Some(kind) =
+                            crate::shop::ShopUi::nearby(play.player.feet_position())
+                        {
+                            play.prompt = Some(kind.prompt().into());
+                            if interact {
+                                play.shop.open_shop(kind);
+                                if self.allow_mouse_lock {
+                                    step.app.set_cursor_captured(false);
+                                }
                                 play.prompt = None;
                             }
                         }
@@ -434,6 +494,7 @@ impl Simulation for BootSim {
                         driving: play.machinery.tractor.occupied,
                     },
                     tractor: play.machinery.tractor.state.clone(),
+                    extra_tractors: play.machinery.bought_tractors.clone(),
                     implements: play
                         .machinery
                         .implements
@@ -453,6 +514,8 @@ impl Simulation for BootSim {
                     time: play.time,
                     nickname: play.nickname.clone(),
                     money: crate::profile::format_money(play.money_pence),
+                    money_pence: play.money_pence,
+                    shop: play.shop.clone(),
                     field: {
                         let from = if play.machinery.tractor.occupied {
                             play.machinery.tractor.state.pos
@@ -555,6 +618,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
             self.walkable.ensure_shot_tractors(frame.target.device);
             let instances = self.walkable.fleet_instances(
                 &tractor,
+                &play.extra_tractors,
                 &implements,
                 play.tractor_lamps,
                 play.beacon_phase,
@@ -610,6 +674,9 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 }
                 if let Some(text) = play.prompt {
                     crate::hud::draw_prompt(&mut self.ui, screen, &text);
+                }
+                if play.shop.open.is_some() {
+                    crate::shop::draw_shop(&mut self.ui, screen, &play.shop, play.money_pence);
                 }
             }
             if play.pause.open {
@@ -712,6 +779,7 @@ pub fn run_boot(
             allow_mouse_lock,
             pause_shot,
             surface_size,
+            shop_capture_requested: false,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(
@@ -795,6 +863,7 @@ mod tests {
                 driving: false,
             },
             tractor: voxel_vehicle::VehicleState::parked(&spec, [0.0; 3], 0.0),
+            extra_tractors: Vec::new(),
             implements: Vec::new(),
             implement_hud: None,
             notice: None,
@@ -805,6 +874,11 @@ mod tests {
             time: 0.0,
             nickname: "Farmer".into(),
             money: "£0.00".into(),
+            money_pence: 0,
+            shop: crate::shop::ShopUi {
+                inventory: crate::shop::Inventory::default(),
+                ..crate::shop::ShopUi::default()
+            },
             field: None,
             compass: Vec::new(),
         }));

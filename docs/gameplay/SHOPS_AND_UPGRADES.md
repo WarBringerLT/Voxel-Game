@@ -139,6 +139,8 @@ Approach POI / open from map when in range
 
 Currency **£**. English. Shared wallet in coop.
 
+Walkable farm (`walkable_test_01`): press **F** at the seeds and fertilizer shop, the tractor shop, or the attachment shop. The notice-board catalog lists buy prices. Confirm spends the wallet and updates the money HUD. Lease, mechanic upgrades, and the property desk stay later.
+
 ---
 
 ## Staging

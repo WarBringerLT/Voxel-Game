@@ -48,6 +48,8 @@ pub struct Machinery {
     pub parks: Vec<SpawnPose>,
     /// What the seed drill sows (G cycles).
     pub seed: voxel_field::CropKind,
+    /// Tractors bought at the roadside shop, parked on that apron.
+    pub bought_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
 }
 
 /// Implement status for the HUD.
@@ -95,7 +97,63 @@ impl Machinery {
             notice: None,
             parks,
             seed: voxel_field::CropKind::Wheat,
+            bought_tractors: Vec::new(),
         }
+    }
+
+    /// Parks a purchased tractor on the tractor-shop apron, same look as
+    /// the catalog models already in play.
+    pub fn park_bought_tractor(&mut self, kind: voxel_vehicle::TractorKind) {
+        let n = self.bought_tractors.len() as f32;
+        let spec = voxel_vehicle::spec_of(kind);
+        // East of the hall, nose toward the west road.
+        let pos = [-3080.0 + n * 90.0, 26.0, -1420.0 - n * 20.0];
+        let yaw = -std::f32::consts::FRAC_PI_2;
+        self.bought_tractors
+            .push((kind, voxel_vehicle::VehicleState::parked(&spec, pos, yaw)));
+        self.notice(format!(
+            "{} parked at the tractor shop",
+            voxel_vehicle::tractor_def(kind).name
+        ));
+    }
+
+    /// Drops newly bought machines onto the ground under their park spot.
+    pub fn settle_bought(&mut self, world: &BrickMap) {
+        for (kind, state) in &mut self.bought_tractors {
+            let spec = voxel_vehicle::spec_of(*kind);
+            let mut parked = voxel_vehicle::VehicleState::parked(&spec, state.pos, state.yaw);
+            if let Some(y) = world.max_solid_y(state.pos[0] as i32, state.pos[2] as i32) {
+                parked.pos[1] = y as f32 + 1.0;
+            }
+            *state = parked;
+        }
+        for implement in self.implements.iter_mut().skip(6) {
+            if let Some(y) =
+                world.max_solid_y(implement.state.pos[0] as i32, implement.state.pos[2] as i32)
+            {
+                implement.state.pos[1] = y as f32 + 1.0;
+            }
+        }
+    }
+
+    /// Parks a purchased attachment on the attachment-shop apron.
+    pub fn park_bought_implement(&mut self, kind: ImplementKind) {
+        let (parts, spec) = implement(kind);
+        let n = self.implements.len() as f32;
+        let pos = [-3080.0, 26.0, -480.0 - n * 50.0];
+        let yaw = -std::f32::consts::FRAC_PI_2;
+        self.implements.push(Implement {
+            spec,
+            state: ImplementState::parked(kind, pos, yaw),
+            worked_ha: 0.0,
+            hopper_l: 0.0,
+        });
+        self.parts.push(parts);
+        self.parks.push(SpawnPose {
+            position_voxels: pos,
+            yaw_radians: yaw,
+        });
+        self.notice(format!("{} parked at the attachment shop", kind.name()));
     }
 
     /// Puts implement `k` on the hitch in place (tour / tests): the
@@ -209,6 +267,12 @@ impl Machinery {
     /// Collision boxes for the player (tractor + implements).
     pub fn boxes(&self) -> Vec<YawBox> {
         let mut out: Vec<YawBox> = self.tractor.boxes().to_vec();
+        for (kind, state) in &self.bought_tractors {
+            out.extend(voxel_vehicle::vehicle_boxes(
+                &voxel_vehicle::spec_of(*kind),
+                state,
+            ));
+        }
         for (i, parts) in self.implements.iter().zip(&self.parts) {
             out.extend(implement_boxes(parts, &i.state));
         }

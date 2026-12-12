@@ -22,6 +22,7 @@ mod profile;
 mod session;
 mod settings;
 mod settings_ui;
+mod shop;
 mod shots;
 mod tractor_shots;
 mod ui_draw;
@@ -105,7 +106,7 @@ Options:
   --lod-views <LIST>   Only these tour views: eye_north,eye_west,rise_25m,aerial_70m
   --lod-configs <LIST> Only these tour configs: off,boxes,proxy,both,tint
                        Settings overrides above are never saved.
-  --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause for captures
+  --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments for captures
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
@@ -165,6 +166,9 @@ enum UiScreen {
     SettingsControls,
     SettingsRebind,
     Pause,
+    ShopSeeds,
+    ShopTractors,
+    ShopAttachments,
 }
 
 impl Default for Cli {
@@ -330,9 +334,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "settings-controls" => UiScreen::SettingsControls,
                     "settings-rebind" => UiScreen::SettingsRebind,
                     "pause" => UiScreen::Pause,
+                    "shop-seeds" => UiScreen::ShopSeeds,
+                    "shop-tractors" => UiScreen::ShopTractors,
+                    "shop-attachments" => UiScreen::ShopAttachments,
                     other => {
                         return Err(format!(
-                            "--ui-screen expected menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause, got {other:?}"
+                            "--ui-screen expected menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments, got {other:?}"
                         ));
                     }
                 };
@@ -452,6 +459,17 @@ fn capture_frame_index(cli: &Cli) -> Option<(u64, String)> {
 }
 
 fn app_config_from_cli(cli: &Cli, title: &str) -> AppConfig {
+    let shop_shot = matches!(
+        cli.ui_screen,
+        UiScreen::ShopSeeds | UiScreen::ShopTractors | UiScreen::ShopAttachments
+    );
+    // Shop shots capture from play after the map has loaded. A fixed frame
+    // index fires during the loading screen on a slow software adapter.
+    let capture_frame = if shop_shot {
+        None
+    } else {
+        capture_frame_index(cli)
+    };
     let mut config = AppConfig {
         title: title.to_owned(),
         width: cli.width.max(64),
@@ -460,7 +478,7 @@ fn app_config_from_cli(cli: &Cli, title: &str) -> AppConfig {
         adapter: cli.policy.clone(),
         frame_limit: cli.frames,
         time_limit: cli.seconds.map(Duration::from_secs_f64),
-        capture_frame: capture_frame_index(cli),
+        capture_frame,
         stats_path: cli.stats.clone(),
         script: build_script(cli),
         ..AppConfig::default()
@@ -507,9 +525,21 @@ fn run(cli: Cli) -> ExitCode {
         _ => crate::menu::MenuShot::Main,
     };
     let pause_shot = cli.ui_screen == UiScreen::Pause;
+    let shop_shot = match cli.ui_screen {
+        UiScreen::ShopSeeds => Some(crate::shop::ShopKind::Seeds),
+        UiScreen::ShopTractors => Some(crate::shop::ShopKind::Tractors),
+        UiScreen::ShopAttachments => Some(crate::shop::ShopKind::Attachments),
+        _ => None,
+    };
+    if let Some(kind) = shop_shot {
+        let _ = crate::shop::SHOP_SHOT.set(kind);
+        if let Some(path) = cli.capture.clone() {
+            let _ = crate::shop::SHOP_CAPTURE.set(path);
+        }
+    }
     let allow_mouse_lock =
         cli.frames.is_none() && cli.seconds.is_none() && !cli.demo_input && cli.capture.is_none();
-    let direct_play = cli.walkable || pause_shot;
+    let direct_play = cli.walkable || pause_shot || shop_shot.is_some();
     session::run_boot(
         menu_config,
         cli.shadow,
@@ -1147,6 +1177,12 @@ mod tests {
             panic!("expected Run");
         };
         assert!(cli.debris_smoke);
+        let Command::Run(cli) = parse(&["--ui-screen", "shop-seeds"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(cli.ui_screen, UiScreen::ShopSeeds);
+        assert!(parse(&["--ui-screen", "shop-tractors"]).is_ok());
+        assert!(parse(&["--ui-screen", "shop-attachments"]).is_ok());
     }
 
     #[test]

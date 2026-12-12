@@ -9,7 +9,7 @@ use crate::mesh::{MeshVertex, VoxelMesh};
 
 const SHADER: &str = include_str!("shaders/vehicle.wgsl");
 /// Instances drawn per frame (one uniform slot each).
-pub const MAX_VEHICLE_INSTANCES: usize = 96;
+pub const MAX_VEHICLE_INSTANCES: usize = 160;
 const INSTANCE_STRIDE: u64 = 256;
 
 #[repr(C)]

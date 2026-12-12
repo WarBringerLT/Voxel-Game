@@ -55,7 +55,7 @@ The farm has asphalt roads, dirt tracks, a woodland belt, a south-east yard (hou
 
 Each field plot gets one crop and a growing stage when the world is generated: carrots, wheat, potatoes, hay grass, sugarcane, or sunflowers.
 
-The tractor can hitch the plough, seed drill, and fertilizer sprayer in the yard. **H** attaches or detaches, **X** folds, **G** picks the drill seed. An unfolded tool works the strip it is pulled across: plough turns soil, the drill sows ploughed or cultivated ground, the sprayer fertilizes.
+Roadside shops sell seeds and fertilizer, tractors, and vehicle attachments. Walk up and press **F**, then confirm the purchase against the wallet. The tractor can hitch the plough, seed drill, and fertilizer sprayer in the yard. **H** attaches or detaches, **X** folds, **G** picks the drill seed. An unfolded tool works the strip it is pulled across: plough turns soil, the drill sows ploughed or cultivated ground, the sprayer fertilizes.
 
 Inside the open spawn barn sit the tutorial grass set: a front mower on the tractor nose, a grass collector on the rear hitch, and a trailer the collector can load. The mower cuts growing hay into residue; the collector picks that residue up and the field overlay stamps collected stubble.
 
@@ -83,7 +83,7 @@ See `server/README.md` and `docs/multiplayer/`.
 
 - Homestead New Game on `homestead_01`
 - Lawnmower, rake/collector, grass piles, bunker fill, and the one-shot £3000 reward
-- Selling, shops, plot purchase, leases
+- Selling, plot purchase, leases
 - Live crop growth that changes the field mesh
 - Audio playback
 - Client multiplayer UI and world sync

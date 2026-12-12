@@ -505,3 +505,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Birch hash salts wrap, so a negative tree seed no longer overflows in debug builds.
 - Generator version 17, because this farm is larger than the generator 16 farm on `main` and adds the shop shells.
 - Branch: `cursor/enlarge-farm-shops-4b24`
+
+## 2026-12-12 — Shop buy screens
+
+- Walk up to the seeds and fertilizer shop, the tractor shop, or the attachment shop and press F. Each opens a notice-board catalog in the menu style. Choosing an item asks for Confirm before the wallet is spent, so a misclick does not buy.
+- Prices (placeholders): seed bags £40–£60, fertilizer bag £35, utility / mower / mid / field tractors £8,500 / £9,200 / £12,000 / £22,000, attachments £1,600–£2,400. The top-left money HUD follows the wallet. Bought tractors keep the current tractor look and park on the shop apron with the attachments.
+- `--ui-screen shop-seeds|shop-tractors|shop-attachments` opens that shop after the map loads, for captures. Barn size and farm envelope are unchanged.
+- Branch: `cursor/shop-buy-screens-0723`
