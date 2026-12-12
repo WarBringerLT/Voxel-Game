@@ -11,10 +11,7 @@ use voxel_engine::app::{
     self, AppConfig, ExitReason, Frame, Renderer, Simulation, StepContext, SurfaceInfo,
 };
 use voxel_field::{FieldMap, StampBudget};
-use voxel_march::{
-    BrickUploadBatch, CameraSnapshot, MarchView, ShadowTechnique, UPLOAD_CHUNK_BRICKS, UploadQueue,
-    batch_brick_positions, batch_residency_delta, nearest_brick_positions, upload_channel,
-};
+use voxel_march::{CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, upload_channel};
 use voxel_player::PlayerController;
 use voxel_walkable_map::{apply_garage_door, spring_step};
 
@@ -68,8 +65,7 @@ struct WalkablePlay {
     bounds: voxel_bricks::VoxelBox,
     pause: PauseState,
     entered: bool,
-    gpu_bricks: Vec<voxel_bricks::BrickPos>,
-    stream_focus: [f32; 3],
+    streamer: voxel_march::BrickStreamer,
     garage_door: voxel_walkable_map::GarageDoorSpec,
     garage_open: f32,
 }
@@ -149,8 +145,7 @@ impl Simulation for BootSim {
                         bounds: loaded.bounds,
                         pause,
                         entered: false,
-                        gpu_bricks: loaded.gpu_bricks,
-                        stream_focus: loaded.spawn.0,
+                        streamer: loaded.streamer,
                         garage_door: loaded.garage_door,
                         garage_open: 0.0,
                     }));
@@ -220,42 +215,14 @@ impl Simulation for BootSim {
                         play.garage_open = next_open;
                         apply_garage_door(&mut play.world, play.garage_door, play.garage_open);
                     }
-                    let dx = feet[0] - play.stream_focus[0];
-                    let dz = feet[2] - play.stream_focus[2];
-                    if dx * dx + dz * dz > 800.0 * 800.0 {
-                        let next = nearest_brick_positions(
-                            &play.world,
-                            feet,
-                            crate::loading::GPU_BRICK_WINDOW,
-                        );
-                        let delta = batch_residency_delta(&play.world, &play.gpu_bricks, &next);
-                        if !delta.is_empty() {
-                            let removals: Vec<_> = delta
-                                .updates
-                                .iter()
-                                .filter(|u| u.removed)
-                                .cloned()
-                                .collect();
-                            if !removals.is_empty() {
-                                let _ = self.upload_tx.send(BrickUploadBatch {
-                                    updates: removals,
-                                    upload_bytes: 0,
-                                });
-                            }
-                            let adds: Vec<_> = delta
-                                .updates
-                                .iter()
-                                .filter(|u| !u.removed)
-                                .map(|u| u.pos)
-                                .collect();
-                            for chunk in adds.chunks(UPLOAD_CHUNK_BRICKS) {
-                                let _ = self
-                                    .upload_tx
-                                    .send(batch_brick_positions(&play.world, chunk));
-                            }
-                        }
-                        play.gpu_bricks = next;
-                        play.stream_focus = feet;
+                    // Stream the GPU window with the player: removals at once,
+                    // adds under a per-tick budget.
+                    play.streamer.update(&play.world, feet);
+                    if let Some(batch) = play
+                        .streamer
+                        .take_batch(&play.world, crate::loading::STREAM_BRICKS_PER_TICK)
+                    {
+                        let _ = self.upload_tx.send(batch);
                     }
                     // Idle fields stamp nothing. Harvest / driven tools only
                     // dirty columns; this budget keeps large fields cheap.
@@ -263,7 +230,9 @@ impl Simulation for BootSim {
                         .fields
                         .stamp_budgeted(&mut play.world, StampBudget::default());
                     play.upload_queue.enqueue_dirty(&mut play.world);
-                    let batch = play.upload_queue.take_budgeted();
+                    // Edits outside the window stay off the GPU (the window
+                    // uploads them fresh when it reaches them).
+                    let batch = play.streamer.filter(play.upload_queue.take_budgeted());
                     if !batch.is_empty() {
                         let _ = self.upload_tx.send(batch);
                     }

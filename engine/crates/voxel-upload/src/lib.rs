@@ -7,6 +7,7 @@
 //! | Sim drain | [`UploadQueue`] | `enqueue_dirty` each tick; `take_budgeted` → send [`BrickUploadBatch`] |
 //! | Bootstrap | [`batch_all_bricks`] | Uncapped initial residency (C06 / fixtures) |
 //! | Render | [`ResidentBricks`] | Apply batches; reuse slots; free on remove |
+//! | Large maps | [`BrickStreamer`] | Window of bricks round the player; budgeted adds, edits outside dropped |
 //! | HUD / E12 | [`UploadCounters`] | Dirty pending, last-frame bricks/MB, totals |
 //! | Device | [`DeviceLimitRequest`] | Raise wgpu storage/buffer limits for the atlas |
 //!
@@ -20,6 +21,7 @@ mod batch;
 mod budget;
 mod limits;
 mod resident;
+mod stream;
 
 pub use batch::{
     BrickGpuUpdate, BrickUploadBatch, GpuBrickHeader, GpuBrickRecord, UPLOAD_CHUNK_BRICKS,
@@ -35,3 +37,4 @@ pub use resident::{
     ATLAS_CELL_PARTS, ATLAS_PART_BRICKS, CELL_WORDS_PER_BRICK, MAX_PAGE_PROBES,
     MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks, ResidentDirty, mix3_page, page_hash,
 };
+pub use stream::{BrickStreamer, STREAM_STEP_CUBES};

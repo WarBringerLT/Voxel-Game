@@ -1,32 +1,33 @@
 //! Walkable farm map acceptance: build time, spawn, landmarks, layout, size.
+//!
+//! The full farm needs about 8 GB of RAM, more than a CI runner has, so these
+//! tests build [`MapRegion::landmarks`] (every cube inside it matches the full
+//! build). `full_farm` checks the whole map and is ignored by default: run it
+//! on a machine with 16 GB or more with `cargo test -- --ignored`.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use voxel_blocks::BlockTable;
 use voxel_bricks::{AIR, VoxelPos};
 use voxel_walkable_map::{
-    MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, MAP_SIZE_X, MAP_SIZE_Z, PLAYFIELD_SIZE_METERS, STOCK_MAP_ID,
-    WalkableMap, build_walkable_map,
+    MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, MAP_SIZE_X, MAP_SIZE_Z, MapRegion, PLAYFIELD_SIZE_METERS,
+    STOCK_MAP_ID, WalkableMap, build_walkable_map, build_walkable_map_region,
 };
 
-/// One live map at a time. The expanded farm is several gigabytes, so tests
-/// share a mutex and the determinism check drops the cached world before the
-/// second build.
-static MAP: Mutex<Option<(WalkableMap, Duration)>> = Mutex::new(None);
+/// One shared landmarks build per test binary (read-only).
+static MAP: OnceLock<(WalkableMap, Duration)> = OnceLock::new();
 
-fn map() -> MutexGuard<'static, Option<(WalkableMap, Duration)>> {
-    let mut slot = MAP.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.is_none() {
-        let start = Instant::now();
-        let map = build_walkable_map(0);
-        *slot = Some((map, start.elapsed()));
-    }
-    slot
+fn landmarks_map() -> &'static WalkableMap {
+    &timed().0
 }
 
-fn built<'a>(slot: &'a MutexGuard<'static, Option<(WalkableMap, Duration)>>) -> &'a WalkableMap {
-    &slot.as_ref().expect("map built").0
+fn timed() -> &'static (WalkableMap, Duration) {
+    MAP.get_or_init(|| {
+        let start = Instant::now();
+        let map = build_walkable_map_region(0, MapRegion::landmarks());
+        (map, start.elapsed())
+    })
 }
 
 fn id(name: &str) -> u16 {
@@ -35,8 +36,7 @@ fn id(name: &str) -> u16 {
 
 #[test]
 fn stock_map_id_is_not_homestead() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     assert_eq!(map.meta.stock_map_id, STOCK_MAP_ID);
     assert_ne!(map.meta.stock_map_id, "homestead_01");
 }
@@ -44,15 +44,15 @@ fn stock_map_id_is_not_homestead() {
 #[test]
 fn build_under_time_budget() {
     // Generation crates build with opt-level 3 even in dev (root Cargo.toml).
-    let slot = map();
-    let took = slot.as_ref().expect("map built").1;
-    assert!(took < Duration::from_secs(120), "build took {took:?}");
+    // The landmarks region still lays out the whole map (distance fields,
+    // plots, tree placement), so this also bounds the full layout pass.
+    let took = timed().1;
+    assert!(took < Duration::from_secs(60), "build took {took:?}");
 }
 
 #[test]
 fn spawn_air_with_solid_underfoot() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     let l = map.meta.landmarks;
     assert_eq!(map.world.get(l.spawn_air), AIR);
     assert!(map.world.is_solid_at(l.spawn_solid_under));
@@ -62,8 +62,7 @@ fn spawn_air_with_solid_underfoot() {
 
 #[test]
 fn landmarks_are_the_right_blocks() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     let w = &map.world;
     let l = map.meta.landmarks;
     assert_eq!(w.get(l.house_wall), id("house_cream"));
@@ -84,8 +83,7 @@ fn landmarks_are_the_right_blocks() {
 
 #[test]
 fn ruts_are_sunken_below_the_crown() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     let rut = map.meta.landmarks.track_rut;
     // Somewhere within a few cubes across the track the crown stands higher.
     let higher = (-30..=30).any(|d| {
@@ -99,8 +97,7 @@ fn ruts_are_sunken_below_the_crown() {
 
 #[test]
 fn roads_are_wide_enough_for_machinery() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     let asphalt = id("asphalt");
     let paint = id("house_cream");
     let r = map.meta.landmarks.road_surface;
@@ -131,8 +128,7 @@ fn roads_are_wide_enough_for_machinery() {
 
 #[test]
 fn flora_is_walk_through_but_ground_is_solid() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     let solid = map.world.solid_table();
     for name in [
         "crop_gold",
@@ -162,8 +158,7 @@ fn flora_is_walk_through_but_ground_is_solid() {
 
 #[test]
 fn bounds_and_size_match_constants() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     assert_eq!(map.meta.bounds.min.x, MAP_BOUNDS_MIN[0]);
     assert_eq!(map.meta.bounds.max.x, MAP_BOUNDS_MAX[0]);
     assert_eq!(MAP_BOUNDS_MAX[0] - MAP_BOUNDS_MIN[0], MAP_SIZE_X);
@@ -173,21 +168,59 @@ fn bounds_and_size_match_constants() {
 
 #[test]
 fn no_holes_in_the_ground() {
-    let slot = map();
-    let map = built(&slot);
-    for z in (MAP_BOUNDS_MIN[2]..MAP_BOUNDS_MAX[2]).step_by(7) {
-        for x in (MAP_BOUNDS_MIN[0]..MAP_BOUNDS_MAX[0]).step_by(7) {
-            assert!(map.world.max_solid_y(x, z).is_some(), "hole at ({x}, {z})");
+    let map = landmarks_map();
+    for &[x0, z0, x1, z1] in MapRegion::landmarks().rects() {
+        for z in (z0..z1).step_by(7) {
+            for x in (x0..x1).step_by(7) {
+                assert!(map.world.max_solid_y(x, z).is_some(), "hole at ({x}, {z})");
+            }
         }
     }
 }
 
 #[test]
-fn resident_brick_budget_fits_the_atlas() {
-    let slot = map();
-    let map = built(&slot);
+fn region_matches_a_larger_region_exactly() {
+    // A cube inside a region is the same whatever else is built around it.
+    let small = MapRegion::around(6000, -4200, 120);
+    let a = build_walkable_map_region(0, small.clone());
+    let map = landmarks_map();
+    assert_eq!(a.meta.spawn, map.meta.spawn);
+    assert_eq!(a.meta.garage_door, map.meta.garage_door);
+    assert_eq!(a.meta.plot_crops, map.meta.plot_crops);
+    let [x0, z0, x1, z1] = small.rects()[0];
+    for z in z0..z1 {
+        for x in x0..x1 {
+            for y in -64..200 {
+                let p = VoxelPos::new(x, y, z);
+                assert_eq!(a.world.get(p), map.world.get(p), "differs at {p:?}");
+            }
+        }
+    }
+    assert!(a.world.brick_count() > 0);
+    assert_eq!(a.world.dirty_count(), 0, "stock map should not queue edits");
+    // Outside the region nothing is written.
+    assert_eq!(a.world.max_solid_y(x1 + 64, z0), None);
+}
+
+#[test]
+fn deterministic() {
+    let b = build_walkable_map_region(0, MapRegion::landmarks());
+    let a = landmarks_map();
+    assert_eq!(a.world.brick_count(), b.world.brick_count());
+    assert_eq!(a.meta, b.meta);
+}
+
+/// Whole-map checks. ~8 GB RAM and a minute or two in release: run with
+/// `cargo test -p voxel-walkable-map --release -- --ignored full_farm`.
+#[test]
+#[ignore = "needs about 8 GB of RAM; CI runners have 7"]
+fn full_farm() {
+    let start = Instant::now();
+    let map = build_walkable_map(0);
+    let took = start.elapsed();
+    eprintln!("full farm: {} bricks in {took:?}", map.world.brick_count());
     let bricks = map.world.brick_count();
-    // The expanded farm is larger than the GPU atlas; play streams a window.
+    // Larger than the 2 M brick play window, so play has to stream.
     assert!(
         bricks > voxel_upload::MAX_RESIDENT_BRICKS as usize / 2,
         "expanded map should be large enough to need streaming, got {bricks}"
@@ -197,34 +230,41 @@ fn resident_brick_budget_fits_the_atlas() {
         0,
         "stock map should not queue edits"
     );
-}
-
-#[test]
-fn deterministic() {
-    let (count, meta) = {
-        let slot = map();
-        let map = built(&slot);
-        (map.world.brick_count(), map.meta.clone())
-    };
-    *MAP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let b = build_walkable_map(0);
-    assert_eq!(count, b.world.brick_count());
-    assert_eq!(meta, b.meta);
-    *MAP.lock().unwrap_or_else(|e| e.into_inner()) = Some((b, Duration::ZERO));
+    for z in (MAP_BOUNDS_MIN[2]..MAP_BOUNDS_MAX[2]).step_by(7) {
+        for x in (MAP_BOUNDS_MIN[0]..MAP_BOUNDS_MAX[0]).step_by(7) {
+            assert!(map.world.max_solid_y(x, z).is_some(), "hole at ({x}, {z})");
+        }
+    }
+    let region = landmarks_map();
+    assert_eq!(map.meta.spawn, region.meta.spawn);
+    assert_eq!(map.meta.plot_crops, region.meta.plot_crops);
+    for &[x0, z0, x1, z1] in MapRegion::landmarks().rects() {
+        for z in (z0..z1).step_by(5) {
+            for x in (x0..x1).step_by(5) {
+                for y in -64..200 {
+                    let p = VoxelPos::new(x, y, z);
+                    assert_eq!(map.world.get(p), region.world.get(p), "differs at {p:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
 fn wheat_interior_is_hollow_under_the_head() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     let stem = id("crop_gold");
     let head = id("crop_wheat_ripe");
     // Probe ripe wheat plots. Interior stalks keep the head height but omit
     // mid stem. Seed 0 may not put ripe wheat near spawn, so scan the map.
     let mut hollow = 0;
     let mut full_edge = 0;
-    let [x0, _, z0] = voxel_walkable_map::MAP_BOUNDS_MIN;
-    let [x1, _, z1] = voxel_walkable_map::MAP_BOUNDS_MAX;
+    // Scan the landmarks region's bounding box (empty outside its rects).
+    let rects = MapRegion::landmarks();
+    let x0 = rects.rects().iter().map(|r| r[0]).min().unwrap();
+    let z0 = rects.rects().iter().map(|r| r[1]).min().unwrap();
+    let x1 = rects.rects().iter().map(|r| r[2]).max().unwrap();
+    let z1 = rects.rects().iter().map(|r| r[3]).max().unwrap();
     for z in (z0..z1).step_by(17) {
         for x in (x0..x1).step_by(17) {
             let Some(top) = map.world.max_solid_y(x, z) else {
@@ -296,8 +336,7 @@ fn wheat_interior_is_hollow_under_the_head() {
 
 #[test]
 fn plots_get_crops_and_stages() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     assert!(!map.meta.plot_crops.is_empty());
     let mut kinds = std::collections::HashSet::new();
     let mut stages = std::collections::HashSet::new();
@@ -317,8 +356,7 @@ fn plots_get_crops_and_stages() {
 
 #[test]
 fn silo_grate_and_garage_shutter_exist() {
-    let slot = map();
-    let map = built(&slot);
+    let map = landmarks_map();
     let g = map.meta.landmarks.silo_grate;
     assert_eq!(map.world.get(g), id("silo_grate"));
     let s = map.meta.landmarks.garage_shutter;

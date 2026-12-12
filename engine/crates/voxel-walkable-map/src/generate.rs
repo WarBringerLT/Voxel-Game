@@ -19,6 +19,7 @@ use voxel_bricks::{
 
 use crate::crops::{CropBlocks, CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
 use crate::garage::{GarageDoorSpec, apply_garage_door};
+use crate::region::{self, ClipGuard, MapRegion};
 use crate::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, MAP_SIZE_X, MAP_SIZE_Z, STOCK_MAP_ID};
 
 /// Cubes per brick column.
@@ -236,9 +237,12 @@ fn fill(world: &mut BrickMap, min: [i32; 3], size: [i32; 3], id: u16) {
     if size.iter().any(|&s| s <= 0) {
         return;
     }
-    world
-        .fill(VoxelBox::from_min_size(VoxelPos::from_array(min), size), id)
-        .expect("fill within edit limits");
+    region::fill(
+        world,
+        VoxelBox::from_min_size(VoxelPos::from_array(min), size),
+        id,
+    )
+    .expect("fill within edit limits");
 }
 
 // ---------------------------------------------------------------------------
@@ -873,16 +877,24 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
 }
 
 /// Builds every ground brick of the map through the bulk insert path.
-fn lay_ground(world: &mut BrickMap, f: &Fields, p: &Palette, progress: &mut dyn FnMut(f32)) {
-    let _ = f.seed;
+fn lay_ground(
+    world: &mut BrickMap,
+    f: &Fields,
+    p: &Palette,
+    region: &MapRegion,
+    progress: &mut dyn FnMut(f32),
+) {
     const APRON: usize = 10;
     let mut tops = [[0i32; APRON]; APRON];
     let mut cols = [[None::<Column>; 8]; 8];
     let mut cells = vec![[AIR; BRICK_VOXELS]; 0];
-    let rows = MAP_D / CELL;
-    for bz in Z0 / CELL..(Z0 + MAP_D) / CELL {
-        progress((bz - Z0 / CELL) as f32 / rows as f32);
-        for bx in X0 / CELL..(X0 + MAP_W) / CELL {
+    let columns = region.brick_columns();
+    let report_every = (columns.len() / 256).max(1);
+    for (n, &(bx, bz)) in columns.iter().enumerate() {
+        if n % report_every == 0 {
+            progress(n as f32 / columns.len() as f32);
+        }
+        {
             let x0 = bx * CELL;
             let z0 = bz * CELL;
             for (iz, row) in tops.iter_mut().enumerate() {
@@ -1177,7 +1189,7 @@ fn park_tractor(world: &mut BrickMap, p: &Palette, x: i32, y: i32, z: i32) -> Vo
                     } else {
                         continue;
                     };
-                    world.set(VoxelPos::new(cx + dx, cy + dy, z0 + dz), id);
+                    region::set(world, VoxelPos::new(cx + dx, cy + dy, z0 + dz), id);
                 }
             }
         }
@@ -1760,7 +1772,11 @@ fn build_silo_tank(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
                 if d2 > r * r || d2 < (r - 8) * (r - 8) {
                     continue;
                 }
-                world.set(VoxelPos::new(cx + dx, y0 + 1 + y, cz + dz), p.concrete);
+                region::set(
+                    world,
+                    VoxelPos::new(cx + dx, y0 + 1 + y, cz + dz),
+                    p.concrete,
+                );
             }
         }
     }
@@ -1768,7 +1784,7 @@ fn build_silo_tank(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
     for dz in -r..=r {
         for dx in -r..=r {
             if dx * dx + dz * dz <= r * r {
-                world.set(VoxelPos::new(cx + dx, y0 + 1 + h, cz + dz), p.metal);
+                region::set(world, VoxelPos::new(cx + dx, y0 + 1 + h, cz + dz), p.metal);
             }
         }
     }
@@ -1842,7 +1858,7 @@ fn plant_bushes(world: &mut BrickMap, f: &Fields, p: &Palette) {
                         if world.is_solid_at(VoxelPos::new(bx, y, bz)) {
                             continue;
                         }
-                        world.set(VoxelPos::new(bx, y, bz), p.bush);
+                        region::set(world, VoxelPos::new(bx, y, bz), p.bush);
                     }
                 }
             }
@@ -1885,6 +1901,7 @@ fn place_plot_buildings(world: &mut BrickMap, f: &Fields, p: &Palette) {
 fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
     let mut placed: Vec<(i32, i32, i32)> = Vec::new();
     let mut first = None;
+    let mut any = None;
     let clear = |x: i32, z: i32, from_road: u8| {
         f.road_d(x, z) >= from_road
             && f.drive_d(x, z) >= 120
@@ -1906,7 +1923,12 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
             let base = f.ground_top(x, z) + 1;
             plant_tree(world, p, kind, x, base, z, scale);
             placed.push((x, z, spacing));
-            first.get_or_insert(VoxelPos::new(x, base + 10, z));
+            // Probe: prefer the first trunk this build actually writes.
+            let trunk = VoxelPos::new(x, base + 10, z);
+            any.get_or_insert(trunk);
+            if region::touches(x, z, x + 1, z + 1) {
+                first.get_or_insert(trunk);
+            }
         };
 
     // Avenue birches along both sides of the main road (~9 m apart).
@@ -1965,7 +1987,7 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
             try_plant(world, kind, x, z, spacing, scale);
         }
     }
-    first.expect("at least one tree")
+    first.or(any).expect("at least one tree")
 }
 
 // ---------------------------------------------------------------------------
@@ -2011,8 +2033,28 @@ pub fn build_walkable_map(seed: u64) -> WalkableMap {
 /// [`build_walkable_map`] reporting `(stage, fraction 0..=1 within stage)`.
 pub fn build_walkable_map_with_progress(
     seed: u64,
+    progress: impl FnMut(BuildStage, f32),
+) -> WalkableMap {
+    build_region(seed, MapRegion::full(), progress)
+}
+
+/// Builds only the cubes inside `region` (see [`MapRegion`]). Layout, crop
+/// rolls, buildings and trees are decided for the whole map, so every cube
+/// inside the region matches [`build_walkable_map`]; the rest stays empty.
+///
+/// Meant for tests, captures and tools: the full farm needs about 8 GB of
+/// RAM, a few small rectangles a fraction of that. `meta` is the full map's,
+/// except `landmarks.crop_sample`, which is searched inside the region.
+pub fn build_walkable_map_region(seed: u64, region: MapRegion) -> WalkableMap {
+    build_region(seed, region, |_, _| {})
+}
+
+fn build_region(
+    seed: u64,
+    region: MapRegion,
     mut progress: impl FnMut(BuildStage, f32),
 ) -> WalkableMap {
+    let _clip = ClipGuard::new(&region);
     let table = BlockTable::builtin();
     let p = Palette::load(table);
     let mut solid = SolidTable::from_block_table(table);
@@ -2024,7 +2066,7 @@ pub fn build_walkable_map_with_progress(
     progress(BuildStage::Surveying, 0.0);
     let f = Fields::build(seed);
     progress(BuildStage::Terrain, 0.0);
-    lay_ground(&mut world, &f, &p, &mut |t| {
+    lay_ground(&mut world, &f, &p, &region, &mut |t| {
         progress(BuildStage::Terrain, t)
     });
 
@@ -2046,18 +2088,27 @@ pub fn build_walkable_map_with_progress(
 
     // Probes for tests: the main road's carriageway (off the centre dashes)
     // and the first rut floor found.
-    let road_x = 520;
+    let road_x = ROAD_PROBE_X;
     let road_z = main_road_z(road_x as f32).round() as i32 + 30;
     let road_surface = VoxelPos::new(road_x, f.ground_top(road_x, road_z), road_z);
+    // Prefer a rut inside the region; fall back to the map's first rut.
     let mut track_rut = None;
+    let mut any_rut = None;
     'probe: for z in (Z0..Z0 + MAP_D).step_by(4) {
         for x in (X0..X0 + MAP_W).step_by(4) {
-            if matches!(f.surface(x, z), Surface::Track { d } if rut_zone(d) == Rut::Floor) {
-                track_rut = Some(VoxelPos::new(x, f.ground_top(x, z), z));
-                break 'probe;
+            if (any_rut.is_none() || region.contains(x, z))
+                && matches!(f.surface(x, z), Surface::Track { d } if rut_zone(d) == Rut::Floor)
+            {
+                let rut = VoxelPos::new(x, f.ground_top(x, z), z);
+                any_rut.get_or_insert(rut);
+                if region.contains(x, z) {
+                    track_rut = Some(rut);
+                    break 'probe;
+                }
             }
         }
     }
+    let track_rut = track_rut.or(any_rut);
 
     // Spawn in the yard just north of the farmhouse, facing the road and
     // the fields beyond it.
@@ -2138,6 +2189,25 @@ pub fn build_walkable_map_with_progress(
         },
     }
 }
+
+impl MapRegion {
+    /// Small rectangles that hold every landmark the map tests probe: the
+    /// starter farmyard with its fields, road and track, the mechanic
+    /// garage pad, the silo pad with its grate, and a stretch of the main
+    /// road lined with birches. About 0.5 M bricks instead of 8.8 M.
+    pub fn landmarks() -> Self {
+        let road_x = ROAD_PROBE_X;
+        let road_z = main_road_z(road_x as f32).round() as i32;
+        let pad = |y: Yard, m: i32| MapRegion::rect(y.x0 - m, y.z0 - m, y.x1 + m, y.z1 + m);
+        MapRegion::rect(5600, FARMYARD.z0 - 80, FARMYARD.x1 + 160, -3600)
+            .with(pad(COMMERCIAL, 120))
+            .with(pad(SILO_PAD, 120))
+            .with(MapRegion::around(road_x, road_z, 360))
+    }
+}
+
+/// X of the main-road probe in [`Landmarks::road_surface`].
+const ROAD_PROBE_X: i32 = 520;
 
 /// Map size along X / Z in metres.
 pub const PLAYFIELD_SIZE_METERS: [f32; 2] = [

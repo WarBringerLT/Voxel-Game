@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use voxel_blocks::{AIR, BlockId, BlockTable};
+use voxel_blocks::{BlockId, BlockTable};
 use voxel_bricks::{BRICK_VOXELS, BrickMap, VoxelPos};
 
 use crate::crop::{CropKind, CropPalette};
@@ -44,7 +44,9 @@ pub struct FieldCell {
 /// Result of a load-time field scan.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScanStats {
+    /// Bricks visited.
     pub bricks: usize,
+    /// Columns registered by this scan.
     pub columns: usize,
 }
 
@@ -67,18 +69,82 @@ pub struct StampStats {
     pub remaining: usize,
 }
 
+/// Columns per tile side. A tile is 2 × 2 brick columns.
+const TILE: i32 = 16;
+const TILE_COLS: usize = (TILE * TILE) as usize;
+/// `ground` value for "never stamped".
+const NO_GROUND: i16 = i16::MIN;
+/// Scan-only flag in `meta`: a field-soil cube was seen in this column.
+const SEEN_SOIL: u8 = crate::crop::SCAN_SOIL;
+
+/// 16 × 16 columns of field state: 3 bytes per column, so a farm with
+/// ~160 M field columns needs ~0.5 GB instead of several GB of hash entries.
+#[derive(Clone)]
+struct Tile {
+    /// 0 = not a field. Else crop (bits 0–2) | cover (bits 3–5).
+    meta: [u8; TILE_COLS],
+    /// Last stamped ground Y ([`NO_GROUND`] if never). During a scan, the
+    /// highest field-soil cube seen.
+    ground: [i16; TILE_COLS],
+}
+
+impl Tile {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            meta: [0; TILE_COLS],
+            ground: [NO_GROUND; TILE_COLS],
+        })
+    }
+}
+
+fn tile_key(x: i32, z: i32) -> ((i32, i32), usize) {
+    let key = (x.div_euclid(TILE), z.div_euclid(TILE));
+    let local = (x.rem_euclid(TILE) + TILE * z.rem_euclid(TILE)) as usize;
+    (key, local)
+}
+
+fn pack(crop: CropKind, cover: Cover) -> u8 {
+    (crop as u8 & 7) | ((cover as u8 & 7) << 3)
+}
+
+fn unpack(meta: u8, ground: i16) -> Option<FieldCell> {
+    let crop = CropKind::from_u8(meta & 7)?;
+    let cover = Cover::from_u8((meta >> 3) & 7)?;
+    Some(FieldCell {
+        crop,
+        cover,
+        ground_y: if ground == NO_GROUND {
+            i32::MIN
+        } else {
+            i32::from(ground)
+        },
+    })
+}
+
 /// Sparse overlay of field columns. Missing key = not a field / unworked stock look.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FieldMap {
-    cells: HashMap<(i32, i32), FieldCell>,
+    tiles: HashMap<(i32, i32), Box<Tile>>,
+    len: usize,
     dirty: VecDeque<(i32, i32)>,
     palette: CropPalette,
+}
+
+impl std::fmt::Debug for FieldMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FieldMap")
+            .field("columns", &self.len)
+            .field("tiles", &self.tiles.len())
+            .field("dirty", &self.dirty.len())
+            .finish()
+    }
 }
 
 impl FieldMap {
     pub fn new(palette: CropPalette) -> Self {
         Self {
-            cells: HashMap::new(),
+            tiles: HashMap::new(),
+            len: 0,
             dirty: VecDeque::new(),
             palette,
         }
@@ -93,11 +159,11 @@ impl FieldMap {
     }
 
     pub fn len(&self) -> usize {
-        self.cells.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.len == 0
     }
 
     pub fn dirty_len(&self) -> usize {
@@ -105,7 +171,9 @@ impl FieldMap {
     }
 
     pub fn cell(&self, x: i32, z: i32) -> Option<FieldCell> {
-        self.cells.get(&(x, z)).copied()
+        let (key, i) = tile_key(x, z);
+        let tile = self.tiles.get(&key)?;
+        unpack(tile.meta[i], tile.ground[i])
     }
 
     pub fn cover(&self, x: i32, z: i32) -> Option<Cover> {
@@ -113,101 +181,202 @@ impl FieldMap {
     }
 
     /// Register a field column. Growing columns are recorded but not stamped,
-    /// so the stock crop look stays until harvest.
+    /// so the stock crop look stays until harvest. Existing columns are kept.
     pub fn register_column(&mut self, x: i32, z: i32, crop: CropKind, cover: Cover) {
-        self.cells.entry((x, z)).or_insert(FieldCell {
-            crop,
-            cover,
-            ground_y: i32::MIN,
-        });
-    }
-
-    pub fn assign_crop(&mut self, x: i32, z: i32, crop: CropKind) {
-        if let Some(cell) = self.cells.get_mut(&(x, z)) {
-            cell.crop = crop;
-        } else {
-            self.register_column(x, z, crop, Cover::Growing);
+        let (key, i) = tile_key(x, z);
+        let tile = self.tiles.entry(key).or_insert_with(Tile::new);
+        if tile.meta[i] == 0 {
+            tile.meta[i] = pack(crop, cover);
+            tile.ground[i] = NO_GROUND;
+            self.len += 1;
         }
     }
 
-    /// Discover field columns from a built world. Does not stamp or rewrite stock voxels.
+    pub fn assign_crop(&mut self, x: i32, z: i32, crop: CropKind) {
+        let (key, i) = tile_key(x, z);
+        if let Some(tile) = self.tiles.get_mut(&key)
+            && tile.meta[i] != 0
+        {
+            tile.meta[i] = (tile.meta[i] & !7) | (crop as u8 & 7);
+            return;
+        }
+        self.register_column(x, z, crop, Cover::Growing);
+    }
+
+    /// Discover field columns from a built world. Does not stamp or rewrite
+    /// stock voxels.
+    ///
+    /// A column is a field when it holds a crop cube, or when its solid top
+    /// is field soil (bare soil between plants takes the crop most common in
+    /// its 16 × 16 tile). Furrow columns (plain dirt at soil height inside a
+    /// mostly-field tile) join too, so tools work the whole field. Bricks
+    /// whose palette holds no crop or field-soil id are skipped without
+    /// reading their cells, so the scan touches only field bricks.
     pub fn scan_world(&mut self, world: &BrickMap) -> ScanStats {
+        // Pass 1: per column, the crop seen (if any) and the highest soil cube.
+        let lut = self.palette.lookup();
         let mut stats = ScanStats::default();
-        let mut cells_buf = [AIR; BRICK_VOXELS];
+        let mut scratch: HashMap<(i32, i32), Box<Tile>> = HashMap::new();
+        let mut cells = [0u8; BRICK_VOXELS];
+        let mut kinds = [0u8; 16];
         for (bpos, brick) in world.iter_bricks() {
             stats.bricks += 1;
-            brick.copy_cells(&mut cells_buf);
+            // Classify the brick's ids once: 0 = neither, 1..=7 crop kind,
+            // SEEN_SOIL = field soil.
+            let any = if let Some(id) = brick.constant_id() {
+                kinds[0] = lut.class(id);
+                cells.fill(0);
+                kinds[0] != 0
+            } else if let Some(idx) = brick.cells_u8() {
+                let palette = brick.palette();
+                let mut any = false;
+                for (k, &id) in kinds.iter_mut().zip(palette) {
+                    *k = lut.class(id);
+                    any |= *k != 0;
+                }
+                if any {
+                    cells.copy_from_slice(idx);
+                }
+                any
+            } else {
+                // Raw bricks (palette overflow) are rare: classify per cell.
+                let raw = brick.cells_u16().expect("raw brick");
+                let mut any = false;
+                for (c, &id) in cells.iter_mut().zip(raw.iter()) {
+                    *c = lut.class(id);
+                    any |= *c != 0;
+                }
+                any
+            };
+            if !any {
+                continue;
+            }
+            let raw = brick.cells_u16().is_some();
             let min = bpos.min_voxel();
+            // A brick (8 × 8 columns) always sits inside one 16 × 16 tile.
+            let (key, base) = tile_key(min.x, min.z);
+            let tile = scratch.entry(key).or_insert_with(Tile::new);
             for lz in 0..8 {
                 for lx in 0..8 {
-                    let x = min.x + lx;
-                    let z = min.z + lz;
-                    let mut crop = None;
-                    let mut field_surface = false;
+                    let mut crop = 0u8;
+                    let mut soil_y = None;
                     for ly in 0..8 {
-                        let id = cells_buf
-                            [voxel_bricks::voxel_index_in_brick([lx as u32, ly as u32, lz as u32])];
-                        if let Some(kind) = self.palette.crop_kind(id) {
-                            crop = Some(kind);
-                        }
-                        if self.palette.is_field_surface(id) {
-                            field_surface = true;
-                        }
-                    }
-                    if let Some(kind) = crop {
-                        if let Some(cell) = self.cells.get_mut(&(x, z)) {
-                            cell.crop = kind;
+                        let index =
+                            voxel_bricks::voxel_index_in_brick([lx as u32, ly as u32, lz as u32]);
+                        let class = if raw {
+                            cells[index]
                         } else {
-                            self.register_column(x, z, kind, Cover::Growing);
-                            stats.columns += 1;
+                            kinds[cells[index] as usize & 15]
+                        };
+                        if class == SEEN_SOIL {
+                            soil_y = Some(min.y + ly);
+                        } else if class != 0 {
+                            crop = class;
                         }
-                        continue;
                     }
-                    if self.cells.contains_key(&(x, z)) {
-                        continue;
+                    let i = base + (lx + TILE * lz) as usize;
+                    if crop != 0 {
+                        tile.meta[i] = (tile.meta[i] & SEEN_SOIL) | crop;
                     }
-                    if field_surface {
-                        // Confirm the column is a field: crop above, or tilled
-                        // soil as the solid top (furrows). Dirt tracks stay out.
-                        if let Some(kind) = self.infer_crop(world, x, z) {
-                            self.register_column(x, z, kind, Cover::Growing);
-                            stats.columns += 1;
-                        } else if self.solid_top_is_field(world, x, z) {
-                            self.register_column(x, z, CropKind::Wheat, Cover::Growing);
-                            stats.columns += 1;
-                        }
+                    if let Some(y) = soil_y {
+                        tile.meta[i] |= SEEN_SOIL;
+                        let y = y.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16;
+                        tile.ground[i] = tile.ground[i].max(y);
                     }
                 }
             }
         }
-        stats
-    }
 
-    fn infer_crop(&self, world: &BrickMap, x: i32, z: i32) -> Option<CropKind> {
-        let top = world.max_solid_y(x, z)?;
-        for y in (top + 1)..=(top + 48) {
-            if let Some(kind) = self.palette.crop_kind(world.get(VoxelPos::new(x, y, z))) {
-                return Some(kind);
+        // Pass 2: settle each tile into the overlay (existing columns win).
+        let dirt = self.palette.dirt;
+        for (key, tile) in scratch {
+            let mut votes = [0u32; 8];
+            for &m in &tile.meta {
+                votes[(m & 7) as usize] += 1;
             }
+            let majority = (1..8)
+                .max_by_key(|&k| votes[k])
+                .filter(|&k| votes[k] > 0)
+                .and_then(|k| CropKind::from_u8(k as u8))
+                .unwrap_or(CropKind::Wheat);
+            let (x0, z0) = (key.0 * TILE, key.1 * TILE);
+            let dst = self.tiles.entry(key).or_insert_with(Tile::new);
+            let mut added = 0;
+            let mut field = [false; TILE_COLS];
+            let mut soil_top = [NO_GROUND; TILE_COLS];
+            for i in 0..TILE_COLS {
+                let m = tile.meta[i];
+                let crop = CropKind::from_u8(m & 7);
+                let is_field = if crop.is_some() {
+                    true
+                } else if m & SEEN_SOIL != 0 {
+                    // Bare soil counts only when it is the solid top (not
+                    // under a shed floor, trunk or other solid).
+                    let (x, z) = (x0 + i as i32 % TILE, z0 + i as i32 / TILE);
+                    world.max_solid_y(x, z) == Some(i32::from(tile.ground[i]))
+                } else {
+                    false
+                };
+                if !is_field {
+                    continue;
+                }
+                field[i] = true;
+                if m & SEEN_SOIL != 0 {
+                    soil_top[i] = tile.ground[i];
+                }
+                if dst.meta[i] == 0 {
+                    dst.meta[i] = pack(crop.unwrap_or(majority), Cover::Growing);
+                    dst.ground[i] = NO_GROUND;
+                    added += 1;
+                }
+            }
+            // Furrows: plain dirt at soil height between field columns.
+            let fields = field.iter().filter(|&&f| f).count();
+            if fields * 2 >= TILE_COLS && dirt != 0 {
+                for (i, &is_field) in field.iter().enumerate() {
+                    if is_field || dst.meta[i] != 0 {
+                        continue;
+                    }
+                    let (lx, lz) = (i as i32 % TILE, i as i32 / TILE);
+                    let soil = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                        .into_iter()
+                        .filter_map(|(dx, dz)| {
+                            let (nx, nz) = (lx + dx, lz + dz);
+                            ((0..TILE).contains(&nx) && (0..TILE).contains(&nz))
+                                .then(|| soil_top[(nx + TILE * nz) as usize])
+                        })
+                        .find(|&y| y != NO_GROUND);
+                    let Some(soil) = soil else {
+                        continue;
+                    };
+                    let (x, z) = (x0 + lx, z0 + lz);
+                    let Some(top) = world.max_solid_y(x, z) else {
+                        continue;
+                    };
+                    if (top - i32::from(soil)).abs() <= 1
+                        && world.get(VoxelPos::new(x, top, z)) == dirt
+                    {
+                        dst.meta[i] = pack(majority, Cover::Growing);
+                        dst.ground[i] = NO_GROUND;
+                        added += 1;
+                    }
+                }
+            }
+            if dst.meta.iter().all(|&m| m == 0) {
+                self.tiles.remove(&key);
+            }
+            self.len += added;
+            stats.columns += added;
         }
-        None
-    }
-
-    fn solid_top_is_field(&self, world: &BrickMap, x: i32, z: i32) -> bool {
-        let Some(top) = world.max_solid_y(x, z) else {
-            return false;
-        };
-        self.palette
-            .is_field_surface(world.get(VoxelPos::new(x, top, z)))
+        stats
     }
 
     /// Harvest every registered growing column. Cheap: marks dirty; stamp is budgeted.
     pub fn harvest_all_growing(&mut self) -> usize {
         let keys: Vec<(i32, i32)> = self
-            .cells
-            .iter()
+            .iter_cells()
             .filter(|(_, c)| c.cover == Cover::Growing)
-            .map(|(k, _)| *k)
+            .map(|(k, _)| k)
             .collect();
         let n = keys.len();
         for key in keys {
@@ -217,7 +386,7 @@ impl FieldMap {
     }
 
     pub fn harvest_column(&mut self, x: i32, z: i32) -> bool {
-        match self.cells.get(&(x, z)).map(|c| c.cover) {
+        match self.cover(x, z) {
             Some(Cover::Growing) => {
                 self.set_cover(x, z, Cover::Harvested);
                 true
@@ -227,15 +396,28 @@ impl FieldMap {
     }
 
     pub fn set_cover(&mut self, x: i32, z: i32, cover: Cover) -> bool {
-        let Some(cell) = self.cells.get_mut(&(x, z)) else {
+        let (key, i) = tile_key(x, z);
+        let Some(tile) = self.tiles.get_mut(&key) else {
             return false;
         };
-        if cell.cover == cover {
+        let m = tile.meta[i];
+        if m == 0 || (m >> 3) & 7 == cover as u8 {
             return false;
         }
-        cell.cover = cover;
+        tile.meta[i] = (m & 7) | ((cover as u8) << 3);
         self.dirty.push_back((x, z));
         true
+    }
+
+    fn set_ground(&mut self, x: i32, z: i32, y: i32) {
+        let (key, i) = tile_key(x, z);
+        if let Some(tile) = self.tiles.get_mut(&key) {
+            tile.ground[i] = if y == i32::MIN {
+                NO_GROUND
+            } else {
+                y.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16
+            };
+        }
     }
 
     /// Stamp up to `budget.max_columns` dirty field columns into `world`.
@@ -245,16 +427,14 @@ impl FieldMap {
             let Some((x, z)) = self.dirty.pop_front() else {
                 break;
             };
-            let Some(cell) = self.cells.get(&(x, z)).copied() else {
+            let Some(cell) = self.cell(x, z) else {
                 continue;
             };
             if cell.cover == Cover::Growing {
                 continue;
             }
             let ground = stamp_column(world, &self.palette, x, z, cell);
-            if let Some(slot) = self.cells.get_mut(&(x, z)) {
-                slot.ground_y = ground;
-            }
+            self.set_ground(x, z, ground);
             stamped += 1;
         }
         StampStats {
@@ -279,16 +459,32 @@ impl FieldMap {
     }
 
     pub fn count_cover(&self, cover: Cover) -> usize {
-        self.cells.values().filter(|c| c.cover == cover).count()
+        let want = cover as u8;
+        self.tiles
+            .values()
+            .map(|t| {
+                t.meta
+                    .iter()
+                    .filter(|&&m| m != 0 && (m >> 3) & 7 == want)
+                    .count()
+            })
+            .sum()
     }
 
     /// True when every registered column has `cover`. Empty maps return false.
     pub fn all_worked(&self, cover: Cover) -> bool {
-        !self.cells.is_empty() && self.cells.values().all(|c| c.cover == cover)
+        self.len > 0 && self.count_cover(cover) == self.len
     }
 
     pub fn iter_cells(&self) -> impl Iterator<Item = ((i32, i32), FieldCell)> + '_ {
-        self.cells.iter().map(|(&k, &v)| (k, v))
+        self.tiles.iter().flat_map(|(&(tx, tz), tile)| {
+            (0..TILE_COLS).filter_map(move |i| {
+                let cell = unpack(tile.meta[i], tile.ground[i])?;
+                let x = tx * TILE + i as i32 % TILE;
+                let z = tz * TILE + i as i32 / TILE;
+                Some(((x, z), cell))
+            })
+        })
     }
 }
 

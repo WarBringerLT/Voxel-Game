@@ -7,6 +7,11 @@
 //! ```text
 //! cargo run --release -p voxel-march --example capture_walkable -- out_dir [WIDTH HEIGHT]
 //! ```
+//!
+//! The full farm needs ~8 GB of RAM. `CAPTURE_REGION` builds only part of it
+//! (cubes inside match the full map): `;`-separated entries, each
+//! `landmarks` (farmyard, garage, silo, main road) or `x,z,half` (a square of
+//! half-size `half` cubes), e.g. `CAPTURE_REGION='landmarks;2000,800,600'`.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -21,7 +26,34 @@ use voxel_march::{
     CameraSnapshot, MarchRenderer, ShadowTechnique, UPLOAD_CHUNK_BRICKS, batch_brick_positions,
     batch_residency_delta, nearest_brick_positions, upload_channel,
 };
-use voxel_walkable_map::{apply_garage_door, build_walkable_map};
+use voxel_walkable_map::{
+    MapRegion, WalkableMap, apply_garage_door, build_walkable_map, build_walkable_map_region,
+};
+
+/// Full farm, or the `CAPTURE_REGION` part of it (see the module docs).
+fn build_map() -> WalkableMap {
+    let Ok(spec) = std::env::var("CAPTURE_REGION") else {
+        return build_walkable_map(0);
+    };
+    let mut region: Option<MapRegion> = None;
+    for part in spec.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let next = if part == "landmarks" {
+            MapRegion::landmarks()
+        } else {
+            let v: Vec<i32> = part
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            assert_eq!(v.len(), 3, "CAPTURE_REGION entry {part:?}: want x,z,half");
+            MapRegion::around(v[0], v[1], v[2])
+        };
+        region = Some(match region {
+            Some(r) => r.with(next),
+            None => next,
+        });
+    }
+    build_walkable_map_region(0, region.unwrap_or_else(MapRegion::landmarks))
+}
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -63,6 +95,16 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
             "garage",
             CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
         ),
+        // Same framing with the shutter part-way (lifting and rolling back)
+        // and fully open on its ceiling track.
+        (
+            "garage-mid",
+            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+        ),
+        (
+            "garage-open",
+            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+        ),
         (
             "crops",
             CameraSnapshot::new([2000.0, 70.0, 800.0], 0.2, -0.08),
@@ -92,7 +134,7 @@ fn main() {
     let queue = ctx.queue();
 
     let built = Instant::now();
-    let mut map = build_walkable_map(0);
+    let mut map = build_map();
     let sample = map.meta.landmarks.crop_sample;
     eprintln!(
         "walkable map: {} bricks, built in {:.2?}, crop {:?}",
@@ -157,8 +199,32 @@ fn main() {
         ));
     }
     for (name, camera) in view_list {
-        if name == "garage-open" {
-            apply_garage_door(&mut map.world, map.meta.garage_door, 1.0);
+        let door = match name {
+            "garage-mid" => Some(0.5),
+            "garage-open" => Some(1.0),
+            "garage" => Some(0.0),
+            _ => None,
+        };
+        if let Some(open) = door {
+            apply_garage_door(&mut map.world, map.meta.garage_door, open);
+            // Push the edited bricks if they are already resident.
+            let dirty = voxel_march::drain_upload_batch(&mut map.world);
+            if uploaded && !dirty.is_empty() {
+                let keep: std::collections::HashSet<_> = resident.iter().copied().collect();
+                let updates: Vec<_> = dirty
+                    .updates
+                    .into_iter()
+                    .filter(|u| keep.contains(&u.pos))
+                    .collect();
+                renderer.upload_initial(
+                    device,
+                    queue,
+                    voxel_march::BrickUploadBatch {
+                        updates,
+                        upload_bytes: 0,
+                    },
+                );
+            }
         }
         // Stills use the same 2 M window as the 6 GB play path. This capture
         // host keeps lavapipe buffers in RAM, so a failed upload is retried

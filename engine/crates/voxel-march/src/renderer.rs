@@ -450,6 +450,37 @@ impl MarchRenderer {
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
     }
 
+    /// Writes headers and cells for slots `start..end`, split at part edges.
+    fn write_slot_range(&self, queue: &wgpu::Queue, start: usize, end: usize) {
+        let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
+        let mut s = start;
+        while s < end {
+            let part = s / HEADER_PART_BRICKS;
+            let e = end.min((part + 1) * HEADER_PART_BRICKS);
+            let headers = self.resident.headers_range(s, e);
+            let local = (s % HEADER_PART_BRICKS) as u64;
+            queue.write_buffer(
+                &self.headers_bufs[part],
+                local * header_size,
+                bytemuck::cast_slice(&headers),
+            );
+            s = e;
+        }
+        let mut s = start;
+        while s < end {
+            let part = s / ATLAS_PART_BRICKS;
+            let e = end.min((part + 1) * ATLAS_PART_BRICKS);
+            let cells = self.resident.cells_flat_range(s, e);
+            let local = (s % ATLAS_PART_BRICKS) as u64;
+            queue.write_buffer(
+                &self.cells_bufs[part],
+                local * cell_bytes(1),
+                bytemuck::cast_slice(&cells),
+            );
+            s = e;
+        }
+    }
+
     fn write_brick_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let dirty = self.resident.take_dirty();
         let high_water = self.resident.slot_high_water();
@@ -490,48 +521,19 @@ impl MarchRenderer {
             queue.write_buffer(&self.page_table_buf, 0, bytemuck::cast_slice(page));
         }
 
-        // Many dirty slots (initial load / big rebuild): one bulk write of the
-        // live prefix. Few (gameplay edits): per-slot writes only.
-        if full || dirty.slots.len() > 2048 {
+        // Growth (initial load, a much larger window): one bulk write of the
+        // live prefix. Otherwise write the dirty slots as contiguous runs,
+        // merging runs separated by a few clean slots (rewriting those is
+        // cheaper than another write call). Streaming a new window fills
+        // freed slots lowest-first, so a batch is a few hundred runs, not a
+        // gigabyte rewrite of the whole atlas.
+        if full {
             if high_water > 0 {
-                let headers = self.resident.headers_upto(high_water);
-                for (part, buf) in self.headers_bufs.iter().enumerate() {
-                    let start = part * HEADER_PART_BRICKS;
-                    if start >= headers.len() {
-                        break;
-                    }
-                    let end = headers.len().min(start + HEADER_PART_BRICKS);
-                    queue.write_buffer(buf, 0, bytemuck::cast_slice(&headers[start..end]));
-                }
-                for part in 0..CELL_PARTS {
-                    let start = part * ATLAS_PART_BRICKS;
-                    if start >= high_water {
-                        break;
-                    }
-                    let end = high_water.min(start + ATLAS_PART_BRICKS);
-                    let cells = self.resident.cells_flat_range(start, end);
-                    queue.write_buffer(&self.cells_bufs[part], 0, bytemuck::cast_slice(&cells));
-                }
+                self.write_slot_range(queue, 0, high_water);
             }
         } else {
-            let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
-            for &slot in &dirty.slots {
-                let header = self.resident.header_at(slot);
-                let part = slot as usize / HEADER_PART_BRICKS;
-                let local = (slot as usize % HEADER_PART_BRICKS) as u64;
-                queue.write_buffer(
-                    &self.headers_bufs[part],
-                    local * header_size,
-                    bytemuck::bytes_of(&header),
-                );
-                let cells = self.resident.cells_at(slot);
-                let part = slot as usize / ATLAS_PART_BRICKS;
-                let local = (slot as usize % ATLAS_PART_BRICKS) as u64;
-                queue.write_buffer(
-                    &self.cells_bufs[part],
-                    local * cell_bytes(1),
-                    bytemuck::cast_slice(&cells),
-                );
+            for (start, end) in slot_runs(&dirty.slots, 16) {
+                self.write_slot_range(queue, start, end);
             }
         }
 
@@ -887,5 +889,35 @@ mod size_checks {
         assert!((srgb_to_linear(255) - 1.0).abs() < 1e-6);
         // sRGB 50% grey is ~21.4% linear.
         assert!((srgb_to_linear(128) - 0.2158).abs() < 1e-3);
+    }
+}
+
+/// Sorted, deduplicated slots → half-open runs, merging runs whose gap is at
+/// most `max_gap` clean slots.
+fn slot_runs(slots: &[u32], max_gap: u32) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &slot in slots {
+        let slot = slot as usize;
+        match runs.last_mut() {
+            Some((_, end)) if slot <= *end + max_gap as usize => *end = slot + 1,
+            _ => runs.push((slot, slot + 1)),
+        }
+    }
+    runs
+}
+
+#[cfg(test)]
+mod slot_run_tests {
+    use super::slot_runs;
+
+    #[test]
+    fn runs_merge_small_gaps_only() {
+        assert_eq!(slot_runs(&[], 4), vec![]);
+        assert_eq!(slot_runs(&[3, 4, 5], 0), vec![(3, 6)]);
+        assert_eq!(
+            slot_runs(&[1, 3, 20, 21, 40], 4),
+            vec![(1, 4), (20, 22), (40, 41)]
+        );
+        assert_eq!(slot_runs(&[1, 3, 20, 21, 40], 30), vec![(1, 41)]);
     }
 }

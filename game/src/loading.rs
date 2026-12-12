@@ -5,11 +5,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use voxel_bricks::{BrickMap, BrickPos};
+use voxel_bricks::BrickMap;
 use voxel_field::FieldMap;
-use voxel_march::{
-    BrickUploadBatch, UPLOAD_CHUNK_BRICKS, batch_brick_positions, nearest_brick_positions,
-};
+use voxel_march::{BrickStreamer, BrickUploadBatch, UPLOAD_CHUNK_BRICKS, batch_brick_positions};
 use voxel_perf_hud::{TextBlock, TextLine};
 use voxel_player::PlayerController;
 use voxel_walkable_map::{BuildStage, WalkableMap, build_walkable_map_with_progress};
@@ -20,6 +18,11 @@ use crate::menu::MenuAction;
 /// after capacity rounding, inside the RTX 3060 6 GB / 2.5 GB atlas budget.
 /// The 64 GB machine can hold the full CPU farm; VRAM cannot.
 pub const GPU_BRICK_WINDOW: usize = 2_000_000;
+
+/// Bricks streamed in per simulation tick after the window moves (~12 MB).
+/// A 10 m step changes roughly a quarter million bricks, so a restream
+/// finishes in about ten ticks without a long frame.
+pub const STREAM_BRICKS_PER_TICK: usize = 24_000;
 
 /// Broad steps shown on the loading screen, in order.
 const STEPS: [&str; 9] = [
@@ -55,7 +58,8 @@ pub struct Loaded {
     /// Respawn pose (feet, yaw) and playable XZ / min-Y bounds.
     pub spawn: ([f32; 3], f32),
     pub bounds: voxel_bricks::VoxelBox,
-    pub gpu_bricks: Vec<BrickPos>,
+    /// Which bricks are on the GPU; moves with the player.
+    pub streamer: BrickStreamer,
     pub garage_door: voxel_walkable_map::GarageDoorSpec,
 }
 
@@ -116,15 +120,24 @@ impl Loading {
                     world.brick_count(),
                     meta.spawn.position_voxels
                 );
+                set(6, 0.0);
+                let scan_start = std::time::Instant::now();
                 let mut fields = FieldMap::from_builtin();
                 let scan = fields.scan_world(&world);
                 log::info!(
-                    "field overlay: {} columns (stock look unchanged until harvest/tillage)",
-                    scan.columns
+                    "field overlay: {} columns in {:.1?} (stock look unchanged until harvest/tillage)",
+                    scan.columns,
+                    scan_start.elapsed()
                 );
-                set(6, 0.0);
-                let gpu_bricks =
-                    nearest_brick_positions(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
+                let streamer =
+                    BrickStreamer::new(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
+                let gpu_bricks = streamer.window_positions(&world);
+                log::info!(
+                    "GPU window: {} of {} bricks within {:.0} m",
+                    gpu_bricks.len(),
+                    world.brick_count(),
+                    streamer.radius_cubes() * voxel_bricks::VOXEL_SIZE_M
+                );
                 set(STEP_UPLOAD, 0.0);
                 for chunk in gpu_bricks.chunks(UPLOAD_CHUNK_BRICKS) {
                     let batch = batch_brick_positions(&world, chunk);
@@ -149,7 +162,7 @@ impl Loading {
                     fields,
                     spawn: (spawn.position_voxels, spawn.yaw_radians),
                     bounds: meta.bounds,
-                    gpu_bricks,
+                    streamer,
                     garage_door: meta.garage_door,
                 });
             })
