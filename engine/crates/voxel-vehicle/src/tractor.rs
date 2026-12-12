@@ -67,12 +67,24 @@ pub fn tractor_model() -> VoxelModel {
 const HITCH_GRID: [f32; 3] = [CX as f32, 22.0, 2.0];
 
 /// Tractor hitch point in the drive frame (rear-axle centre on the ground).
+/// Rear drawbar pin. Attachments that trail behind meet this point.
 pub fn tractor_hitch() -> [f32; 3] {
     [
         HITCH_GRID[0] - CX as f32,
         HITCH_GRID[1],
         HITCH_GRID[2] - REAR_Z,
     ]
+}
+
+/// Front hitch point of the mid tractor, vehicle space.
+///
+/// The mid model keeps its bumper and front weights. The point is the
+/// bumper centre, so a front tool has a defined pin without changing the
+/// tractor the owner already likes. The grass-tutorial mower belongs on
+/// [`crate::tractors::TractorKind::Mower`], whose front hitch is a
+/// three-point ahead of the nose.
+pub fn tractor_front_hitch() -> [f32; 3] {
+    [0.0, 28.0, TRACTOR_SIZE[2] as f32 - REAR_Z]
 }
 
 /// Tractor as parts: body, rolling rear wheels, steered rolling front

@@ -82,6 +82,12 @@ pub struct MarchOverlayRenderer {
     vehicles: voxel_vehicle::VehicleDrawer,
     /// Tractor parts and their meshes.
     tractor: (voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>),
+    /// Extra catalog models, uploaded when a tractor shot asks for them.
+    shot_tractors: Vec<(
+        voxel_vehicle::TractorKind,
+        voxel_vehicle::Articulated,
+        Vec<voxel_vehicle::MeshId>,
+    )>,
     /// Implement parts and meshes, in `ImplementKind::ALL` order.
     implements: Vec<(voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>)>,
     /// Vehicles to draw this frame (set by the session before `render`).
@@ -135,6 +141,7 @@ impl MarchOverlayRenderer {
             march,
             vehicles,
             tractor: (tractor_parts, tractor_ids),
+            shot_tractors: Vec::new(),
             implements,
             pending_vehicles: Vec::new(),
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
@@ -169,18 +176,26 @@ impl MarchOverlayRenderer {
         beacon_phase: f32,
     ) -> Vec<voxel_vehicle::VehicleInstance> {
         let world = glam::Mat4::from_cols_array_2d(&tractor.model_matrix());
-        let mut out = voxel_vehicle::articulated_instances(
-            &self.tractor.0,
-            &self.tractor.1,
-            world,
-            voxel_vehicle::PoseInput {
-                fold: 0.0,
-                rolled: tractor.rolled,
-                steer: tractor.steer,
-            },
-            lamps_on,
-            beacon_phase,
-        );
+        let pose = voxel_vehicle::PoseInput {
+            fold: 0.0,
+            rolled: tractor.rolled,
+            steer: tractor.steer,
+        };
+        let subject = crate::tractor_shots::subject();
+        let (parts, ids) = match subject {
+            Some(kind) => self
+                .shot_tractors
+                .iter()
+                .find(|(k, _, _)| *k == kind)
+                .map(|(_, parts, ids)| (parts, ids))
+                .unwrap_or_else(|| {
+                    log::warn!("tractor shot: no mesh for {}", kind.id());
+                    (&self.tractor.0, &self.tractor.1)
+                }),
+            None => (&self.tractor.0, &self.tractor.1),
+        };
+        let mut out =
+            voxel_vehicle::articulated_instances(parts, ids, world, pose, lamps_on, beacon_phase);
         for state in implements {
             let k = voxel_vehicle::ImplementKind::ALL
                 .iter()
@@ -203,6 +218,20 @@ impl MarchOverlayRenderer {
     /// Vehicles drawn by the next [`Renderer::render`] call.
     pub fn set_vehicles(&mut self, vehicles: Vec<voxel_vehicle::VehicleInstance>) {
         self.pending_vehicles = vehicles;
+    }
+
+    /// Upload the new tractor models once, the first time a shot needs them.
+    pub fn ensure_shot_tractors(&mut self, device: &wgpu::Device) {
+        if !self.shot_tractors.is_empty() || crate::tractor_shots::subject().is_none() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        for kind in voxel_vehicle::TractorKind::NEW {
+            let parts = voxel_vehicle::parts_of(kind);
+            let ids = self.vehicles.add_articulated(device, &parts);
+            self.shot_tractors.push((kind, parts, ids));
+        }
+        log::info!("shot tractor meshes built in {:.1?}", started.elapsed());
     }
 
     /// Live graphics knobs from the settings menu. Defaults keep the shipped look.

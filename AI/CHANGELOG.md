@@ -471,6 +471,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Root README rewritten to the current game.
 - Branch: `cursor/flowers-hud-readme-4e20`
 
+## 2026-12-12 — More tractors in the current look
+
+- Catalog in `voxel-vehicle`: utility, mower and field tractors. Same red paint, white roof cap, yellow bonnet stripe, lugged tyres, dished rims and glass cab as the current tractor. The mid tractor mesh is unchanged.
+- Every tractor has a front hitch and a rear hitch in vehicle space. The mower tractor is the grass-tutorial carrier: `carries_front_mower`, front three-point ahead of the nose. The mid tractor's front point is the bumper centre.
+- `--tractor-shots` captures the new models. Map generator, barn and shops are unchanged.
+- Branch: `cursor/more-tractor-models-5287`
+
 ## 2026-12-12 — Deeper open spawn barn and tutorial grass fields
 
 - Spawn barn depth is 600 cubes (2.5×). West gates stand open. Tutorial attachment bays (`meta.tutorial_attachment_spawns`) sit on the barn floor, hitch toward the gates. Models are left for the attachment worker.

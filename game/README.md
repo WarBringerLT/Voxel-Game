@@ -43,6 +43,7 @@ voxel_game [OPTIONS]
 | `--regen-map` | Regenerate the farm instead of loading the stored one (it also rebuilds by itself when the generator or block table changed) |
 | `--test-map` | Build only the small landmarks region (spawn yard, tractor, silo, garage, a road) in seconds; never stored. For quick visual checks |
 | `--play-shots <DIR>` | After loading, a scripted tour writes PPM shots to DIR (spawn, each implement folded / unfolded, hitching and unfolding the plough, ploughing, sowing and fertilizing a strip, the worked strip) and exits. Works on software Vulkan |
+| `--tractor-shots <DIR>` | Parks each new tractor (utility, mower, field) and writes PPM shots, including the mower tractor's front hitch. Implies `--walkable`. Does not change the map. |
 | `--far-lod on\|off` | Both far LODs (brick boxes + field proxy) for this run |
 | `--brick-lod on\|off` / `--field-proxy on\|off` | One far LOD at a time |
 | `--far-lod-distance <0.5–2>` / `--lod-distance <0.5–2>` / `--render-distance <0.5–2>` / `--render-scale <0.5–1>` | Same as the settings sliders |

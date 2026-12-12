@@ -277,6 +277,7 @@ impl Simulation for BootSim {
                         && step.input.key_pressed(binds.key(BindAction::Interact));
                     play.prompt = None;
                     crate::lod_shots::tick(step, &self.settings);
+                    crate::tractor_shots::tick(step, &mut play.machinery, &play.world);
                     let scripted = crate::shots::tick(
                         step,
                         play.time,
@@ -404,7 +405,9 @@ impl Simulation for BootSim {
             SessionMode::Walkable(play) => {
                 let pose = play.player.camera_pose();
                 let settings = self.settings.lock().map(|s| s.clone()).unwrap_or_default();
-                let camera = if let Some(cam) = crate::lod_shots::camera_override() {
+                let camera = if let Some(cam) = crate::tractor_shots::camera_override() {
+                    cam
+                } else if let Some(cam) = crate::lod_shots::camera_override() {
                     cam.snapshot(play.spawn.0)
                 } else if play.machinery.tractor.occupied {
                     play.machinery.tractor.camera(&play.world)
@@ -548,6 +551,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     },
                 )
                 .collect();
+            self.walkable.ensure_shot_tractors(frame.target.device);
             let instances = self.walkable.fleet_instances(
                 &tractor,
                 &implements,
