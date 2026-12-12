@@ -68,7 +68,13 @@ const HITCH_GRID: [f32; 3] = [CX as f32, 22.0, 2.0];
 
 /// Tractor hitch point in the drive frame (rear-axle centre on the ground).
 /// Rear drawbar pin. Attachments that trail behind meet this point.
+/// [`tractor_rear_hitch`] is the same point.
 pub fn tractor_hitch() -> [f32; 3] {
+    tractor_rear_hitch()
+}
+
+/// Rear drawbar pin in the drive frame.
+pub fn tractor_rear_hitch() -> [f32; 3] {
     [
         HITCH_GRID[0] - CX as f32,
         HITCH_GRID[1],

@@ -16,6 +16,10 @@ pub enum AttachmentKind {
     Seeder,
     /// Fertilizer spreader / sprayer: marks columns fertilized.
     Fertilizer,
+    /// Front mower: growing hay → harvested residue.
+    Mower,
+    /// Grass collector: harvested hay residue → collected stubble.
+    Collector,
 }
 
 /// Working width and which cover the tool writes.
@@ -139,9 +143,12 @@ impl FieldMap {
             // Like Farming Simulator: the plough turns any field over,
             // standing crops included.
             AttachmentKind::Plough => match cover {
-                Cover::Growing | Cover::Harvested | Cover::Harrowed | Cover::Mud | Cover::Sown => {
-                    Cover::Ploughed
-                }
+                Cover::Growing
+                | Cover::Harvested
+                | Cover::Collected
+                | Cover::Harrowed
+                | Cover::Mud
+                | Cover::Sown => Cover::Ploughed,
                 Cover::Ploughed => return false,
             },
             AttachmentKind::Harrow => match cover {
@@ -149,13 +156,19 @@ impl FieldMap {
                 _ => return false,
             },
             AttachmentKind::Cultivator => match cover {
-                Cover::Harvested | Cover::Ploughed | Cover::Mud | Cover::Sown => Cover::Harrowed,
+                Cover::Harvested
+                | Cover::Collected
+                | Cover::Ploughed
+                | Cover::Mud
+                | Cover::Sown => Cover::Harrowed,
                 _ => return false,
             },
             AttachmentKind::Seeder => match cover {
                 Cover::Ploughed | Cover::Harrowed => Cover::Sown,
                 _ => return false,
             },
+            AttachmentKind::Mower => return self.mow_column(x, z),
+            AttachmentKind::Collector => return self.collect_column(x, z),
         };
         let changed = self.set_worked(x, z, next, along_x);
         if changed
@@ -167,6 +180,26 @@ impl FieldMap {
             self.assign_crop(x, z, crop);
         }
         changed
+    }
+
+    /// Cuts a growing hay column. Other crops stay standing.
+    pub fn mow_column(&mut self, x: i32, z: i32) -> bool {
+        match self.cell(x, z) {
+            Some(c) if c.crop == crate::CropKind::Hay && c.cover == Cover::Growing => {
+                self.set_cover(x, z, Cover::Harvested)
+            }
+            _ => false,
+        }
+    }
+
+    /// Picks harvested hay residue into the collector. Other covers stay.
+    pub fn collect_column(&mut self, x: i32, z: i32) -> bool {
+        match self.cell(x, z) {
+            Some(c) if c.crop == crate::CropKind::Hay && c.cover == Cover::Harvested => {
+                self.set_cover(x, z, Cover::Collected)
+            }
+            _ => false,
+        }
     }
 
     /// Works the ground swept by a tool bar moving from `prev` to `cur`
@@ -216,6 +249,57 @@ impl FieldMap {
             }
         }
         report
+    }
+
+    /// Collects harvested hay along a bar sweep, stopping when `room_l` liters
+    /// are used. Returns the work report and the liters taken.
+    pub fn collect_bar(
+        &mut self,
+        prev: [[f32; 2]; 2],
+        cur: [[f32; 2]; 2],
+        heading: f32,
+        room_l: f32,
+    ) -> (WorkReport, f32) {
+        let mut report = WorkReport::default();
+        let mut taken = 0.0;
+        if room_l < crate::HAY_LITERS_PER_COLUMN {
+            return (report, taken);
+        }
+        let quad = [prev[0], prev[1], cur[1], cur[0]];
+        let moved = (cur[0][0] - prev[0][0]).abs()
+            + (cur[0][1] - prev[0][1]).abs()
+            + (cur[1][0] - prev[1][0]).abs()
+            + (cur[1][1] - prev[1][1]).abs();
+        if moved < 1e-3 {
+            return (report, taken);
+        }
+        let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in quad {
+            x0 = x0.min(p[0]);
+            z0 = z0.min(p[1]);
+            x1 = x1.max(p[0]);
+            z1 = z1.max(p[1]);
+        }
+        if x1 - x0 > 2000.0 || z1 - z0 > 2000.0 {
+            return (report, taken);
+        }
+        for iz in z0.floor() as i32..=z1.ceil() as i32 {
+            for ix in x0.floor() as i32..=x1.ceil() as i32 {
+                if taken + crate::HAY_LITERS_PER_COLUMN > room_l + 1e-3 {
+                    return (report, taken);
+                }
+                let p = [ix as f32 + 0.5, iz as f32 + 0.5];
+                if !in_quad(&quad, p) && !near_segment(cur[0], cur[1], p, 0.75) {
+                    continue;
+                }
+                report.touched += 1;
+                if self.apply_tool(ix, iz, AttachmentKind::Collector, heading) {
+                    report.converted += 1;
+                    taken += crate::HAY_LITERS_PER_COLUMN;
+                }
+            }
+        }
+        (report, taken)
     }
 
     /// Drive a straight pass covering `[x0, x1)` at `z`, useful for tests / demo.
@@ -349,5 +433,25 @@ mod tests {
         let bar = [[-10.0, 0.0], [10.0, 0.0]];
         let r = f.work_bar(bar, bar, AttachmentKind::Plough, 0.0);
         assert_eq!(r.converted, 0);
+    }
+
+    #[test]
+    fn mower_and_collector_change_hay_only() {
+        let mut f = FieldMap::from_builtin();
+        f.register_column(0, 0, CropKind::Hay, Cover::Growing);
+        f.register_column(1, 0, CropKind::Wheat, Cover::Growing);
+        f.register_column(2, 0, CropKind::Hay, Cover::Harvested);
+        assert!(f.apply_tool(0, 0, AttachmentKind::Mower, 0.0));
+        assert_eq!(f.cover(0, 0), Some(Cover::Harvested));
+        assert!(!f.apply_tool(1, 0, AttachmentKind::Mower, 0.0));
+        assert_eq!(f.cover(1, 0), Some(Cover::Growing));
+        let prev = [[1.5, -1.0], [2.5, -1.0]];
+        let cur = [[1.5, 1.0], [2.5, 1.0]];
+        let (report, liters) = f.collect_bar(prev, cur, 0.0, 10.0);
+        assert_eq!(report.converted, 1);
+        assert!((liters - crate::HAY_LITERS_PER_COLUMN).abs() < 1e-4);
+        assert_eq!(f.cover(2, 0), Some(Cover::Collected));
+        assert!(f.apply_tool(0, 0, AttachmentKind::Plough, 0.0));
+        assert_eq!(f.cover(0, 0), Some(Cover::Ploughed));
     }
 }

@@ -8,6 +8,7 @@ Drivable vehicles for the walkable farm.
 | `mesh` | Face-culled mesh with per-vertex ambient occlusion; opaque + glass index ranges |
 | `tractor` | The farm tractor model (~4.9 × 3.1 × 3.3 m) and its drive spec |
 | `tractors` | Catalog: utility, mower and field tractors in the same look, plus front and rear hitch points |
+| `implements` | Towed and front-mounted tools, including the tutorial mower, collector, and trailer |
 | `sim` | Kinematic bicycle drive on the brick world: wheel ground contacts, pitch/roll, collisions, engine, fuel |
 | `collide` | `SolidWorld` wrapper so the player collides with (and stands on) vehicles |
 | `draw` | Raster pass after the marcher, depth-tested against the march's reverse-Z depth |

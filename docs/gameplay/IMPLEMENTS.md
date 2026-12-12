@@ -55,3 +55,17 @@ cubes; the same boxes give the wall-check samples while towing.
   folding, ground settle, tool bar).
 - `voxel-field::work::work_bar` — sweeps the tool bar between ticks.
 - `game/src/machinery.rs` — H / X, hitching, field work, HUD data.
+
+## Tutorial grass attachments
+
+Parked on the barn bays the map already records. Attachments use the hitch
+points the tractor catalog already publishes: rear drawbar
+(`tractor_hitch` / `tractor_rear_hitch`) and front pin (`tractor_front_hitch`).
+
+| Implement | Hitch | Work |
+|---|---|---|
+| Front mower | Front | Growing hay → harvested residue |
+| Grass collector | Rear | Harvested hay → collected stubble; 800 L hopper |
+| Grass trailer | Rear, or the collector's rear pin | Holds 3 500 L; the collector pours into it while both are hitched |
+
+Mowing and collecting only change hay columns in `voxel-field`. Other crops stay as they were.

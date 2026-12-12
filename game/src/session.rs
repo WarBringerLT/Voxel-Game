@@ -184,6 +184,7 @@ impl Simulation for BootSim {
                         machinery: crate::machinery::Machinery::new(
                             loaded.tractor_spawn,
                             &loaded.implement_spawns,
+                            &loaded.tutorial_attachment_spawns,
                         ),
                         prompt: None,
                         time: 0.0,

@@ -484,3 +484,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Two ripe hay-grass fields sit north of the farmhouse for the mow tutorial. Map size stays 9216 × 6144. No shops.
 - Plough, seed drill and sprayer parking moved west of the house so the deeper barn does not cover those bays. Generator version 16.
 - Branch: `cursor/starter-barn-tutorial-fields-9906`
+
+## 2026-12-12 — Tutorial grass attachments
+
+- Front mower, grass collector (800 L), and grass trailer (3500 L), painted like the current tractor. The mower mounts on the existing front hitch; the collector and trailer use the rear drawbar, and the collector has a rear pin so the trailer can chain behind it.
+- Mowing turns growing hay into residue. Collecting turns that residue into collected stubble and fills the hopper; a hitched trailer then takes the load. Other crops are left alone.
+- The three machines park on the barn bays the map already provides. Map envelope, barn size, and shops are unchanged.
+- Branch: `cursor/tutorial-attachments-653b`

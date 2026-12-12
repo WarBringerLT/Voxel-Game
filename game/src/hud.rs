@@ -306,7 +306,7 @@ pub fn draw_implement_hud(
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
     let w = 300.0 * k;
     let line = 22.0 * k;
-    let rows_n = if hud.seed.is_some() { 6.0 } else { 5.0 };
+    let rows_n = 5.0 + hud.seed.is_some() as u8 as f32 + hud.fill_l.is_some() as u8 as f32;
     let h = line * rows_n + 22.0 * k;
     // Left of the minimap (bottom right), bottom-aligned with it.
     let minimap = crate::map_ui::MINIMAP_D * k + 22.0 * k;
@@ -345,6 +345,9 @@ pub fn draw_implement_hud(
     ];
     if let Some(seed) = hud.seed {
         rows.insert(3, format!("Seed           {seed}  (G)"));
+    }
+    if let Some((fill, cap)) = hud.fill_l {
+        rows.insert(3, format!("Load           {fill:.0} / {cap:.0} L"));
     }
     let keys_row = rows.len() - 1;
     for (i, r) in rows.iter().enumerate() {

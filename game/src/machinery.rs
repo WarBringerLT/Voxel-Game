@@ -10,6 +10,7 @@
 use voxel_bricks::{BrickMap, VOXEL_SIZE_M};
 use voxel_engine::app::StepContext;
 use voxel_field::{AttachmentKind, FieldMap};
+use voxel_vehicle::implements::HitchMount;
 use voxel_vehicle::{
     Articulated, ImplementKind, ImplementSpec, ImplementState, ToolEffect, TowLoad, YawBox,
     implement, implement_boxes,
@@ -31,6 +32,8 @@ pub struct Implement {
     pub state: ImplementState,
     /// Hectares this implement has worked this session.
     pub worked_ha: f32,
+    /// Grass liters in the hopper or trailer.
+    pub hopper_l: f32,
 }
 
 /// Everything with wheels on the farm.
@@ -59,19 +62,29 @@ pub struct ImplementHud {
     pub effect: &'static str,
     /// Seed drill only: the crop it sows.
     pub seed: Option<&'static str>,
+    /// Hopper / trailer fill, when the implement stores grass.
+    pub fill_l: Option<(f32, f32)>,
 }
 
 impl Machinery {
-    pub fn new(tractor_spawn: SpawnPose, implement_spawns: &[SpawnPose; 3]) -> Self {
+    pub fn new(
+        tractor_spawn: SpawnPose,
+        implement_spawns: &[SpawnPose; 3],
+        tutorial_attachment_spawns: &[SpawnPose; 3],
+    ) -> Self {
         let mut implements = Vec::new();
         let mut parts = Vec::new();
-        for (kind, pose) in ImplementKind::ALL.iter().zip(implement_spawns) {
+        let mut parks = implement_spawns.to_vec();
+        // Barn bays from the map. Envelope, barn size, and shops stay as built.
+        parks.extend(tutorial_attachment_spawns.iter().copied());
+        for (kind, pose) in ImplementKind::ALL.iter().zip(parks.iter()) {
             let (a, spec) = implement(*kind);
             let state = ImplementState::parked(*kind, pose.position_voxels, pose.yaw_radians);
             implements.push(Implement {
                 spec,
                 state,
                 worked_ha: 0.0,
+                hopper_l: 0.0,
             });
             parts.push(a);
         }
@@ -80,7 +93,7 @@ impl Machinery {
             implements,
             parts,
             notice: None,
-            parks: implement_spawns.to_vec(),
+            parks,
             seed: voxel_field::CropKind::Wheat,
         }
     }
@@ -88,11 +101,14 @@ impl Machinery {
     /// Puts implement `k` on the hitch in place (tour / tests): the
     /// implement keeps its fold and is moved so its eye meets the hitch.
     pub fn hitch_in_place(&mut self, k: usize, fold: f32) {
-        let hitch = self.hitch_world();
+        let mount = self.implements[k].spec.mount;
+        let hitch = self.hitch_world_for(mount);
         let yaw = self.tractor.state.yaw;
         for i in &mut self.implements {
-            i.state.attached = false;
-            i.state.last_bar = None;
+            if i.spec.mount == mount {
+                i.state.attached = false;
+                i.state.last_bar = None;
+            }
         }
         let i = &mut self.implements[k];
         let (s, c) = yaw.sin_cos();
@@ -116,30 +132,78 @@ impl Machinery {
         i.state = ImplementState::parked(i.spec.kind, p.position_voxels, p.yaw_radians);
     }
 
-    /// Index of the hitched implement.
+    /// Index of a hitched implement (rear first, else front).
     pub fn hitched(&self) -> Option<usize> {
-        self.implements.iter().position(|i| i.state.attached)
+        self.hitched_on(HitchMount::Rear)
+            .or_else(|| self.hitched_on(HitchMount::Front))
     }
 
-    /// Tractor hitch point (world).
-    pub fn hitch_world(&self) -> [f32; 3] {
-        self.tractor.state.to_world(voxel_vehicle::tractor_hitch())
+    pub fn hitched_on(&self, mount: HitchMount) -> Option<usize> {
+        self.implements
+            .iter()
+            .position(|i| i.state.attached && i.spec.mount == mount)
     }
 
-    /// Nearest unhitched implement's drawbar distance from the hitch.
+    pub fn hitch_world_for(&self, mount: HitchMount) -> [f32; 3] {
+        let local = match mount {
+            HitchMount::Front => voxel_vehicle::tractor_front_hitch(),
+            HitchMount::Rear => voxel_vehicle::tractor_rear_hitch(),
+        };
+        self.tractor.state.to_world(local)
+    }
+
+    fn hitch_for_implement(&self, k: usize) -> [f32; 3] {
+        if self.implements[k].spec.kind == ImplementKind::GrassTrailer
+            && let Some(c) = self.collector_index()
+            && self.implements[c].state.attached
+            && let Some(pin) = self.implements[c]
+                .state
+                .rear_hitch_world(&self.implements[c].spec)
+        {
+            return pin;
+        }
+        self.hitch_world_for(self.implements[k].spec.mount)
+    }
+
+    fn collector_index(&self) -> Option<usize> {
+        self.implements
+            .iter()
+            .position(|i| i.spec.kind == ImplementKind::GrassCollector)
+    }
+
+    fn trailer_index(&self) -> Option<usize> {
+        self.implements
+            .iter()
+            .position(|i| i.spec.kind == ImplementKind::GrassTrailer)
+    }
+
+    /// Nearest unhitched implement's drawbar distance from its hitch pin.
     pub fn nearest_unhitched(&self) -> Option<(usize, f32)> {
-        let h = self.hitch_world();
         self.implements
             .iter()
             .enumerate()
             .filter(|(_, i)| !i.state.attached)
             .map(|(k, i)| {
+                let h = self.hitch_for_implement(k);
                 let e = i.state.eye_world(&i.spec);
                 let d = ((e[0] - h[0]).powi(2) + (e[2] - h[2]).powi(2)).sqrt();
                 let dy = (e[1] - h[1]).abs();
                 (k, d + dy.max(0.0) * 0.5)
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    fn mount_taken(&self, k: usize) -> bool {
+        let kind = self.implements[k].spec.kind;
+        if kind == ImplementKind::GrassTrailer
+            && let Some(c) = self.collector_index()
+            && self.implements[c].state.attached
+        {
+            return self
+                .trailer_index()
+                .is_some_and(|t| self.implements[t].state.attached);
+        }
+        self.hitched_on(self.implements[k].spec.mount).is_some()
     }
 
     /// Collision boxes for the player (tractor + implements).
@@ -176,7 +240,7 @@ impl Machinery {
         if let Some((step, binds, _)) = controls.filter(|_| driving) {
             // H: attach / detach.
             if step.input.key_pressed(binds.key(BindAction::Hitch)) {
-                if let Some(k) = self.hitched() {
+                if let Some(k) = self.detach_target() {
                     if self.tractor.state.speed.abs() < 0.5 {
                         self.implements[k].state.attached = false;
                         self.implements[k].state.last_bar = None;
@@ -187,27 +251,40 @@ impl Machinery {
                     }
                 } else if let Some((k, d)) = self.nearest_unhitched() {
                     if d <= HITCH_REACH && self.tractor.state.speed.abs() < 1.0 {
-                        self.implements[k].state.attached = true;
-                        let name = self.implements[k].spec.kind.name();
-                        self.notice(format!("{name} attached — X folds / unfolds"));
+                        if self.mount_taken(k) {
+                            self.notice("That hitch is already in use");
+                        } else {
+                            self.implements[k].state.attached = true;
+                            let name = self.implements[k].spec.kind.name();
+                            self.notice(format!("{name} attached — X folds / unfolds"));
+                        }
+                    } else if self.implements[k].spec.mount == HitchMount::Front {
+                        self.notice("Drive the front hitch up to the mower");
                     } else {
                         self.notice("Reverse the hitch up to an implement's drawbar");
                     }
                 }
             }
-            // X: fold / unfold the hitched implement.
+            // X: fold / unfold every hitched working implement.
             if step.input.key_pressed(binds.key(BindAction::Fold)) {
-                match self.hitched() {
-                    Some(k) => {
-                        let i = &mut self.implements[k];
-                        let open = i.state.toggle_fold() > 0.5;
-                        let name = i.spec.kind.name();
-                        self.notice(format!(
-                            "{name}: {}",
-                            if open { "unfolding" } else { "folding" }
-                        ));
+                let mut notes = Vec::new();
+                for i in &mut self.implements {
+                    if !i.state.attached || i.spec.kind == ImplementKind::GrassTrailer {
+                        continue;
                     }
-                    None => self.notice("Nothing attached to fold"),
+                    let open = i.state.toggle_fold() > 0.5;
+                    notes.push(format!(
+                        "{}: {}",
+                        i.spec.kind.name(),
+                        if open { "unfolding" } else { "folding" }
+                    ));
+                }
+                if notes.is_empty() {
+                    self.notice("Nothing attached to fold");
+                } else {
+                    for n in notes {
+                        self.notice(n);
+                    }
                 }
             }
             // G: seed type, while the seed drill is on.
@@ -222,15 +299,20 @@ impl Machinery {
                     _ => self.notice("Attach the seed drill to choose seed"),
                 }
             }
-            if self.hitched().is_none()
-                && let Some((k, d)) = self.nearest_unhitched()
+            if let Some((k, d)) = self.nearest_unhitched()
+                && !self.mount_taken(k)
             {
                 let name = self.implements[k].spec.kind.name();
                 if d <= HITCH_REACH {
                     prompt = Some(format!("Press H to attach the {}", name.to_lowercase()));
                 } else if d <= HITCH_GUIDE {
+                    let verb = if self.implements[k].spec.mount == HitchMount::Front {
+                        "Drive to"
+                    } else {
+                        "Reverse to"
+                    };
                     prompt = Some(format!(
-                        "Reverse to the {} drawbar: {:.1} m",
+                        "{verb} the {} hitch: {:.1} m",
                         name.to_lowercase(),
                         d * VOXEL_SIZE_M
                     ));
@@ -238,36 +320,52 @@ impl Machinery {
             }
         }
 
-        // Tractor (with the hitched implement's load), then the implement.
-        let hitched = self.hitched();
-        let load = match hitched {
-            Some(k) => {
-                let i = &self.implements[k];
+        // Tractor (with every attached implement's load), then the train.
+        let mut load = TowLoad::NONE;
+        for i in &self.implements {
+            if i.state.attached {
                 let working = i.state.working_pose() && self.tractor.state.speed > 0.1;
-                i.spec.load(i.state.fold, working)
+                load = load.combine(i.spec.load(i.state.fold, working));
             }
-            None => TowLoad::NONE,
-        };
+        }
         let tractor_before = self.tractor.state.clone();
         self.tractor
             .tick(controls.filter(|_| driving), world, dt, &load);
-        if let Some(k) = hitched {
-            let hitch = self.hitch_world();
-            let yaw = self.tractor.state.yaw;
+        let attached: Vec<usize> = self
+            .implements
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.state.attached)
+            .map(|(k, _)| k)
+            .collect();
+        let mut blocked = false;
+        for k in attached {
+            let hitch = self.hitch_for_implement(k);
+            let yaw = if self.implements[k].spec.kind == ImplementKind::GrassTrailer
+                && let Some(c) = self.collector_index()
+                && self.implements[c].state.attached
+            {
+                self.implements[c].state.yaw
+            } else {
+                self.tractor.state.yaw
+            };
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
             let before = i.state.clone();
             let hits = before.body_hits(parts, world);
             i.state.follow(&i.spec, hitch, yaw, world, dt);
             if i.state.body_hits(parts, world) > hits {
-                // The implement would go into a wall: the whole train stops.
-                let fuel = self.tractor.state.fuel_l;
-                self.tractor.state = tractor_before;
-                self.tractor.state.fuel_l = fuel;
-                self.tractor.state.speed = 0.0;
-                self.tractor.state.bumped = true;
                 i.state = before;
+                blocked = true;
             }
+        }
+        if blocked {
+            // The implement would go into a wall: the whole train stops.
+            let fuel = self.tractor.state.fuel_l;
+            self.tractor.state = tractor_before;
+            self.tractor.state.fuel_l = fuel;
+            self.tractor.state.speed = 0.0;
+            self.tractor.state.bumped = true;
         }
         // Fold animations and parked implements on their stands.
         for (k, i) in self.implements.iter_mut().enumerate() {
@@ -277,31 +375,88 @@ impl Machinery {
             }
             let _ = k;
         }
-        // Field work.
-        if let Some(k) = hitched {
+        // Field work for every attached working tool.
+        let moving_forward = self.tractor.state.speed > 0.05;
+        let workers: Vec<usize> = self
+            .implements
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.state.attached)
+            .map(|(k, _)| k)
+            .collect();
+        for k in workers {
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
-            let moving_forward = self.tractor.state.speed > 0.05;
             if i.state.working_pose() && moving_forward {
                 let bar = i.state.bar_world(&i.spec, parts);
                 if let Some(last) = i.state.last_bar {
-                    let kind = match i.spec.kind.effect() {
-                        ToolEffect::Plough => AttachmentKind::Plough,
-                        ToolEffect::Seed => AttachmentKind::Seeder,
-                        ToolEffect::Fertilize => AttachmentKind::Fertilizer,
-                    };
-                    let seed = (kind == AttachmentKind::Seeder).then_some(self.seed);
-                    fields.set_seed_crop(seed);
-                    let report = fields.work_bar(last, bar, kind, i.state.yaw);
-                    fields.set_seed_crop(None);
-                    i.worked_ha += report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
+                    match i.spec.kind.effect() {
+                        ToolEffect::Mow => {
+                            let report =
+                                fields.work_bar(last, bar, AttachmentKind::Mower, i.state.yaw);
+                            i.worked_ha +=
+                                report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
+                        }
+                        ToolEffect::Collect => {
+                            let room = (i.spec.capacity_l - i.hopper_l).max(0.0);
+                            let (report, liters) = fields.collect_bar(last, bar, i.state.yaw, room);
+                            i.hopper_l = (i.hopper_l + liters).min(i.spec.capacity_l);
+                            i.worked_ha +=
+                                report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
+                        }
+                        ToolEffect::Carry => {}
+                        effect => {
+                            let kind = match effect {
+                                ToolEffect::Plough => AttachmentKind::Plough,
+                                ToolEffect::Seed => AttachmentKind::Seeder,
+                                ToolEffect::Fertilize => AttachmentKind::Fertilizer,
+                                _ => AttachmentKind::None,
+                            };
+                            let seed = (kind == AttachmentKind::Seeder).then_some(self.seed);
+                            fields.set_seed_crop(seed);
+                            let report = fields.work_bar(last, bar, kind, i.state.yaw);
+                            fields.set_seed_crop(None);
+                            i.worked_ha +=
+                                report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
+                        }
+                    }
                 }
                 i.state.last_bar = Some(bar);
             } else {
                 i.state.last_bar = None;
             }
         }
+        self.transfer_to_trailer(dt);
         prompt
+    }
+
+    fn detach_target(&self) -> Option<usize> {
+        if let Some(t) = self.trailer_index()
+            && self.implements[t].state.attached
+        {
+            return Some(t);
+        }
+        self.hitched()
+    }
+
+    /// Collector pours into a trailer hitched on its rear pin.
+    fn transfer_to_trailer(&mut self, dt: f32) {
+        let Some(c) = self.collector_index() else {
+            return;
+        };
+        let Some(t) = self.trailer_index() else {
+            return;
+        };
+        if !self.implements[c].state.attached || !self.implements[t].state.attached {
+            return;
+        }
+        let room = (self.implements[t].spec.capacity_l - self.implements[t].hopper_l).max(0.0);
+        let take = (self.implements[c].hopper_l).min(room).min(80.0 * dt);
+        if take <= 0.0 {
+            return;
+        }
+        self.implements[c].hopper_l -= take;
+        self.implements[t].hopper_l += take;
     }
 
     /// HUD block for the hitched implement.
@@ -341,7 +496,11 @@ impl Machinery {
                 ToolEffect::Plough => "Ploughing",
                 ToolEffect::Seed => "Sowing",
                 ToolEffect::Fertilize => "Fertilizing",
+                ToolEffect::Mow => "Mowing",
+                ToolEffect::Collect => "Collecting",
+                ToolEffect::Carry => "Hauling",
             },
+            fill_l: (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l)),
         })
     }
 }
