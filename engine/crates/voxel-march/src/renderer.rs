@@ -939,7 +939,7 @@ impl MarchRenderer {
                 label: Some("voxel_march_atlas_grow"),
             });
             let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
-            for part in 0..HEADER_PARTS {
+            for (part, slot) in self.headers_bufs.iter_mut().enumerate().take(HEADER_PARTS) {
                 let (old_b, new_b) = (
                     header_part_bricks(old_cap, part),
                     header_part_bricks(new_cap, part),
@@ -948,31 +948,19 @@ impl MarchRenderer {
                     continue;
                 }
                 let buf = storage_buffer(device, "voxel_march_headers", header_size * new_b as u64);
-                encoder.copy_buffer_to_buffer(
-                    &self.headers_bufs[part],
-                    0,
-                    &buf,
-                    0,
-                    header_size * old_b as u64,
-                );
-                self.headers_bufs[part] = buf;
+                encoder.copy_buffer_to_buffer(slot, 0, &buf, 0, header_size * old_b as u64);
+                *slot = buf;
             }
-            for part in 0..CELL_PARTS {
+            for (part, slot) in self.cells_bufs.iter_mut().enumerate().take(CELL_PARTS) {
                 let (old_b, new_b) = (part_bricks(old_cap, part), part_bricks(new_cap, part));
                 if old_b == new_b {
                     continue;
                 }
                 let buf = storage_buffer(device, "voxel_march_cells", cell_bytes(new_b));
                 if old_b > 0 {
-                    encoder.copy_buffer_to_buffer(
-                        &self.cells_bufs[part],
-                        0,
-                        &buf,
-                        0,
-                        cell_bytes(old_b),
-                    );
+                    encoder.copy_buffer_to_buffer(slot, 0, &buf, 0, cell_bytes(old_b));
                 }
-                self.cells_bufs[part] = buf;
+                *slot = buf;
             }
             queue.submit([encoder.finish()]);
             self.atlas_capacity = new_cap;

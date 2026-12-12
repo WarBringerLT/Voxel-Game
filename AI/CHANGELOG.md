@@ -463,3 +463,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `voxel_game`: Settings → **LOD** tab; Render Distance to 200 %; launch args `--far-lod`, `--brick-lod`, `--field-proxy`, `--far-lod-distance`, `--lod-tint`, `--render-distance`, `--lod-distance`, `--render-scale`, `--no-overlay`, `--camera`, `--lod-shots` (+ `--lod-views`, `--lod-configs`), `--ui-screen settings-lod`. Overrides never write `settings.json`.
 - Docs: `docs/research/FAR_LOD.md`, game README "Launch arguments for quick tests", SETTINGS LOD table, D41.
 
+## 2026-12-12 — Flowers, field HUD, compass, README
+
+- Wildflowers are short stemmed plants with a small bloom, a contrasting center, and one or two leaves. Height, color (red, blue, yellow, white) and bloom shape vary. Generator version 10. New walk-through blocks `flower_yellow` 49 and `flower_white` 50.
+- Play HUD shows field crop, stage `n of m`, fertilized state and a grow estimate when looking at or standing on a field. Nickname and money sit top-left. A top compass is on by default, toggleable in Settings → Video, and marks the tractor and implements.
+- Sparse verge stones and a small yard woodpile. Ground, trees and menus unchanged.
+- Root README rewritten to the current game.
+- Branch: `cursor/flowers-hud-readme-4e20`

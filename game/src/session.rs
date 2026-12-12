@@ -56,6 +56,10 @@ struct PlaySnapshot {
     prompt: Option<String>,
     /// Seconds in play (map pulse).
     time: f32,
+    nickname: String,
+    money: String,
+    field: Option<crate::field_hud::FieldHud>,
+    compass: Vec<crate::field_hud::CompassMark>,
 }
 
 impl MarchView for SessionSnapshot {
@@ -93,6 +97,8 @@ struct WalkablePlay {
     machinery: crate::machinery::Machinery,
     prompt: Option<String>,
     time: f32,
+    nickname: String,
+    money_pence: i64,
 }
 
 struct BootSim {
@@ -181,6 +187,8 @@ impl Simulation for BootSim {
                         ),
                         prompt: None,
                         time: 0.0,
+                        nickname: crate::profile::nickname(),
+                        money_pence: crate::profile::money_pence(),
                     }));
                 }
             }
@@ -439,6 +447,43 @@ impl Simulation for BootSim {
                         .then(|| play.machinery.tractor.hud()),
                     prompt: play.prompt.clone(),
                     time: play.time,
+                    nickname: play.nickname.clone(),
+                    money: crate::profile::format_money(play.money_pence),
+                    field: {
+                        let from = if play.machinery.tractor.occupied {
+                            play.machinery.tractor.state.pos
+                        } else {
+                            feet
+                        };
+                        let fwd = camera.forward();
+                        crate::field_hud::look_or_stand(
+                            &play.fields,
+                            &play.map_data,
+                            camera.eye,
+                            [fwd.x, fwd.y, fwd.z],
+                            from,
+                            play.time,
+                        )
+                    },
+                    compass: {
+                        let from = if play.machinery.tractor.occupied {
+                            play.machinery.tractor.state.pos
+                        } else {
+                            feet
+                        };
+                        let implements: Vec<[f32; 3]> = play
+                            .machinery
+                            .implements
+                            .iter()
+                            .map(|i| i.state.pos)
+                            .collect();
+                        crate::field_hud::compass_marks(
+                            camera.yaw,
+                            from,
+                            play.machinery.tractor.state.pos,
+                            &implements,
+                        )
+                    },
                 }))
             }
         }
@@ -550,6 +595,13 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     }
                 } else {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
+                }
+                crate::hud::draw_identity(&mut self.ui, screen, &play.nickname, &play.money);
+                if play.settings.show_compass {
+                    crate::hud::draw_compass(&mut self.ui, screen, play.camera.yaw, &play.compass);
+                }
+                if let Some(field) = &play.field {
+                    crate::hud::draw_field_hud(&mut self.ui, screen, field);
                 }
                 if let Some(text) = play.prompt {
                     crate::hud::draw_prompt(&mut self.ui, screen, &text);
@@ -746,6 +798,10 @@ mod tests {
             vehicle_hud: None,
             prompt: None,
             time: 0.0,
+            nickname: "Farmer".into(),
+            money: "£0.00".into(),
+            field: None,
+            compass: Vec::new(),
         }));
         assert_eq!(snap.march_camera(), CameraSnapshot::TEST_OVER_SLAB);
     }

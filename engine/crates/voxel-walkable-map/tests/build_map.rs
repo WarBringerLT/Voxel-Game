@@ -140,6 +140,8 @@ fn flora_is_walk_through_but_ground_is_solid() {
         "bush_leaf",
         "flower_red",
         "flower_blue",
+        "flower_yellow",
+        "flower_white",
         "scrub",
         "leaves",
     ] {
@@ -354,6 +356,60 @@ fn plots_get_crops_and_stages() {
         stages.len() >= 2,
         "expected several growing stages, got {stages:?}"
     );
+}
+
+#[test]
+fn wildflowers_have_a_center_and_a_leaf() {
+    // A square north of the starter yard, where field margins hold blooms.
+    let map = build_walkable_map_region(0, MapRegion::around(3100, -1500, 420));
+    let vine = id("vine_green");
+    let leaves = id("leaves");
+    let petals = [
+        id("flower_red"),
+        id("flower_blue"),
+        id("flower_yellow"),
+        id("flower_white"),
+    ];
+    let mut blooms = 0;
+    let mut with_center = 0;
+    let mut with_leaf = 0;
+    let mut heights = std::collections::BTreeSet::new();
+    for z in -1900..-1100 {
+        for x in 2700..3500 {
+            let Some(top) = map.world.max_solid_y(x, z) else {
+                continue;
+            };
+            for y in (top + 1)..(top + 16) {
+                let b = map.world.get(VoxelPos::new(x, y, z));
+                if !petals.contains(&b) {
+                    continue;
+                }
+                blooms += 1;
+                heights.insert(y - top);
+                let above = map.world.get(VoxelPos::new(x, y + 1, z));
+                if petals.contains(&above) && above != b {
+                    with_center += 1;
+                }
+                let leaf = (top + 1..y).any(|ly| {
+                    [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dz)| {
+                        let n = map.world.get(VoxelPos::new(x + dx, ly, z + dz));
+                        n == vine || n == leaves
+                    })
+                });
+                if leaf {
+                    with_leaf += 1;
+                }
+                break;
+            }
+        }
+    }
+    assert!(blooms >= 8, "expected scattered flowers, found {blooms}");
+    assert!(
+        with_center >= 8,
+        "blooms should show a center, {with_center}"
+    );
+    assert!(with_leaf >= 4, "flowers should show a leaf, {with_leaf}");
+    assert!(heights.len() >= 2, "flower height should vary, {heights:?}");
 }
 
 #[test]

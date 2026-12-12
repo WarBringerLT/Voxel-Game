@@ -537,6 +537,9 @@ pub struct GameSettings {
     /// Tints the picture by LOD ring (debug; see docs/research/FAR_LOD.md).
     #[serde(default)]
     pub lod_debug_tint: bool,
+    /// Top compass and nearby gear marks. On by default.
+    #[serde(default = "default_compass")]
+    pub show_compass: bool,
 }
 
 fn default_render_scale() -> f32 {
@@ -549,6 +552,10 @@ fn default_true() -> bool {
 
 fn default_one() -> f32 {
     1.0
+}
+
+fn default_compass() -> bool {
+    true
 }
 
 impl Default for GameSettings {
@@ -576,6 +583,7 @@ impl Default for GameSettings {
             field_proxy: true,
             far_lod_distance: 1.0,
             lod_debug_tint: false,
+            show_compass: true,
         }
     }
 }
@@ -794,6 +802,7 @@ mod tests {
         assert_eq!(s.hq_close_shadow, 1);
         assert_eq!(s.max_fps, 0);
         assert!(s.show_overlay);
+        assert!(s.show_compass);
         assert_eq!(s.mouse_sensitivity, 1.0);
         assert_eq!(s.binds.key(BindAction::MoveForward), KeyCode::KeyW);
         assert_eq!(s.binds.key(BindAction::Pause), KeyCode::Escape);

@@ -55,6 +55,8 @@ Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` f
 
 ### Walkable controls (`--walkable` or New Game)
 
+Play HUD: nickname and money at the top left; a compass at the top (Settings → Video can turn it off) with marks for the tractor and implements; field crop, stage `n of m`, fertilized state and grow estimate when you look at or stand on a field.
+
 After the map loads, the window focuses and the mouse locks for interactive play. Unattended `--frames`, `--seconds`, `--capture`, and `--demo-input` runs do not lock the real mouse. **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel (on by default); **F4** ray-step heatmap; **F5** cycles shadow technique. **Escape** opens pause and frees the mouse; **Escape** again resumes. A second Escape does not quit.
 
 **Map.** A minimap (bottom right) turns with you and shows the tractor and the plot you stand on. **M** opens the full top-down map: every field is numbered with its size (ha, then a and m² when zoomed in); mouse wheel zooms about the cursor, drag pans, click selects a plot (side panel: crop, stage, ha / a / m²). **M** or **Escape** closes it.

@@ -41,7 +41,7 @@ Map **18432 × 12288** cubes ≈ **468 × 312 m**, origin at the centre, +Z nort
 | Main roads (E–W + north branch) | asphalt **5 m** (200 cubes) + gravel verge, dashed centre line, gentle curves |
 | Farm driveway | asphalt **4 m** from the main road into the yard |
 | Dirt farm tracks (4) | **3.5 m**: grassy crown, two wheel ruts sunk **3 cubes**, packed shoulders |
-| Plots | carrots, wheat, potatoes, hay grass, sugarcane, sunflowers; each plot gets a random crop and growing stage; wildflower margins |
+| Plots | carrots, wheat, potatoes, hay grass, sugarcane, sunflowers; each plot gets a random crop and growing stage; wildflower margins with stemmed blooms, a center, and leaves |
 | Woodland belt | ~5.5 m round the edge (birch / oak / conifer) |
 | Birch avenue | both sides of the main E–W road |
 | Farmyard (SE) | two-storey farmhouse, plank barn (tractor-width doors), open machine shed, red tractor |

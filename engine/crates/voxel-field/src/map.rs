@@ -534,8 +534,7 @@ impl FieldMap {
             return 0;
         };
         let mut written = 0;
-        for i in 0..TILE_COLS {
-            let m = tile.meta[i];
+        for (i, &m) in tile.meta.iter().enumerate().take(TILE_COLS) {
             if m == 0 || (m >> 3) & 7 != Cover::Growing as u8 {
                 continue;
             }

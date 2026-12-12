@@ -75,6 +75,55 @@ fn find_strip(fields: &FieldMap, near: [f32; 3]) -> Option<(f32, f32)> {
     best.map(|b| b.1)
 }
 
+/// Nearest wildflower bloom to `near`, searched on a coarse grid.
+fn find_flower(world: &voxel_bricks::BrickMap, near: [f32; 3]) -> Option<[f32; 3]> {
+    let table = voxel_blocks::BlockTable::builtin();
+    let petals = [
+        table.by_name("flower_red")?.id,
+        table.by_name("flower_blue")?.id,
+        table.by_name("flower_yellow")?.id,
+        table.by_name("flower_white")?.id,
+    ];
+    let mut best: Option<(f32, [f32; 3])> = None;
+    let x0 = near[0] as i32 - 900;
+    let z0 = near[2] as i32 - 200;
+    for z in (z0..z0 + 1600).step_by(4) {
+        for x in (x0..x0 + 1800).step_by(4) {
+            let Some(top) = world.max_solid_y(x, z) else {
+                continue;
+            };
+            for y in (top + 1)..(top + 16) {
+                if petals.contains(&world.get(voxel_bricks::VoxelPos::new(x, y, z))) {
+                    let d = (x as f32 - near[0]).hypot(z as f32 - near[2]);
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, [x as f32, y as f32, z as f32]));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// A growing field column near `near`.
+fn find_field(fields: &FieldMap, near: [f32; 3]) -> Option<[f32; 3]> {
+    let mut best: Option<(f32, [f32; 3])> = None;
+    for gx in -40..40 {
+        for gz in -10..40 {
+            let x = near[0] as i32 + gx * 20;
+            let z = near[2] as i32 + gz * 20;
+            if fields.cover(x, z) == Some(Cover::Growing) {
+                let d = (x as f32 - near[0]).hypot(z as f32 - near[2]);
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, [x as f32, near[1], z as f32]));
+                }
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
 /// Stands the player at `from` (feet) looking at `target`.
 fn stand_and_look(
     player: &mut voxel_player::PlayerController,
@@ -155,8 +204,43 @@ pub fn tick(
     };
     map.open = false;
     let home = *TRACTOR0.get_or_init(|| (m.tractor.state.pos, m.tractor.state.yaw));
-    if at(1.0) {
+    if at(0.25) {
         shot("01_spawn");
+    }
+    if at(0.45) {
+        if let Some(at_flower) = find_flower(world, home.0) {
+            log::info!("play shots: flower at {at_flower:?}");
+            let y = player.feet_position()[1];
+            // Close side view so a leaf reads as its own blade, not a grass cube.
+            stand_and_look(
+                player,
+                world,
+                [at_flower[0] + 8.0, y + 1.0, at_flower[2] - 3.0],
+                [at_flower[0] + 1.0, at_flower[1] - 6.0, at_flower[2]],
+            );
+        } else {
+            log::warn!("play shots: no flower found near spawn");
+        }
+    }
+    if at(0.8) {
+        shot("00_flowers");
+    }
+    if at(1.0) {
+        if let Some(field) = find_field(fields, home.0) {
+            log::info!("play shots: field hud at {field:?}");
+            let y = player.feet_position()[1];
+            stand_and_look(
+                player,
+                world,
+                [field[0], y + 1.0, field[2]],
+                [field[0] + 10.0, field[1] - 30.0, field[2] + 70.0],
+            );
+        } else {
+            log::warn!("play shots: no growing field near spawn");
+        }
+    }
+    if at(1.25) {
+        shot("00_field_hud");
     }
     let start = *STRIP.get_or_init(|| {
         let s = find_strip(fields, home.0);

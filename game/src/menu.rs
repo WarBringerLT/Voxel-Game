@@ -940,6 +940,7 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
             "Render Scale".into(),
             format!("{:.0}%", settings.render_scale * 100.0),
         ),
+        ("Compass".into(), on_off(settings.show_compass)),
         ("Back".into(), String::new()),
     ]
 }
