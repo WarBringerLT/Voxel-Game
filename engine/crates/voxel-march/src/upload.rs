@@ -13,8 +13,9 @@ use crate::skip::ColumnSkipGrid;
 pub use voxel_upload::{
     ATLAS_PART_BRICKS, BrickGpuUpdate, BrickUploadBatch, CELL_WORDS_PER_BRICK, DeviceLimitRequest,
     GpuBrickHeader, GpuBrickRecord, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentDirty,
-    UploadBudget, UploadCounters, UploadQueue, batch_all_bricks, drain_upload_batch, mix3_page,
-    page_hash, required_device_limits, upload_channel,
+    UPLOAD_CHUNK_BRICKS, UploadBudget, UploadCounters, UploadQueue, batch_all_bricks,
+    batch_brick_positions, batch_bricks_near, batch_residency_delta, drain_upload_batch, mix3_page,
+    nearest_brick_positions, page_hash, required_device_limits, upload_channel,
 };
 
 /// Resident atlas mirror + interim column skip grid (WP-E05 + WP-E07).

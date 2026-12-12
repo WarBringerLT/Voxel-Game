@@ -18,18 +18,18 @@ assert_eq!(meta.stock_map_id, STOCK_MAP_ID);
 // I01: upload `world` (BrickMap) with `batch_all_bricks`, spawn from `meta.spawn`.
 ```
 
-`cargo run --release -p voxel-walkable-map --example map_stats` prints build time, brick count and checks for holes.
+`cargo run --release -p voxel-walkable-map --example map_stats` prints build time, brick count and checks for holes. The farm holds more bricks than the GPU atlas, so play uploads the bricks nearest the player (`batch_bricks_near`) and streams as the player walks.
 
 ## Layout (designed; mood from `docs/art/refs/07-homestead-map-v1.png`)
 
-Map **4608 × 3072** cubes ≈ **117 × 78 m**, origin at the centre, +Z north. Everything is real scale (1 cube = 1 inch):
+Map **18432 × 12288** cubes ≈ **468 × 312 m**, origin at the centre, +Z north. Everything is real scale (1 cube = 1 inch):
 
 | Feature | Size / notes |
 |---|---|
 | Main roads (E–W + north branch) | asphalt **5 m** (200 cubes) + gravel verge, dashed centre line, gentle curves |
 | Farm driveway | asphalt **4 m** from the main road into the yard |
 | Dirt farm tracks (4) | **3.5 m**: grassy crown, two wheel ruts sunk **3 cubes**, packed shoulders |
-| Plots | wheat (~0.8 m, drill rows), stubble, pasture, meadow; 1.5 m wildflower margins |
+| Plots | carrots, wheat, potatoes, hay grass, sugarcane, sunflowers; each plot gets a random crop and growing stage; wildflower margins |
 | Woodland belt | ~5.5 m round the edge (birch / oak / conifer) |
 | Birch avenue | both sides of the main E–W road |
 | Farmyard (SE) | two-storey farmhouse, plank barn (tractor-width doors), open machine shed, red tractor |

@@ -22,8 +22,12 @@
 
 #![forbid(unsafe_code)]
 
+mod crops;
+mod garage;
 mod generate;
 
+pub use crops::{CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
+pub use garage::{GarageDoorSpec, apply_garage_door, spring_step};
 pub use generate::{
     BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, SpawnPose, WalkableMap, WalkableMapMeta,
     build_walkable_map, build_walkable_map_with_progress,
@@ -32,10 +36,11 @@ pub use generate::{
 /// Stable content id for saves and I01 wiring. **Not** `homestead_01`.
 pub const STOCK_MAP_ID: &str = "walkable_test_01";
 
-/// Map extent in cubes along X / Z (≈ 117 × 78 m): roads are real width
-/// (5 m asphalt, 3.5 m farm tracks) so machinery fits.
-pub const MAP_SIZE_X: i32 = 4608;
-pub const MAP_SIZE_Z: i32 = 3072;
+/// Map extent in cubes along X / Z (≈ 468 × 312 m): four times the previous
+/// 117 × 78 m farm on each axis. Roads stay real width (5 m asphalt, 3.5 m
+/// farm tracks) so machinery fits.
+pub const MAP_SIZE_X: i32 = 18432;
+pub const MAP_SIZE_Z: i32 = 12288;
 
 /// Inclusive-min / exclusive-max bounds of every solid placed by [`build_walkable_map`].
 pub const MAP_BOUNDS_MIN: [i32; 3] = [-MAP_SIZE_X / 2, -64, -MAP_SIZE_Z / 2];

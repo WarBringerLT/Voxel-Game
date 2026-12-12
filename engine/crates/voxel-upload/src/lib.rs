@@ -22,8 +22,9 @@ mod limits;
 mod resident;
 
 pub use batch::{
-    BrickGpuUpdate, BrickUploadBatch, GpuBrickHeader, GpuBrickRecord, batch_all_bricks,
-    drain_upload_batch, upload_channel,
+    BrickGpuUpdate, BrickUploadBatch, GpuBrickHeader, GpuBrickRecord, UPLOAD_CHUNK_BRICKS,
+    batch_all_bricks, batch_brick_positions, batch_bricks_near, batch_residency_delta,
+    drain_upload_batch, nearest_brick_positions, upload_channel,
 };
 pub use budget::{UploadBudget, UploadCounters, UploadQueue};
 pub use limits::{
@@ -31,6 +32,6 @@ pub use limits::{
     atlas_total_bytes, brick_payload_bytes, required_device_limits,
 };
 pub use resident::{
-    ATLAS_PART_BRICKS, CELL_WORDS_PER_BRICK, MAX_PAGE_PROBES, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE,
-    ResidentBricks, ResidentDirty, mix3_page, page_hash,
+    ATLAS_CELL_PARTS, ATLAS_PART_BRICKS, CELL_WORDS_PER_BRICK, MAX_PAGE_PROBES,
+    MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks, ResidentDirty, mix3_page, page_hash,
 };

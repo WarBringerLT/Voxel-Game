@@ -18,9 +18,10 @@ use voxel_blocks::BlockTable;
 use voxel_engine::app::{RenderTarget, SurfaceInfo};
 use voxel_engine::gpu::{GpuConfig, GpuContext};
 use voxel_march::{
-    CameraSnapshot, MarchRenderer, ShadowTechnique, batch_all_bricks, upload_channel,
+    CameraSnapshot, MarchRenderer, ShadowTechnique, UPLOAD_CHUNK_BRICKS, batch_brick_positions,
+    batch_residency_delta, nearest_brick_positions, upload_channel,
 };
-use voxel_walkable_map::build_walkable_map;
+use voxel_walkable_map::{apply_garage_door, build_walkable_map};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -43,22 +44,38 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
         // Aerial over the farmyard looking north-west across the plots.
         (
             "aerial",
-            CameraSnapshot::new([2000.0, 1100.0, -1500.0], -0.75, -0.5),
+            CameraSnapshot::new([7200.0, 780.0, -6200.0], -0.85, -0.48),
+        ),
+        (
+            "expanded",
+            CameraSnapshot::new([0.0, 900.0, -200.0], 0.35, -0.85),
         ),
         // Standing eye (~1.6 m) at spawn in the farmyard, looking north.
         (
             "standing",
-            CameraSnapshot::new([1150.0, 87.0, -690.0], 0.0, -0.04),
+            CameraSnapshot::new([6350.0, 87.0, -4810.0], 0.0, -0.04),
+        ),
+        (
+            "silo",
+            CameraSnapshot::new([-6600.0, 78.0, 4060.0], 0.0, -0.16),
+        ),
+        (
+            "garage",
+            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+        ),
+        (
+            "crops",
+            CameraSnapshot::new([2000.0, 70.0, 800.0], 0.2, -0.08),
         ),
         // Third-person over the yard toward the house, barn and tractor.
         (
             "farmyard",
-            CameraSnapshot::new([1000.0, 300.0, -500.0], 2.35, -0.35),
+            CameraSnapshot::new([6000.0, 300.0, -4500.0], 2.35, -0.35),
         ),
         // Low along the main road, west.
         (
             "road",
-            CameraSnapshot::new([400.0, 110.0, -440.0], -1.45, -0.08),
+            CameraSnapshot::new([800.0, 110.0, -1280.0], -1.45, -0.08),
         ),
     ]
 }
@@ -75,12 +92,13 @@ fn main() {
     let queue = ctx.queue();
 
     let built = Instant::now();
-    let map = build_walkable_map(0);
-    let batch = batch_all_bricks(&map.world);
+    let mut map = build_walkable_map(0);
+    let sample = map.meta.landmarks.crop_sample;
     eprintln!(
-        "walkable map: {} bricks, built in {:.2?}",
+        "walkable map: {} bricks, built in {:.2?}, crop {:?}",
         map.world.brick_count(),
-        built.elapsed()
+        built.elapsed(),
+        sample
     );
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -110,7 +128,8 @@ fn main() {
         height,
     };
     let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
-    renderer.upload_initial(device, queue, batch);
+    let mut resident: Vec<voxel_bricks::BrickPos> = Vec::new();
+    let mut uploaded = false;
     if std::env::var("CAPTURE_SHADOWS").is_ok_and(|v| v == "off") {
         renderer.set_shadow_technique(ShadowTechnique::Off);
     }
@@ -122,7 +141,65 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    for (name, camera) in views() {
+    let mut view_list = views();
+    if std::env::var("CAPTURE_VIEW").is_err() {
+        view_list.push((
+            "crops",
+            CameraSnapshot::new(
+                [
+                    sample.x as f32,
+                    sample.y as f32 + 18.0,
+                    sample.z as f32 - 40.0,
+                ],
+                0.0,
+                -0.22,
+            ),
+        ));
+    }
+    for (name, camera) in view_list {
+        if name == "garage-open" {
+            apply_garage_door(&mut map.world, map.meta.garage_door, 1.0);
+        }
+        // Stills use the same 2 M window as the 6 GB play path. This capture
+        // host keeps lavapipe buffers in RAM, so a failed upload is retried
+        // with a smaller window rather than changing the play budget.
+        let window = std::env::var("CAPTURE_BRICKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2_000_000);
+        // Stream around the ground under the camera. A high overview eye would
+        // otherwise fill the window with nearby air-adjacent bricks and miss
+        // the fields below.
+        let stream_eye = [camera.eye[0], camera.eye[1].min(90.0), camera.eye[2]];
+        let kept = nearest_brick_positions(&map.world, stream_eye, window);
+        if uploaded {
+            let delta = batch_residency_delta(&map.world, &resident, &kept);
+            let removals: Vec<_> = delta.updates.into_iter().filter(|u| u.removed).collect();
+            if !removals.is_empty() {
+                renderer.upload_initial(
+                    device,
+                    queue,
+                    voxel_march::BrickUploadBatch {
+                        updates: removals,
+                        upload_bytes: 0,
+                    },
+                );
+            }
+        }
+        let adds: Vec<_> = if uploaded {
+            let have: std::collections::HashSet<_> = resident.iter().copied().collect();
+            kept.iter()
+                .copied()
+                .filter(|pos| !have.contains(pos))
+                .collect()
+        } else {
+            kept.clone()
+        };
+        for chunk in adds.chunks(UPLOAD_CHUNK_BRICKS) {
+            renderer.upload_initial(device, queue, batch_brick_positions(&map.world, chunk));
+        }
+        uploaded = true;
+        resident = kept;
         if bench > 0 {
             // GPU time proxy: N frames back-to-back, wait idle, no readback.
             let draw = |renderer: &MarchRenderer| {

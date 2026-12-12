@@ -416,3 +416,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - New Game scans the overlay and keeps growing crop look. Stamp is budgeted (1024 columns/tick); idle fields write no bricks.
 - Capture: `cargo run --release -p voxel-march --example capture_fields`.
 - Branch: `cursor/field-dirt-tillage-b9c5`
+
+## 2026-12-12 — Walkable farm enlarged four times
+
+- Measured the previous farm at 4608 × 3072 cubes (≈ 117 × 78 m) and rebuilt `walkable_test_01` at 18432 × 12288 cubes (≈ 468 × 312 m), still inside the locked 1280 m homestead envelope.
+- Asphalt continues onto more driving roads; extra dirt tracks; larger fields; plot barns and sheds; NW silo tank with a dump grate; SW mechanic garage with a shutter that lifts, then slides back, with tension springs; sparse walk-through bushes.
+- Crops are real types (`CropKind` / `GrowthStage` / `assign_plot`). New Game rolls a seed so each plot gets a crop and a stage.
+- GPU atlas holds up to 4 M bricks in 16 cell parts, with headers split so each binding stays under 128 MiB. Play streams the nearest 2 M bricks (about 1.25 GB of atlas) so the RTX 3060 6 GB budget keeps cascade and headroom room, and restreams as the player walks. The CPU farm stays fully resident; 64 GB RAM covers that.
+- Branch: `cursor/four-times-map-expansion-edf2`

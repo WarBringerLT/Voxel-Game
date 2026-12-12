@@ -7,7 +7,7 @@ use voxel_blocks::{BlockFlags, BlockId, BlockTable, Rgba8, AIR};
 
 /// Starter palette as locked on 2026-12-11. IDs and names are append-only:
 /// extend this list, never edit or reorder an existing line.
-const LOCKED: [(BlockId, &str, Option<&str>); 33] = [
+const LOCKED: [(BlockId, &str, Option<&str>); 45] = [
     (0, "air", None),
     (1, "dirt", Some("#6B4423")),
     (2, "grass_top", Some("#3F7D3A")),
@@ -41,6 +41,18 @@ const LOCKED: [(BlockId, &str, Option<&str>); 33] = [
     (30, "soil_ploughed", Some("#3A2416")),
     (31, "soil_harrowed", Some("#6B4A32")),
     (32, "soil_mud", Some("#3D2E22")),
+    (33, "crop_carrot_leaf", Some("#3F8A3A")),
+    (34, "crop_carrot", Some("#E07020")),
+    (35, "crop_potato_leaf", Some("#4B7A32")),
+    (36, "crop_potato", Some("#C2A36B")),
+    (37, "crop_hay", Some("#6B8F3A")),
+    (38, "crop_hay_ripe", Some("#C4B15A")),
+    (39, "crop_cane", Some("#5E8A38")),
+    (40, "crop_cane_ripe", Some("#D8C878")),
+    (41, "crop_sunflower_stem", Some("#4E7A32")),
+    (42, "crop_sunflower_head", Some("#E8C43A")),
+    (43, "bush_leaf", Some("#3A6B32")),
+    (44, "silo_grate", Some("#5A6168")),
 ];
 
 /// One data row of the palette table in `docs/content/BLOCKS.md`.

@@ -5,14 +5,21 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use voxel_bricks::BrickMap;
+use voxel_bricks::{BrickMap, BrickPos};
 use voxel_field::FieldMap;
-use voxel_march::{BrickUploadBatch, batch_all_bricks};
+use voxel_march::{
+    BrickUploadBatch, UPLOAD_CHUNK_BRICKS, batch_brick_positions, nearest_brick_positions,
+};
 use voxel_perf_hud::{TextBlock, TextLine};
 use voxel_player::PlayerController;
 use voxel_walkable_map::{BuildStage, WalkableMap, build_walkable_map_with_progress};
 
 use crate::menu::MenuAction;
+
+/// GPU window kept around the camera. 2 M bricks keeps the atlas near 1.25 GB
+/// after capacity rounding, inside the RTX 3060 6 GB / 2.5 GB atlas budget.
+/// The 64 GB machine can hold the full CPU farm; VRAM cannot.
+pub const GPU_BRICK_WINDOW: usize = 2_000_000;
 
 /// Broad steps shown on the loading screen, in order.
 const STEPS: [&str; 9] = [
@@ -48,6 +55,8 @@ pub struct Loaded {
     /// Respawn pose (feet, yaw) and playable XZ / min-Y bounds.
     pub spawn: ([f32; 3], f32),
     pub bounds: voxel_bricks::VoxelBox,
+    pub gpu_bricks: Vec<BrickPos>,
+    pub garage_door: voxel_walkable_map::GarageDoorSpec,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -91,8 +100,16 @@ impl Loading {
                 if action == MenuAction::Continue {
                     log::info!("Continue: no save system yet — starting the stock farm");
                 }
+                let seed = if action == MenuAction::NewGame {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(1)
+                } else {
+                    0
+                };
                 let WalkableMap { world, meta } =
-                    build_walkable_map_with_progress(0, |stage, t| set(stage_step(stage), t));
+                    build_walkable_map_with_progress(seed, |stage, t| set(stage_step(stage), t));
                 log::info!(
                     "map id={} bricks={} spawn feet={:?}",
                     meta.stock_map_id,
@@ -106,10 +123,15 @@ impl Loading {
                     scan.columns
                 );
                 set(6, 0.0);
-                let batch = batch_all_bricks(&world);
+                let gpu_bricks =
+                    nearest_brick_positions(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
                 set(STEP_UPLOAD, 0.0);
-                if let Err(error) = upload_tx.send(batch) {
-                    log::error!("upload channel closed: {error}");
+                for chunk in gpu_bricks.chunks(UPLOAD_CHUNK_BRICKS) {
+                    let batch = batch_brick_positions(&world, chunk);
+                    if let Err(error) = upload_tx.send(batch) {
+                        log::error!("upload channel closed: {error}");
+                        break;
+                    }
                 }
                 set(STEP_SPAWN, 0.0);
                 let spawn = meta.spawn;
@@ -127,6 +149,8 @@ impl Loading {
                     fields,
                     spawn: (spawn.position_voxels, spawn.yaw_radians),
                     bounds: meta.bounds,
+                    gpu_bricks,
+                    garage_door: meta.garage_door,
                 });
             })
             .expect("spawn loader thread");

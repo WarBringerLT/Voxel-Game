@@ -13,8 +13,12 @@ use crate::limits::brick_payload_bytes;
 pub const PAGE_TABLE_SIZE: usize = 65_536;
 
 /// Hard ceiling on resident bricks (atlas buffers grow on demand up to this).
-/// 1 M bricks = 512 MiB of cells, split into [`ATLAS_PART_BRICKS`] parts.
-pub const MAX_RESIDENT_BRICKS: u32 = 1 << 20;
+/// 4 M bricks = 2 GiB of cells, split into 16 [`ATLAS_PART_BRICKS`] parts
+/// (128 MiB each). The expanded farm streams a camera window under this cap.
+pub const MAX_RESIDENT_BRICKS: u32 = 1 << 22;
+
+/// Number of 128 MiB cell bindings that cover [`MAX_RESIDENT_BRICKS`].
+pub const ATLAS_CELL_PARTS: usize = 16;
 
 /// GPU cells are one byte per cube (block ids < 256; the shader's colour table
 /// has 256 entries), packed four to a `u32` word.
@@ -318,22 +322,18 @@ impl ResidentBricks {
         if !record.mask.get(index) {
             return None;
         }
-        Some(record.cells[index])
+        Some(u16::from(record.cells[index]))
     }
 }
 
 /// Four 8-bit block ids per word, cube `4i` in the low byte.
-fn pack_cells(cells: &[BlockId; BRICK_VOXELS], out: &mut [u32]) {
+fn pack_cells(cells: &[u8; BRICK_VOXELS], out: &mut [u32]) {
     for (i, word) in out.iter_mut().enumerate().take(CELL_WORDS_PER_BRICK) {
         let c = &cells[i * 4..i * 4 + 4];
-        debug_assert!(
-            c.iter().all(|&id| id < 256),
-            "GPU atlas stores 8-bit block ids"
-        );
-        *word = (c[0] as u32 & 0xFF)
-            | ((c[1] as u32 & 0xFF) << 8)
-            | ((c[2] as u32 & 0xFF) << 16)
-            | ((c[3] as u32 & 0xFF) << 24);
+        *word = u32::from(c[0])
+            | (u32::from(c[1]) << 8)
+            | (u32::from(c[2]) << 16)
+            | (u32::from(c[3]) << 24);
     }
 }
 

@@ -43,6 +43,8 @@ pub use shadow::{CascadeSplits, ShadowQuality, ShadowTechnique, heightfield_casc
 pub use skip::{BrickLocalAabb, ColumnSkip, ColumnSkipGrid, SkipFlags};
 pub use upload::{
     BrickGpuUpdate, BrickUploadBatch, DeviceLimitRequest, GpuBrickRecord, MAX_RESIDENT_BRICKS,
-    PAGE_TABLE_SIZE, ResidentBricks, UploadBudget, UploadCounters, UploadQueue, batch_all_bricks,
-    drain_upload_batch, mix3_page, page_hash, required_device_limits, upload_channel,
+    PAGE_TABLE_SIZE, ResidentBricks, UPLOAD_CHUNK_BRICKS, UploadBudget, UploadCounters,
+    UploadQueue, batch_all_bricks, batch_brick_positions, batch_bricks_near, batch_residency_delta,
+    drain_upload_batch, mix3_page, nearest_brick_positions, page_hash, required_device_limits,
+    upload_channel,
 };

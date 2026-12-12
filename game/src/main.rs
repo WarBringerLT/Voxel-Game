@@ -36,7 +36,8 @@ use voxel_engine::app::{
 use voxel_engine::gpu::AdapterPolicy;
 use voxel_engine::input::KeyCode;
 use voxel_march::{
-    CameraSnapshot, FlyCamera, MarchView, ShadowTechnique, UploadQueue, batch_all_bricks,
+    CameraSnapshot, FlyCamera, MarchView, ShadowTechnique, UPLOAD_CHUNK_BRICKS, UploadQueue,
+    batch_all_bricks, batch_brick_positions, batch_residency_delta, nearest_brick_positions,
     upload_channel,
 };
 use voxel_player::PlayerController;
@@ -376,8 +377,19 @@ fn run_walkable(cli: Cli) -> ExitCode {
         meta.spawn.yaw_radians
     );
 
-    let initial = batch_all_bricks(&world);
+    let gpu_bricks = nearest_brick_positions(
+        &world,
+        meta.spawn.position_voxels,
+        crate::loading::GPU_BRICK_WINDOW,
+    );
+    let initial = batch_brick_positions(
+        &world,
+        &gpu_bricks[..gpu_bricks.len().min(UPLOAD_CHUNK_BRICKS)],
+    );
     let (upload_tx, upload_rx) = upload_channel();
+    for chunk in gpu_bricks.chunks(UPLOAD_CHUNK_BRICKS).skip(1) {
+        let _ = upload_tx.send(batch_brick_positions(&world, chunk));
+    }
 
     let spawn = meta.spawn;
     let mut player =
@@ -399,6 +411,10 @@ fn run_walkable(cli: Cli) -> ExitCode {
         heatmap_enabled: Arc<AtomicBool>,
         shadow_technique: Arc<AtomicU32>,
         logged_motion: bool,
+        gpu_bricks: Vec<voxel_bricks::BrickPos>,
+        stream_focus: [f32; 3],
+        garage_door: voxel_walkable_map::GarageDoorSpec,
+        garage_open: f32,
     }
 
     impl Simulation for WalkableSim {
@@ -415,6 +431,33 @@ fn run_walkable(cli: Cli) -> ExitCode {
             );
             let input = player_input_from_step(step, &crate::settings::ControlBinds::default());
             self.player.fixed_update(step.dt, &input, &self.world);
+            let feet = self.player.feet_position();
+            let target = if self.garage_door.contains_xz(feet[0], feet[2], 280.0) {
+                1.0
+            } else {
+                0.0
+            };
+            let next_open = voxel_walkable_map::spring_step(self.garage_open, target, step.dt);
+            if (next_open - self.garage_open).abs() > 0.002 {
+                self.garage_open = next_open;
+                voxel_walkable_map::apply_garage_door(
+                    &mut self.world,
+                    self.garage_door,
+                    self.garage_open,
+                );
+            }
+            let dx = feet[0] - self.stream_focus[0];
+            let dz = feet[2] - self.stream_focus[2];
+            if dx * dx + dz * dz > 800.0 * 800.0 {
+                let next =
+                    nearest_brick_positions(&self.world, feet, crate::loading::GPU_BRICK_WINDOW);
+                let delta = batch_residency_delta(&self.world, &self.gpu_bricks, &next);
+                if !delta.is_empty() {
+                    let _ = self.upload_tx.send(delta);
+                }
+                self.gpu_bricks = next;
+                self.stream_focus = feet;
+            }
             self.upload_queue.enqueue_dirty(&mut self.world);
             let batch = self.upload_queue.take_budgeted();
             if !batch.is_empty() {
@@ -485,6 +528,10 @@ fn run_walkable(cli: Cli) -> ExitCode {
             heatmap_enabled: heatmap_for_sim,
             shadow_technique: shadow_for_sim,
             logged_motion: false,
+            gpu_bricks,
+            stream_focus: spawn.position_voxels,
+            garage_door: meta.garage_door,
+            garage_open: 0.0,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(

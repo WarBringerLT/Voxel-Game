@@ -2,24 +2,30 @@
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use voxel_blocks::BlockId;
 use voxel_bricks::{BRICK_VOXELS, Brick, BrickMap, BrickMask, BrickPos, DirtyBrick};
 
 use crate::limits::brick_payload_bytes;
 
-/// One GPU-bound brick record (expanded to raw `u16` cells at upload).
+/// One GPU-bound brick record. Cells are stored as bytes: the atlas and the
+/// march shader already use 8-bit ids, and the expanded farm streams millions
+/// of bricks on the CPU beside the world.
 #[derive(Debug, Clone)]
 pub struct GpuBrickRecord {
     pub pos: BrickPos,
     pub revision: u32,
     pub mask: BrickMask,
-    pub cells: [BlockId; BRICK_VOXELS],
+    pub cells: [u8; BRICK_VOXELS],
 }
 
 impl GpuBrickRecord {
     pub fn from_brick(pos: BrickPos, brick: &Brick) -> Self {
-        let mut cells = [0u16; BRICK_VOXELS];
-        brick.copy_cells(&mut cells);
+        let mut wide = [0u16; BRICK_VOXELS];
+        brick.copy_cells(&mut wide);
+        let mut cells = [0u8; BRICK_VOXELS];
+        for (dst, src) in cells.iter_mut().zip(wide) {
+            debug_assert!(src < 256, "GPU atlas stores 8-bit block ids");
+            *dst = src as u8;
+        }
         Self {
             pos,
             revision: brick.revision(),
@@ -70,6 +76,102 @@ pub fn upload_channel() -> (Sender<BrickUploadBatch>, Receiver<BrickUploadBatch>
 pub fn drain_upload_batch(map: &mut BrickMap) -> BrickUploadBatch {
     let dirty = map.drain_dirty();
     build_batch_from_dirty(&dirty, map)
+}
+
+/// Bricks uploaded in one batch while streaming the expanded farm.
+pub const UPLOAD_CHUNK_BRICKS: usize = 120_000;
+
+/// Brick positions nearest `focus`, capped at `max_bricks`.
+pub fn nearest_brick_positions(
+    map: &BrickMap,
+    focus: [f32; 3],
+    max_bricks: usize,
+) -> Vec<BrickPos> {
+    let mut scored: Vec<(i64, BrickPos)> = map
+        .iter_bricks()
+        .map(|(pos, _)| {
+            let c = pos.min_voxel();
+            let dx = c.x as i64 + 4 - focus[0] as i64;
+            let dy = c.y as i64 + 4 - focus[1] as i64;
+            let dz = c.z as i64 + 4 - focus[2] as i64;
+            (dx * dx + dy * dy + dz * dz, pos)
+        })
+        .collect();
+    scored.sort_unstable_by_key(|(d, _)| *d);
+    scored.truncate(max_bricks.min(scored.len()));
+    scored.into_iter().map(|(_, pos)| pos).collect()
+}
+
+/// Upload records for an explicit brick list.
+pub fn batch_brick_positions(map: &BrickMap, positions: &[BrickPos]) -> BrickUploadBatch {
+    let mut updates = Vec::with_capacity(positions.len());
+    let mut upload_bytes = 0u64;
+    for &pos in positions {
+        let Some(brick) = map.brick(pos) else {
+            continue;
+        };
+        let record = GpuBrickRecord::from_brick(pos, brick);
+        upload_bytes += record.payload_bytes();
+        updates.push(BrickGpuUpdate {
+            pos,
+            removed: false,
+            record: Some(record),
+        });
+    }
+    BrickUploadBatch {
+        updates,
+        upload_bytes,
+    }
+}
+
+/// Uploads the bricks nearest `focus` (cube units), capped at `max_bricks`.
+///
+/// The expanded farm holds more bricks than the GPU atlas; callers stream a
+/// camera window and send removals when the window moves.
+pub fn batch_bricks_near(
+    map: &BrickMap,
+    focus: [f32; 3],
+    max_bricks: usize,
+) -> (BrickUploadBatch, Vec<BrickPos>) {
+    let kept = nearest_brick_positions(map, focus, max_bricks);
+    let batch = batch_brick_positions(map, &kept);
+    (batch, kept)
+}
+
+/// Diff two resident sets into one upload batch (adds + removals).
+pub fn batch_residency_delta(
+    map: &BrickMap,
+    previous: &[BrickPos],
+    next: &[BrickPos],
+) -> BrickUploadBatch {
+    use std::collections::HashSet;
+    let prev: HashSet<BrickPos> = previous.iter().copied().collect();
+    let want: HashSet<BrickPos> = next.iter().copied().collect();
+    let mut updates = Vec::new();
+    let mut upload_bytes = 0u64;
+    for pos in prev.difference(&want) {
+        updates.push(BrickGpuUpdate {
+            pos: *pos,
+            removed: true,
+            record: None,
+        });
+    }
+    for pos in want.difference(&prev) {
+        let Some(brick) = map.brick(*pos) else {
+            continue;
+        };
+        let record = GpuBrickRecord::from_brick(*pos, brick);
+        upload_bytes += record.payload_bytes();
+        updates.push(BrickGpuUpdate {
+            pos: *pos,
+            removed: false,
+            record: Some(record),
+        });
+    }
+    BrickUploadBatch {
+        updates,
+        upload_bytes,
+    }
 }
 
 /// Uploads every non-empty brick once (initial load of C06 / test maps).

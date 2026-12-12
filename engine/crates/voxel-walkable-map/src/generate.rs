@@ -1,11 +1,12 @@
 //! Farm map generation for [`super::STOCK_MAP_ID`].
 //!
 //! A designed farm layout (the art reference `docs/art/refs/07-homestead-map-v1.png`
-//! sets the mood, not the geometry): smooth asphalt roads sized for farm
-//! machinery, dirt farm tracks with sunken wheel ruts, plots of wheat /
-//! stubble / pasture / meadow between them with wildflower margins, a
-//! woodland border, birch avenues and the starter farmyard (house, barn,
-//! machine shed, tractor) in the south-east.
+//! is a rough guide for plot scale, asphalt, hubs and the compact starter):
+//! smooth asphalt roads sized for farm machinery, dirt farm tracks with
+//! sunken wheel ruts, crop plots with wildflower margins, a woodland border,
+//! birch avenues and the starter farmyard (house, barn, machine shed,
+//! tractor) in the south-east. The playfield is four times the previous
+//! 117 × 78 m farm on each axis.
 //!
 //! The ground is built brick by brick from per-column rules through the bulk
 //! insert path; trees and buildings are stamped on top with ordinary fills.
@@ -16,6 +17,8 @@ use voxel_bricks::{
     AIR, BRICK_VOXELS, BlockId, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos,
 };
 
+use crate::crops::{CropBlocks, CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
+use crate::garage::{GarageDoorSpec, apply_garage_door};
 use crate::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, MAP_SIZE_X, MAP_SIZE_Z, STOCK_MAP_ID};
 
 /// Cubes per brick column.
@@ -33,12 +36,18 @@ pub struct WalkableMap {
 }
 
 /// Spawn pose and axis-aligned bounds in voxel units.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WalkableMapMeta {
     pub stock_map_id: &'static str,
     pub bounds: VoxelBox,
     pub spawn: SpawnPose,
     pub landmarks: Landmarks,
+    /// Seed used for crop rolls and sparse bushes.
+    pub world_seed: u64,
+    /// Crop + stage assigned to each field plot.
+    pub plot_crops: Vec<PlotCrop>,
+    /// Mechanic shutter geometry (runtime open/close).
+    pub garage_door: GarageDoorSpec,
 }
 
 /// Player start: feet on the top face of the surface voxel, facing +Z north.
@@ -67,6 +76,12 @@ pub struct Landmarks {
     pub track_rut: VoxelPos,
     /// A tree trunk cube.
     pub tree_trunk: VoxelPos,
+    /// Silo dump grate the player stands on to deposit.
+    pub silo_grate: VoxelPos,
+    /// Closed garage shutter probe.
+    pub garage_shutter: VoxelPos,
+    /// A crop cube inside a field (stage look).
+    pub crop_sample: VoxelPos,
 }
 
 /// Block ids used by the generator (resolved once from `blocks.toml`).
@@ -97,6 +112,19 @@ struct Palette {
     asphalt: u16,
     concrete: u16,
     shed_metal: u16,
+    carrot_leaf: u16,
+    carrot: u16,
+    potato_leaf: u16,
+    potato: u16,
+    hay: u16,
+    hay_ripe: u16,
+    cane: u16,
+    cane_ripe: u16,
+    sunflower_stem: u16,
+    sunflower_head: u16,
+    bush: u16,
+    grate: u16,
+    wheat_young: u16,
 }
 
 impl Palette {
@@ -129,12 +157,44 @@ impl Palette {
             asphalt: id("asphalt"),
             concrete: id("concrete_silo"),
             shed_metal: id("metal_store"),
+            carrot_leaf: id("crop_carrot_leaf"),
+            carrot: id("crop_carrot"),
+            potato_leaf: id("crop_potato_leaf"),
+            potato: id("crop_potato"),
+            hay: id("crop_hay"),
+            hay_ripe: id("crop_hay_ripe"),
+            cane: id("crop_cane"),
+            cane_ripe: id("crop_cane_ripe"),
+            sunflower_stem: id("crop_sunflower_stem"),
+            sunflower_head: id("crop_sunflower_head"),
+            bush: id("bush_leaf"),
+            grate: id("silo_grate"),
+            wheat_young: id("crop_wheat_young"),
+        }
+    }
+
+    fn crops(&self) -> CropBlocks {
+        CropBlocks {
+            wheat_young: self.wheat_young,
+            wheat_ripe: self.wheat_head,
+            wheat_stem: self.wheat_stem,
+            carrot_leaf: self.carrot_leaf,
+            carrot: self.carrot,
+            potato_leaf: self.potato_leaf,
+            potato: self.potato,
+            hay: self.hay,
+            hay_ripe: self.hay_ripe,
+            cane: self.cane,
+            cane_ripe: self.cane_ripe,
+            sunflower_stem: self.sunflower_stem,
+            sunflower_head: self.sunflower_head,
+            vine: self.vine,
         }
     }
 
     /// Plants the player walks through (movement ignores them; they still
     /// render and are cuttable).
-    fn flora(&self) -> [u16; 8] {
+    fn flora(&self) -> [u16; 20] {
         [
             self.scrub,
             self.vine,
@@ -143,7 +203,18 @@ impl Palette {
             self.wheat_head,
             self.wheat_stem,
             self.leaves,
-            // crop_wheat_young (id 12) is also a crop; keep it walk-through.
+            self.wheat_young,
+            self.carrot_leaf,
+            self.carrot,
+            self.potato_leaf,
+            self.potato,
+            self.hay,
+            self.hay_ripe,
+            self.cane,
+            self.cane_ripe,
+            self.sunflower_stem,
+            self.sunflower_head,
+            self.bush,
             12,
         ]
     }
@@ -188,35 +259,51 @@ const RUT_DEPTH: i32 = 3;
 /// Grass / wildflower strip between a plot and its road, track or hedge.
 const MARGIN: i32 = 60;
 
-// Centrelines (smooth, gently curving).
+/// Previous farm span; layout curves are stretched by this factor.
+const LAYOUT_SCALE: f32 = 4.0;
+
+// Centrelines (smooth, gently curving). Widths stay real-scale.
 fn main_road_z(x: f32) -> f32 {
-    -330.0 + 170.0 * (x * 0.0011 + 0.4).sin()
+    LAYOUT_SCALE * (-330.0 + 170.0 * ((x / LAYOUT_SCALE) * 0.0011 + 0.4).sin())
 }
 fn north_road_x(z: f32) -> f32 {
-    520.0 + 150.0 * (z * 0.0014 - 0.3).sin()
+    LAYOUT_SCALE * (520.0 + 150.0 * ((z / LAYOUT_SCALE) * 0.0014 - 0.3).sin())
 }
 fn drive_x(z: f32) -> f32 {
-    1560.0 + 30.0 * (z * 0.004).sin()
+    6760.0 + 30.0 * (z * 0.001).sin()
 }
 fn track_a_x(z: f32) -> f32 {
-    -950.0 + 90.0 * (z * 0.0016).sin()
+    LAYOUT_SCALE * (-950.0 + 90.0 * ((z / LAYOUT_SCALE) * 0.0016).sin())
 }
 fn track_b_z(x: f32) -> f32 {
-    720.0 + 80.0 * (x * 0.0012 + 1.0).sin()
+    LAYOUT_SCALE * (720.0 + 80.0 * ((x / LAYOUT_SCALE) * 0.0012 + 1.0).sin())
 }
 fn track_c_x(z: f32) -> f32 {
-    -250.0 + 70.0 * (z * 0.002 + 0.5).sin()
+    LAYOUT_SCALE * (-250.0 + 70.0 * ((z / LAYOUT_SCALE) * 0.002 + 0.5).sin())
 }
 fn track_d_z(x: f32) -> f32 {
-    -1010.0 + 60.0 * (x * 0.0015).sin()
+    LAYOUT_SCALE * (-1010.0 + 60.0 * ((x / LAYOUT_SCALE) * 0.0015).sin())
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlotKind {
-    Wheat,
-    Stubble,
-    Pasture,
-    Meadow,
+fn south_road_z(x: f32) -> f32 {
+    -4200.0 + 140.0 * (x * 0.00028).sin()
+}
+fn north_belt_z(x: f32) -> f32 {
+    3600.0 + 160.0 * (x * 0.00025 + 0.7).sin()
+}
+fn west_road_x(z: f32) -> f32 {
+    -5600.0 + 180.0 * (z * 0.0003).sin()
+}
+fn east_road_x(z: f32) -> f32 {
+    4200.0 + 110.0 * (z * 0.00032 + 0.4).sin()
+}
+fn track_e_z(x: f32) -> f32 {
+    -2400.0 + 90.0 * (x * 0.0004).sin()
+}
+fn track_f_x(z: f32) -> f32 {
+    1800.0 + 80.0 * (z * 0.00045).sin()
+}
+fn track_g_z(x: f32) -> f32 {
+    1400.0 + 70.0 * (x * 0.00038 + 1.1).sin()
 }
 
 /// What a column's surface is.
@@ -238,10 +325,14 @@ enum Surface {
     /// Inside a plot, `edge` cubes in from its margin; `rows_x` = furrows run
     /// along X.
     Plot {
-        kind: PlotKind,
+        crop: CropKind,
+        stage: GrowthStage,
         edge: i32,
         rows_x: bool,
+        plot_id: u32,
     },
+    /// Collection / commercial paved pad.
+    Hub,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -267,19 +358,46 @@ impl Yard {
     }
 }
 
-/// SE starter farmyard (house + barn + machine shed + tractor).
+/// SE starter farmyard (house + barn + machine shed + tractor). Same real
+/// size as the previous farm; sits in the south-east of the larger map.
 const FARMYARD: Yard = Yard {
-    x0: 1000,
-    x1: 2040,
-    z0: -1360,
-    z1: -640,
-    // Same level as the roads so the driveway has no steps either.
+    x0: 6200,
+    x1: 7240,
+    z0: -5480,
+    z1: -4760,
     y: 24,
 };
 /// Farmhouse / barn / machine-shed footprints `(x0, x1, z0, z1)`.
-const HOUSE: (i32, i32, i32, i32) = (1080, 1420, -1000, -740);
-const BARN: (i32, i32, i32, i32) = (1700, 1940, -1260, -800);
-const SHED: (i32, i32, i32, i32) = (1080, 1600, -1340, -1120);
+const HOUSE: (i32, i32, i32, i32) = (6280, 6620, -5120, -4860);
+const BARN: (i32, i32, i32, i32) = (6900, 7140, -5380, -4920);
+const SHED: (i32, i32, i32, i32) = (6280, 6800, -5460, -5240);
+
+/// SW mechanic / commercial pad.
+const COMMERCIAL: Yard = Yard {
+    x0: -7600,
+    x1: -6400,
+    z0: -5000,
+    z1: -4000,
+    y: 24,
+};
+/// NW silo collection pad.
+const SILO_PAD: Yard = Yard {
+    x0: -7200,
+    x1: -6000,
+    z0: 3800,
+    z1: 5000,
+    y: 24,
+};
+/// NE crop-intake pad.
+const INTAKE_PAD: Yard = Yard {
+    x0: 6200,
+    x1: 7400,
+    z0: 3800,
+    z1: 4900,
+    y: 24,
+};
+
+const GARAGE: (i32, i32, i32, i32) = (-7480, -7000, -4780, -4420);
 
 /// Chamfer distance fields (cubes from each centreline, capped at 255).
 struct Fields {
@@ -287,6 +405,7 @@ struct Fields {
     road_ns: Vec<u8>,
     drive: Vec<u8>,
     track: Vec<u8>,
+    seed: u64,
 }
 
 /// Marks every cube along `curve(t)` for `t` in `t0..t1` (step ½ cube).
@@ -350,35 +469,63 @@ fn chamfer(seeds: &[bool]) -> Vec<u8> {
 }
 
 impl Fields {
-    fn build() -> Self {
+    fn build(seed: u64) -> Self {
         let n = (MAP_W * MAP_D) as usize;
         let (xa, xb) = (X0 as f32 - 50.0, (X0 + MAP_W) as f32 + 50.0);
         let (za, zb) = (Z0 as f32 - 50.0, (Z0 + MAP_D) as f32 + 50.0);
-        let road_z = |x: f32| main_road_z(x);
 
         let mut s = vec![false; n];
         rasterise(&mut s, xa, xb, |x| (x, main_road_z(x)));
+        rasterise(&mut s, xa, xb, |x| (x, south_road_z(x)));
+        rasterise(&mut s, xa, xb, |x| (x, north_belt_z(x)));
         let road_ew = chamfer(&s);
 
         let mut s = vec![false; n];
-        let junction = road_z(north_road_x(0.0));
+        let junction = main_road_z(north_road_x(0.0));
         rasterise(&mut s, junction - 20.0, zb, |z| (north_road_x(z), z));
+        rasterise(&mut s, za, zb, |z| (west_road_x(z), z));
+        rasterise(&mut s, za, zb, |z| (east_road_x(z), z));
+        // Spurs into collection / commercial pads.
+        rasterise(&mut s, COMMERCIAL.z1 as f32, south_road_z(-7000.0), |z| {
+            (-7000.0, z)
+        });
+        rasterise(&mut s, north_belt_z(-6600.0), SILO_PAD.z0 as f32, |z| {
+            (-6600.0, z)
+        });
+        rasterise(&mut s, north_belt_z(6800.0), INTAKE_PAD.z0 as f32, |z| {
+            (6800.0, z)
+        });
         let road_ns = chamfer(&s);
 
         let mut s = vec![false; n];
-        let top = road_z(drive_x(0.0));
-        rasterise(&mut s, FARMYARD.z1 as f32 - 140.0, top, |z| (drive_x(z), z));
+        let top = main_road_z(drive_x(0.0));
+        rasterise(
+            &mut s,
+            FARMYARD.z1 as f32 - 140.0,
+            top.max(FARMYARD.z1 as f32),
+            |z| (drive_x(z), z),
+        );
+        // Drive continues south to the south road so the starter stays connected.
+        rasterise(
+            &mut s,
+            south_road_z(6760.0),
+            FARMYARD.z0 as f32 + 40.0,
+            |z| (drive_x(z), z),
+        );
         let drive = chamfer(&s);
 
         let mut s = vec![false; n];
-        // A: north from the main road to the woodland.
-        rasterise(&mut s, road_z(track_a_x(0.0)), zb, |z| (track_a_x(z), z));
-        // B: west edge to the north road, then on to the east edge.
+        rasterise(&mut s, main_road_z(track_a_x(0.0)), zb, |z| {
+            (track_a_x(z), z)
+        });
         rasterise(&mut s, xa, xb, |x| (x, track_b_z(x)));
-        // C: south from the main road.
-        rasterise(&mut s, za, road_z(track_c_x(0.0)), |z| (track_c_x(z), z));
-        // D: west edge to the farmyard drive.
-        rasterise(&mut s, xa, drive_x(-1000.0), |x| (x, track_d_z(x)));
+        rasterise(&mut s, za, main_road_z(track_c_x(0.0)), |z| {
+            (track_c_x(z), z)
+        });
+        rasterise(&mut s, xa, drive_x(-4000.0), |x| (x, track_d_z(x)));
+        rasterise(&mut s, xa, xb, |x| (x, track_e_z(x)));
+        rasterise(&mut s, za, zb, |z| (track_f_x(z), z));
+        rasterise(&mut s, xa, xb, |x| (x, track_g_z(x)));
         let track = chamfer(&s);
 
         Self {
@@ -386,6 +533,7 @@ impl Fields {
             road_ns,
             drive,
             track,
+            seed,
         }
     }
 
@@ -442,20 +590,33 @@ impl Fields {
         if track <= TRACK_HALF {
             return Surface::Track { d: track };
         }
-        if FARMYARD.contains(x, z) {
+        if FARMYARD.contains(x, z) || COMMERCIAL.contains(x, z) {
             return Surface::Yard;
+        }
+        if SILO_PAD.contains(x, z) || INTAKE_PAD.contains(x, z) {
+            return Surface::Hub;
         }
         let edge = (ew.min(ns) as i32 - (ROAD_HALF + VERGE) as i32)
             .min(drive as i32 - (DRIVE_HALF + VERGE) as i32)
             .min(track as i32 - TRACK_HALF as i32)
             .min(Self::border(x, z))
             .min(FARMYARD.outside(x, z) as i32)
+            .min(COMMERCIAL.outside(x, z) as i32)
+            .min(SILO_PAD.outside(x, z) as i32)
+            .min(INTAKE_PAD.outside(x, z) as i32)
             - MARGIN;
         if edge < 0 {
             return Surface::Margin;
         }
-        let (kind, rows_x) = plot_at(x, z);
-        Surface::Plot { kind, edge, rows_x }
+        let (plot_id, rows_x) = plot_at(x, z);
+        let assigned = assign_plot(plot_id, self.seed);
+        Surface::Plot {
+            crop: assigned.crop,
+            stage: assigned.stage,
+            edge,
+            rows_x,
+            plot_id,
+        }
     }
 
     /// Natural ground: long, low swells (walkable everywhere). Near roads only
@@ -464,16 +625,26 @@ impl Fields {
     fn terrain(&self, x: i32, z: i32) -> i32 {
         let fx = x as f32;
         let fz = z as f32;
-        let long = 22.0 * (fx * 0.0011 + 0.7).sin() * (fz * 0.0015 - 0.4).cos();
-        let detail = 12.0 * (fx * 0.0027 - fz * 0.0021 + 1.3).sin()
-            + 6.0 * (fx * 0.0013 + fz * 0.0041).cos();
+        let long = 36.0 * (fx * 0.00028 + 0.7).sin() * (fz * 0.00038 - 0.4).cos();
+        let detail = 14.0 * (fx * 0.0007 - fz * 0.00055 + 1.3).sin()
+            + 8.0 * (fx * 0.00033 + fz * 0.0010).cos();
+        let dip = -18.0 * (fx * 0.00022 - 0.4).cos() * (fz * 0.00026 + 0.8).sin();
         // Carriageways are dead level (no 1-cube steps to slice the asphalt);
         // the land eases back into its swells beyond the verge.
         let near_road = self.road_d(x, z).min(self.drive_d(x, z)) as f32;
         let keep = smoothstep(118.0, 300.0, near_road);
-        let h = 24.0 + (long + detail) * keep;
-        let t = smoothstep(0.0, 300.0, FARMYARD.outside(x, z));
-        (FARMYARD.y as f32 * (1.0 - t) + h * t).round() as i32
+        let h = 24.0 + (long + detail + dip) * keep;
+        // Starter campus and the beginner fields around it stay flat.
+        let starter = FARMYARD
+            .outside(x, z)
+            .min(((x - 5600).max(0) as f32).hypot((z + 4200).max(0) as f32));
+        let t = smoothstep(0.0, 900.0, starter);
+        let mut y = FARMYARD.y as f32 * (1.0 - t) + h * t;
+        for pad in [COMMERCIAL, SILO_PAD, INTAKE_PAD] {
+            let u = smoothstep(0.0, 280.0, pad.outside(x, z));
+            y = pad.y as f32 * (1.0 - u) + y * u;
+        }
+        y.round() as i32
     }
 
     /// Top solid cube of the column (ruts cut in).
@@ -491,34 +662,24 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Which plot `(x, z)` sits in (by side of each road / track) and its crop.
-fn plot_at(x: i32, z: i32) -> (PlotKind, bool) {
+/// Which plot `(x, z)` sits in (by side of each road / track).
+fn plot_at(x: i32, z: i32) -> (u32, bool) {
     let (fx, fz) = (x as f32, z as f32);
-    let north = fz > main_road_z(fx);
-    let key: u32 = if north {
-        1 + u32::from(fx > north_road_x(fz)) * 2
-            + u32::from(fx > track_a_x(fz)) * 4
-            + u32::from(fz > track_b_z(fx)) * 8
-    } else {
-        16 + u32::from(fx > track_c_x(fz)) * 2
-            + u32::from(fz > track_d_z(fx)) * 4
-            + u32::from(fx > drive_x(fz)) * 8
-    };
-    let kind = match key {
-        // North of the main road (seen from the farmyard): mostly wheat.
-        1 | 13 | 7 => PlotKind::Wheat,
-        5 => PlotKind::Stubble,
-        3 => PlotKind::Wheat,
-        15 => PlotKind::Meadow,
-        11 | 9 => PlotKind::Pasture,
-        // South of the road.
-        16 => PlotKind::Meadow,
-        20 | 22 => PlotKind::Wheat,
-        18 => PlotKind::Stubble,
-        30 | 28 | 26 | 24 => PlotKind::Pasture,
-        _ => PlotKind::Wheat,
-    };
-    (kind, hash01(key as i32, 0, 0, 90) < 0.5)
+    let key: u32 = u32::from(fz > main_road_z(fx))
+        | (u32::from(fz > south_road_z(fx)) << 1)
+        | (u32::from(fz > north_belt_z(fx)) << 2)
+        | (u32::from(fx > north_road_x(fz)) << 3)
+        | (u32::from(fx > west_road_x(fz)) << 4)
+        | (u32::from(fx > east_road_x(fz)) << 5)
+        | (u32::from(fx > track_a_x(fz)) << 6)
+        | (u32::from(fz > track_b_z(fx)) << 7)
+        | (u32::from(fx > track_c_x(fz)) << 8)
+        | (u32::from(fz > track_d_z(fx)) << 9)
+        | (u32::from(fx > drive_x(fz)) << 10)
+        | (u32::from(fz > track_e_z(fx)) << 11)
+        | (u32::from(fx > track_f_x(fz)) << 12)
+        | (u32::from(fz > track_g_z(fx)) << 13);
+    (key, hash01(key as i32, 0, 0, 90) < 0.5)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -634,6 +795,10 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
         Surface::Yard => {
             c.surface = if h(3) < 0.88 { p.gravel } else { p.track };
         }
+        Surface::Hub => {
+            c.surface = p.asphalt;
+            c.under = p.gravel;
+        }
         Surface::Track { d } => match rut_zone(d) {
             Rut::Floor => {
                 // Dark, wet-looking wheel rut; its walls show dirt.
@@ -669,65 +834,36 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                 c.tuft(id, 2 + (h(18) * 5.0) as i32);
             }
         }
-        Surface::Plot { kind, edge, rows_x } => {
+        Surface::Plot {
+            crop,
+            stage,
+            edge,
+            rows_x,
+            plot_id: _,
+        } => {
             // Drill rows every 7 cubes that wander gently (perfectly straight
             // furrows alias into lines when a view ray runs along one).
             let (along, other) = if rows_x { (z, x) } else { (x, z) };
             let along = along + (2.0 * (other as f32 * 0.013).sin()).round() as i32;
             let furrow = along.rem_euclid(7) == 0;
-            match kind {
-                PlotKind::Wheat => {
-                    c.surface = if furrow { p.dirt } else { p.soil };
-                    // Thinner, shorter crop at the headland; rows leave
-                    // furrows so the soil and depth read between stalks.
-                    let rim = smoothstep(0.0, 40.0, edge as f32);
-                    if !furrow && h(19) < 0.55 + 0.17 * rim {
-                        let wave = (x as f32 * 0.021 + z as f32 * 0.013).sin() * 2.0
-                            + (x as f32 * 0.007 - z as f32 * 0.019).sin() * 1.5;
-                        let full = 30.0 + wave + h(20) * 5.0;
-                        let total = (full * (0.6 + 0.4 * rim)).round() as i32;
-                        c.head_h = 5 + (h(21) * 2.0) as i32;
-                        c.stem_h = (total - c.head_h).max(1);
-                        c.stem = p.wheat_stem;
-                        c.head = if h(22) < 0.45 {
-                            p.wheat_head
-                        } else {
-                            p.wheat_stem
-                        };
-                        // Shell the field: keep a full stalk belt at the plot
-                        // rim so side views stay opaque; hollow interior stems
-                        // under the head so mid-Y bricks go empty (march cost).
-                        const EDGE_FULL: i32 = 48;
-                        const STEM_COLLAR: i32 = 4;
-                        if edge > EDGE_FULL {
-                            c.hollow_below = (c.stem_h - STEM_COLLAR).max(0);
-                        }
-                    }
-                }
-                PlotKind::Stubble => {
-                    c.surface = if furrow { p.dirt } else { p.soil };
-                    if along.rem_euclid(7) == 3 && h(23) < 0.7 {
-                        c.tuft(p.wheat_stem, 2 + (h(24) * 3.0) as i32);
-                    } else if h(23) < 0.04 {
-                        c.tuft(p.wheat_head, 1);
-                    }
-                }
-                PlotKind::Pasture => {
-                    let r = h(25);
-                    if r < 0.002 {
-                        c.flower(p, 4 + (h(26) * 5.0) as i32, h(27));
-                    } else if r < 0.35 {
-                        let id = if h(28) < 0.6 { p.scrub } else { p.vine };
-                        c.tuft(id, 2 + (h(29) * 5.0) as i32);
-                    }
-                }
-                PlotKind::Meadow => {
-                    let r = h(30);
-                    if r < 0.005 {
-                        c.flower(p, 2 + (h(31) * 6.0) as i32, h(32));
-                    } else if r < 0.18 {
-                        let id = if h(33) < 0.55 { p.scrub } else { p.vine };
-                        c.tuft(id, 1 + (h(34) * 4.0) as i32);
+            c.surface = if furrow { p.dirt } else { p.soil };
+            let rim = smoothstep(0.0, 40.0, edge as f32);
+            let density = match crop {
+                CropKind::HayGrass => 0.42 + 0.2 * rim,
+                CropKind::Carrot | CropKind::Potato => 0.5 + 0.15 * rim,
+                _ => 0.55 + 0.17 * rim,
+            };
+            if !furrow && h(19) < density {
+                let look = CropLook::for_stage(crop, stage, p.crops(), h(20));
+                c.stem = look.stem;
+                c.stem_h = look.stem_h.max(1);
+                c.head = look.head;
+                c.head_h = look.head_h.max(1);
+                if look.hollow {
+                    const EDGE_FULL: i32 = 48;
+                    const STEM_COLLAR: i32 = 4;
+                    if edge > EDGE_FULL {
+                        c.hollow_below = (c.stem_h - STEM_COLLAR).max(0);
                     }
                 }
             }
@@ -738,6 +874,7 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
 
 /// Builds every ground brick of the map through the bulk insert path.
 fn lay_ground(world: &mut BrickMap, f: &Fields, p: &Palette, progress: &mut dyn FnMut(f32)) {
+    let _ = f.seed;
     const APRON: usize = 10;
     let mut tops = [[0i32; APRON]; APRON];
     let mut cols = [[None::<Column>; 8]; 8];
@@ -1571,6 +1708,177 @@ fn build_machine_shed(world: &mut BrickMap, p: &Palette, y0: i32) {
     gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 70, p.roof, p.shed_metal);
 }
 
+/// Small red-roof field shed on a plot.
+fn build_field_shed(world: &mut BrickMap, p: &Palette, x0: i32, z0: i32, y0: i32) {
+    let (w, d, h) = (180, 140, 110);
+    fill(world, [x0, y0, z0], [w, 1, d], p.concrete);
+    shell(world, x0, x0 + w, z0, z0 + d, y0 + 1, h, 3, p.shed_metal);
+    fill(world, [x0 + 50, y0 + 1, z0 + d - 3], [80, 80, 3], AIR);
+    gable_roof(
+        world,
+        x0,
+        x0 + w,
+        z0,
+        z0 + d,
+        y0 + 1 + h,
+        40,
+        p.roof,
+        p.shed_metal,
+    );
+}
+
+/// Extra barn on a large plot.
+fn build_plot_barn(world: &mut BrickMap, p: &Palette, x0: i32, z0: i32, y0: i32) {
+    let (w, d, h) = (280, 200, 180);
+    fill(world, [x0, y0, z0], [w, 1, d], p.concrete);
+    shell(world, x0, x0 + w, z0, z0 + d, y0 + 1, h, 4, p.plank);
+    fill(world, [x0 + 80, y0 + 1, z0], [120, 140, 4], AIR);
+    gable_roof(
+        world,
+        x0,
+        x0 + w,
+        z0,
+        z0 + d,
+        y0 + 1 + h,
+        90,
+        p.roof,
+        p.plank,
+    );
+}
+
+/// Vertical silo tank, dump grate, and a short bunker lip.
+fn build_silo_tank(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
+    let cx = -6600;
+    let cz = 4400;
+    let y0 = f.ground_top(cx, cz);
+    let r = 90;
+    let h = 280;
+    for y in 0..h {
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let d2 = dx * dx + dz * dz;
+                if d2 > r * r || d2 < (r - 8) * (r - 8) {
+                    continue;
+                }
+                world.set(VoxelPos::new(cx + dx, y0 + 1 + y, cz + dz), p.concrete);
+            }
+        }
+    }
+    // Cap.
+    for dz in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dz * dz <= r * r {
+                world.set(VoxelPos::new(cx + dx, y0 + 1 + h, cz + dz), p.metal);
+            }
+        }
+    }
+    // Floor grate south of the tank: bars with gaps so the pit reads.
+    let gx0 = cx - 70;
+    let gz0 = cz - r - 90;
+    fill(world, [gx0, y0, gz0], [140, 1, 80], p.concrete);
+    for x in (gx0..gx0 + 140).step_by(8) {
+        fill(world, [x, y0 + 1, gz0], [3, 2, 80], p.grate);
+    }
+    for z in (gz0..gz0 + 80).step_by(8) {
+        fill(world, [gx0, y0 + 1, z], [140, 2, 3], p.grate);
+    }
+    VoxelPos::new(cx, y0 + 2, gz0 + 40)
+}
+
+/// Mechanic garage with a shutter on the south face.
+fn build_garage(world: &mut BrickMap, p: &Palette, y0: i32) -> GarageDoorSpec {
+    let (x0, x1, z0, z1) = GARAGE;
+    let h = 180;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.shed_metal);
+    let door_w = 220;
+    let dx0 = (x0 + x1) / 2 - door_w / 2;
+    let spec = GarageDoorSpec {
+        x0: dx0,
+        x1: dx0 + door_w,
+        z: z0,
+        y0: y0 + 1,
+        height: 140,
+        panel: p.metal,
+        spring: p.shed_metal,
+    };
+    // Opening, then closed shutter.
+    fill(
+        world,
+        [spec.x0, spec.y0, z0],
+        [spec.x1 - spec.x0, spec.height, 4],
+        AIR,
+    );
+    apply_garage_door(world, spec, 0.0);
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 50, p.roof, p.shed_metal);
+    spec
+}
+
+/// Sparse noclipped bushes on margins and woodland edges.
+fn plant_bushes(world: &mut BrickMap, f: &Fields, p: &Palette) {
+    let step = 220;
+    for gz in (0..MAP_D).step_by(step as usize) {
+        for gx in (0..MAP_W).step_by(step as usize) {
+            let x = X0 + gx + (hash01(gx, 8, gz, 120) * step as f32) as i32;
+            let z = Z0 + gz + (hash01(gx, 9, gz, 121) * step as f32) as i32;
+            let ok = matches!(
+                f.surface(x, z),
+                Surface::Margin | Surface::Wood | Surface::Verge
+            );
+            if !ok || hash01(x, 1, z, 122) > 0.18 {
+                continue;
+            }
+            if f.road_d(x, z) < 140 || f.drive_d(x, z) < 120 {
+                continue;
+            }
+            let base = f.ground_top(x, z) + 1;
+            let r = 10 + (hash01(x, 2, z, 123) * 8.0) as i32;
+            for dy in 0..r {
+                let slice = (r - dy / 2).max(2);
+                for bz in (z - slice)..(z + slice) {
+                    for bx in (x - slice)..(x + slice) {
+                        let y = base + dy;
+                        // Never overwrite solid ground on a neighbouring slope.
+                        if world.is_solid_at(VoxelPos::new(bx, y, bz)) {
+                            continue;
+                        }
+                        world.set(VoxelPos::new(bx, y, bz), p.bush);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sheds on some mid plots and barns on large plots, away from the starter.
+fn place_plot_buildings(world: &mut BrickMap, f: &Fields, p: &Palette) {
+    let mut seen = Vec::new();
+    let step = 400;
+    for gz in (BORDER..MAP_D - BORDER).step_by(step as usize) {
+        for gx in (BORDER..MAP_W - BORDER).step_by(step as usize) {
+            let x = X0 + gx;
+            let z = Z0 + gz;
+            let Surface::Plot { plot_id, edge, .. } = f.surface(x, z) else {
+                continue;
+            };
+            if edge < 80 || seen.contains(&plot_id) {
+                continue;
+            }
+            if FARMYARD.outside(x, z) < 400.0 {
+                continue;
+            }
+            seen.push(plot_id);
+            let y0 = f.ground_top(x, z);
+            let roll = hash01(plot_id as i32, 0, 0, 140);
+            if roll < 0.22 {
+                build_plot_barn(world, p, x, z, y0);
+            } else if roll < 0.55 {
+                build_field_shed(world, p, x, z, y0);
+            }
+        }
+    }
+}
+
 /// Trees: a woodland belt round the edge, birch avenues beside the main roads
 /// and a few lone oaks in the pastures. Never on carriageways, tracks or in
 /// the yard. Returns one trunk cube (test probe).
@@ -1582,6 +1890,9 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
             && f.drive_d(x, z) >= 120
             && f.track_d(x, z) >= 110
             && FARMYARD.outside(x, z) > 150.0
+            && COMMERCIAL.outside(x, z) > 80.0
+            && SILO_PAD.outside(x, z) > 80.0
+            && INTAKE_PAD.outside(x, z) > 80.0
             && Fields::border(x, z) > -BORDER + 60
     };
     let mut try_plant =
@@ -1627,7 +1938,7 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
                 // Only the inner half of the belt: the outer half is hidden behind it.
                 Surface::Wood if Fields::border(x, z) > -BORDER / 2 => 0.75,
                 Surface::Plot {
-                    kind: PlotKind::Pasture | PlotKind::Meadow,
+                    crop: CropKind::HayGrass,
                     edge,
                     ..
                 } if edge > 120 => 0.012,
@@ -1692,7 +2003,7 @@ impl BuildStage {
     }
 }
 
-/// Builds the walkable farm map. `seed` is reserved (layout is authored).
+/// Builds the walkable farm map. `seed` rolls plot crops and stages.
 pub fn build_walkable_map(seed: u64) -> WalkableMap {
     build_walkable_map_with_progress(seed, |_, _| {})
 }
@@ -1709,10 +2020,9 @@ pub fn build_walkable_map_with_progress(
         solid.set_solid(id, false);
     }
     let mut world = BrickMap::with_solid(solid);
-    let _ = seed;
 
     progress(BuildStage::Surveying, 0.0);
-    let f = Fields::build();
+    let f = Fields::build(seed);
     progress(BuildStage::Terrain, 0.0);
     lay_ground(&mut world, &f, &p, &mut |t| {
         progress(BuildStage::Terrain, t)
@@ -1723,16 +2033,20 @@ pub fn build_walkable_map_with_progress(
     let house_wall = build_farmhouse(&mut world, &p, y0);
     let barn_wall = build_barn(&mut world, &p, y0);
     build_machine_shed(&mut world, &p, y0);
+    place_plot_buildings(&mut world, &f, &p);
+    let silo_grate = build_silo_tank(&mut world, &f, &p);
+    let garage_door = build_garage(&mut world, &p, COMMERCIAL.y);
     progress(BuildStage::Vehicles, 0.0);
     // In front of the barn doors, nose toward the barn.
-    let tractor_body = park_tractor(&mut world, &p, 1460, y0 + 1, -1030);
+    let tractor_body = park_tractor(&mut world, &p, 6660, y0 + 1, -5150);
     progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
+    plant_bushes(&mut world, &f, &p);
     progress(BuildStage::Trees, 1.0);
 
-    // Probes for tests: the main road's carriageway mid-map (off the centre
-    // dashes) and the first rut floor found.
-    let road_x = 130;
+    // Probes for tests: the main road's carriageway (off the centre dashes)
+    // and the first rut floor found.
+    let road_x = 520;
     let road_z = main_road_z(road_x as f32).round() as i32 + 30;
     let road_surface = VoxelPos::new(road_x, f.ground_top(road_x, road_z), road_z);
     let mut track_rut = None;
@@ -1747,8 +2061,8 @@ pub fn build_walkable_map_with_progress(
 
     // Spawn in the yard just north of the farmhouse, facing the road and
     // the fields beyond it.
-    let spawn_x = 1150;
-    let spawn_z = -690;
+    let spawn_x = 6350;
+    let spawn_z = -4810;
     let spawn_y = f.ground_top(spawn_x, spawn_z) + 1;
     let spawn = SpawnPose {
         position_voxels: [spawn_x as f32 + 0.5, spawn_y as f32, spawn_z as f32 + 0.5],
@@ -1772,7 +2086,44 @@ pub fn build_walkable_map_with_progress(
         road_surface,
         track_rut: track_rut.expect("map has tracks"),
         tree_trunk,
+        silo_grate,
+        garage_shutter: VoxelPos::new(
+            (garage_door.x0 + garage_door.x1) / 2,
+            garage_door.y0 + 20,
+            garage_door.z + 1,
+        ),
+        crop_sample: {
+            let mut found = VoxelPos::new(spawn_x, spawn_y + 4, spawn_z + 200);
+            'crop: for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(16) {
+                for x in (X0 + BORDER..X0 + MAP_W - BORDER).step_by(16) {
+                    if let Surface::Plot { stage, .. } = f.surface(x, z) {
+                        let top = f.ground_top(x, z);
+                        let y = top + 3;
+                        let id = world.get(VoxelPos::new(x, y, z));
+                        if id != AIR {
+                            found = VoxelPos::new(x, y, z);
+                            let _ = stage;
+                            break 'crop;
+                        }
+                    }
+                }
+            }
+            found
+        },
     };
+
+    let mut plot_crops = Vec::new();
+    let mut seen = Vec::new();
+    for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(64) {
+        for x in (X0 + BORDER..X0 + MAP_W - BORDER).step_by(64) {
+            if let Surface::Plot { plot_id, .. } = f.surface(x, z)
+                && !seen.contains(&plot_id)
+            {
+                seen.push(plot_id);
+                plot_crops.push(assign_plot(plot_id, seed));
+            }
+        }
+    }
 
     WalkableMap {
         world,
@@ -1781,6 +2132,9 @@ pub fn build_walkable_map_with_progress(
             bounds,
             spawn,
             landmarks,
+            world_seed: seed,
+            plot_crops,
+            garage_door,
         },
     }
 }
