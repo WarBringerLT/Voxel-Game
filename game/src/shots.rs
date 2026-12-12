@@ -211,13 +211,12 @@ pub fn tick(
         if let Some(at_flower) = find_flower(world, home.0) {
             log::info!("play shots: flower at {at_flower:?}");
             let y = player.feet_position()[1];
-            // Side view from a few metres away so the stem, leaves and
-            // bloom height read above the grass, not as a top-down blob.
+            // Close side view so a leaf reads as its own blade, not a grass cube.
             stand_and_look(
                 player,
                 world,
-                [at_flower[0] + 36.0, y + 1.0, at_flower[2] - 8.0],
-                [at_flower[0], at_flower[1] - 5.0, at_flower[2]],
+                [at_flower[0] + 8.0, y + 1.0, at_flower[2] - 3.0],
+                [at_flower[0] + 1.0, at_flower[1] - 6.0, at_flower[2]],
             );
         } else {
             log::warn!("play shots: no flower found near spawn");

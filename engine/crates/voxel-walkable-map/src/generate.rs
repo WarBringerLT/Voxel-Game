@@ -1922,19 +1922,21 @@ fn plant_flowers(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegi
                 }
                 put_flora(world, x, bloom_y + 1, z, center);
 
-                // Leaves sit halfway up the exposed stem, below the bloom,
-                // in the brighter leaf green so they read apart from the stem.
-                let leaf_y = top + (stem_h / 2).max(3);
+                // Leaves sit above the trimmed fringe, below the bloom, in the
+                // brighter leaf green. Each leaf is a short blade with a droop
+                // at the tip so it reads as a leaf, not another grass cube.
+                let leaf_y = top + (stem_h / 2).max(4);
                 let dir = if hash01(x, 3, z, 32) < 0.5 { 1 } else { -1 };
-                // Two cubes make a leaf read as a blade beside the stem.
                 put_leaf(world, x + dir, leaf_y, z, p.leaves);
                 put_leaf(world, x + dir * 2, leaf_y, z, p.leaves);
+                put_leaf(world, x + dir * 2, leaf_y - 1, z, p.leaves);
                 if leaves > 1 {
-                    put_leaf(world, x, leaf_y, z - dir, p.leaves);
-                    put_leaf(world, x, leaf_y - 1, z - dir * 2, p.leaves);
+                    put_leaf(world, x, leaf_y + 1, z - dir, p.leaves);
+                    put_leaf(world, x, leaf_y + 1, z - dir * 2, p.leaves);
+                    put_leaf(world, x, leaf_y, z - dir * 2, p.leaves);
                 }
-                // Grass tufts beside a bloom hide the stem. Trim only those
-                // blades so the flower stands clear. Ground tops stay.
+                // Clear blades out to the leaf tips so the leaves sit in open
+                // air. Ground tops stay.
                 trim_blades_beside_flower(world, f, p, x, z);
             }
         }
@@ -1944,8 +1946,8 @@ fn plant_flowers(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegi
 /// Cut neighboring grass blades down to two cubes so a flower stem and its
 /// leaves read above the lawn. Does not change the ground block.
 fn trim_blades_beside_flower(world: &mut BrickMap, f: &Fields, p: &Palette, x: i32, z: i32) {
-    for dz in -1..=1 {
-        for dx in -1..=1 {
+    for dz in -2..=2 {
+        for dx in -2..=2 {
             if dx == 0 && dz == 0 {
                 continue;
             }
@@ -1955,7 +1957,8 @@ fn trim_blades_beside_flower(world: &mut BrickMap, f: &Fields, p: &Palette, x: i
                 continue;
             }
             let top = f.ground_top(nx, nz);
-            for y in (top + 3)..=(top + 12) {
+            // Leave a two-cube fringe. Anything taller hides a leaf tip.
+            for y in (top + 3)..=(top + 14) {
                 let pos = VoxelPos::new(nx, y, nz);
                 let id = world.get(pos);
                 if id == p.vine || id == p.scrub {
