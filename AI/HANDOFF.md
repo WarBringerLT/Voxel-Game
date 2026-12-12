@@ -2,7 +2,7 @@
 
 ## Current
 
-- **`main`** tip includes the deeper open spawn barn, tutorial grass fields, extra tractors, and tutorial attachments. This branch enlarges the playable farm about 30% to ~304 × 203 m and adds roadside shops for seeds and fertilizer, tractors, and vehicle attachments. The barn and the two tutorial fields stay where `main` placed them.
+- **`main`** tip includes the 30% larger farm and roadside shop shells (#76). This branch adds the buy screens at those three shops. Barn size and farm envelope stay as on `main`.
 - **Memory rule:** the full farm needs several GB of RAM. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`. The 2.6 M brick GPU window streams; the larger farm does not stay fully resident on the RTX 3060.
 - **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **17** (30% larger farm and roadside shops).
 
@@ -24,6 +24,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| Cloud agent `0723` | VG-67 shop buying screens | branch `cursor/shop-buy-screens-0723` — buy catalogs at the three roadside shops; confirm spends the wallet |
 | Cloud agent `5287` | VG-63 more tractor models | branch `cursor/more-tractor-models-5287` — utility, mower and field tractors in the current look; front and rear hitch points; map, barn and shops untouched |
 | Cloud agent `0eaa` | VG-50 marcher skip wins | **Merged** #60 (`97eff82`) — up-facing heightfield early, off-map jump, far macro-AO skip |
 | Cloud agent `6883` | birch redesign (#61) | **Merged** #61 (`681f203`) — junopii-style forks + cut-in clumps; SolidCrownSpec clippy |

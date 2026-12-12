@@ -39,7 +39,7 @@ voxel_game [OPTIONS]
 | `--capture <PATH>` | Write one presented frame as PPM (needs `--frames` or `--seconds`) |
 | `--capture-frame <N>` | Presented frame to capture (default: 5 before `--frames`, else 60). Walkable captures after map load need a later frame. |
 | `--demo-input` | Script look-down + short WASD / jump / F3 (stays on walkable pad) |
-| `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, `settings-rebind`, or `pause` for captures |
+| `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, `settings-rebind`, `pause`, `shop-seeds`, `shop-tractors`, or `shop-attachments` for captures |
 | `--regen-map` | Regenerate the farm instead of loading the stored one (it also rebuilds by itself when the generator or block table changed) |
 | `--test-map` | Build only the small landmarks region (spawn yard, tractor, silo, garage, a road) in seconds; never stored. For quick visual checks |
 | `--play-shots <DIR>` | After loading, a scripted tour writes PPM shots to DIR (spawn, each implement folded / unfolded, hitching and unfolding the plough, ploughing, sowing and fertilizing a strip, the worked strip) and exits. Works on software Vulkan |
@@ -70,7 +70,7 @@ After the map loads, the window focuses and the mouse locks for interactive play
 
 **Render Scale** (Settings → Video, 50–100 %) traces the voxel world at a fraction of the window resolution and upscales with a light sharpen — the biggest GPU knob.
 
-The farm is about 304 × 203 m (`walkable_test_01`); you spawn in the south-east farmyard facing north. Roadside shops sell seeds and fertilizer, tractors, and vehicle attachments.
+The farm is about 304 × 203 m (`walkable_test_01`); you spawn in the south-east farmyard facing north. Walk up to a roadside shop and press **F** to buy seeds and fertilizer, tractors, or vehicle attachments. The notice-board catalog shows the price; Confirm spends the wallet, and the top-left money HUD updates. Escape cancels a pending confirm, then closes the shop. Prices are placeholders: seed bags £40–£60, fertilizer £35, utility / mower / mid / field tractors £8,500 / £9,200 / £12,000 / £22,000, attachments £1,600–£2,400. Bought tractors and attachments keep the current tractor look and park on that shop's apron.
 
 ### Launch arguments for quick tests (people and AI agents)
 

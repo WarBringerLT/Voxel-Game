@@ -513,6 +513,56 @@ const ATTACH_SPUR_Z: f32 = -530.0;
 
 const SHOP_PADS: [Yard; 3] = [SEED_PAD, TRACTOR_PAD, ATTACH_PAD];
 
+/// Where a player stands to open a roadside shop, facing the door.
+/// `id` is `seeds`, `tractors`, or `attachments`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShopStand {
+    pub id: &'static str,
+    /// Feet on the asphalt apron, cubes.
+    pub feet: [f32; 3],
+    /// Yaw with 0 = north, increasing toward east (radians).
+    pub yaw: f32,
+}
+
+/// Door aprons for the three roadside shops. Layout only; the buildings
+/// themselves are the same shells already on the farm.
+pub fn shop_stands() -> [ShopStand; 3] {
+    let y = |pad: Yard| pad.y as f32 + 2.0;
+    [
+        ShopStand {
+            id: "seeds",
+            feet: [
+                ((SEED_SHOP.0 + SEED_SHOP.1) / 2) as f32,
+                y(SEED_PAD),
+                (SEED_SHOP.2 - 48) as f32,
+            ],
+            yaw: 0.0,
+        },
+        ShopStand {
+            id: "tractors",
+            feet: [
+                (TRACTOR_SHOP.1 + 48) as f32,
+                y(TRACTOR_PAD),
+                ((TRACTOR_SHOP.2 + TRACTOR_SHOP.3) / 2) as f32,
+            ],
+            yaw: -std::f32::consts::FRAC_PI_2,
+        },
+        ShopStand {
+            id: "attachments",
+            feet: [
+                (ATTACH_SHOP.1 + 48) as f32,
+                y(ATTACH_PAD),
+                ((ATTACH_SHOP.2 + ATTACH_SHOP.3) / 2) as f32,
+            ],
+            yaw: -std::f32::consts::FRAC_PI_2,
+        },
+    ]
+}
+
+pub fn shop_stand(id: &str) -> Option<ShopStand> {
+    shop_stands().into_iter().find(|s| s.id == id)
+}
+
 fn on_shop_pad(x: i32, z: i32) -> bool {
     SHOP_PADS.iter().any(|pad| pad.contains(x, z))
 }
@@ -2761,5 +2811,18 @@ mod tests {
         assert!(pairs > 10_000);
         // The stock layout does have line extensions across fields.
         assert!(joined > 0, "no split fields were joined");
+    }
+
+    #[test]
+    fn shop_stands_face_the_three_roadside_doors() {
+        let stands = shop_stands();
+        assert_eq!(stands[0].id, "seeds");
+        assert_eq!(stands[1].id, "tractors");
+        assert_eq!(stands[2].id, "attachments");
+        assert!(SEED_PAD.contains(stands[0].feet[0] as i32, stands[0].feet[2] as i32));
+        assert!(TRACTOR_PAD.contains(stands[1].feet[0] as i32, stands[1].feet[2] as i32));
+        assert!(ATTACH_PAD.contains(stands[2].feet[0] as i32, stands[2].feet[2] as i32));
+        assert_eq!(shop_stand("seeds").map(|s| s.id), Some("seeds"));
+        assert!(shop_stand("mechanic").is_none());
     }
 }
