@@ -491,3 +491,8 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Mowing turns growing hay into residue. Collecting turns that residue into collected stubble and fills the hopper; a hitched trailer then takes the load. Other crops are left alone.
 - The three machines park on the barn bays the map already provides. Map envelope, barn size, and shops are unchanged.
 - Branch: `cursor/tutorial-attachments-653b`
+
+## 2026-12-12 — Headless march GPU readback wait
+
+- Linux CI on software Vulkan can spend more than 30s on the first headless march readback. That `poll(Wait)` then returns `Timeout`, and the other GPU test on the same device passes immediately afterwards. The two tests still take turns, and each readback now keeps polling until the map callback arrives or 120s have passed.
+- Branch: `cursor/headless-march-poll-wait-5287`

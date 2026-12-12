@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use voxel_blocks::BlockTable;
 use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
@@ -33,13 +33,51 @@ fn vulkan_missing(error: &GpuError) -> bool {
 }
 
 /// Both GPU tests share one device. libtest runs them together, and two
-/// `poll(Wait)` calls on that device can leave one readback unfinished until
-/// the 30s timeout. Hold this for the whole render and readback.
+/// `poll(Wait)` calls on that device can leave one readback unfinished.
+/// Hold this for the whole render and readback.
 fn gpu_test_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Linux CI uses lavapipe. The first march readback can spend more than 30s
+/// compiling and submitting, and `PollType::Wait` then returns `Timeout` even
+/// though the next test on the same device finishes at once. Keep polling
+/// until the map callback arrives or this budget is gone.
+const GPU_READBACK_BUDGET: Duration = Duration::from_secs(120);
+
+fn wait_for_readback(
+    device: &wgpu::Device,
+    done_rx: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+) {
+    let deadline = Instant::now() + GPU_READBACK_BUDGET;
+    loop {
+        match done_rx.try_recv() {
+            Ok(mapped) => {
+                mapped.expect("map ok");
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => panic!("map callback dropped"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "GPU readback timed out after {}s",
+            GPU_READBACK_BUDGET.as_secs()
+        );
+        let slice = remaining.min(Duration::from_secs(1));
+        match device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(slice),
+        }) {
+            Ok(_) => {}
+            Err(wgpu::PollError::Timeout) => {}
+            Err(error) => panic!("poll: {error}"),
+        }
+    }
 }
 
 fn shared_context() -> Option<&'static GpuContext> {
@@ -181,16 +219,7 @@ fn gpu_render_centre_pixel_not_sky() {
     readback.map_async(wgpu::MapMode::Read, .., move |r| {
         done_tx.send(r).ok();
     });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(30)),
-        })
-        .expect("poll");
-    done_rx
-        .recv_timeout(Duration::from_secs(30))
-        .expect("map callback")
-        .expect("map ok");
+    wait_for_readback(device, &done_rx);
 
     let data = readback.get_mapped_range(..).expect("mapped range");
     let rgba = [data[0], data[1], data[2], data[3]];
@@ -317,16 +346,7 @@ fn gpu_looking_down_puts_ground_in_lower_fov() {
     readback.map_async(wgpu::MapMode::Read, .., move |r| {
         done_tx.send(r).ok();
     });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(30)),
-        })
-        .expect("poll");
-    done_rx
-        .recv_timeout(Duration::from_secs(30))
-        .expect("map callback")
-        .expect("map ok");
+    wait_for_readback(device, &done_rx);
 
     let data = readback.get_mapped_range(..).expect("mapped range");
     let top = [data[0], data[1], data[2]];
