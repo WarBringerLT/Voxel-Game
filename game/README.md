@@ -39,7 +39,7 @@ voxel_game [OPTIONS]
 | `--capture <PATH>` | Write one presented frame as PPM (needs `--frames` or `--seconds`) |
 | `--capture-frame <N>` | Presented frame to capture (default: 5 before `--frames`, else 60). Walkable captures after map load need a later frame. |
 | `--demo-input` | Script look-down + short WASD / jump / F3 (stays on walkable pad) |
-| `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, or `pause` for captures |
+| `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, `settings-rebind`, or `pause` for captures |
 
 Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` for more log detail.
 

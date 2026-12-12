@@ -402,3 +402,9 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - After the map loads, interactive play focuses the window and locks the mouse. Frame/second/capture/demo runs do not.
 - F3 overlay stays on by default, with a smaller warm panel.
 - Branch: `cursor/menu-pause-settings-30ab`
+
+## 2026-12-12 — Controls polish and centered rebind prompt
+
+- The rebind prompt is centered on the dark overlay by its ink, horizontally and vertically, at every window size.
+- Controls uses two bind columns, centered key chips, a finished sensitivity slider, and a clearer hover hint. Look, sensitivity, and Back are real rows.
+- Branch: `cursor/controls-rebind-polish-30ab`

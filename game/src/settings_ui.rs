@@ -177,14 +177,16 @@ impl SettingsUi {
             if let Some(i) = hit_row(surface, self.category, self.scroll, x, y) {
                 self.hover = Some(i);
                 self.row = i;
-                if self.category == SettingsCategory::Controls && i < BindAction::ALL.len() {
-                    let key_left = key_chip_left(surface);
-                    if x >= key_left {
-                        self.hover_bind = Some(BindAction::ALL[i]);
-                        if step.input.mouse_button_pressed(MouseButton::Left) {
-                            self.listening = Some(BindAction::ALL[i]);
-                            return SettingsUiOutcome::None;
-                        }
+                if self.category == SettingsCategory::Controls
+                    && i < BindAction::ALL.len()
+                    && controls_chip_rect(surface, i, self.scroll).is_some_and(
+                        |(cx, cy, cw, ch)| x >= cx && x <= cx + cw && y >= cy && y <= cy + ch,
+                    )
+                {
+                    self.hover_bind = Some(BindAction::ALL[i]);
+                    if step.input.mouse_button_pressed(MouseButton::Left) {
+                        self.listening = Some(BindAction::ALL[i]);
+                        return SettingsUiOutcome::None;
                     }
                 }
                 if step.input.mouse_button_pressed(MouseButton::Left) {
@@ -243,14 +245,14 @@ impl SettingsUi {
         if self.category != SettingsCategory::Controls {
             return;
         }
-        let (_, top, row_h, visible) = controls_view(surface);
-        let y = self.row as f32 * row_h;
-        if y < self.scroll {
-            self.scroll = y;
-        } else if y + row_h > self.scroll + visible {
-            self.scroll = y + row_h - visible;
+        let (_, by, _, bh) = settings_box(surface);
+        if let Some((_, y, _, h)) = controls_row_rect(surface, self.row, self.scroll) {
+            if y < by + 128.0 {
+                self.scroll -= by + 128.0 - y;
+            } else if y + h > by + bh - 56.0 {
+                self.scroll += y + h - (by + bh - 56.0);
+            }
         }
-        let _ = top;
         self.clamp_scroll(surface);
     }
 }
@@ -267,8 +269,8 @@ pub fn row_count(category: SettingsCategory) -> usize {
     match category {
         SettingsCategory::Video => 10,
         SettingsCategory::Audio => 5,
-        // Bindings, mouse sensitivity, Back.
-        SettingsCategory::Controls => BindAction::ALL.len() + 2,
+        // Bindings, Look, mouse sensitivity, Back.
+        SettingsCategory::Controls => BindAction::ALL.len() + 3,
     }
 }
 
@@ -310,23 +312,98 @@ fn row_top(category: SettingsCategory, by: f32) -> f32 {
 
 fn row_height(category: SettingsCategory) -> f32 {
     match category {
-        SettingsCategory::Controls => 18.0,
+        SettingsCategory::Controls => 26.0,
         _ => 40.0,
     }
 }
 
-fn controls_view(surface: (u32, u32)) -> (f32, f32, f32, f32) {
-    let (_, by, _, bh) = settings_box(surface);
-    let top = row_top(SettingsCategory::Controls, by);
-    let row_h = row_height(SettingsCategory::Controls);
-    let visible = (by + bh - 56.0 - top).max(row_h);
-    (0.0, top, row_h, visible)
+/// Two bind columns, then Look, sensitivity, and Back across the board.
+#[derive(Clone, Copy)]
+pub struct ControlsLayout {
+    pub left: f32,
+    pub right_col: f32,
+    pub col_w: f32,
+    pub top: f32,
+    pub row_h: f32,
+    pub full_left: f32,
+    pub full_w: f32,
+}
+
+pub fn controls_look_row() -> usize {
+    BindAction::ALL.len()
+}
+
+pub fn controls_sensitivity_row() -> usize {
+    BindAction::ALL.len() + 1
+}
+
+pub fn controls_layout(surface: (u32, u32)) -> ControlsLayout {
+    let (bx, by, bw, bh) = settings_box(surface);
+    let full_left = bx + 28.0;
+    let full_w = bw - 56.0;
+    let gap = 18.0;
+    let col_w = ((full_w - gap) * 0.5).max(180.0);
+    let header = by + 132.0;
+    let footer = by + bh - 58.0;
+    let rows = 9.0;
+    let lower = 3.0;
+    let spare = (footer - header).max(120.0);
+    let row_h = ((spare - 16.0) / (rows + lower)).clamp(22.0, 30.0);
+    let block = row_h * (rows + lower) + 16.0;
+    let top = header + ((spare - block) * 0.5).max(0.0);
+    ControlsLayout {
+        left: full_left,
+        right_col: full_left + col_w + gap,
+        col_w,
+        top,
+        row_h,
+        full_left,
+        full_w,
+    }
+}
+
+pub fn controls_row_rect(
+    surface: (u32, u32),
+    row: usize,
+    scroll: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if row >= row_count(SettingsCategory::Controls) {
+        return None;
+    }
+    let layout = controls_layout(surface);
+    let (x, w, local) = if row < 9 {
+        (layout.left, layout.col_w, row)
+    } else if row < BindAction::ALL.len() {
+        (layout.right_col, layout.col_w, row - 9)
+    } else {
+        let lower = row - BindAction::ALL.len();
+        (layout.full_left, layout.full_w, 9 + lower)
+    };
+    let y = layout.top + local as f32 * layout.row_h - scroll;
+    Some((x, y, w, layout.row_h))
+}
+
+pub fn controls_chip_rect(
+    surface: (u32, u32),
+    row: usize,
+    scroll: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if row >= BindAction::ALL.len() && row != controls_look_row() {
+        return None;
+    }
+    let (x, y, w, h) = controls_row_rect(surface, row, scroll)?;
+    let chip_w = (w * 0.40).clamp(72.0, 128.0);
+    let chip_h = (h - 6.0).max(16.0);
+    Some((x + w - chip_w - 6.0, y + (h - chip_h) * 0.5, chip_w, chip_h))
 }
 
 fn controls_scroll_max(surface: (u32, u32)) -> f32 {
-    let (_, _, row_h, visible) = controls_view(surface);
-    let content = row_count(SettingsCategory::Controls) as f32 * row_h;
-    (content - visible).max(0.0)
+    let (_, by, _, bh) = settings_box(surface);
+    let last = row_count(SettingsCategory::Controls).saturating_sub(1);
+    let Some((_, y, _, h)) = controls_row_rect(surface, last, 0.0) else {
+        return 0.0;
+    };
+    (y + h - (by + bh - 56.0)).max(0.0)
 }
 
 pub fn hit_row(
@@ -336,27 +413,31 @@ pub fn hit_row(
     x: f32,
     y: f32,
 ) -> Option<usize> {
+    if category == SettingsCategory::Controls {
+        for i in 0..row_count(category) {
+            if let Some((rx, ry, rw, rh)) = controls_row_rect(surface, i, scroll)
+                && x >= rx
+                && x <= rx + rw
+                && y >= ry
+                && y <= ry + rh
+            {
+                return Some(i);
+            }
+        }
+        return None;
+    }
     let (bx, by, bw, bh) = settings_box(surface);
     let top = row_top(category, by);
     let row_h = row_height(category);
     if x < bx + 24.0 || x > bx + bw - 24.0 || y < top || y > by + bh - 52.0 {
         return None;
     }
-    let local = if category == SettingsCategory::Controls {
-        y - top + scroll
-    } else {
-        y - top
-    };
+    let local = y - top;
     if local < 0.0 {
         return None;
     }
     let i = (local / row_h) as usize;
     (i < row_count(category)).then_some(i)
-}
-
-pub fn key_chip_left(surface: (u32, u32)) -> f32 {
-    let (bx, _, bw, _) = settings_box(surface);
-    bx + bw - 210.0
 }
 
 pub fn slider_track(
@@ -365,6 +446,12 @@ pub fn slider_track(
     row: usize,
 ) -> Option<(f32, f32, f32)> {
     slider_spec(category, row)?;
+    if category == SettingsCategory::Controls {
+        let (rx, ry, rw, _) = controls_row_rect(surface, row, 0.0)?;
+        let x = rx + rw * 0.38;
+        let w = (rw * 0.40).max(80.0);
+        return Some((x, ry, w));
+    }
     let (bx, by, bw, _) = settings_box(surface);
     let top = row_top(category, by);
     let row_h = row_height(category);
@@ -414,7 +501,7 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
             }),
             _ => None,
         },
-        SettingsCategory::Controls if row == BindAction::ALL.len() => Some(SliderSpec {
+        SettingsCategory::Controls if row == controls_sensitivity_row() => Some(SliderSpec {
             min: -3.0,
             max: 3.0,
             step: 0.2,
@@ -545,7 +632,7 @@ mod tests {
         apply_slider(
             &mut settings,
             SettingsCategory::Controls,
-            BindAction::ALL.len(),
+            controls_sensitivity_row(),
             1.14,
         );
         assert!((settings.mouse_sensitivity - 1.2).abs() < 0.001);
@@ -555,11 +642,32 @@ mod tests {
     fn controls_tab_lists_every_bind() {
         assert_eq!(
             row_count(SettingsCategory::Controls),
-            BindAction::ALL.len() + 2
+            BindAction::ALL.len() + 3
         );
         assert!(is_back(
             SettingsCategory::Controls,
-            BindAction::ALL.len() + 1
+            BindAction::ALL.len() + 2
         ));
+        assert!(slider_spec(SettingsCategory::Controls, controls_sensitivity_row()).is_some());
+    }
+
+    #[test]
+    fn controls_rows_hit_their_own_rects() {
+        let surface = (1280, 720);
+        for row in 0..row_count(SettingsCategory::Controls) {
+            let (x, y, w, h) = controls_row_rect(surface, row, 0.0).expect("row");
+            assert_eq!(
+                hit_row(
+                    surface,
+                    SettingsCategory::Controls,
+                    0.0,
+                    x + w * 0.5,
+                    y + h * 0.5
+                ),
+                Some(row)
+            );
+        }
+        let (cx, cy, cw, ch) = controls_chip_rect(surface, 0, 0.0).expect("chip");
+        assert!(cx + cw * 0.5 > cx && cy + ch * 0.5 > cy);
     }
 }

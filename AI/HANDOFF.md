@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes #58–#61 (canopy/crop, birch/oak puff fix, marcher skip wins, birch Junopii redesign).
-- **In flight:** menu / pause / settings on `cursor/menu-pause-settings-30ab`. Menu background is `assets/ui/main_menu.jpg`.
+- **`main`** tip includes #63 (main menu, pause, settings). Menu background is `assets/ui/main_menu.jpg`.
+- **In flight:** controls polish and centered rebind prompt on `cursor/controls-rebind-polish-30ab`.
 
 ## Read first (new agents)
 

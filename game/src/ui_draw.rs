@@ -355,6 +355,37 @@ impl UiDraw {
         cursor - x
     }
 
+    /// Ink box of `text`, relative to the origin passed to [`Self::text`].
+    /// `(left, top, right, bottom)`. Empty text is a zero box.
+    pub fn text_ink(&mut self, face_bold: bool, size: f32, text: &str) -> (f32, f32, f32, f32) {
+        let face = if face_bold { Face::Bold } else { Face::Sans };
+        let px = size.round().max(8.0) as u32;
+        let mut cursor = 0.0;
+        let mut left = f32::MAX;
+        let mut top = f32::MAX;
+        let mut right = f32::MIN;
+        let mut bottom = f32::MIN;
+        let mut any = false;
+        for ch in text.chars() {
+            let glyph = self.glyph(face, px, ch);
+            if glyph.w > 0.0 && glyph.h > 0.0 {
+                let gx = cursor + glyph.xmin;
+                let gy = size - glyph.ymin - glyph.h;
+                left = left.min(gx);
+                top = top.min(gy);
+                right = right.max(gx + glyph.w);
+                bottom = bottom.max(gy + glyph.h);
+                any = true;
+            }
+            cursor += glyph.advance;
+        }
+        if any {
+            (left, top, right, bottom)
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        }
+    }
+
     pub fn text_width(&mut self, face_bold: bool, size: f32, text: &str) -> f32 {
         let face = if face_bold { Face::Bold } else { Face::Sans };
         let px = size.round().max(8.0) as u32;
