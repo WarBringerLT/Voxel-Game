@@ -7,7 +7,7 @@ const TILE_BRICKS: u32 = 8u;
 const CELLS_WORDS_PER_BRICK: u32 = 128u;
 const ATLAS_PART_SHIFT: u32 = 18u;
 
-// Layout must match Rust `FrameUniforms` (vec4-backed fields, 272 bytes).
+// Layout must match Rust `FrameUniforms` (vec4-backed fields, 288 bytes).
 // Colours are **linear** RGB (the swapchain is sRGB; `grade.z` asks the shader
 // to encode itself when the target is a plain UNORM format).
 // Primary rays use camera basis (not inv_view_proj) so NDC Y maps to look
@@ -60,6 +60,12 @@ struct FrameUniforms {
     /// Coarse max-Y tiles (8 × 8 brick columns) appended after the columns.
     tiles_x: u32,
     tiles_z: u32,
+    /// Cascade reach in cube units. Default is farther than the old medium cap.
+    shadow_distance: f32,
+    /// Fine silhouette range in cube units. 0 disables the HQ close band.
+    hq_shadow_range: f32,
+    _shadow_pad0: f32,
+    _shadow_pad1: f32,
 }
 
 struct BrickHeader {
@@ -1029,18 +1035,48 @@ fn macro_ao(p: vec3<f32>, n: vec3<f32>) -> f32 {
     return 1.0 - 0.6 * (occ / total);
 }
 
+/// Local column top, or the receiver Y when the column is empty / off-grid.
+fn column_top(pos: vec3<f32>) -> f32 {
+    let col = column_at(i32(floor(pos.x / BRICK_SIZE)), i32(floor(pos.z / BRICK_SIZE)));
+    if (col.x <= col.y) {
+        return f32(col.y) + 1.0;
+    }
+    return pos.y;
+}
+
+/// Crop / grass columns sit only a short way above the ground. Trees and
+/// buildings rise much farther, so their columns must keep casting.
+fn crop_column(pos: vec3<f32>) -> bool {
+    return column_top(pos) - pos.y < 48.0;
+}
+
 /// Far cascade: column max-Y heightfield taps with a growing stride.
-fn heightfield_lit(pos: vec3<f32>, sun: vec3<f32>, taps: u32) -> f32 {
+/// Crop columns are ignored so a wheat field does not shadow itself.
+fn heightfield_lit(pos: vec3<f32>, sun: vec3<f32>, taps: u32, reach: f32) -> f32 {
     var p = pos + sun * 0.5;
     var stride = BRICK_SIZE;
+    var travelled = 0.0;
+    let start_bx = i32(floor(pos.x / BRICK_SIZE));
+    let start_bz = i32(floor(pos.z / BRICK_SIZE));
     for (var i = 0u; i < taps; i++) {
         p = p + sun * stride;
-        stride = stride * 1.25;
-        if (p.y > 4096.0) {
+        travelled += stride;
+        stride = stride * 1.18;
+        if (p.y > 4096.0 || travelled > reach) {
             break;
         }
-        let col = column_at(i32(floor(p.x / BRICK_SIZE)), i32(floor(p.z / BRICK_SIZE)));
+        let bx = i32(floor(p.x / BRICK_SIZE));
+        let bz = i32(floor(p.z / BRICK_SIZE));
+        // The receiver's own brick column is the surface we left, not an occluder.
+        if (bx == start_bx && bz == start_bz) {
+            continue;
+        }
+        let col = column_at(bx, bz);
         if (col.x <= col.y && f32(col.y) + 1.0 > p.y) {
+            // Short cover (grass, wheat) is not a cascade occluder.
+            if (f32(col.y) + 1.0 - pos.y < 48.0) {
+                continue;
+            }
             return 0.0;
         }
     }
@@ -1056,52 +1092,66 @@ fn sun_visibility(pos: vec3<f32>, n: vec3<f32>, sun: vec3<f32>, cam_dist: f32, s
     if (technique == 2u || technique == 1u || frame.shadow_quality == 0u) {
         return 1.0;
     }
-    // Reach ≈ 2.4× the tallest props (trees ~2.5 m) at golden-hour sun.
-    // Medium default: tighter near DDA band so open farmland pays heightfield.
-    var steps = 96u;
-    var near_range = 1600.0;
-    var reach = 720.0;
-    var hf_taps = 24u;
-    if (frame.shadow_quality == 1u) {
-        steps = 32u;
-        near_range = 640.0;
-        reach = 360.0;
-        hf_taps = 12u;
-    } else if (frame.shadow_quality == 2u) {
-        steps = 40u;
-        near_range = 768.0;
-        reach = 420.0;
-        hf_taps = 20u;
-    } else if (frame.shadow_quality == 3u) {
-        steps = 128u;
-        near_range = 2400.0;
-        reach = 1200.0;
-        hf_taps = 32u;
+    let shadow_dist = max(frame.shadow_distance, 64.0);
+    if (cam_dist > shadow_dist) {
+        return 1.0;
     }
-    // Up-facing ground / crop tops: start just above the grass/crop layer on
-    // the 4× LOD ring (video grass-column max — stalks are noise for shadows)
-    // and switch to column-max heightfield much earlier than walls/trees.
-    var origin = pos + n * 0.02 + sun * 0.02;
+    var steps = 48u;
+    var hf_taps = 28u;
+    if (frame.shadow_quality == 1u) {
+        steps = 28u;
+        hf_taps = 16u;
+    } else if (frame.shadow_quality == 3u) {
+        steps = 72u;
+        hf_taps = 36u;
+    }
+    let hq = max(frame.hq_shadow_range, 0.0);
+    // Step off the receiver. A 0.02 normal bias left close wall rays inside
+    // the plank, and the fine HQ march then shadowed the face black.
+    var origin = pos + n * 0.55 + sun * 0.35;
     var lod0 = scale;
-    var dda_limit = near_range;
+    // Ground and crop tops: leave the stalk layer before tracing. A short
+    // lift used to start the ray inside wheat, so the near band went dark.
     if (n.y > 0.5) {
-        origin = origin + sun * (5.0 / max(sun.y, 0.2));
-        lod0 = max(scale, 4);
-        // Contact shadows on ground stay brick-DDA only in a short band;
-        // beyond that the column max-Y field matches the cascade contract.
-        let ground_hf = select(96.0, max(frame.lod_enter * 0.25, 96.0), frame.lod_enter > 0.0);
-        dda_limit = min(near_range, ground_hf);
-    } else if (frame.lod_enter > 0.0 && cam_dist >= frame.lod_enter) {
-        // Side faces at mid range: start on 2× so trunks/walls don't pay fine DDA.
+        if (crop_column(pos)) {
+            origin.y = max(origin.y, column_top(pos) + 0.6);
+        } else {
+            origin = origin + sun * (2.0 / max(sun.y, 0.2));
+        }
+    }
+    // HQ is the close ground band. Tree silhouettes are a ground-shadow
+    // problem; a fine march on barn walls self-shadows the planks black.
+    let in_hq = hq > 0.0 && cam_dist < hq && n.y > 0.5;
+    if (in_hq) {
+        // Close band keeps cube-scale silhouettes for trees.
+        // The brick marcher spends one outer step per brick, so a short
+        // budget stopped under the barn roof and the miss lit the floor.
+        lod0 = 1;
+        steps = min(max(steps + 180u, 256u), 360u);
+    } else if (n.y > 0.5) {
+        // Past the HQ band, ground uses the cascade heightfield.
+        return heightfield_lit(origin, sun, hf_taps, shadow_dist);
+    } else {
+        // Side faces stay on a coarser DDA out to the shadow distance.
         lod0 = max(scale, 2);
     }
-    if (cam_dist < dda_limit) {
-        // Hit-ring start: first cell above the face is empty (no acne).
-        let lod_t0 = select(cam_dist, max(cam_dist, frame.lod_enter), n.y > 0.5);
-        let tr = trace_world(origin, sun, steps, reach, lod0, lod_t0);
-        return select(1.0, 0.0, tr.hit.w >= 0.0);
+    let reach = shadow_dist;
+    let lod_t0 = select(cam_dist, max(cam_dist, frame.lod_enter), n.y > 0.5 && !in_hq);
+    let tr = trace_world(origin, sun, steps, reach, lod0, lod_t0);
+    if (tr.hit.w >= 0.0) {
+        // A crop hit is the stalk we started inside, not a real occluder.
+        let hit_pos = origin + sun * tr.t;
+        if (n.y > 0.5 && crop_column(hit_pos) && tr.t < 8.0) {
+            return heightfield_lit(origin, sun, hf_taps, shadow_dist);
+        }
+        return 0.0;
     }
-    return heightfield_lit(origin, sun, hf_taps);
+    // A march that stopped short of the reach is not a lit miss. Fall back
+    // to the cascade heightfield so a capped fine ray cannot open a hole.
+    if (in_hq && tr.t + 8.0 < reach) {
+        return heightfield_lit(origin, sun, hf_taps, shadow_dist);
+    }
+    return 1.0;
 }
 
 fn sun_dir() -> vec3<f32> {
@@ -1176,10 +1226,22 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 
     // Per-cube albedo jitter (reads as texture up close, fades before it aliases).
     let jitter_fade = 1.0 - smoothstep(0.35, 1.2, footprint);
-    let h1 = hash31(hit_cell);
-    let h2 = hash31(hit_cell + vec3<i32>(17, 59, 3));
-    albedo = albedo * (1.0 + (h1 - 0.5) * 0.32 * jitter_fade);
-    albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(1.0 + (h2 - 0.5) * 0.12, 1.0, 1.0 - (h2 - 0.5) * 0.12), jitter_fade);
+    var h1 = hash31(hit_cell);
+    var h2 = hash31(hit_cell + vec3<i32>(17, 59, 3));
+    var jitter_amp = 0.32;
+    // Barn planks: merge the face the way the outer boards already read.
+    // Neighbour hashes on the same wall plane replace the per-cube sparkle,
+    // and a vertical board period continues across cube edges.
+    if (bid == 10u && n.y == 0.0 && wall_face_merged(hit_cell, ni)) {
+        h1 = wall_hash(hit_cell, ni);
+        h2 = wall_hash(hit_cell + vec3<i32>(3, 1, 5), ni);
+        jitter_amp = 0.08;
+        let along = select(f32(hit_cell.x), f32(hit_cell.z), n.x != 0.0);
+        let board = abs(fract(along / 16.0) - 0.5);
+        albedo = albedo * (0.94 + 0.06 * smoothstep(0.42, 0.50, board));
+    }
+    albedo = albedo * (1.0 + (h1 - 0.5) * jitter_amp * jitter_fade);
+    albedo = albedo * mix(vec3<f32>(1.0), vec3<f32>(1.0 + (h2 - 0.5) * 0.12, 1.0, 1.0 - (h2 - 0.5) * 0.12), jitter_fade * select(1.0, 0.35, bid == 10u && n.y == 0.0));
 
     // Ground ramps: the 1-cube riser where a road / field climbs one cube
     // is shaded like the top it belongs to, so gentle grades read as smooth
@@ -1205,6 +1267,10 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let fine_fade = 1.0 - smoothstep(0.6, 2.5, footprint);
     if (fine_fade > 0.0 && !n_ramp) {
         ao = mix(1.0, face_ao(hit_cell, ni, pos), fine_fade);
+        if (bid == 10u && n.y == 0.0 && wall_face_merged(hit_cell, ni)) {
+            // Flat plank faces should not keep a cube-edge grid.
+            ao = mix(ao, 1.0, 0.72);
+        }
     }
     // Macro AO is a near/mid contact cue; far pixels already sit under haze and
     // coarse LOD, so skip the 16 column taps once the footprint is large.
@@ -1240,6 +1306,38 @@ fn fine_block(v: vec3<i32>) -> u32 {
         return 0u;
     }
     return cell_id(slot, index);
+}
+
+/// True when the four face-neighbours are the same barn plank, so this hit
+/// sits on a continuous wall rather than a one-cube prop edge.
+fn wall_face_merged(cell: vec3<i32>, n: vec3<i32>) -> bool {
+    var u = vec3<i32>(1, 0, 0);
+    var w = vec3<i32>(0, 1, 0);
+    if (n.x != 0) {
+        u = vec3<i32>(0, 0, 1);
+        w = vec3<i32>(0, 1, 0);
+    }
+    let a = fine_block(cell + u);
+    let b = fine_block(cell - u);
+    let c = fine_block(cell + w);
+    let d = fine_block(cell - w);
+    return a == 10u && b == 10u && c == 10u && d == 10u;
+}
+
+/// Average hash on the wall plane so neighbouring cubes share one grain.
+fn wall_hash(cell: vec3<i32>, n: vec3<i32>) -> f32 {
+    var u = vec3<i32>(1, 0, 0);
+    var w = vec3<i32>(0, 1, 0);
+    if (n.x != 0) {
+        u = vec3<i32>(0, 0, 1);
+    }
+    var acc = 0.0;
+    for (var i = -1; i <= 1; i++) {
+        for (var j = -1; j <= 1; j++) {
+            acc += hash31(cell + u * i + w * j);
+        }
+    }
+    return acc / 9.0;
 }
 
 /// Colour grade before the tonemap: pull saturation down a touch (ACES and

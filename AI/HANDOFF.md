@@ -2,8 +2,8 @@
 
 ## Current
 
-- **`main`** tip includes #63 (main menu, pause, settings). Menu background is `assets/ui/main_menu.jpg`.
-- **In flight:** controls polish and centered rebind prompt on `cursor/controls-rebind-polish-30ab`.
+- **`main`** tip includes #63 (main menu, pause, settings) and #64 (controls polish). Menu background is `assets/ui/main_menu.jpg`.
+- **In flight:** shadow distance, barn inner-wall merge, and the two shadow sliders on `cursor/shadow-distance-barn-faces-a435`. The walked darkening is not fixed: near grass side faces stay dark even with shadows off, and the walked frame still matches main.
 
 ## Read first (new agents)
 

@@ -403,6 +403,13 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - F3 overlay stays on by default, with a smaller warm panel.
 - Branch: `cursor/menu-pause-settings-30ab`
 
+## 2026-12-12 — Shadow distance, dark crop bubble, barn wall merge
+
+- Cascade shadows now reach farther by default. Video settings add **Shadow Distance** (50–200%, apply on release) and **HQ close shadow render distance** (0–16, default 1, 0 = off).
+- Ground shadow rays start above short grass and wheat columns. The dark near-grass band is still present with shadows off: those pixels are side faces with no direct sun, and the walked frame still matches main.
+- Barn plank walls average grain across the face and share a vertical board period, so the inner rear wall reads like the outer boards.
+- Branch: `cursor/shadow-distance-barn-faces-a435`
+
 ## 2026-12-12 — Controls polish and centered rebind prompt
 
 - The rebind prompt is centered on the dark overlay by its ink, horizontally and vertically, at every window size.

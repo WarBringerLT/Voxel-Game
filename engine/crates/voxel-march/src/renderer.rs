@@ -20,7 +20,11 @@ const SHADER: &str = include_str!("shaders/march.wgsl");
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 272;
+const UNIFORM_SIZE: u64 = 288;
+/// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
+pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
+/// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
+pub const HQ_SHADOW_STEP: f32 = 160.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -64,6 +68,10 @@ struct FrameUniforms {
     /// Coarse skip tiles per row / column (see `ColumnSkipGrid::tiles`).
     tiles_x: u32,
     tiles_z: u32,
+    shadow_distance: f32,
+    hq_shadow_range: f32,
+    _shadow_pad0: f32,
+    _shadow_pad1: f32,
 }
 
 /// Golden-hour light rig for the marcher. All colours are **linear** RGB
@@ -157,6 +165,10 @@ pub struct MarchRenderer {
     lod: LodConfig,
     shadow_technique: ShadowTechnique,
     shadow_quality: ShadowQuality,
+    /// Cascade reach in cube units.
+    shadow_distance: f32,
+    /// Fine close-shadow range in cube units. 0 = HQ band off.
+    hq_shadow_range: f32,
     lighting: SceneLighting,
     /// Target is not an sRGB format ⇒ the shader encodes itself.
     encode_srgb: bool,
@@ -303,6 +315,8 @@ impl MarchRenderer {
             lod: LodConfig::default(),
             shadow_technique: ShadowTechnique::Cascades,
             shadow_quality: ShadowQuality::Medium,
+            shadow_distance: DEFAULT_SHADOW_DISTANCE,
+            hq_shadow_range: HQ_SHADOW_STEP,
             lighting: SceneLighting::default(),
             encode_srgb: surface.format.remove_srgb_suffix() == surface.format,
             world_max_y: i32::MIN / 2,
@@ -391,6 +405,25 @@ impl MarchRenderer {
 
     pub fn shadow_quality(&self) -> ShadowQuality {
         self.shadow_quality
+    }
+
+    /// Scales the default cascade reach. `1.0` is [`DEFAULT_SHADOW_DISTANCE`].
+    pub fn set_shadow_distance_scale(&mut self, scale: f32) {
+        self.shadow_distance = DEFAULT_SHADOW_DISTANCE * scale.clamp(0.5, 2.0);
+    }
+
+    pub fn shadow_distance(&self) -> f32 {
+        self.shadow_distance
+    }
+
+    /// HQ close shadow level, 0..=16. `0` turns the fine band off. `1` is default.
+    pub fn set_hq_shadow_level(&mut self, level: u32) {
+        let level = level.min(16);
+        self.hq_shadow_range = HQ_SHADOW_STEP * level as f32;
+    }
+
+    pub fn hq_shadow_range(&self) -> f32 {
+        self.hq_shadow_range
     }
 
     /// Applies any pending upload batches (call at start of each frame).
@@ -582,6 +615,10 @@ impl MarchRenderer {
             lod_exit: self.lod.gpu_radii().1 * self.lod_distance_scale,
             shadow_technique: self.shadow_technique.pack(),
             shadow_quality: self.shadow_quality.pack(),
+            shadow_distance: self.shadow_distance,
+            hq_shadow_range: self.hq_shadow_range,
+            _shadow_pad0: 0.0,
+            _shadow_pad1: 0.0,
             world_max_y: self.world_max_y,
             page_mask: (self.page_len - 1) as u32,
             tiles_x: grid.tiles_x,

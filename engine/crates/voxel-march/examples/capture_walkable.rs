@@ -114,6 +114,16 @@ fn main() {
     if std::env::var("CAPTURE_SHADOWS").is_ok_and(|v| v == "off") {
         renderer.set_shadow_technique(ShadowTechnique::Off);
     }
+    if let Ok(scale) = std::env::var("CAPTURE_SHADOW_DISTANCE") {
+        if let Ok(scale) = scale.parse::<f32>() {
+            renderer.set_shadow_distance_scale(scale);
+        }
+    }
+    if let Ok(level) = std::env::var("CAPTURE_HQ_SHADOW") {
+        if let Ok(level) = level.parse::<u32>() {
+            renderer.set_hq_shadow_level(level);
+        }
+    }
     if std::env::var("CAPTURE_HEATMAP").is_ok_and(|v| v == "1") {
         renderer.set_heatmap_enabled(true);
     }

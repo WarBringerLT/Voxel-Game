@@ -70,6 +70,8 @@ Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM consc
 | VSync | toggle | Present |
 | Render scale | slider 50–100% | Internal pixels |
 | Render distance | slider/dropdown | LOD + stream radii |
+| Shadow Distance | slider 50–200% | Cascade reach; default keeps shadows readable farther than the old medium cap |
+| HQ close shadow render distance | slider 0–16, step 1, default 1 | Fine silhouette range near the player; 0 turns the close band off |
 | LOD bias | slider | Ring enter shift |
 | Fog quality | Low/Med/High | Warm haze density / noise |
 | Fog tint | advanced / preset | Golden `#D6C78F` default vs neutral |

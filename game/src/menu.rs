@@ -596,7 +596,7 @@ pub fn draw_settings_board(
             snap,
             video_labels(&snap.settings),
             y + 130.0,
-            40.0,
+            crate::settings_ui::row_height(SettingsCategory::Video),
             0.0,
         ),
         SettingsCategory::Audio => {
@@ -888,6 +888,18 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
             format!("{:.0}%", settings.lod_distance * 100.0),
         ),
         ("Max FPS".into(), fps),
+        (
+            "Shadow Distance".into(),
+            format!("{:.0}%", settings.shadow_distance * 100.0),
+        ),
+        (
+            "HQ close shadow render distance".into(),
+            if settings.hq_close_shadow == 0 {
+                "Off".into()
+            } else {
+                format!("{}", settings.hq_close_shadow)
+            },
+        ),
         (
             "Shadows".into(),
             settings.shadow_technique().label().to_string(),
