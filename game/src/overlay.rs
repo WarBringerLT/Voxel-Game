@@ -134,7 +134,8 @@ impl MarchOverlayRenderer {
             })
             .collect();
         log::info!(
-            "machinery meshes (tractor + 3 implements) built in {:.1?}",
+            "machinery meshes (tractor + {} implements) built in {:.1?}",
+            voxel_vehicle::ImplementKind::ALL.len(),
             started.elapsed()
         );
         Self {

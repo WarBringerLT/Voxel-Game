@@ -57,6 +57,8 @@ Each field plot gets one crop and a growing stage when the world is generated: c
 
 The tractor can hitch the plough, seed drill, and fertilizer sprayer in the yard. **H** attaches or detaches, **X** folds, **G** picks the drill seed. An unfolded tool works the strip it is pulled across: plough turns soil, the drill sows ploughed or cultivated ground, the sprayer fertilizes.
 
+West of that park sit the tutorial grass set: a front mower on the tractor nose, a grass collector on the rear hitch, and a trailer the collector can load. The mower cuts growing hay into residue; the collector picks that residue up and the field overlay stamps collected stubble.
+
 Standing on a field, or looking at one, shows the crop, growing stage as `n of m` (each crop has its own stage count), whether that column is fertilized, and an estimated time until grown. Nickname and money sit at the top left. The compass can be turned off in Settings → Video. It shows heading and marks for the tractor and the three implements when they are ahead of you.
 
 Crop meshes stay at the stage rolled for that plot. The grow timer is an estimate for the HUD; crops do not yet advance their voxel stage while you play.

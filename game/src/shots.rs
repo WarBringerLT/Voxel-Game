@@ -398,7 +398,7 @@ pub fn tick(
         m.tractor.script = None;
         m.tractor.state.speed = 0.0;
         *player = m.tractor.exit(world, 1.0);
-        for k in 0..3 {
+        for k in 0..m.implements.len() {
             m.park(k);
         }
         m.tractor.state.pos = home.0;
@@ -432,7 +432,44 @@ pub fn tick(
     if at(45.2) {
         shot("15_strip_close");
     }
-    if t > 46.0 {
+    // Tutorial attachments on grass beside the worked strip, close enough
+    // that the deck, hopper, and trailer box fill the frame.
+    const TUTORIAL: [(usize, &str, f32, f32); 3] = [
+        (3, "front_mower", 0.35, 130.0),
+        (4, "grass_collector", 2.2, 170.0),
+        (5, "grass_trailer", 0.9, 190.0),
+    ];
+    for (n, (k, name, a, d)) in TUTORIAL.iter().enumerate() {
+        let t0 = 46.2 + n as f32 * 1.4;
+        if at(t0) && *k < m.implements.len() {
+            for j in 0..m.implements.len() {
+                m.park(j);
+            }
+            let mut at_pos = m.parks[*k].position_voxels;
+            at_pos[0] = start.0 - 160.0;
+            at_pos[2] = start.1 + 40.0;
+            at_pos[1] = home.0[1] + 4.0;
+            let i = &mut m.implements[*k];
+            i.state.pos = at_pos;
+            i.state.yaw = 0.0;
+            i.state.fold = 1.0;
+            i.state.fold_target = 1.0;
+            for _ in 0..30 {
+                i.state.settle(&i.spec, None, world, 0.1);
+            }
+            let p = i.state.pos;
+            stand_and_look(
+                player,
+                world,
+                [p[0] - d * a.sin(), p[1] + 1.0, p[2] + d * a.cos()],
+                [p[0], p[1] + 18.0, p[2] + 8.0],
+            );
+        }
+        if at(t0 + 1.0) {
+            shot(&format!("{:02}_{name}", 16 + n));
+        }
+    }
+    if t > 50.6 {
         step.app.request_exit();
     }
     let driving = m.tractor.occupied;

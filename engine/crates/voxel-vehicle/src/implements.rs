@@ -5,6 +5,9 @@
 //! | Plough | 6-furrow semi-mounted, variable-width swing beam | 4.0 m | beam swings out 46°, then lowers into the soil (4 s) |
 //! | Seed drill | Trailed pneumatic combination drill (disc harrow, tyre packer, double-disc coulters, seed hopper with central distributor head) | 4.0 m | 0.5 m wings flip over onto the frame: 3.0 m transport (3.5 s) |
 //! | Sprayer | Trailed field sprayer with a 2 500 L tank (liquid fertilizer) | 8.0 m | booms lift out of the transport cradles, swing out, lower (5 s) |
+//! | Front mower | Front-mounted disc mower on the tractor nose | 2.2 m | deck lifts for transport |
+//! | Grass collector | Trailed pickup that loads cut hay into an 800 L hopper | 2.0 m | pickup lowers to work |
+//! | Grass trailer | Trailed box the collector can fill (3 500 L) | — | hitch only |
 //!
 //! Frame of every implement: origin on the ground under its axle (the
 //! no-slip point it is towed about), `x` right, `y` up, `z` forward to the
@@ -22,30 +25,56 @@ use crate::articulated::{Articulated, Motion, Part, PoseInput};
 use crate::model::{Mat, Material, VoxelModel};
 use crate::sim::{TowLoad, ground_under};
 
-/// The three starter implements.
+/// Which tractor pin an implement uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HitchMount {
+    /// Tractor nose; the implement is pushed ahead.
+    Front,
+    /// Tractor drawbar (or the collector's rear pin for the trailer).
+    Rear,
+}
+
+/// Starter implements plus the tutorial grass set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ImplementKind {
     Plough,
     Seeder,
     Sprayer,
+    FrontMower,
+    GrassCollector,
+    GrassTrailer,
 }
 
-/// What the implement does to field soil while it works.
+/// What the implement does while it works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolEffect {
     Plough,
     Seed,
     Fertilize,
+    Mow,
+    Collect,
+    /// Trailer: carries load, no field pass.
+    Carry,
 }
 
 impl ImplementKind {
-    pub const ALL: [ImplementKind; 3] = [Self::Plough, Self::Seeder, Self::Sprayer];
+    pub const ALL: [ImplementKind; 6] = [
+        Self::Plough,
+        Self::Seeder,
+        Self::Sprayer,
+        Self::FrontMower,
+        Self::GrassCollector,
+        Self::GrassTrailer,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Plough => "Plough",
             Self::Seeder => "Seed drill",
             Self::Sprayer => "Fertilizer sprayer",
+            Self::FrontMower => "Front mower",
+            Self::GrassCollector => "Grass collector",
+            Self::GrassTrailer => "Grass trailer",
         }
     }
 
@@ -54,6 +83,16 @@ impl ImplementKind {
             Self::Plough => ToolEffect::Plough,
             Self::Seeder => ToolEffect::Seed,
             Self::Sprayer => ToolEffect::Fertilize,
+            Self::FrontMower => ToolEffect::Mow,
+            Self::GrassCollector => ToolEffect::Collect,
+            Self::GrassTrailer => ToolEffect::Carry,
+        }
+    }
+
+    pub fn mount(self) -> HitchMount {
+        match self {
+            Self::FrontMower => HitchMount::Front,
+            _ => HitchMount::Rear,
         }
     }
 }
@@ -84,6 +123,12 @@ pub struct ImplementSpec {
     pub height: f32,
     /// Main wheel radius (cubes) — how far the wheels roll per cube.
     pub wheel_radius: f32,
+    /// Front nose or rear drawbar.
+    pub mount: HitchMount,
+    /// Hopper / trailer capacity in liters (0 = none).
+    pub capacity_l: f32,
+    /// Optional rear pin so a trailer can chain behind this implement.
+    pub rear_hitch: Option<[f32; 3]>,
 }
 
 impl ImplementSpec {
@@ -125,6 +170,9 @@ pub fn implement(kind: ImplementKind) -> (Articulated, ImplementSpec) {
         ImplementKind::Plough => plough(),
         ImplementKind::Seeder => seed_drill(),
         ImplementKind::Sprayer => sprayer(),
+        ImplementKind::FrontMower => front_mower(),
+        ImplementKind::GrassCollector => grass_collector(),
+        ImplementKind::GrassTrailer => grass_trailer(),
     }
 }
 
@@ -445,6 +493,9 @@ fn plough() -> (Articulated, ImplementSpec) {
         z_range: [-37.0, 305.0],
         height: 92.0,
         wheel_radius: PLOUGH_WHEEL_R,
+        mount: HitchMount::Rear,
+        capacity_l: 0.0,
+        rear_hitch: None,
     };
     (a, spec)
 }
@@ -686,6 +737,9 @@ fn seed_drill() -> (Articulated, ImplementSpec) {
         z_range: [-74.0, 205.0],
         height: 152.0,
         wheel_radius: 20.0,
+        mount: HitchMount::Rear,
+        capacity_l: 0.0,
+        rear_hitch: None,
     };
     (a, spec)
 }
@@ -956,6 +1010,9 @@ fn sprayer() -> (Articulated, ImplementSpec) {
         z_range: [-70.0, 190.0],
         height: 130.0,
         wheel_radius: 30.0,
+        mount: HitchMount::Rear,
+        capacity_l: 0.0,
+        rear_hitch: None,
     };
     (a, spec)
 }
@@ -1008,6 +1065,286 @@ fn boom_truss(m: &mut VoxelModel, p: &Paint, x0: i32, x1: i32, dir: f32) {
         m.set(x, 19, z, p.black);
         x += 20;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Tutorial grass set: front mower, collector, trailer. Same voxel farm look
+// as the tractor (paint, steel, lamps, warning boards).
+// ---------------------------------------------------------------------------
+
+const MOWER_HALF: i32 = 43; // 2.2 m
+const MOWER_HITCH_Z: f32 = -78.0;
+const COLLECTOR_HALF: i32 = 40; // 2.0 m
+const TRAILER_HALF: i32 = 46;
+
+fn front_mower() -> (Articulated, ImplementSpec) {
+    let (pal, p) = palette([196, 22, 18], [142, 14, 12], [238, 196, 40]);
+    let mut a = Articulated::default();
+    let mut body = part_grid([-50, -2, -86], [51, 48, 46], [0.0; 3], &pal);
+    eye(&mut body, &p, 0.0, 22.0, MOWER_HITCH_Z);
+    // A-frame back to the deck, matching the tractor's steel hitch.
+    for side in [-1.0f32, 1.0] {
+        body.line(
+            [0.0, 22.0, MOWER_HITCH_Z + 6.0],
+            [side * 18.0, 28.0, -18.0],
+            2.4,
+            p.steel,
+        );
+    }
+    body.block([-22, 24, -22], [22, 30, -8], p.frame_dark);
+    // Deck with a yellow stripe and side skirts.
+    body.block([-MOWER_HALF, 10, -16], [MOWER_HALF, 22, 28], p.frame);
+    body.block([-MOWER_HALF, 18, -16], [MOWER_HALF, 21, 28], p.accent);
+    body.block(
+        [-MOWER_HALF - 2, 8, -18],
+        [-MOWER_HALF, 24, 30],
+        p.frame_dark,
+    );
+    body.block([MOWER_HALF, 8, -18], [MOWER_HALF + 2, 24, 30], p.frame_dark);
+    // Disc row under the leading edge.
+    let mut x = -MOWER_HALF + 6;
+    while x <= MOWER_HALF - 6 {
+        body.cylinder_y(4, 10, x as f32, 26.0, 7.0, p.disc);
+        body.cylinder_y(3, 5, x as f32, 26.0, 2.4, p.steel);
+        x += 12;
+    }
+    // Gauge wheels.
+    for side in [-1i32, 1] {
+        wheel(
+            &mut body,
+            &p,
+            side * 28 - 4,
+            side * 28 + 4,
+            10.0,
+            -4.0,
+            10.0,
+            side < 0,
+        );
+    }
+    jack(&mut body, &p, -10.0, MOWER_HITCH_Z + 16.0, 24);
+    warning_board(&mut body, &p, -12, 12, 24, 34, -18, true);
+    let deck = a.push(Part::new("deck", body, [0.0; 3]).shadow().stage(
+        Motion::Move {
+            closed: [0.0, 14.0, 0.0],
+            open: [0.0; 3],
+        },
+        0.0,
+        1.0,
+    ));
+    let spec = ImplementSpec {
+        kind: ImplementKind::FrontMower,
+        mass_kg: 420.0,
+        max_kmh_closed: 25.0,
+        max_kmh_open: 12.0,
+        draft_ms2: 0.35,
+        fold_secs: 1.6,
+        hitch: [0.0, 22.0, MOWER_HITCH_Z],
+        half_track: 28.0,
+        tool_bar: [
+            [-MOWER_HALF as f32, 0.0, 26.0],
+            [MOWER_HALF as f32, 0.0, 26.0],
+        ],
+        tool_part: deck,
+        half_width_closed: 46.0,
+        half_width_open: 48.0,
+        z_range: [-84.0, 34.0],
+        height: 42.0,
+        wheel_radius: 10.0,
+        mount: HitchMount::Front,
+        capacity_l: 0.0,
+        rear_hitch: None,
+    };
+    (a, spec)
+}
+
+fn grass_collector() -> (Articulated, ImplementSpec) {
+    let (pal, p) = palette([46, 120, 62], [30, 78, 42], [238, 196, 40]);
+    let mut a = Articulated::default();
+    let mut c = part_grid([-48, -2, -96], [49, 92, 128], [0.0; 3], &pal);
+    eye(&mut c, &p, 0.0, 24.0, 118.0);
+    c.line([0.0, 24.0, 112.0], [0.0, 34.0, 70.0], 3.0, p.frame);
+    jack(&mut c, &p, 8.0, 96.0, 28);
+    // Hopper box with a yellow band and level window.
+    c.block([-34, 36, -48], [34, 78, 52], p.frame);
+    c.block([-36, 78, -50], [36, 82, 54], p.frame_dark);
+    c.block([-35, 58, -49], [35, 63, 53], p.accent);
+    c.block([-35, 44, 50], [-35, 74, 52], p.white);
+    // Axle and wheels.
+    c.cylinder_x(-28, 28, 18.0, 0.0, 3.0, p.steel);
+    // Discharge chute toward the trailer pin.
+    c.block([-8, 48, -78], [8, 62, -50], p.frame_dark);
+    c.block([-6, 52, -90], [6, 58, -76], p.steel);
+    // Rear hitch for the trailer.
+    eye(&mut c, &p, 0.0, 22.0, -88.0);
+    c.block([-6, 18, -86], [6, 24, -70], p.steel);
+    warning_board(&mut c, &p, -20, 20, 40, 52, -50, true);
+    let chassis = a.push(Part::new("hopper", c, [0.0; 3]).shadow());
+    for side in [-1i32, 1] {
+        let cx = side as f32 * 32.0;
+        let mut w = part_grid(
+            [side * 32 - 8, -1, -22],
+            [side * 32 + 9, 40, 23],
+            [cx, 18.0, 0.0],
+            &pal,
+        );
+        wheel(
+            &mut w,
+            &p,
+            side * 32 - 6,
+            side * 32 + 6,
+            18.0,
+            0.0,
+            18.0,
+            side < 0,
+        );
+        a.push(
+            Part::new(
+                if side < 0 {
+                    "wheel_left"
+                } else {
+                    "wheel_right"
+                },
+                w,
+                [cx, 18.0, 0.0],
+            )
+            .child_of(chassis)
+            .wheel(18.0),
+        );
+    }
+    // Pickup reel in front of the hopper; drops to the ground when open.
+    let mut reel = part_grid([-42, -2, 52], [43, 28, 86], [0.0, 16.0, 62.0], &pal);
+    reel.cylinder_x(-38, 38, 12.0, 68.0, 8.0, p.frame_dark);
+    let mut x = -36;
+    while x <= 36 {
+        reel.line([x as f32, 12.0, 68.0], [x as f32, 2.0, 78.0], 0.7, p.steel);
+        x += 4;
+    }
+    let pickup = a.push(
+        Part::new("pickup", reel, [0.0, 16.0, 62.0])
+            .child_of(chassis)
+            .stage(
+                Motion::Move {
+                    closed: [0.0, 12.0, 0.0],
+                    open: [0.0; 3],
+                },
+                0.0,
+                1.0,
+            ),
+    );
+    let spec = ImplementSpec {
+        kind: ImplementKind::GrassCollector,
+        mass_kg: 980.0,
+        max_kmh_closed: 25.0,
+        max_kmh_open: 12.0,
+        draft_ms2: 0.4,
+        fold_secs: 1.8,
+        hitch: [0.0, 24.0, 118.0],
+        half_track: 32.0,
+        tool_bar: [
+            [-COLLECTOR_HALF as f32, 0.0, 74.0],
+            [COLLECTOR_HALF as f32, 0.0, 74.0],
+        ],
+        tool_part: pickup,
+        half_width_closed: 42.0,
+        half_width_open: 44.0,
+        z_range: [-94.0, 122.0],
+        height: 86.0,
+        wheel_radius: 18.0,
+        mount: HitchMount::Rear,
+        capacity_l: 800.0,
+        rear_hitch: Some([0.0, 22.0, -88.0]),
+    };
+    (a, spec)
+}
+
+fn grass_trailer() -> (Articulated, ImplementSpec) {
+    let (pal, p) = palette([196, 22, 18], [142, 14, 12], [236, 234, 226]);
+    let mut a = Articulated::default();
+    let mut c = part_grid([-52, -2, -90], [53, 78, 148], [0.0; 3], &pal);
+    eye(&mut c, &p, 0.0, 24.0, 136.0);
+    c.line([0.0, 24.0, 130.0], [0.0, 32.0, 78.0], 3.0, p.frame);
+    jack(&mut c, &p, -8.0, 110.0, 28);
+    // Box sides, floor, and a cream top rail.
+    c.block(
+        [-TRAILER_HALF, 28, -78],
+        [TRAILER_HALF, 32, 72],
+        p.frame_dark,
+    );
+    c.block(
+        [-TRAILER_HALF, 32, -78],
+        [-TRAILER_HALF + 3, 70, 72],
+        p.frame,
+    );
+    c.block([TRAILER_HALF - 3, 32, -78], [TRAILER_HALF, 70, 72], p.frame);
+    c.block([-TRAILER_HALF, 32, -78], [TRAILER_HALF, 70, -74], p.frame);
+    c.block([-TRAILER_HALF, 32, 68], [TRAILER_HALF, 70, 72], p.frame);
+    c.block([-TRAILER_HALF, 68, -78], [TRAILER_HALF, 72, 72], p.accent);
+    // Mesh-looking slats on the sides.
+    for z in (-70..64).step_by(8) {
+        c.block(
+            [-TRAILER_HALF - 1, 36, z],
+            [-TRAILER_HALF, 64, z + 2],
+            p.steel,
+        );
+        c.block(
+            [TRAILER_HALF, 36, z],
+            [TRAILER_HALF + 1, 64, z + 2],
+            p.steel,
+        );
+    }
+    warning_board(&mut c, &p, -16, 16, 40, 52, -80, true);
+    let chassis = a.push(Part::new("box", c, [0.0; 3]).shadow());
+    for (name, z, left) in [
+        ("axle_front_l", 22.0, true),
+        ("axle_front_r", 22.0, false),
+        ("axle_rear_l", -28.0, true),
+        ("axle_rear_r", -28.0, false),
+    ] {
+        let side = if left { -1 } else { 1 };
+        let cx = side as f32 * 38.0;
+        let mut w = part_grid(
+            [side * 38 - 8, -1, z as i32 - 22],
+            [side * 38 + 9, 42, z as i32 + 23],
+            [cx, 18.0, z],
+            &pal,
+        );
+        wheel(
+            &mut w,
+            &p,
+            side * 38 - 6,
+            side * 38 + 6,
+            18.0,
+            z,
+            18.0,
+            left,
+        );
+        a.push(
+            Part::new(name, w, [cx, 18.0, z])
+                .child_of(chassis)
+                .wheel(18.0),
+        );
+    }
+    let spec = ImplementSpec {
+        kind: ImplementKind::GrassTrailer,
+        mass_kg: 1100.0,
+        max_kmh_closed: 30.0,
+        max_kmh_open: 30.0,
+        draft_ms2: 0.1,
+        fold_secs: 0.4,
+        hitch: [0.0, 24.0, 136.0],
+        half_track: 38.0,
+        tool_bar: [[-8.0, 0.0, 0.0], [8.0, 0.0, 0.0]],
+        tool_part: chassis,
+        half_width_closed: 50.0,
+        half_width_open: 50.0,
+        z_range: [-86.0, 140.0],
+        height: 74.0,
+        wheel_radius: 18.0,
+        mount: HitchMount::Rear,
+        capacity_l: 3500.0,
+        rear_hitch: None,
+    };
+    (a, spec)
 }
 
 // ---------------------------------------------------------------------------
@@ -1093,11 +1430,10 @@ impl ImplementState {
         self.to_world(spec.hitch)
     }
 
-    /// Follows the tractor hitch `hitch` (world) like a trailer: the axle
-    /// is pulled toward the hitch at drawbar length, so the implement
-    /// swings in behind on turns. `tractor_yaw` bounds the jack-knife
-    /// angle. Returns the distance the axle moved (cubes, signed: negative
-    /// when reversing).
+    /// Follows a hitch `hitch` (world). Rear implements trail like a
+    /// trailer; a front mower stays rigid ahead of the nose pin.
+    /// `tractor_yaw` bounds the jack-knife angle. Returns the distance the
+    /// axle moved (cubes, signed: negative when reversing).
     pub fn follow(
         &mut self,
         spec: &ImplementSpec,
@@ -1106,6 +1442,9 @@ impl ImplementState {
         world: &impl SolidWorld,
         dt: f32,
     ) -> f32 {
+        if spec.mount == HitchMount::Front {
+            return self.follow_front(spec, hitch, tractor_yaw, world, dt);
+        }
         let len = spec.drawbar_length();
         let before = [self.pos[0], self.pos[2]];
         let d = [hitch[0] - self.pos[0], hitch[2] - self.pos[2]];
@@ -1129,6 +1468,35 @@ impl ImplementState {
         self.rolled += signed;
         self.settle(spec, Some(hitch[1]), world, dt);
         signed
+    }
+
+    fn follow_front(
+        &mut self,
+        spec: &ImplementSpec,
+        hitch: [f32; 3],
+        tractor_yaw: f32,
+        world: &impl SolidWorld,
+        dt: f32,
+    ) -> f32 {
+        let len = spec.drawbar_length();
+        let before = [self.pos[0], self.pos[2]];
+        self.yaw = tractor_yaw;
+        let (s, c) = self.yaw.sin_cos();
+        // Hitch sits behind the deck (negative z). Axle is `len` ahead of the pin.
+        self.pos[0] = hitch[0] + s * len;
+        self.pos[2] = hitch[2] + c * len;
+        let moved = [self.pos[0] - before[0], self.pos[2] - before[1]];
+        let dist = (moved[0] * moved[0] + moved[1] * moved[1]).sqrt();
+        let forward = moved[0] * s + moved[1] * c;
+        let signed = if forward >= 0.0 { dist } else { -dist };
+        self.rolled += signed;
+        self.settle(spec, Some(hitch[1]), world, dt);
+        signed
+    }
+
+    /// Rear pin in world space, when this implement can tow another.
+    pub fn rear_hitch_world(&self, spec: &ImplementSpec) -> Option<[f32; 3]> {
+        spec.rear_hitch.map(|p| self.to_world(p))
     }
 
     /// Puts the wheels on the ground; the front rests on the hitch (or on
@@ -1326,6 +1694,8 @@ mod tests {
             (ImplementKind::Plough, 4.0),
             (ImplementKind::Seeder, 4.0),
             (ImplementKind::Sprayer, 8.0),
+            (ImplementKind::FrontMower, 2.2),
+            (ImplementKind::GrassCollector, 2.0),
         ] {
             let (parts, spec) = implement(kind);
             let w = spec.working_width_m(&parts);
@@ -1365,11 +1735,21 @@ mod tests {
                 (hi - lo) * VOXEL_SIZE_M
             };
             let (closed, open) = (width(0.0), width(1.0));
-            assert!(closed < 3.3, "{kind:?} transport width {closed:.2} m");
-            assert!(
-                open > closed + 0.8,
-                "{kind:?} open {open:.2} vs closed {closed:.2}"
-            );
+            match kind {
+                ImplementKind::Plough | ImplementKind::Seeder | ImplementKind::Sprayer => {
+                    assert!(closed < 3.3, "{kind:?} transport width {closed:.2} m");
+                    assert!(
+                        open > closed + 0.8,
+                        "{kind:?} open {open:.2} vs closed {closed:.2}"
+                    );
+                }
+                _ => {
+                    assert!(
+                        closed < 3.2 && open < 3.2,
+                        "{kind:?} width {closed:.2}/{open:.2}"
+                    );
+                }
+            }
             let _ = spec;
         }
     }
@@ -1445,5 +1825,46 @@ mod tests {
         }
         assert!((2.0..=5.1).contains(&t), "unfold took {t:.2} s");
         assert!(s.working_pose());
+    }
+
+    #[test]
+    fn front_mower_sits_ahead_of_the_nose_pin() {
+        struct Flat;
+        impl SolidWorld for Flat {
+            fn box_hits_solid(&self, _: voxel_bricks::Aabb) -> bool {
+                false
+            }
+            fn is_solid_at(&self, p: VoxelPos) -> bool {
+                p.y < 0
+            }
+        }
+        let (_parts, spec) = implement(ImplementKind::FrontMower);
+        assert_eq!(spec.mount, HitchMount::Front);
+        let len = spec.drawbar_length();
+        let mut s = ImplementState::parked(ImplementKind::FrontMower, [0.0, 0.0, len], 0.0);
+        s.attached = true;
+        let hitch = [0.0, 22.0, 0.0];
+        s.follow(&spec, hitch, 0.0, &Flat, 1.0 / 60.0);
+        assert!(
+            s.pos[2] > hitch[2] + 40.0,
+            "deck ahead of hitch: {:?}",
+            s.pos
+        );
+        let e = s.eye_world(&spec);
+        let gap = ((e[0] - hitch[0]).powi(2) + (e[2] - hitch[2]).powi(2)).sqrt();
+        assert!(gap < 1.5, "mower hitch on the nose pin ({gap})");
+        let front = crate::tractor_front_hitch();
+        let rear = crate::tractor_rear_hitch();
+        assert!(front[2] > rear[2] + 80.0, "front {front:?} rear {rear:?}");
+    }
+
+    #[test]
+    fn collector_has_a_rear_pin_for_the_trailer() {
+        let (_p, spec) = implement(ImplementKind::GrassCollector);
+        let rear = spec.rear_hitch.expect("collector rear hitch");
+        assert!(rear[2] < 0.0, "{rear:?}");
+        let (_t, trailer) = implement(ImplementKind::GrassTrailer);
+        assert!(trailer.capacity_l > spec.capacity_l);
+        assert_eq!(trailer.mount, HitchMount::Rear);
     }
 }

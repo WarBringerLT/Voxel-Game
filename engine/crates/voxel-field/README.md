@@ -16,6 +16,7 @@ The scan skips every brick whose palette holds no crop or soil id without readin
 |---|---|
 | Unworked / growing | Stock map voxels stay as generated |
 | Harvested | Cheap repeatable crop stubs (sparse 2–4 cube residue) in the crop's own blocks (carrot tops, potato haulm, hay, cane, sunflower stalks, wheat) |
+| Collected | After the grass collector: short hay stubble on tilled soil |
 | Ploughed | Raised, darker, uneven `soil_ploughed` |
 | Harrowed | Smoother `soil_harrowed`, lower than fresh plough |
 | Mud | Wet `soil_mud`; tyres sink and kick dirt |

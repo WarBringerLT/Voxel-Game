@@ -19,6 +19,8 @@ pub enum Cover {
     Mud = 5,
     /// Drilled seedbed: fine soil with seed rows along the driving line.
     Sown = 6,
+    /// Cut hay picked up by the grass collector: short stubble, no piles.
+    Collected = 7,
 }
 
 impl Cover {
@@ -30,6 +32,7 @@ impl Cover {
             4 => Some(Self::Harrowed),
             5 => Some(Self::Mud),
             6 => Some(Self::Sown),
+            7 => Some(Self::Collected),
             _ => None,
         }
     }
@@ -645,5 +648,6 @@ pub fn surface_id(palette: &CropPalette, cover: Cover) -> BlockId {
         Cover::Harrowed => palette.soil_harrowed,
         Cover::Mud => palette.soil_mud,
         Cover::Sown => palette.soil_sown,
+        Cover::Collected => palette.soil_tilled,
     }
 }

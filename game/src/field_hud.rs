@@ -104,7 +104,7 @@ pub fn look_or_stand(
     let crop = plot.map(|p| p.crop).unwrap_or_else(|| map_crop(cell.0));
     let generated = plot.map(|p| p.stage).unwrap_or(GrowthStage::Growing);
     let (n, m, grown) = match cell.1 {
-        Cover::Harvested | Cover::Ploughed | Cover::Harrowed | Cover::Mud => {
+        Cover::Harvested | Cover::Collected | Cover::Ploughed | Cover::Harrowed | Cover::Mud => {
             (0, stage_count(crop), false)
         }
         Cover::Sown => (1, stage_count(crop), false),
@@ -176,7 +176,7 @@ pub fn compass_marks(
         }
     };
     push("T", tractor);
-    const LABELS: [&str; 3] = ["P", "D", "S"];
+    const LABELS: [&str; 6] = ["P", "D", "S", "M", "C", "L"];
     for (i, at) in implements.iter().enumerate() {
         if let Some(label) = LABELS.get(i) {
             push(label, *at);

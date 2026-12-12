@@ -24,3 +24,9 @@ pub use work::{AttachmentKind, AttachmentSpec, DrivePose, WorkReport};
 pub const PLOUGH_WIDTH_M: f32 = 3.0;
 /// Default harrow working width (~4.0 m).
 pub const HARROW_WIDTH_M: f32 = 4.0;
+/// Grass liters credited for one mown / collected hay column.
+pub const HAY_LITERS_PER_COLUMN: f32 = 1.6;
+/// Collector hopper capacity (liters).
+pub const COLLECTOR_CAPACITY_L: f32 = 800.0;
+/// Grass trailer capacity (liters).
+pub const TRAILER_CAPACITY_L: f32 = 3500.0;

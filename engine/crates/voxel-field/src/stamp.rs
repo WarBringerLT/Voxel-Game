@@ -63,6 +63,11 @@ pub fn stamp_column(
                 top + 1
             }
         }
+        Cover::Collected => {
+            set_surface(world, x, z, top, palette.soil_tilled, palette.dirt);
+            stamp_collected_stubble(world, palette, x, z, top, cell);
+            top
+        }
     };
     if cell.fertilized {
         stamp_fertilizer(world, palette, x, z, ground, cell.cover);
@@ -229,6 +234,22 @@ fn stamp_residue(
     if hash01(x, z, 5) < recipe.head_chance {
         world.set(VoxelPos::new(x, top + h.max(1) + 1, z), head);
     }
+}
+
+/// After the collector: sparse one-cube hay stubble, shorter than harvest residue.
+fn stamp_collected_stubble(
+    world: &mut BrickMap,
+    palette: &CropPalette,
+    x: i32,
+    z: i32,
+    top: i32,
+    cell: FieldCell,
+) {
+    if hash01(x, z, 9) > 0.18 {
+        return;
+    }
+    let (stem, _) = palette.residue_ids(cell.crop);
+    world.set(VoxelPos::new(x, top + 1, z), stem);
 }
 
 /// Furrow ridge height: 1–7 cubes (2.5–18 cm) across each furrow slice,

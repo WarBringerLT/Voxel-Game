@@ -14,7 +14,7 @@
 mod articulated;
 mod collide;
 mod draw;
-mod implements;
+pub mod implements;
 mod mesh;
 mod model;
 mod sim;
@@ -32,7 +32,7 @@ pub use model::{Mat, Material, Surface, VoxelModel};
 pub use sim::{DriveInput, DriveSpec, FUEL_GAME_SCALE, Gear, TowLoad, VehicleState, ground_under};
 pub use tractor::{
     TRACTOR_MASS_KG, TRACTOR_SIZE, tractor_front_hitch, tractor_hitch, tractor_model,
-    tractor_parts, tractor_spec,
+    tractor_parts, tractor_rear_hitch, tractor_spec,
 };
 pub use tractors::{
     Hitch, HitchMount, TractorDef, TractorKind, front_hitch, model_of, parts_of, rear_hitch,

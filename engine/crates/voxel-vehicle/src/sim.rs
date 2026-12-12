@@ -80,6 +80,15 @@ impl TowLoad {
         max_speed_ms: f32::MAX,
         draft_ms2: 0.0,
     };
+
+    /// Front and rear attachments on the same tractor.
+    pub fn combine(self, other: Self) -> Self {
+        Self {
+            mass_kg: self.mass_kg + other.mass_kg,
+            max_speed_ms: self.max_speed_ms.min(other.max_speed_ms),
+            draft_ms2: self.draft_ms2 + other.draft_ms2,
+        }
+    }
 }
 
 impl Default for TowLoad {
