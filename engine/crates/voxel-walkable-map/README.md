@@ -69,7 +69,7 @@ In the farmyard just north of the farmhouse, feet on the gravel (`meta.spawn`), 
 
 ## Timing / residency
 
-Full farm: **3,866,379 bricks**, ~3.8 GB RSS, ~23 s on 4 cores. The 2.6 M brick GPU window streams around the player so the RTX 3060 atlas stays near the previous ~1.6 GB (nearest 1.5 M bricks reach about 106 m from spawn; 3.5 M reach about 222 m). The landmarks region stays a fraction of the full farm. The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`). The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.
+Full farm: **3,870,056 bricks**, ~3.8 GB RSS, ~25 s on 4 cores. The 2.6 M brick GPU window streams around the player so the RTX 3060 atlas stays near the previous ~1.6 GB (nearest 1.5 M bricks reach about 106 m from spawn; 3.5 M reach about 222 m). The landmarks region stays a fraction of the full farm. The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`). The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.
 
 ## Overview map and plots
 

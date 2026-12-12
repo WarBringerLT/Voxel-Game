@@ -500,6 +500,7 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 ## 2026-12-12 — Farm enlarged about 30%, roadside shops
 
 - Owner asked for a 30% increase. `walkable_test_01` is 11968 × 8000 cubes (about 304 × 203 m). D37 updated. Road curves and the starter farmyard stay in world coordinates. The deeper open barn and the two tutorial grass fields from `main` stay where that work placed them. `homestead_01` stays 1280 × 1280 m.
+- Measured full farm after the rebase onto `main`: 3,870,056 bricks, ~3.8 GB RSS, ~25 s, no ground holes. The 2.6 M brick GPU window streams; the larger farm is not fully resident, which keeps the RTX 3060 atlas near the previous budget.
 - Roadside shops on asphalt pads: seeds and fertilizer north of the main road, tractors and vehicle attachments on the west road. Shop UI is not in this pass.
 - Birch hash salts wrap, so a negative tree seed no longer overflows in debug builds.
 - Generator version 17, because this farm is larger than the generator 16 farm on `main` and adds the shop shells.
