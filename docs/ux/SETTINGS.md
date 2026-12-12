@@ -73,6 +73,17 @@ Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM consc
 | Shadow Distance | slider 50–200% | Cascade reach; default keeps shadows readable farther than the old medium cap |
 | HQ close shadow render distance | slider 0–16, step 1, default 1 | Fine silhouette range near the player; 0 turns the close band off |
 | LOD bias | slider | Ring enter shift |
+
+### LOD (far LOD tab — [FAR_LOD.md](../research/FAR_LOD.md))
+
+| Control | Type | Maps to |
+|---|---|---|
+| Far Brick LOD (8× boxes) | toggle, default On | Ring 3: far bricks drawn as one box |
+| Far Field Proxy | toggle, default On | Heightfield-safe far columns drawn as one prism |
+| Far LOD Distance | slider 50–200 %, default 100 % | Scales both far LOD starts (pixel-footprint based) |
+| LOD Debug Tint | toggle, default Off | Blue 2×, green 4×, orange boxes, magenta proxy |
+
+Render distance (Video) goes up to 200 % (16384 cubes ≈ 416 m).
 | Fog quality | Low/Med/High | Warm haze density / noise |
 | Fog tint | advanced / preset | Golden `#D6C78F` default vs neutral |
 | **Shadow technique** | Cascades / Ray taps / Off | PERFORMANCE shadow section |

@@ -259,7 +259,8 @@ impl SettingsUi {
 
 pub fn next_category(category: SettingsCategory) -> SettingsCategory {
     match category {
-        SettingsCategory::Video => SettingsCategory::Audio,
+        SettingsCategory::Video => SettingsCategory::Lod,
+        SettingsCategory::Lod => SettingsCategory::Audio,
         SettingsCategory::Audio => SettingsCategory::Controls,
         SettingsCategory::Controls => SettingsCategory::Video,
     }
@@ -268,6 +269,8 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
         SettingsCategory::Video => 13,
+        // Brick boxes, field proxy, far LOD distance, debug tint, Back.
+        SettingsCategory::Lod => 5,
         SettingsCategory::Audio => 5,
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
@@ -286,16 +289,22 @@ pub fn settings_box(surface: (u32, u32)) -> (f32, f32, f32, f32) {
     (x, y, w, h)
 }
 
+/// Left edge of each settings tab label (Video, LOD, Audio, Controls),
+/// relative to the board. Shared by the hit test and the drawing.
+pub const TAB_X: [f32; 4] = [28.0, 108.0, 168.0, 248.0];
+
 pub fn hit_tab(surface: (u32, u32), x: f32, y: f32) -> Option<SettingsCategory> {
     let (bx, by, _, _) = settings_box(surface);
     if y < by + 70.0 || y > by + 112.0 {
         return None;
     }
-    if x >= bx + 28.0 && x <= bx + 120.0 {
+    if x >= bx + TAB_X[0] && x < bx + TAB_X[1] - 6.0 {
         Some(SettingsCategory::Video)
-    } else if x >= bx + 128.0 && x <= bx + 220.0 {
+    } else if x >= bx + TAB_X[1] - 6.0 && x < bx + TAB_X[2] - 6.0 {
+        Some(SettingsCategory::Lod)
+    } else if x >= bx + TAB_X[2] - 6.0 && x < bx + TAB_X[3] - 6.0 {
         Some(SettingsCategory::Audio)
-    } else if x >= bx + 228.0 && x <= bx + 520.0 {
+    } else if x >= bx + TAB_X[3] - 6.0 && x <= bx + 520.0 {
         Some(SettingsCategory::Controls)
     } else {
         None
@@ -305,6 +314,7 @@ pub fn hit_tab(surface: (u32, u32), x: f32, y: f32) -> Option<SettingsCategory> 
 fn row_top(category: SettingsCategory, by: f32) -> f32 {
     match category {
         SettingsCategory::Video => by + 130.0,
+        SettingsCategory::Lod => by + 150.0,
         SettingsCategory::Audio => by + 150.0,
         SettingsCategory::Controls => by + 128.0,
     }
@@ -315,6 +325,7 @@ pub fn row_height(category: SettingsCategory) -> f32 {
         SettingsCategory::Controls => 26.0,
         // Thirteen video rows need a tighter pitch so Back stays on the board.
         SettingsCategory::Video => 30.0,
+        SettingsCategory::Lod => 40.0,
         SettingsCategory::Audio => 40.0,
     }
 }
@@ -480,7 +491,7 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
             }),
             3 => Some(SliderSpec {
                 min: 0.50,
-                max: 1.50,
+                max: 2.00,
                 step: 0.05,
             }),
             4 => Some(SliderSpec {
@@ -507,6 +518,14 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
                 min: 0.0,
                 max: 16.0,
                 step: 1.0,
+            }),
+            _ => None,
+        },
+        SettingsCategory::Lod => match row {
+            2 => Some(SliderSpec {
+                min: 0.50,
+                max: 2.00,
+                step: 0.05,
             }),
             _ => None,
         },
@@ -542,6 +561,10 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
                 .unwrap_or(0) as f32,
             6 => settings.shadow_distance,
             7 => settings.hq_close_shadow as f32,
+            _ => 0.0,
+        },
+        SettingsCategory::Lod => match row {
+            2 => settings.far_lod_distance,
             _ => 0.0,
         },
         SettingsCategory::Audio => match row {
@@ -591,6 +614,11 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
             7 => settings.hq_close_shadow = snapped.round().clamp(0.0, 16.0) as u32,
             _ => {}
         },
+        SettingsCategory::Lod => {
+            if row == 2 {
+                settings.far_lod_distance = snapped;
+            }
+        }
         SettingsCategory::Audio => match row {
             0 => settings.master_volume = snapped,
             1 => settings.music_volume = snapped,
@@ -625,6 +653,12 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
                 settings.shadow_quality = crate::settings::shadow_quality_key(next).into();
             }
             10 => settings.show_overlay = !settings.show_overlay,
+            _ => {}
+        },
+        SettingsCategory::Lod => match row {
+            0 => settings.far_brick_lod = !settings.far_brick_lod,
+            1 => settings.field_proxy = !settings.field_proxy,
+            3 => settings.lod_debug_tint = !settings.lod_debug_tint,
             _ => {}
         },
         SettingsCategory::Audio => {}

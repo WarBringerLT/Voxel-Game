@@ -37,6 +37,7 @@ pub enum MenuShot {
     #[default]
     Main,
     SettingsVideo,
+    SettingsLod,
     SettingsAudio,
     SettingsControls,
     SettingsRebind,
@@ -157,6 +158,7 @@ impl MenuSim {
                 SettingsCategory::Video,
             ),
             MenuShot::SettingsVideo => (Phase::Settings, SettingsCategory::Video),
+            MenuShot::SettingsLod => (Phase::Settings, SettingsCategory::Lod),
             MenuShot::SettingsAudio => (Phase::Settings, SettingsCategory::Audio),
             MenuShot::SettingsControls | MenuShot::SettingsRebind => {
                 (Phase::Settings, SettingsCategory::Controls)
@@ -565,9 +567,10 @@ pub fn draw_settings_board(
         "Settings",
         [0.99, 0.90, 0.55, 1.0],
     );
+    let tabs = crate::settings_ui::TAB_X;
     draw_tab(
         ui,
-        x + 28.0,
+        x + tabs[0],
         y + 82.0,
         "Video",
         snap.category == SettingsCategory::Video,
@@ -575,7 +578,15 @@ pub fn draw_settings_board(
     );
     draw_tab(
         ui,
-        x + 128.0,
+        x + tabs[1],
+        y + 82.0,
+        "LOD",
+        snap.category == SettingsCategory::Lod,
+        snap.pressed,
+    );
+    draw_tab(
+        ui,
+        x + tabs[2],
         y + 82.0,
         "Audio",
         snap.category == SettingsCategory::Audio,
@@ -583,7 +594,7 @@ pub fn draw_settings_board(
     );
     draw_tab(
         ui,
-        x + 228.0,
+        x + tabs[3],
         y + 82.0,
         "Controls (Mouse&Keyboard)",
         snap.category == SettingsCategory::Controls,
@@ -599,6 +610,25 @@ pub fn draw_settings_board(
             crate::settings_ui::row_height(SettingsCategory::Video),
             0.0,
         ),
+        SettingsCategory::Lod => {
+            ui.text(
+                false,
+                15.0,
+                x + 40.0,
+                y + 118.0,
+                "Compare looks and FPS (F3). The tint shows the LOD of each pixel.",
+                [0.86, 0.74, 0.52, 1.0],
+            );
+            draw_value_rows(
+                ui,
+                (width, height),
+                snap,
+                lod_labels(&snap.settings),
+                y + 150.0,
+                crate::settings_ui::row_height(SettingsCategory::Lod),
+                0.0,
+            );
+        }
         SettingsCategory::Audio => {
             ui.text(
                 false,
@@ -910,6 +940,25 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
             "Render Scale".into(),
             format!("{:.0}%", settings.render_scale * 100.0),
         ),
+        ("Back".into(), String::new()),
+    ]
+}
+
+fn lod_labels(settings: &GameSettings) -> Vec<(String, String)> {
+    vec![
+        (
+            "Far Brick LOD (8× boxes)".into(),
+            on_off(settings.far_brick_lod),
+        ),
+        (
+            "Far Field Proxy (fields as one surface)".into(),
+            on_off(settings.field_proxy),
+        ),
+        (
+            "Far LOD Distance".into(),
+            format!("{:.0}%", settings.far_lod_distance * 100.0),
+        ),
+        ("LOD Debug Tint".into(), on_off(settings.lod_debug_tint)),
         ("Back".into(), String::new()),
     ]
 }

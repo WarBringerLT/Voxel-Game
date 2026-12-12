@@ -99,13 +99,44 @@ impl BrickLocalAabb {
 pub struct ColumnSkip {
     pub min_solid_y: i32,
     pub max_solid_y: i32,
+    /// Cube columns (of the 64 in a brick column) that have air under a
+    /// solid cube somewhere above the column's lowest brick: tree crowns,
+    /// roofs, leaves. See [`ColumnSkip::heightfield_safe`].
+    pub overhang: u8,
 }
+
+/// Most overhanging cube columns a brick column may have and still be drawn
+/// as a solid heightfield by the far field proxy (a quarter: crop leaves and
+/// sunflower heads pass, tree crowns and roofs do not).
+pub const PROXY_MAX_OVERHANG: u8 = 16;
+
+/// Added (negatively) to the GPU min word of heightfield-safe columns. The
+/// shader only compares min against max for emptiness, so a biased min
+/// keeps every old test working; `min < -PROXY_SAFE_BIAS / 2` ⇒ safe.
+/// Must match `PROXY_SAFE_BIAS` in `shaders/march.wgsl`.
+pub const PROXY_SAFE_BIAS: i32 = 1 << 28;
 
 impl ColumnSkip {
     pub const EMPTY: Self = Self {
         min_solid_y: i32::MAX,
         max_solid_y: i32::MIN,
+        overhang: 0,
     };
+
+    /// The column reads as a solid heightfield from far away (no big air
+    /// pockets under its top), so the far proxy may draw it as one prism.
+    pub fn heightfield_safe(self) -> bool {
+        !self.is_empty() && self.overhang <= PROXY_MAX_OVERHANG
+    }
+
+    /// GPU min word (see [`PROXY_SAFE_BIAS`]).
+    pub fn gpu_min_word(self) -> i32 {
+        if self.heightfield_safe() {
+            self.min_solid_y.saturating_sub(PROXY_SAFE_BIAS)
+        } else {
+            self.min_solid_y
+        }
+    }
 
     pub fn is_empty(self) -> bool {
         self.min_solid_y > self.max_solid_y
@@ -291,9 +322,12 @@ impl ColumnSkipGrid {
         stack: impl IntoIterator<Item = (BrickPos, &'a BrickMask)>,
     ) {
         let mut col = ColumnSkip::EMPTY;
+        let mut layers: Vec<(i32, [u64; 8])> = Vec::new();
         for (pos, mask) in stack {
             fold_brick(&mut col, pos, mask);
+            layers.push((pos.y, *mask.words()));
         }
+        col.overhang = column_overhang(&mut layers);
         let ix = (bx - self.origin_bx) as u32;
         let iz = (bz - self.origin_bz) as u32;
         let slot = &mut self.columns[(iz * self.size_x + ix) as usize];
@@ -364,10 +398,21 @@ impl ColumnSkipGrid {
         let size_z = (max_bz - min_bz + 1) as u32;
         let mut columns = vec![ColumnSkip::EMPTY; (size_x * size_z) as usize];
 
-        for (pos, mask) in list.drain(..) {
-            let ix = (pos.x - min_bx) as u32;
-            let iz = (pos.z - min_bz) as u32;
-            fold_brick(&mut columns[(iz * size_x + ix) as usize], pos, mask);
+        // Column order so each brick stack is contiguous (overhang needs it).
+        list.sort_unstable_by_key(|(p, _)| (p.z, p.x, p.y));
+        let mut layers: Vec<(i32, [u64; 8])> = Vec::new();
+        let mut i = 0;
+        while i < list.len() {
+            let (x, z) = (list[i].0.x, list[i].0.z);
+            let slot = &mut columns[((z - min_bz) as u32 * size_x + (x - min_bx) as u32) as usize];
+            layers.clear();
+            while i < list.len() && list[i].0.x == x && list[i].0.z == z {
+                let (pos, mask) = list[i];
+                fold_brick(slot, pos, mask);
+                layers.push((pos.y, *mask.words()));
+                i += 1;
+            }
+            slot.overhang = column_overhang(&mut layers);
         }
 
         let mut grid = Self {
@@ -428,7 +473,7 @@ impl ColumnSkipGrid {
             if w < col_words {
                 let c = self.columns[w / 2];
                 out.push(if w % 2 == 0 {
-                    c.min_solid_y
+                    c.gpu_min_word()
                 } else {
                     c.max_solid_y
                 });
@@ -442,12 +487,38 @@ impl ColumnSkipGrid {
     pub fn gpu_words(&self) -> Vec<i32> {
         let mut out = Vec::with_capacity(self.columns.len() * 2 + self.tiles.len());
         for c in &self.columns {
-            out.push(c.min_solid_y);
+            out.push(c.gpu_min_word());
             out.push(c.max_solid_y);
         }
         out.extend_from_slice(&self.tiles);
         out
     }
+}
+
+/// Counts cube columns with air directly under a solid cube, above the
+/// lowest brick of the stack (`layers` = brick Y + its eight layer words, any
+/// order). A whole missing brick inside the stack (a crown or roof floating
+/// over air) makes the column unsafe outright: returns 64.
+fn column_overhang(layers: &mut Vec<(i32, [u64; 8])>) -> u8 {
+    layers.retain(|l| l.1.iter().any(|&w| w != 0));
+    layers.sort_unstable_by_key(|l| l.0);
+    let mut over = 0u64;
+    // Cube columns that already met a solid lower down: only air *above*
+    // such a solid is an overhang (a column's lowest cube is its ground).
+    let mut seen = 0u64;
+    let mut prev = 0u64;
+    for i in 0..layers.len() {
+        let (by, w) = layers[i];
+        if i > 0 && layers[i - 1].0 != by - 1 {
+            return 64;
+        }
+        for &layer in &w {
+            over |= layer & !prev & seen;
+            seen |= layer;
+            prev = layer;
+        }
+    }
+    over.count_ones() as u8
 }
 
 /// Folds one brick's occupied layers into a column's min/max solid Y.
@@ -497,6 +568,53 @@ mod tests {
         assert_eq!(col.min_solid_y, 2);
         assert_eq!(col.max_solid_y, 2);
         assert!(grid.column(99, 99).is_empty());
+    }
+
+    #[test]
+    fn overhang_marks_crowns_not_fields() {
+        // Field: solid floor brick, sparse stalks above it.
+        let floor = BrickMask::FULL;
+        let mut stalks = BrickMask::EMPTY;
+        for xz in (0..64).step_by(4) {
+            for y in 0..5 {
+                stalks.set(xz + 64 * y, true);
+            }
+        }
+        let grid = ColumnSkipGrid::from_bricks([
+            (BrickPos::new(0, 0, 0), &floor),
+            (BrickPos::new(0, 1, 0), &stalks),
+        ]);
+        let field = grid.column(0, 0);
+        assert_eq!(field.overhang, 0);
+        assert!(field.heightfield_safe());
+        assert!(field.gpu_min_word() < -PROXY_SAFE_BIAS / 2);
+
+        // Tree crown edge: a few leaves two bricks above the ground, air
+        // under them (a whole empty brick in between ⇒ unsafe however few).
+        let mut crown = BrickMask::EMPTY;
+        for xz in 0..3 {
+            crown.set(xz + 64 * 3, true);
+        }
+        let grid = ColumnSkipGrid::from_bricks([
+            (BrickPos::new(0, 0, 0), &floor),
+            (BrickPos::new(0, 2, 0), &crown),
+        ]);
+        let tree = grid.column(0, 0);
+        assert_eq!(tree.overhang, 64);
+        assert!(!tree.heightfield_safe());
+        assert_eq!(tree.gpu_min_word(), tree.min_solid_y);
+        // The incremental path agrees with the bulk build.
+        let mut g2 = grid.clone();
+        g2.set_column(
+            0,
+            0,
+            [
+                (BrickPos::new(0, 2, 0), &crown),
+                (BrickPos::new(0, 0, 0), &floor),
+            ],
+        );
+        assert_eq!(g2.column(0, 0), tree);
+        assert!(ColumnSkip::EMPTY.gpu_min_word() > ColumnSkip::EMPTY.max_solid_y);
     }
 
     #[test]

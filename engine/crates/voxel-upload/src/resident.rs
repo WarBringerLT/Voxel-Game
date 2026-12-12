@@ -503,6 +503,7 @@ mod tests {
         GpuBrickRecord {
             pos,
             revision: 1,
+            summary: crate::batch::brick_summary(&mask, &cells),
             mask,
             cells: Some(Box::new(cells)),
         }

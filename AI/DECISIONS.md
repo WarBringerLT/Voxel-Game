@@ -40,6 +40,7 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D37 | Walkable test farm `walkable_test_01` is **234 × 156 m** (half the PR #66 4× farm per axis; owner 2026-12-12). `homestead_01` envelope lock unchanged | voxel-walkable-map README |
 | D38 | Generated farm is cached locally (`saves/cache/`, git-ignored), keyed by generator version + block table; New Game reuses it | game/README |
 | D39 | Map screen shows plot numbers with sizes (ha / a / m²) — owner request overrides MAP_UI "no ha labels" | MAP_UI.md |
+| D41 | Far LOD: ring 3 brick boxes past ~4 cubes/px and a heightfield field proxy past ~5 cubes/px, both default **on**, toggles on Settings → LOD; launch-arg overrides never saved | `docs/research/FAR_LOD.md`, game README |
 | D40 | Vehicles are raster meshes over the march (shared reverse-Z depth), not baked bricks; tractor keys F / E / WASD / Space / V | voxel-vehicle README |
 
 **D27, owner's words (2026-12-11):** "Usernames if they collide on the server reject the join and prompt the client to rename as that name in this server is already taken and "Disconnect" or "Change & Connect" will be the only available buttons that will attempt reconnect with the new username".

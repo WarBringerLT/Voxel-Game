@@ -66,7 +66,14 @@ struct FrameUniforms {
     hq_shadow_range: f32,
     _shadow_pad0: f32,
     _shadow_pad1: f32,
+    /// Far LOD: x = brick-box ring (8×) enter, y = field proxy start (both
+    /// cube units, 0 = off), z = proxy start dither (fraction), w = reserved.
+    far_lod: vec4<f32>,
 }
+
+/// Must match `voxel_march::PROXY_SAFE_BIAS`: heightfield-safe columns store
+/// `min_solid_y - PROXY_SAFE_BIAS` as their min word.
+const PROXY_SAFE_BIAS: i32 = 268435456;
 
 struct BrickHeader {
     pos: vec4<i32>,
@@ -275,7 +282,19 @@ fn snap_voxel(v: i32, scale: i32) -> i32 {
     return ((v - scale + 1) / scale) * scale;
 }
 
+/// Ring 3 (8×, one box per brick) on top of [`select_lod_near`].
 fn select_lod(prev: i32, distance: f32) -> i32 {
+    let enter3 = frame.far_lod.x;
+    if (enter3 > 0.0 && frame.lod_enter > 0.0) {
+        let d = max(distance, 0.0);
+        if (d >= enter3 || (prev == 8 && d >= enter3 * 0.85)) {
+            return 8;
+        }
+    }
+    return select_lod_near(min(prev, 4), distance);
+}
+
+fn select_lod_near(prev: i32, distance: f32) -> i32 {
     if (frame.lod_enter <= 0.0) {
         return 1;
     }
@@ -741,6 +760,65 @@ fn ray_may_enter_height_grid_xz(origin: vec3<f32>, dir: vec3<f32>, t: f32) -> bo
 }
 
 /// `max_steps` caps brick steps, `max_t` caps distance (cube units).
+// ---------------------------------------------------------------------------
+// Far LOD: ring 3 brick boxes + field canopy proxy (docs/research/FAR_LOD.md)
+// ---------------------------------------------------------------------------
+
+fn proxy_safe(col: vec2<i32>) -> bool {
+    return col.x <= col.y && col.x < -(PROXY_SAFE_BIAS / 2);
+}
+
+/// Per-column proxy start: jittered so the switch line has no straight edge.
+fn proxy_start(bx: i32, bz: i32) -> f32 {
+    let h = f32(mix3(bx, 7919, bz) & 1023u) / 1023.0;
+    return frame.far_lod.y * (1.0 + frame.far_lod.z * (h * 2.0 - 1.0));
+}
+
+/// Outward normal of the brick-column face the point `p` lies on (the one
+/// it is closest to on the side the ray comes from).
+fn column_side_normal(p: vec3<f32>, dir: vec3<f32>, bx: i32, bz: i32) -> vec3<f32> {
+    let x0 = f32(bx) * BRICK_SIZE;
+    let z0 = f32(bz) * BRICK_SIZE;
+    let dx = select(p.x - x0, x0 + BRICK_SIZE - p.x, dir.x < 0.0);
+    let dz = select(p.z - z0, z0 + BRICK_SIZE - p.z, dir.z < 0.0);
+    if (abs(dir.x) > 1e-6 && (dx <= dz || abs(dir.z) <= 1e-6)) {
+        return vec3<f32>(-sign(dir.x), 0.0, 0.0);
+    }
+    if (abs(dir.z) > 1e-6) {
+        return vec3<f32>(0.0, 0.0, -sign(dir.z));
+    }
+    return vec3<f32>(0.0, 1.0, 0.0);
+}
+
+/// Proxy hit: `cell` = (bx, column top Y, bz, 0); scale 0 marks the proxy.
+fn proxy_out(n: vec3<f32>, steps: u32, t: f32, bx: i32, top_y: i32, bz: i32) -> TraceOut {
+    return TraceOut(vec4<f32>(n, 1.0), steps, t, vec4<i32>(bx, top_y, bz, 0));
+}
+
+/// Ring 3: the brick's tight solid AABB is the hit box. Sparse bricks
+/// (fewer than 16 solid cubes) are see-through, like ring 2's ¼ rule.
+fn brick_box_hit(origin: vec3<f32>, dir: vec3<f32>, hdr: BrickHeader, t: f32, steps: u32) -> TraceOut {
+    var solid = 0u;
+    solid += countOneBits(hdr.mask0.x) + countOneBits(hdr.mask0.y) + countOneBits(hdr.mask0.z) + countOneBits(hdr.mask0.w);
+    solid += countOneBits(hdr.mask1.x) + countOneBits(hdr.mask1.y) + countOneBits(hdr.mask1.z) + countOneBits(hdr.mask1.w);
+    solid += countOneBits(hdr.mask2.x) + countOneBits(hdr.mask2.y) + countOneBits(hdr.mask2.z) + countOneBits(hdr.mask2.w);
+    solid += countOneBits(hdr.mask3.x) + countOneBits(hdr.mask3.y) + countOneBits(hdr.mask3.z) + countOneBits(hdr.mask3.w);
+    if (solid < 16u) {
+        return trace_miss(steps, t);
+    }
+    let base = vec3<f32>(hdr.pos.xyz * i32(BRICK_SIZE));
+    let bmin = base + vec3<f32>(hdr.aabb_min.xyz);
+    let size = vec3<f32>(hdr.aabb_max.xyz) + vec3<f32>(1.0) - vec3<f32>(hdr.aabb_min.xyz);
+    let hb = box_hit(origin, dir, bmin, size);
+    // Only boxes entered from outside at or after `t`: a shadow ray that
+    // starts inside a loose AABB must not shadow itself.
+    if (hb.w < 0.0 || hb.y < t - 1e-3) {
+        return trace_miss(steps, t);
+    }
+    let face = box_entry(origin, dir, bmin, size);
+    return TraceOut(vec4<f32>(face.xyz, 1.0), steps, face.w, vec4<i32>(hdr.pos.xyz, 8));
+}
+
 /// `lod_init` is the starting LOD ring scale and `lod_t0` is added to `t` for
 /// ring selection (1 and 0 for primary rays; secondary rays start on the ring
 /// of the surface they leave so coarse cubes never self-shadow).
@@ -748,6 +826,10 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lo
     var steps = 0u;
     var t = 0.0;
     var lod_scale = lod_init;
+    // The proxy never draws the column a ray starts in (shadow rays leave
+    // fine surfaces that sit under their own column's top).
+    let origin_col = vec2<i32>(i32(floor(origin.x / BRICK_SIZE)), i32(floor(origin.z / BRICK_SIZE)));
+    let proxy_on = frame.far_lod.y > 0.0;
 
     // Height-plane jumps happen in the loop, and only while the ray is still
     // over the column that owns the plane (else it tunnels through hills).
@@ -822,6 +904,81 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lo
                 continue;
             }
             let col = column_at(brick.x, brick.z);
+            if (proxy_on && proxy_safe(col)
+                && (brick.x != origin_col.x || brick.z != origin_col.y)
+                && t + lod_t0 >= proxy_start(brick.x, brick.z)) {
+                // Field proxy: the whole brick column is one prism up to its
+                // top; no page probes, no cube DDA.
+                // Prism = [column min, column top]: the real min is the
+                // biased word + bias (floating islands have a bottom).
+                let top = f32(col.y) + 1.0;
+                let bottom = f32(col.x + PROXY_SAFE_BIAS);
+                let t_exit_xz = min(t_max.x, t_max.z);
+                let p = origin + dir * t;
+                if (p.y <= top && p.y >= bottom) {
+                    var n = column_side_normal(p, dir, brick.x, brick.z);
+                    if (dir.y < 0.0 && top - p.y < 0.5) {
+                        n = vec3<f32>(0.0, 1.0, 0.0);
+                    } else if (dir.y > 0.0 && p.y - bottom < 0.5) {
+                        n = vec3<f32>(0.0, -1.0, 0.0);
+                    }
+                    return proxy_out(n, steps, t, brick.x, col.y, brick.z);
+                }
+                if (p.y > top && dir.y < -1e-8) {
+                    let t_plane = (top - origin.y) / dir.y;
+                    if (t_plane <= t_exit_xz) {
+                        return proxy_out(vec3<f32>(0.0, 1.0, 0.0), steps, max(t_plane, t), brick.x, col.y, brick.z);
+                    }
+                }
+                if (p.y < bottom && dir.y > 1e-8) {
+                    let t_plane = (bottom - origin.y) / dir.y;
+                    if (t_plane <= t_exit_xz) {
+                        return proxy_out(vec3<f32>(0.0, -1.0, 0.0), steps, max(t_plane, t), brick.x, col.y, brick.z);
+                    }
+                }
+                // Passes over: skip the whole 8×8-column tile when the ray
+                // stays above its tallest column, else the next column.
+                if (p.y > top) {
+                    let tile_exit = tile_skip_t(origin, dir, brick, t);
+                    if (tile_exit > t) {
+                        t = tile_exit;
+                        lod_scale = select_lod(lod_scale, t + lod_t0);
+                        brick = reinit_brick_dda(origin, dir, t);
+                        pos = origin + dir * t;
+                        t_max = vec3<f32>(
+                            t_max_brick(origin.x, dir.x, brick.x),
+                            t_max_brick(origin.y, dir.y, brick.y),
+                            t_max_brick(origin.z, dir.z, brick.z),
+                        );
+                        if (t > max_t) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                let axis_xz = select(2, 0, t_max.x < t_max.z);
+                let t_face = select(t_max.z, t_max.x, axis_xz == 0);
+                if (t_face >= 1e29) {
+                    return trace_miss(steps, t);
+                }
+                if (axis_xz == 0) {
+                    brick.x += step.x;
+                    t = t_max.x;
+                    t_max.x += t_delta.x;
+                } else {
+                    brick.z += step.z;
+                    t = t_max.z;
+                    t_max.z += t_delta.z;
+                }
+                lod_scale = select_lod(lod_scale, t + lod_t0);
+                pos = origin + dir * t;
+                brick.y = i32(floor(pos.y / BRICK_SIZE));
+                t_max.y = t_max_brick(origin.y, dir.y, brick.y);
+                if (t > max_t) {
+                    break;
+                }
+                continue;
+            }
             if (column_above_terrain(brick, col)) {
                 var handled = false;
                 if (col.x <= col.y && dir.y < -1e-8) {
@@ -896,7 +1053,16 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lo
             let hdr = brick_header(slot);
             var enter = true;
             var start_t = t;
-            if (skip_empty() && aabb_empty(hdr)) {
+            if (lod_scale >= 8) {
+                // Ring 3: one box per brick, no cube DDA.
+                enter = false;
+                if (!aabb_empty(hdr)) {
+                    let hit = brick_box_hit(origin, dir, hdr, t, steps);
+                    if (hit.hit.w >= 0.0) {
+                        return hit;
+                    }
+                }
+            } else if (skip_empty() && aabb_empty(hdr)) {
                 enter = false;
             } else if (skip_canopy() && !aabb_empty(hdr)) {
                 // Snap the fine solid AABB out to this ring's virtual-cube grid:
@@ -1234,7 +1400,102 @@ fn ambient(n: vec3<f32>) -> vec3<f32> {
     return mix(frame.ambient_ground.xyz, frame.ambient_sky.xyz, n.y * 0.5 + 0.5);
 }
 
+/// Albedo of a packed id pair `a | b << 8 | share_a << 16` (brick summary).
+fn summary_mix(word: u32) -> vec3<f32> {
+    let a = block_colors[word & 0xFFu].rgb;
+    let b = block_colors[(word >> 8u) & 0xFFu].rgb;
+    return mix(b, a, f32((word >> 16u) & 0xFFu) / 255.0);
+}
+
+/// Albedo of far hits (ring-3 brick boxes, scale 8; field proxy, scale 0):
+/// colour from the brick summaries in the header (`aabb_min.w` top,
+/// `aabb_max.w` side), so a far pixel costs one or two page probes instead
+/// of cube lookups. Lighting stays in [`shade`] (one `sun_visibility` call
+/// site: a second inlined `trace_world` doubles the shader).
+fn far_albedo(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let n = tr.hit.xyz;
+    let pos = origin + dir * tr.t;
+    let dist = tr.t;
+    let proxy = tr.cell.w == 0;
+    var bp = tr.cell.xyz;
+    if (proxy) {
+        bp = vec3<i32>(tr.cell.x, i32(floor(f32(tr.cell.y) / BRICK_SIZE)), tr.cell.z);
+    }
+    var top_w = 0u;
+    var side_w = 0u;
+    let slot = brick_slot(bp);
+    if (slot >= 0) {
+        let hdr = brick_header(slot);
+        top_w = hdr.aabb_min.w;
+        side_w = hdr.aabb_max.w;
+    }
+    if (top_w == 0u) {
+        // No summary (brick not resident yet): fall back to the cube below.
+        let fine = fine_block(vec3<i32>(floor(pos - n * 0.5)));
+        top_w = fine | (fine << 8u) | (255u << 16u) | (255u << 24u);
+    }
+    let top_c = summary_mix(top_w);
+    let relief = f32(side_w >> 24u) / 255.0;
+    let side_c = select(top_c, summary_mix(side_w), (side_w & 0xFFu) != 0u);
+    let cover = f32(top_w >> 24u) / 255.0;
+    let dy = abs(dir.y);
+    var albedo = top_c;
+    if (n.y > 0.5) {
+        // Stalks lean into view at grazing angles: tops → sides by relief.
+        let crop = mix(top_c, side_c, (1.0 - dy) * relief);
+        if (proxy && cover < 0.98) {
+            // Gaps between plants show the brick below (soil), darkened by
+            // the canopy; the share of plant seen grows at grazing angles.
+            var ground = top_c;
+            let below = brick_slot(bp - vec3<i32>(0, 1, 0));
+            if (below >= 0) {
+                let gw = brick_header(below).aabb_min.w;
+                if (gw != 0u) {
+                    ground = summary_mix(gw);
+                }
+            }
+            let seen = 1.0 - pow(1.0 - cover, 1.0 / max(dy, 0.05));
+            albedo = mix(ground * (1.0 - 0.35 * cover), crop, seen);
+        } else {
+            albedo = crop;
+        }
+    } else {
+        albedo = side_c;
+    }
+    return albedo;
+}
+
+struct Surface {
+    albedo: vec3<f32>,
+    n_shade: vec3<f32>,
+    ao: f32,
+}
+
 fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let far = tr.cell.w == 0 || tr.cell.w >= 8;
+    var surf = Surface(vec3<f32>(0.0), tr.hit.xyz, 1.0);
+    var shadow_scale = tr.cell.w;
+    if (far) {
+        surf.albedo = far_albedo(tr, origin, dir);
+        shadow_scale = select(8, 4, tr.cell.w == 0);
+    } else {
+        surf = near_surface(tr, origin, dir);
+    }
+    let n = tr.hit.xyz;
+    let pos = origin + dir * tr.t;
+    let sun = sun_dir();
+    let ndl = max(dot(surf.n_shade, sun), 0.0);
+    var vis = 0.0;
+    if (ndl > 0.0) {
+        vis = sun_visibility(pos, n, sun, tr.t, shadow_scale);
+    }
+    let direct = frame.sun_color.xyz * ndl * vis;
+    let amb = ambient(surf.n_shade) * surf.ao;
+    return surf.albedo * (direct * mix(0.85, 1.0, surf.ao) + amb);
+}
+
+/// Albedo, shading normal and AO of a fine / 2× / 4× hit.
+fn near_surface(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> Surface {
     var bid = u32(tr.hit.w);
     let n = tr.hit.xyz;
     let ni = vec3<i32>(i32(n.x), i32(n.y), i32(n.z));
@@ -1296,13 +1557,6 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     }
     let n_ramp = n_shade.y > 0.5 && n.y == 0.0;
 
-    let sun = sun_dir();
-    let ndl = max(dot(n_shade, sun), 0.0);
-    var vis = 0.0;
-    if (ndl > 0.0) {
-        vis = sun_visibility(pos, n, sun, dist, scale);
-    }
-
     var ao = 1.0;
     let fine_fade = 1.0 - smoothstep(0.6, 2.5, footprint);
     if (fine_fade > 0.0 && !n_ramp) {
@@ -1318,9 +1572,7 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         ao = ao * macro_ao(pos + n * 0.5, n_shade);
     }
 
-    let direct = frame.sun_color.xyz * ndl * vis;
-    let amb = ambient(n_shade) * ao;
-    return albedo * (direct * mix(0.85, 1.0, ao) + amb);
+    return Surface(albedo, n_shade, ao);
 }
 
 /// Terrain surface blocks (dirt, grass, gravel, soil, track, asphalt).
@@ -1400,6 +1652,18 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
+/// LOD debug tint: 1× none, 2× blue, 4× green, 8× brick boxes orange,
+/// field proxy magenta.
+fn lod_tint(scale: i32) -> vec3<f32> {
+    switch (scale) {
+        case 0: { return vec3<f32>(0.95, 0.15, 0.85); }
+        case 2: { return vec3<f32>(0.2, 0.45, 1.0); }
+        case 4: { return vec3<f32>(0.25, 0.95, 0.3); }
+        case 8: { return vec3<f32>(1.0, 0.55, 0.1); }
+        default: { return vec3<f32>(0.5, 0.5, 0.5); }
+    }
+}
+
 fn heatmap_color(steps: u32) -> vec3<f32> {
     let t = clamp(f32(steps) / max(f32(frame.max_steps), 1.0), 0.0, 1.0);
     // cool (few) → hot (many)
@@ -1468,6 +1732,9 @@ fn march_color(in: VertexOut) -> vec4<f32> {
         color = shade(traced, origin, dir);
         color = apply_haze(color, dir, traced.t);
         color = tonemap(grade(color));
+        if (frame.debug_mode == 2u && traced.cell.w != 1) {
+            color = mix(color, lod_tint(traced.cell.w), 0.45);
+        }
     }
     // Tiny dither so the sky gradient doesn't band in 8-bit.
     let d = hash21(in.clip.xy) - 0.5;

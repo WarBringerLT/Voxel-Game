@@ -25,7 +25,7 @@ pub const MARCH_DEPTH_NEAR: f32 = 1.0;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 288;
+const UNIFORM_SIZE: u64 = 304;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -77,6 +77,67 @@ struct FrameUniforms {
     hq_shadow_range: f32,
     _shadow_pad0: f32,
     _shadow_pad1: f32,
+    /// Far LOD (see [`FarLod`]): x = brick-box ring enter (cubes, 0 = off),
+    /// y = field proxy start (cubes, 0 = off), z = per-column dither of the
+    /// proxy start (fraction), w = reserved.
+    far_lod: [f32; 4],
+}
+
+/// Pixel footprint (cubes per pixel) where whole bricks become one box.
+pub const BRICK_BOX_FOOTPRINT: f32 = 4.0;
+/// Pixel footprint where heightfield-safe columns switch to the field proxy.
+pub const FIELD_PROXY_FOOTPRINT: f32 = 5.0;
+/// Per-column jitter of the proxy start so the switch has no straight edge.
+pub const FIELD_PROXY_DITHER: f32 = 0.08;
+
+/// Far LOD switches (settings "LOD" tab). Both default on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FarLod {
+    /// Ring 3: bricks past ~4 cubes/pixel are one coloured box (no cube DDA).
+    pub brick_boxes: bool,
+    /// Heightfield-safe brick columns (fields, ground) past ~5 cubes/pixel
+    /// are traced as one prism each, coloured from the brick summaries.
+    pub field_proxy: bool,
+    /// Scales both start distances (0.5–2.0, 1 = footprint default).
+    pub distance_scale: f32,
+}
+
+impl Default for FarLod {
+    fn default() -> Self {
+        Self {
+            brick_boxes: true,
+            field_proxy: true,
+            distance_scale: 1.0,
+        }
+    }
+}
+
+impl FarLod {
+    pub const OFF: Self = Self {
+        brick_boxes: false,
+        field_proxy: false,
+        distance_scale: 1.0,
+    };
+
+    /// `(brick_box_enter, proxy_start)` in cubes for a pixel footprint of
+    /// `rad_per_px` radians. Neither starts inside ring 2 (`ring2_enter`).
+    /// `0` ⇒ off.
+    pub fn distances(self, rad_per_px: f32, ring2_enter: f32) -> (f32, f32) {
+        let rpp = rad_per_px.max(1e-6);
+        let scale = self.distance_scale.clamp(0.5, 2.0);
+        let floor = ring2_enter.max(0.0) * 1.25;
+        let boxes = if self.brick_boxes && ring2_enter > 0.0 {
+            (BRICK_BOX_FOOTPRINT / rpp * scale).max(floor)
+        } else {
+            0.0
+        };
+        let proxy = if self.field_proxy {
+            (FIELD_PROXY_FOOTPRINT / rpp * scale).max(floor.max(256.0))
+        } else {
+            0.0
+        };
+        (boxes, proxy)
+    }
 }
 
 /// Golden-hour light rig for the marcher. All colours are **linear** RGB
@@ -166,6 +227,9 @@ pub struct MarchRenderer {
     /// Extra LOD ring scale from the LOD Distance setting (1 = default).
     lod_distance_scale: f32,
     heatmap: bool,
+    /// Tint pixels by LOD ring / proxy (settings "LOD debug tint").
+    lod_debug: bool,
+    far_lod: FarLod,
     skips: SkipFlags,
     lod: LodConfig,
     shadow_technique: ShadowTechnique,
@@ -484,6 +548,8 @@ impl MarchRenderer {
             max_trace: 8192.0,
             lod_distance_scale: 1.0,
             heatmap: false,
+            lod_debug: false,
+            far_lod: FarLod::default(),
             skips: SkipFlags::ALL,
             lod: LodConfig::default(),
             shadow_technique: ShadowTechnique::Cascades,
@@ -707,9 +773,28 @@ impl MarchRenderer {
         self.fov_y.to_degrees()
     }
 
-    /// Scales the primary-ray far clip. `1.0` keeps the current 8192 look.
+    /// Scales the primary-ray far clip. `1.0` keeps the current 8192 look;
+    /// up to 2.0 (16384 cubes ≈ 416 m) now that far LOD keeps it cheap.
     pub fn set_render_distance_scale(&mut self, scale: f32) {
-        self.max_trace = (8192.0 * scale.clamp(0.5, 1.5)).max(256.0);
+        self.max_trace = (8192.0 * scale.clamp(0.5, 2.0)).max(256.0);
+    }
+
+    /// Far LOD switches (brick boxes, field proxy, distance scale).
+    pub fn set_far_lod(&mut self, far: FarLod) {
+        self.far_lod = far;
+    }
+
+    pub fn far_lod(&self) -> FarLod {
+        self.far_lod
+    }
+
+    /// Tints the image by LOD ring (debug view; the heatmap wins when both on).
+    pub fn set_lod_debug(&mut self, on: bool) {
+        self.lod_debug = on;
+    }
+
+    pub fn lod_debug(&self) -> bool {
+        self.lod_debug
     }
 
     /// Scales LOD ring radii without changing the default silhouette at 1.0.
@@ -994,6 +1079,17 @@ impl MarchRenderer {
         let aspect = aspect.max(0.01);
         let tan_half = (self.fov_y * 0.5).tan();
         let v4 = |v: Vec3| [v.x, v.y, v.z, 0.0];
+        let rad_per_px = 2.0 * tan_half / size.1.max(1) as f32;
+        // Unscaled ring 2 enter; LOD Distance scales the result below.
+        let (box_enter, proxy_start) = self
+            .far_lod
+            .distances(rad_per_px, self.lod.gpu_radii().0 * 2.0);
+        // Far LOD also scales with the LOD Distance setting.
+        let far_scale = if self.lod.enabled {
+            self.lod_distance_scale
+        } else {
+            1.0
+        };
 
         let uniforms = FrameUniforms {
             cam_forward: [forward.x, forward.y, forward.z, 0.0],
@@ -1011,7 +1107,7 @@ impl MarchRenderer {
                 light.exposure,
                 self.max_trace,
                 if self.encode_srgb { 1.0 } else { 0.0 },
-                2.0 * tan_half / size.1 as f32,
+                rad_per_px,
             ],
             tan_half_fov_y: tan_half,
             aspect,
@@ -1019,7 +1115,13 @@ impl MarchRenderer {
             fog_end: light.haze_end,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
-            debug_mode: u32::from(self.heatmap),
+            debug_mode: if self.heatmap {
+                1
+            } else if self.lod_debug {
+                2
+            } else {
+                0
+            },
             skip_flags: self.skips.pack(),
             height_origin_bx: grid.origin_bx,
             height_origin_bz: grid.origin_bz,
@@ -1033,6 +1135,12 @@ impl MarchRenderer {
             hq_shadow_range: self.hq_shadow_range,
             _shadow_pad0: 0.0,
             _shadow_pad1: 0.0,
+            far_lod: [
+                box_enter * far_scale,
+                proxy_start * far_scale,
+                FIELD_PROXY_DITHER,
+                0.0,
+            ],
             world_max_y: self.world_max_y,
             page_mask: (self.page_len - 1) as u32,
             tiles_x: grid.tiles_x,

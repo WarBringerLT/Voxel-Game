@@ -11,6 +11,7 @@
 mod drive;
 mod hud;
 mod loading;
+mod lod_shots;
 mod machinery;
 mod map_ui;
 mod menu;
@@ -79,13 +80,33 @@ Options:
   --march-smoke        Fly over a tiny test slab (WP-E06 smoke; not the walkable map)
   --shadow <MODE>      Shadow technique: cascades (default) | ray-taps | off (WP-E10)
   --debris-smoke       Cut ~1k leave-world debris over a slab (WP-E09)
-  --ui-screen <NAME>   Force menu|settings-video|settings-audio|settings-controls|settings-rebind|pause for captures
+  --far-lod <on|off>   Both far LODs (brick boxes + field proxy) for this run
+  --brick-lod <on|off> Far ring 3: distant bricks drawn as one box each
+  --field-proxy <on|off>  Far fields / ground drawn as one surface per column
+  --far-lod-distance <X>  Scale where far LODs start (0.5–2.0, default 1)
+  --lod-tint           Tint pixels by LOD (blue 2×, green 4×, orange boxes,
+                       magenta field proxy)
+  --render-distance <X>   Far clip scale (0.5–2.0; 1 = 208 m)
+  --lod-distance <X>   LOD ring scale (0.5–2.0)
+  --render-scale <X>   Trace at X × window resolution (0.5–1.0)
+  --no-overlay         Hide the F3 perf panel
+  --camera <dx,dy,dz,yaw,pitch>
+                       Free camera: meters from the spawn feet (+X east, +Y
+                       up, +Z north), yaw/pitch in degrees (yaw 0 north, 90
+                       east). Implies --walkable
+  --lod-shots <DIR>    After loading, A/B tour of the far LOD settings over
+                       4 views: PPM per view × config + DIR/lod_report.txt
+                       (ms/frame each), then exit. Implies --walkable
+  --lod-views <LIST>   Only these tour views: eye_north,eye_west,rise_25m,aerial_70m
+  --lod-configs <LIST> Only these tour configs: off,boxes,proxy,both,tint
+                       Settings overrides above are never saved.
+  --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause for captures
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
 
 Main Menu: hover / click, or Up/Down + Enter. Escape / Quit exits.
-Settings: Video, Audio, and Controls. Sliders apply on release. Keys rebind.
+Settings: Video, LOD, Audio, and Controls. Sliders apply on release. Keys rebind.
 
 Walkable controls: after the map loads the window focuses and the mouse locks.
 WASD move, Shift sprint, Space jump, mouse look, M full map (wheel zoom,
@@ -125,6 +146,8 @@ struct Cli {
     shadow: ShadowTechnique,
     debris_smoke: bool,
     ui_screen: UiScreen,
+    /// Launch-argument settings overrides (never saved).
+    overrides: crate::settings::SettingsOverrides,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -132,6 +155,7 @@ enum UiScreen {
     #[default]
     Default,
     SettingsVideo,
+    SettingsLod,
     SettingsAudio,
     SettingsControls,
     SettingsRebind,
@@ -156,6 +180,7 @@ impl Default for Cli {
             shadow: ShadowTechnique::Cascades,
             debris_smoke: false,
             ui_screen: UiScreen::Default,
+            overrides: crate::settings::SettingsOverrides::default(),
         }
     }
 }
@@ -196,20 +221,107 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 })?;
             }
             "--debris-smoke" => cli.debris_smoke = true,
+            "--far-lod" => {
+                let v = args.next().ok_or("--far-lod needs on|off")?;
+                let on = crate::settings::parse_on_off("--far-lod", &v)?;
+                cli.overrides.far_brick_lod = Some(on);
+                cli.overrides.field_proxy = Some(on);
+            }
+            "--brick-lod" => {
+                let v = args.next().ok_or("--brick-lod needs on|off")?;
+                cli.overrides.far_brick_lod =
+                    Some(crate::settings::parse_on_off("--brick-lod", &v)?);
+            }
+            "--field-proxy" => {
+                let v = args.next().ok_or("--field-proxy needs on|off")?;
+                cli.overrides.field_proxy =
+                    Some(crate::settings::parse_on_off("--field-proxy", &v)?);
+            }
+            "--far-lod-distance" => {
+                let v = args.next().ok_or("--far-lod-distance needs a value")?;
+                cli.overrides.far_lod_distance = Some(crate::settings::parse_ranged(
+                    "--far-lod-distance",
+                    &v,
+                    0.5,
+                    2.0,
+                )?);
+            }
+            "--lod-tint" => cli.overrides.lod_debug_tint = Some(true),
+            "--render-distance" => {
+                let v = args.next().ok_or("--render-distance needs a value")?;
+                cli.overrides.render_distance = Some(crate::settings::parse_ranged(
+                    "--render-distance",
+                    &v,
+                    0.5,
+                    2.0,
+                )?);
+            }
+            "--lod-distance" => {
+                let v = args.next().ok_or("--lod-distance needs a value")?;
+                cli.overrides.lod_distance = Some(crate::settings::parse_ranged(
+                    "--lod-distance",
+                    &v,
+                    0.5,
+                    2.0,
+                )?);
+            }
+            "--render-scale" => {
+                let v = args.next().ok_or("--render-scale needs a value")?;
+                cli.overrides.render_scale = Some(crate::settings::parse_ranged(
+                    "--render-scale",
+                    &v,
+                    0.5,
+                    1.0,
+                )?);
+            }
+            "--no-overlay" => cli.overrides.show_overlay = Some(false),
+            "--camera" => {
+                let v = args.next().ok_or("--camera needs dx,dy,dz,yaw,pitch")?;
+                let cam = crate::lod_shots::CameraArg::parse(&v)?;
+                *crate::lod_shots::CAMERA
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(cam);
+                cli.walkable = true;
+            }
+            "--lod-views" => {
+                let v = args.next().ok_or("--lod-views needs a comma list")?;
+                let known: Vec<&str> = crate::lod_shots::VIEWS.iter().map(|v| v.0).collect();
+                let _ = crate::lod_shots::VIEW_FILTER.set(crate::lod_shots::parse_names(
+                    "--lod-views",
+                    &v,
+                    &known,
+                )?);
+            }
+            "--lod-configs" => {
+                let v = args.next().ok_or("--lod-configs needs a comma list")?;
+                let known: Vec<&str> = crate::lod_shots::CONFIGS.iter().map(|c| c.0).collect();
+                let _ = crate::lod_shots::CONFIG_FILTER.set(crate::lod_shots::parse_names(
+                    "--lod-configs",
+                    &v,
+                    &known,
+                )?);
+            }
+            "--lod-shots" => {
+                let dir = args.next().ok_or("--lod-shots needs a folder")?;
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = crate::lod_shots::LOD_SHOTS.set(dir);
+                cli.walkable = true;
+            }
             "--ui-screen" => {
                 let value = args.next().ok_or(
-                    "--ui-screen needs menu|settings-video|settings-audio|settings-controls|settings-rebind|pause",
+                    "--ui-screen needs menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause",
                 )?;
                 cli.ui_screen = match value.as_str() {
                     "menu" => UiScreen::Default,
                     "settings-video" => UiScreen::SettingsVideo,
+                    "settings-lod" => UiScreen::SettingsLod,
                     "settings-audio" => UiScreen::SettingsAudio,
                     "settings-controls" => UiScreen::SettingsControls,
                     "settings-rebind" => UiScreen::SettingsRebind,
                     "pause" => UiScreen::Pause,
                     other => {
                         return Err(format!(
-                            "--ui-screen expected menu|settings-video|settings-audio|settings-controls|settings-rebind|pause, got {other:?}"
+                            "--ui-screen expected menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause, got {other:?}"
                         ));
                     }
                 };
@@ -356,6 +468,16 @@ fn run(cli: Cli) -> ExitCode {
     if cli.march_smoke {
         return run_march_smoke(cli);
     }
+    // Launch-argument overrides apply for this run only and never reach
+    // settings.json (test runs must not clobber the player's settings).
+    let testing = crate::lod_shots::LOD_SHOTS.get().is_some()
+        || crate::lod_shots::camera_override().is_some();
+    if !cli.overrides.is_empty() || testing {
+        crate::settings::NO_SAVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if !cli.overrides.is_empty() {
+        let _ = crate::settings::OVERRIDES.set(cli.overrides.clone());
+    }
     // Default and --walkable share one EventLoop session so pause / settings /
     // mouse lock stay on the same path. --walkable skips the menu.
     let config = app_config_from_cli(&cli, "Voxel-Game");
@@ -366,6 +488,7 @@ fn run(cli: Cli) -> ExitCode {
     }
     let shot = match cli.ui_screen {
         UiScreen::SettingsVideo => crate::menu::MenuShot::SettingsVideo,
+        UiScreen::SettingsLod => crate::menu::MenuShot::SettingsLod,
         UiScreen::SettingsAudio => crate::menu::MenuShot::SettingsAudio,
         UiScreen::SettingsControls => crate::menu::MenuShot::SettingsControls,
         UiScreen::SettingsRebind => crate::menu::MenuShot::SettingsRebind,
