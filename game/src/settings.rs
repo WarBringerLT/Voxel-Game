@@ -395,6 +395,14 @@ fn default_sensitivity() -> f32 {
     1.0
 }
 
+fn default_shadow_distance() -> f32 {
+    1.0
+}
+
+fn default_hq_shadow() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
     pub vsync: bool,
@@ -409,6 +417,12 @@ pub struct GameSettings {
     pub max_fps: u32,
     pub shadow_technique: String,
     pub shadow_quality: String,
+    /// 0.50–2.00. `1.0` is the farther default cascade reach.
+    #[serde(default = "default_shadow_distance")]
+    pub shadow_distance: f32,
+    /// Fine close-shadow range, integer 0..=16. `0` is off. Default 1.
+    #[serde(default = "default_hq_shadow")]
+    pub hq_close_shadow: u32,
     pub show_overlay: bool,
     pub master_volume: f32,
     pub music_volume: f32,
@@ -432,6 +446,8 @@ impl Default for GameSettings {
             max_fps: 0,
             shadow_technique: "cascades".into(),
             shadow_quality: "medium".into(),
+            shadow_distance: 1.0,
+            hq_close_shadow: 1,
             show_overlay: true,
             master_volume: 0.80,
             music_volume: 0.70,
@@ -448,6 +464,8 @@ impl GameSettings {
         self.fov = self.fov.clamp(DEFAULT_FOV, MAX_FOV);
         self.render_distance = self.render_distance.clamp(0.50, 1.50);
         self.lod_distance = self.lod_distance.clamp(0.50, 2.00);
+        self.shadow_distance = snap_step(self.shadow_distance, 0.50, 2.00, 0.05);
+        self.hq_close_shadow = self.hq_close_shadow.min(16);
         self.master_volume = self.master_volume.clamp(0.0, 1.0);
         self.music_volume = self.music_volume.clamp(0.0, 1.0);
         self.sfx_volume = self.sfx_volume.clamp(0.0, 1.0);
@@ -559,6 +577,8 @@ mod tests {
         assert_eq!(s.fov, 70.0);
         assert_eq!(s.render_distance, 1.0);
         assert_eq!(s.lod_distance, 1.0);
+        assert_eq!(s.shadow_distance, 1.0);
+        assert_eq!(s.hq_close_shadow, 1);
         assert_eq!(s.max_fps, 0);
         assert!(s.show_overlay);
         assert_eq!(s.mouse_sensitivity, 1.0);
@@ -592,6 +612,14 @@ mod tests {
         s.clamp();
         assert_eq!(s.fov, MAX_FOV);
         assert_eq!(s.render_distance, 1.50);
+        let mut shadow = GameSettings {
+            shadow_distance: 9.0,
+            hq_close_shadow: 40,
+            ..GameSettings::default()
+        };
+        shadow.clamp();
+        assert_eq!(shadow.shadow_distance, 2.0);
+        assert_eq!(shadow.hq_close_shadow, 16);
         assert_eq!(s.master_volume, 1.0);
     }
 
