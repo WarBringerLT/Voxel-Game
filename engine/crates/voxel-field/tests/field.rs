@@ -138,7 +138,9 @@ fn plough_width_follows_attachment_and_raises_soil() {
                 if cover == Cover::Ploughed {
                     in_width += 1;
                     let top = map.world.max_solid_y(x, zz).unwrap();
-                    assert_eq!(map.world.get(VoxelPos::new(x, top, zz)), ploughed);
+                    // Turned soil, or a lighter clod of subsoil on a crest.
+                    let b = map.world.get(VoxelPos::new(x, top, zz));
+                    assert!(b == ploughed || b == id("dirt"), "top block {b}");
                     if let Some(hy) = harvested_neighbour_y {
                         if top >= hy + 2 {
                             raised += 1;
@@ -218,12 +220,42 @@ fn harrow_needs_plough_and_smooths() {
 }
 
 #[test]
-fn wrong_tool_does_not_plough_growing_crop() {
+fn harrow_skips_standing_crop_but_plough_turns_it_over() {
     let (_map, mut fields) = scanned_map();
     let growing_before = fields.count_cover(Cover::Growing);
-    fields.work_rect(-3810, -3610, -130, 0.0, AttachmentSpec::plough());
-    assert_eq!(fields.count_cover(Cover::Ploughed), 0);
+    fields.work_rect(-3810, -3610, -130, 0.0, AttachmentSpec::harrow());
+    assert_eq!(fields.count_cover(Cover::Harrowed), 0);
     assert_eq!(fields.count_cover(Cover::Growing), growing_before);
+    // Like Farming Simulator, the plough works standing crops into the soil.
+    fields.work_rect(-3810, -3610, -130, 0.0, AttachmentSpec::plough());
+    assert!(fields.count_cover(Cover::Ploughed) > 1_000);
+}
+
+#[test]
+fn restamping_passes_keep_the_field_level() {
+    let (mut map, mut fields) = scanned_map();
+    let (x, z) = (-3660, -130);
+    let base = map.world.max_solid_y(x, z).unwrap();
+    for kind in [
+        voxel_field::AttachmentKind::Plough,
+        voxel_field::AttachmentKind::Seeder,
+        voxel_field::AttachmentKind::Fertilizer,
+        voxel_field::AttachmentKind::Plough,
+        voxel_field::AttachmentKind::Seeder,
+    ] {
+        for dz in -3..=3 {
+            for dx in -3..=3 {
+                fields.apply_tool(x + dx, z + dz, kind, 0.0);
+            }
+        }
+        fields.stamp_all(&mut map.world);
+    }
+    let top = map.world.max_solid_y(x, z).unwrap();
+    assert!(
+        (top - base).abs() <= 1,
+        "sown ground at {top}, stock ground was {base}"
+    );
+    assert_eq!(fields.cover(x, z), Some(Cover::Sown));
 }
 
 #[test]

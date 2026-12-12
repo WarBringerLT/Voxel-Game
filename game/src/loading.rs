@@ -113,6 +113,8 @@ pub struct Loaded {
     pub map_data: Arc<MapData>,
     /// Where the drivable tractor parks.
     pub tractor_spawn: SpawnPose,
+    /// Machinery park: plough, seed drill, sprayer.
+    pub implement_spawns: [SpawnPose; 3],
 }
 
 /// Loads the stored farm, or builds it (and stores it for next time).
@@ -307,6 +309,7 @@ impl Loading {
                         plots: meta.plots,
                     }),
                     tractor_spawn: meta.tractor_spawn,
+                    implement_spawns: meta.implement_spawns,
                 });
             })
             .expect("spawn loader thread");

@@ -54,6 +54,9 @@ pub struct WalkableMapMeta {
     pub plots: PlotLayout,
     /// Where the drivable tractor parks (rear-axle centre on the ground).
     pub tractor_spawn: SpawnPose,
+    /// Machinery park: plough, seed drill, sprayer (axle on the ground,
+    /// drawbars facing north toward the yard's open side).
+    pub implement_spawns: [SpawnPose; 3],
 }
 
 /// Player start: feet on the top face of the surface voxel, facing +Z north.
@@ -372,7 +375,8 @@ impl Yard {
 /// size as the previous farm; sits in the south-east of the larger map.
 const FARMYARD: Yard = Yard {
     x0: 2840,
-    x1: 3880,
+    // East end: the machinery park (plough, seed drill, sprayer).
+    x1: 4320,
     z0: -2760,
     z1: -2040,
     y: 24,
@@ -1998,6 +2002,15 @@ fn build_region(
         yaw_radians: std::f32::consts::FRAC_PI_2,
     };
     let tractor_body = VoxelPos::new(3420, y0 + 60, -2430);
+    let park = |x: f32, z: f32| SpawnPose {
+        position_voxels: [x, (y0 + 1) as f32, z],
+        yaw_radians: 0.0,
+    };
+    let implement_spawns = [
+        park(3950.0, -2560.0),
+        park(4085.0, -2470.0),
+        park(4235.0, -2460.0),
+    ];
     progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
     plant_bushes(&mut world, &f, &p);
@@ -2119,6 +2132,7 @@ fn build_region(
             garage_door,
             plots,
             tractor_spawn,
+            implement_spawns,
         },
     }
 }

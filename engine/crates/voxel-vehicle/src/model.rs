@@ -69,6 +69,9 @@ pub struct VoxelModel {
     pub palette: Vec<Material>,
     /// Model cell that sits at the vehicle reference point.
     pub pivot: [f32; 3],
+    /// Authoring frame offset: `set(x, y, z)` writes cell `(x, y, z) − origin`.
+    /// Parts are authored in their vehicle's frame and stored in a tight grid.
+    origin: [i32; 3],
 }
 
 impl VoxelModel {
@@ -79,7 +82,30 @@ impl VoxelModel {
             cells: vec![0; n],
             palette: vec![Material::opaque([255, 0, 255])],
             pivot,
+            origin: [0; 3],
         }
+    }
+
+    /// A part authored in a vehicle frame: cells `min..max` (half-open) of
+    /// that frame, mesh vertices relative to `hinge` (frame coordinates).
+    pub fn framed(min: [i32; 3], max: [i32; 3], hinge: [f32; 3]) -> Self {
+        let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+        let mut m = Self::new(
+            size,
+            [
+                hinge[0] - min[0] as f32,
+                hinge[1] - min[1] as f32,
+                hinge[2] - min[2] as f32,
+            ],
+        );
+        m.origin = min;
+        m
+    }
+
+    /// Copies the palette of `other` (parts of one vehicle share colours).
+    pub fn with_palette(mut self, other: &VoxelModel) -> Self {
+        self.palette = other.palette.clone();
+        self
     }
 
     /// Adds a material and returns its index.
@@ -95,13 +121,22 @@ impl VoxelModel {
             .then(|| ((z * h + y) * w + x) as usize)
     }
 
+    /// Grid cell (grid coordinates, not the authoring frame).
     pub fn get(&self, x: i32, y: i32, z: i32) -> Mat {
         self.index(x, y, z).map_or(0, |i| self.cells[i])
     }
 
-    /// Writes one cell (outside the grid is ignored).
+    /// Cell at authoring-frame coordinates.
+    pub fn at(&self, x: i32, y: i32, z: i32) -> Mat {
+        let o = self.origin;
+        self.get(x - o[0], y - o[1], z - o[2])
+    }
+
+    /// Writes one cell at authoring-frame coordinates (outside the grid is
+    /// ignored).
     pub fn set(&mut self, x: i32, y: i32, z: i32, m: Mat) {
-        if let Some(i) = self.index(x, y, z) {
+        let o = self.origin;
+        if let Some(i) = self.index(x - o[0], y - o[1], z - o[2]) {
             self.cells[i] = m;
         }
     }
@@ -190,11 +225,53 @@ impl VoxelModel {
                 for x in 0..w / 2 {
                     let m = self.get(x, y, z);
                     if m != 0 {
-                        self.set(w - 1 - x, y, z, m);
+                        let i = self.index(w - 1 - x, y, z).expect("in grid");
+                        self.cells[i] = m;
                     }
                 }
             }
         }
+    }
+
+    /// Mirrors frame cells with `x < 0` onto `x > 0` about the frame's
+    /// `x = 0` plane (cell `x` ↔ `−1 − x`).
+    pub fn mirror_frame_x(&mut self) {
+        let o = self.origin;
+        let [w, h, d] = self.size;
+        for gz in 0..d {
+            for gy in 0..h {
+                for gx in 0..w {
+                    let x = gx + o[0];
+                    if x >= 0 {
+                        continue;
+                    }
+                    let m = self.get(gx, gy, gz);
+                    if m != 0 {
+                        self.set(-1 - x, gy + o[1], gz + o[2], m);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Cylinder along Z.
+    pub fn cylinder_z(&mut self, z0: i32, z1: i32, cx: f32, cy: f32, r: f32, m: Mat) {
+        let (x0, x1) = ((cx - r).floor() as i32, (cx + r).ceil() as i32 + 1);
+        let (y0, y1) = ((cy - r).floor() as i32, (cy + r).ceil() as i32 + 1);
+        self.fill_where([x0, y0, z0], [x1, y1, z1], m, |x, y, _| {
+            (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+        });
+    }
+
+    /// Box with inclusive corners (handier for authoring than half-open).
+    pub fn block(&mut self, a: [i32; 3], b: [i32; 3], m: Mat) {
+        let lo = [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])];
+        let hi = [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])];
+        self.fill(
+            lo,
+            [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1],
+            m,
+        );
     }
 
     pub fn filled_count(&self) -> usize {

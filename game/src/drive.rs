@@ -41,6 +41,8 @@ pub struct Tractor {
     pub look_pitch: f32,
     /// Seconds since the engine started (beacon flash).
     pub beacon_t: f32,
+    /// Pedals for scripted runs (`--play-shots`); used when nobody drives.
+    pub script: Option<DriveInput>,
 }
 
 /// What the driver sees on the HUD.
@@ -68,6 +70,7 @@ impl Tractor {
             look_yaw: 0.0,
             look_pitch: -0.08,
             beacon_t: 0.0,
+            script: None,
         }
     }
 
@@ -136,6 +139,7 @@ impl Tractor {
         step: Option<(&StepContext<'_>, &ControlBinds, f32)>,
         world: &BrickMap,
         dt: f32,
+        load: &voxel_vehicle::TowLoad,
     ) {
         let mut input = DriveInput::default();
         if let Some((step, binds, sensitivity)) = step {
@@ -163,8 +167,13 @@ impl Tractor {
                 self.look_yaw *= 1.0 - (dt * 0.6).min(1.0);
             }
         }
+        if step.is_none()
+            && let Some(script) = self.script
+        {
+            input = script;
+        }
         let was_on = self.state.engine_on;
-        self.state.step(&self.spec, &input, dt, world);
+        self.state.step_towing(&self.spec, &input, dt, world, load);
         if self.state.engine_on != was_on {
             log::info!(
                 "tractor engine {} (fuel {:.1} L)",
@@ -275,6 +284,36 @@ pub fn lerp_state(a: &VehicleState, b: &VehicleState, t: f32) -> VehicleState {
         yaw: l(a.yaw, b.yaw),
         pitch: l(a.pitch, b.pitch),
         roll: l(a.roll, b.roll),
+        steer: l(a.steer, b.steer),
+        rolled: l(a.rolled, b.rolled),
+        ..b.clone()
+    }
+}
+
+/// Interpolates two implement poses for drawing between sim ticks.
+pub fn lerp_implement(
+    a: &voxel_vehicle::ImplementState,
+    b: &voxel_vehicle::ImplementState,
+    t: f32,
+) -> voxel_vehicle::ImplementState {
+    let l = |x: f32, y: f32| x + (y - x) * t;
+    let mut dyaw = b.yaw - a.yaw;
+    if dyaw > std::f32::consts::PI {
+        dyaw -= std::f32::consts::TAU;
+    } else if dyaw < -std::f32::consts::PI {
+        dyaw += std::f32::consts::TAU;
+    }
+    voxel_vehicle::ImplementState {
+        pos: [
+            l(a.pos[0], b.pos[0]),
+            l(a.pos[1], b.pos[1]),
+            l(a.pos[2], b.pos[2]),
+        ],
+        yaw: a.yaw + dyaw * t,
+        pitch: l(a.pitch, b.pitch),
+        roll: l(a.roll, b.roll),
+        fold: l(a.fold, b.fold),
+        rolled: l(a.rolled, b.rolled),
         ..b.clone()
     }
 }

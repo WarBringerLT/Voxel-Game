@@ -53,12 +53,39 @@ pub struct DriveSpec {
     pub fuel_full_lph: f32,
     pub idle_rpm: f32,
     pub max_rpm: f32,
+    /// Drive mass (kg).
+    pub mass_kg: f32,
     /// Highest ground step a wheel climbs (cubes).
     pub max_step: f32,
     /// Driver eye relative to the rear-axle centre (x right, y up, z fwd).
     pub seat_eye: [f32; 3],
     /// Where the driver steps out (vehicle space).
     pub exit_offset: [f32; 3],
+}
+
+/// What a hitched implement asks of the tractor this tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TowLoad {
+    /// Implement mass (kg): accelerating and braking are shared with it.
+    pub mass_kg: f32,
+    /// Speed cap while towing it in its current state (m/s).
+    pub max_speed_ms: f32,
+    /// Soil drag while it works (m/s² at speed), 0 when not working.
+    pub draft_ms2: f32,
+}
+
+impl TowLoad {
+    pub const NONE: Self = Self {
+        mass_kg: 0.0,
+        max_speed_ms: f32::MAX,
+        draft_ms2: 0.0,
+    };
+}
+
+impl Default for TowLoad {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 /// Pedals and wheel for one tick.
@@ -115,6 +142,8 @@ pub struct VehicleState {
     pub bumped: bool,
     /// Accumulated wheel rotation (radians) for wheel animation / HUD.
     pub odometer_m: f32,
+    /// Signed distance rolled (cubes) — wheel spin.
+    pub rolled: f32,
 }
 
 impl VehicleState {
@@ -132,6 +161,7 @@ impl VehicleState {
             gear: Gear::Neutral,
             bumped: false,
             odometer_m: 0.0,
+            rolled: 0.0,
         }
     }
 
@@ -207,8 +237,28 @@ impl VehicleState {
         (self.fuel_l / spec.fuel_capacity_l).clamp(0.0, 1.0)
     }
 
-    /// Advances one fixed tick.
+    /// Advances one fixed tick with nothing hitched.
     pub fn step(&mut self, spec: &DriveSpec, input: &DriveInput, dt: f32, world: &impl SolidWorld) {
+        self.step_towing(spec, input, dt, world, &TowLoad::NONE);
+    }
+
+    /// Advances one fixed tick towing `load`: heavier is slower to speed
+    /// up and to stop, capped at the implement's speed, dragged by soil
+    /// while it works.
+    pub fn step_towing(
+        &mut self,
+        spec: &DriveSpec,
+        input: &DriveInput,
+        dt: f32,
+        world: &impl SolidWorld,
+        load: &TowLoad,
+    ) {
+        let share = spec.mass_kg / (spec.mass_kg + load.mass_kg.max(0.0));
+        let max_fwd = spec.max_forward_ms.min(load.max_speed_ms);
+        let max_rev = spec.max_reverse_ms.min(load.max_speed_ms);
+        let accel = spec.accel_ms2 * share;
+        // Tractor brakes stop the train; extra mass lengthens it less.
+        let brake_k = share.sqrt();
         self.bumped = false;
         if input.toggle_engine {
             if self.engine_on {
@@ -231,26 +281,29 @@ impl VehicleState {
         let mut throttle = 0.0f32;
         let mut speed = v;
         if input.brake {
-            speed = toward_zero(speed, spec.hard_brake_ms2);
+            speed = toward_zero(speed, spec.hard_brake_ms2 * brake_k);
         } else if input.forward && !input.back {
             if v < -0.15 {
-                speed = toward_zero(speed, spec.gentle_brake_ms2);
+                speed = toward_zero(speed, spec.gentle_brake_ms2 * brake_k);
             } else if self.engine_on {
                 throttle = 1.0;
-                let room = (1.0 - v / spec.max_forward_ms).clamp(0.0, 1.0);
-                speed = v + spec.accel_ms2 * (0.25 + 0.75 * room) * dt;
-                speed = speed.min(spec.max_forward_ms);
+                let room = (1.0 - v / max_fwd).clamp(0.0, 1.0);
+                speed = v + accel * (0.25 + 0.75 * room) * dt;
+                if speed > max_fwd {
+                    // Over the cap (just hitched / unfolded): ease down.
+                    speed = (v - spec.gentle_brake_ms2 * dt).max(max_fwd);
+                }
             } else {
                 speed = toward_zero(speed, spec.rolling_ms2);
             }
         } else if input.back && !input.forward {
             if v > 0.15 {
-                speed = toward_zero(speed, spec.gentle_brake_ms2);
+                speed = toward_zero(speed, spec.gentle_brake_ms2 * brake_k);
             } else if self.engine_on {
                 throttle = 0.7;
-                let room = (1.0 + v / spec.max_reverse_ms).clamp(0.0, 1.0);
-                speed = v - spec.accel_ms2 * 0.7 * (0.25 + 0.75 * room) * dt;
-                speed = speed.max(-spec.max_reverse_ms);
+                let room = (1.0 + v / max_rev).clamp(0.0, 1.0);
+                speed = v - accel * 0.7 * (0.25 + 0.75 * room) * dt;
+                speed = speed.max(-max_rev);
             } else {
                 speed = toward_zero(speed, spec.rolling_ms2);
             }
@@ -262,6 +315,11 @@ impl VehicleState {
                     0.0
                 };
             speed = toward_zero(speed, drag);
+        }
+        // Working implements drag in the soil (a plough most of all).
+        if load.draft_ms2 > 0.0 && speed > 0.0 {
+            speed = toward_zero(speed, load.draft_ms2 * (0.3 + speed / max_fwd.max(0.1)));
+            throttle = throttle.max(if input.forward { 1.0 } else { 0.0 });
         }
         // Slopes pull the vehicle (gravity along the pitch), except when
         // braking or stopped with no pedal (parking brake).
@@ -303,11 +361,15 @@ impl VehicleState {
             self.bumped = true;
         }
         self.odometer_m += (self.speed * dt).abs();
+        self.rolled += self.speed / VOXEL_SIZE_M * dt;
 
         // --- engine + fuel ------------------------------------------------
         if self.engine_on {
-            let load = (throttle * (0.4 + 0.6 * (self.speed.abs() / spec.max_forward_ms)))
-                .max(0.12 * (self.speed.abs() / spec.max_forward_ms));
+            let towing = 1.0 + load.mass_kg / spec.mass_kg * 0.5 + load.draft_ms2 * 0.4;
+            let load = ((throttle * (0.4 + 0.6 * (self.speed.abs() / spec.max_forward_ms)))
+                .max(0.12 * (self.speed.abs() / spec.max_forward_ms))
+                * towing)
+                .min(1.0);
             let target = spec.idle_rpm + (spec.max_rpm - spec.idle_rpm) * load.min(1.0);
             self.rpm += (target - self.rpm) * (dt * 4.0).min(1.0);
             let lph = spec.fuel_idle_lph + (spec.fuel_full_lph - spec.fuel_idle_lph) * load;

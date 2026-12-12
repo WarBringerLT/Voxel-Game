@@ -9,7 +9,7 @@ use crate::mesh::{MeshVertex, VoxelMesh};
 
 const SHADER: &str = include_str!("shaders/vehicle.wgsl");
 /// Instances drawn per frame (one uniform slot each).
-pub const MAX_VEHICLE_INSTANCES: usize = 16;
+pub const MAX_VEHICLE_INSTANCES: usize = 96;
 const INSTANCE_STRIDE: u64 = 256;
 
 #[repr(C)]
@@ -57,6 +57,8 @@ pub struct VehicleInstance {
     pub lamps_on: bool,
     /// 0..1 beacon flash phase.
     pub beacon_phase: f32,
+    /// Draw the soft ground contact shadow under this mesh.
+    pub shadow: bool,
 }
 
 pub struct VehicleDrawer {
@@ -284,6 +286,19 @@ impl VehicleDrawer {
         MeshId(self.meshes.len() - 1)
     }
 
+    /// Uploads every part of an articulated vehicle; ids follow its parts.
+    pub fn add_articulated(
+        &mut self,
+        device: &wgpu::Device,
+        parts: &crate::articulated::Articulated,
+    ) -> Vec<MeshId> {
+        parts
+            .parts
+            .iter()
+            .map(|p| self.add_mesh(device, &crate::mesh::build_mesh(&p.model)))
+            .collect()
+    }
+
     /// Draws `instances` over the marched frame into `color` (the march's
     /// scene target, `size` pixels; the frame itself at full resolution).
     /// `depth` is the march depth of this frame.
@@ -377,6 +392,9 @@ impl VehicleDrawer {
         // under each vehicle darkens; then opaque bodies, then glass.
         pass.set_pipeline(&self.glass_pipeline);
         for (i, inst) in instances.iter().take(count).enumerate() {
+            if !inst.shadow {
+                continue;
+            }
             let Some(shadow) = self.shadows.get(inst.mesh.0) else {
                 continue;
             };
@@ -411,4 +429,28 @@ impl VehicleDrawer {
             }
         }
     }
+}
+
+/// Instances for an articulated vehicle at `world` (drive frame → world),
+/// posed by `pose`.
+pub fn articulated_instances(
+    parts: &crate::articulated::Articulated,
+    meshes: &[MeshId],
+    world: glam::Mat4,
+    pose: crate::articulated::PoseInput,
+    lamps_on: bool,
+    beacon_phase: f32,
+) -> Vec<VehicleInstance> {
+    parts
+        .part_matrices(pose)
+        .into_iter()
+        .zip(parts.parts.iter().zip(meshes))
+        .map(|(m, (part, &mesh))| VehicleInstance {
+            mesh,
+            model: (world * m).to_cols_array_2d(),
+            lamps_on,
+            beacon_phase,
+            shadow: part.casts_shadow,
+        })
+        .collect()
 }

@@ -2075,6 +2075,7 @@ dependencies = [
  "bytemuck",
  "env_logger",
  "fontdue",
+ "glam",
  "jpeg-decoder",
  "log",
  "serde",

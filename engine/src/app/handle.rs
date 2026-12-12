@@ -223,6 +223,11 @@ impl AppHandle {
     pub fn capture_next_frame(&self, path: impl Into<String>) {
         *lock(&self.shared.capture_path) = Some(path.into());
     }
+
+    /// True until the render thread has picked up the requested capture.
+    pub fn capture_pending(&self) -> bool {
+        lock(&self.shared.capture_path).is_some()
+    }
 }
 
 /// The latest two simulation snapshots, written by the sim thread and read by

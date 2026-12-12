@@ -295,3 +295,64 @@ pub fn draw_crosshair(ui: &mut UiDraw, screen: (u32, u32), active: bool) {
     );
     ui.arc(c, 0.0, 2.0, 0.0, std::f32::consts::TAU, 12, color);
 }
+
+/// Hitched implement: name, fold state, width, speed limit, keys, work done.
+pub fn draw_implement_hud(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    hud: &crate::machinery::ImplementHud,
+) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let w = 300.0 * k;
+    let line = 22.0 * k;
+    let h = line * 5.0 + 22.0 * k;
+    let x = screen.0 as f32 - w - 24.0 * k;
+    let y = screen.1 as f32 - h - 24.0 * k;
+    ui.rect(x, y, w, h, PANEL);
+    let pad = 12.0 * k;
+    let mut ty = y + pad;
+    ui.text(true, 19.0 * k, x + pad, ty, hud.name, INK);
+    let (status, color) = if hud.working {
+        (hud.effect.to_string(), GREEN)
+    } else if hud.state.starts_with("Folded") {
+        (hud.state.clone(), DIM)
+    } else {
+        (hud.state.clone(), AMBER)
+    };
+    let sw = ui.text_width(false, 15.0 * k, &status);
+    ui.text(
+        false,
+        15.0 * k,
+        x + w - pad - sw,
+        ty + 3.0 * k,
+        &status,
+        color,
+    );
+    ty += line + 4.0 * k;
+    let rows = [
+        format!("Working width  {:.1} m", hud.width_m),
+        format!("Speed limit    {:.0} km/h", hud.limit_kmh),
+        format!(
+            "Worked         {:.2} ha  ({:.0} m²)",
+            hud.worked_ha,
+            hud.worked_ha * 10_000.0
+        ),
+        "X fold / unfold    H detach".to_string(),
+    ];
+    for (i, r) in rows.iter().enumerate() {
+        let c = if i == 3 { DIM } else { INK };
+        ui.text(false, 15.0 * k, x + pad, ty, r, c);
+        ty += line;
+    }
+}
+
+/// Short action notice above the dials ("Plough attached").
+pub fn draw_notice(ui: &mut UiDraw, screen: (u32, u32), text: &str) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let size = 18.0 * k;
+    let w = ui.text_width(true, size, text);
+    let x = screen.0 as f32 * 0.5 - w * 0.5;
+    let y = screen.1 as f32 - 300.0 * k;
+    ui.rect(x - 12.0, y - 7.0, w + 24.0, size + 14.0, PANEL);
+    ui.text(true, size, x, y, text, INK);
+}

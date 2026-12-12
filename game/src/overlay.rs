@@ -80,7 +80,10 @@ pub fn handle_debug_toggles(
 pub struct MarchOverlayRenderer {
     march: MarchRenderer,
     vehicles: voxel_vehicle::VehicleDrawer,
-    tractor_mesh: voxel_vehicle::MeshId,
+    /// Tractor parts and their meshes.
+    tractor: (voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>),
+    /// Implement parts and meshes, in `ImplementKind::ALL` order.
+    implements: Vec<(voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>)>,
     /// Vehicles to draw this frame (set by the session before `render`).
     pending_vehicles: Vec<voxel_vehicle::VehicleInstance>,
     overlay: PerfOverlay,
@@ -114,18 +117,25 @@ impl MarchOverlayRenderer {
         );
         let started = std::time::Instant::now();
         let mut vehicles = voxel_vehicle::VehicleDrawer::new(surface.device, surface.format);
-        let mesh = voxel_vehicle::build_mesh(&voxel_vehicle::tractor_model());
-        let tractor_mesh = vehicles.add_mesh(surface.device, &mesh);
+        let tractor_parts = voxel_vehicle::tractor_parts();
+        let tractor_ids = vehicles.add_articulated(surface.device, &tractor_parts);
+        let implements = voxel_vehicle::ImplementKind::ALL
+            .iter()
+            .map(|&kind| {
+                let (parts, _) = voxel_vehicle::implement(kind);
+                let ids = vehicles.add_articulated(surface.device, &parts);
+                (parts, ids)
+            })
+            .collect();
         log::info!(
-            "tractor mesh: {} vertices, {} triangles ({:.1?})",
-            mesh.vertices.len(),
-            mesh.indices.len() / 3,
+            "machinery meshes (tractor + 3 implements) built in {:.1?}",
             started.elapsed()
         );
         Self {
             march,
             vehicles,
-            tractor_mesh,
+            tractor: (tractor_parts, tractor_ids),
+            implements,
             pending_vehicles: Vec::new(),
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
@@ -150,9 +160,44 @@ impl MarchOverlayRenderer {
         self.march.hud.resident_bricks
     }
 
-    /// Mesh handle of the tractor model.
-    pub fn tractor_mesh(&self) -> voxel_vehicle::MeshId {
-        self.tractor_mesh
+    /// Instances for the tractor and every implement in their poses.
+    pub fn fleet_instances(
+        &self,
+        tractor: &voxel_vehicle::VehicleState,
+        implements: &[voxel_vehicle::ImplementState],
+        lamps_on: bool,
+        beacon_phase: f32,
+    ) -> Vec<voxel_vehicle::VehicleInstance> {
+        let world = glam::Mat4::from_cols_array_2d(&tractor.model_matrix());
+        let mut out = voxel_vehicle::articulated_instances(
+            &self.tractor.0,
+            &self.tractor.1,
+            world,
+            voxel_vehicle::PoseInput {
+                fold: 0.0,
+                rolled: tractor.rolled,
+                steer: tractor.steer,
+            },
+            lamps_on,
+            beacon_phase,
+        );
+        for state in implements {
+            let k = voxel_vehicle::ImplementKind::ALL
+                .iter()
+                .position(|&kind| kind == state.kind)
+                .unwrap_or(0);
+            let (parts, ids) = &self.implements[k];
+            out.extend(voxel_vehicle::articulated_instances(
+                parts,
+                ids,
+                state.matrix(),
+                state.pose(),
+                // Implement lamps light with the tractor when hitched.
+                lamps_on && state.attached,
+                beacon_phase,
+            ));
+        }
+        out
     }
 
     /// Vehicles drawn by the next [`Renderer::render`] call.

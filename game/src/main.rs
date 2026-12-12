@@ -11,6 +11,7 @@
 mod drive;
 mod hud;
 mod loading;
+mod machinery;
 mod map_ui;
 mod menu;
 mod overlay;

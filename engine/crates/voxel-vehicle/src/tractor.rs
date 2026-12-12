@@ -10,6 +10,9 @@
 //! and mirrored.
 
 use crate::model::{Material, VoxelModel};
+
+/// Tractor drive mass (kg) — implements slow it in proportion.
+pub const TRACTOR_MASS_KG: f32 = 5200.0;
 use crate::sim::DriveSpec;
 
 /// Model width (x), height (y), length (z) in cubes.
@@ -47,14 +50,55 @@ pub fn tractor_spec() -> DriveSpec {
         fuel_full_lph: 22.0,
         idle_rpm: 850.0,
         max_rpm: 2300.0,
+        mass_kg: TRACTOR_MASS_KG,
         max_step: 14.0,
         seat_eye: [0.0, 112.0, 5.0],
         exit_offset: [-96.0, 0.0, 30.0],
     }
 }
 
-/// Builds the tractor model (pivot: rear-axle centre on the ground).
+/// Builds the tractor model with its wheels (pivot: rear-axle centre on
+/// the ground). Play uses [`tractor_parts`] (rolling, steering wheels).
 pub fn tractor_model() -> VoxelModel {
+    build_tractor(true).0
+}
+
+/// Model-grid hitch eye (drawbar pin) of the tractor.
+const HITCH_GRID: [f32; 3] = [CX as f32, 22.0, 2.0];
+
+/// Tractor hitch point in the drive frame (rear-axle centre on the ground).
+pub fn tractor_hitch() -> [f32; 3] {
+    [
+        HITCH_GRID[0] - CX as f32,
+        HITCH_GRID[1],
+        HITCH_GRID[2] - REAR_Z,
+    ]
+}
+
+/// Tractor as parts: body, rolling rear wheels, steered rolling front
+/// wheels.
+pub fn tractor_parts() -> crate::articulated::Articulated {
+    use crate::articulated::{Articulated, Part};
+    let (body, wheels) = build_tractor(false);
+    let mut a = Articulated {
+        parts: Vec::new(),
+        origin: [CX as f32, 0.0, REAR_Z],
+    };
+    let hinge = body.pivot;
+    let b = a.push(Part::new("body", body, hinge).shadow());
+    for (name, model, hinge, radius, steers) in wheels {
+        let mut part = Part::new(name, model, hinge).child_of(b).wheel(radius);
+        if steers {
+            part = part.steering();
+        }
+        a.push(part);
+    }
+    a
+}
+
+type WheelPart = (&'static str, VoxelModel, [f32; 3], f32, bool);
+
+fn build_tractor(with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
     let mut m = VoxelModel::new(TRACTOR_SIZE, [CX as f32, 0.0, REAR_Z]);
     let red = m.material(Material::paint([196, 22, 18], 0.55));
     let red_dark = m.material(Material::paint([142, 14, 12], 0.4));
@@ -142,8 +186,29 @@ pub fn tractor_model() -> VoxelModel {
                 },
             );
         };
-    wheel(&mut m, 2, 26, REAR_R, REAR_Z, REAR_R, true);
-    wheel(&mut m, 14, 29, FRONT_R, FRONT_Z, FRONT_R, true);
+    let mut wheel_parts: Vec<WheelPart> = Vec::new();
+    if with_wheels {
+        wheel(&mut m, 2, 26, REAR_R, REAR_Z, REAR_R, true);
+        wheel(&mut m, 14, 29, FRONT_R, FRONT_Z, FRONT_R, true);
+    } else {
+        let w = TRACTOR_SIZE[0];
+        for (name, x0, x1, r, cz, left, steers) in [
+            ("rear_left", 2, 26, REAR_R, REAR_Z, true, false),
+            ("rear_right", w - 26, w - 2, REAR_R, REAR_Z, false, false),
+            ("front_left", 14, 29, FRONT_R, FRONT_Z, true, true),
+            ("front_right", w - 29, w - 14, FRONT_R, FRONT_Z, false, true),
+        ] {
+            let ri = r.ceil() as i32 + 2;
+            let mut wm = VoxelModel::framed(
+                [x0 - 3, 0, cz as i32 - ri],
+                [x1 + 3, (2.0 * r) as i32 + 3, cz as i32 + ri + 1],
+                [(x0 + x1) as f32 * 0.5, r, cz],
+            )
+            .with_palette(&m);
+            wheel(&mut wm, x0, x1, r, cz, r, left);
+            wheel_parts.push((name, wm, [(x0 + x1) as f32 * 0.5, r, cz], r, steers));
+        }
+    }
 
     // Axles.
     m.cylinder_x(26, CX, REAR_R, REAR_Z, 4.0, steel);
@@ -287,6 +352,8 @@ pub fn tractor_model() -> VoxelModel {
     // Rear hitch: lower link + lift arm (left), PTO and top link (centre).
     m.line([46.0, 26.0, 28.0], [44.0, 18.0, 6.0], 1.5, steel);
     m.line([46.0, 46.0, 26.0], [46.0, 30.0, 10.0], 1.2, steel_light);
+    // Lower-link ends and their hook claws.
+    m.fill([42, 15, 4], [5, 5, 4], black);
 
     m.mirror_x_left_to_right();
 
@@ -319,7 +386,12 @@ pub fn tractor_model() -> VoxelModel {
     m.cylinder_x(CX - 3, CX + 3, 30.0, 16.0, 2.5, steel_light);
     m.line([CX as f32, 50.0, 24.0], [CX as f32, 40.0, 4.0], 1.4, steel);
     m.fill([CX - 10, 12, 18], [20, 10, 2], white);
-    m
+    // Swinging drawbar under the PTO with a pin at the hitch point, and a
+    // pick-up hitch hook frame above it.
+    m.fill([CX - 5, 18, -1], [10, 4, 26], steel);
+    m.cylinder_y(17, 27, HITCH_GRID[0], HITCH_GRID[2] + 1.0, 2.0, steel_light);
+    m.fill([CX - 12, 22, 20], [24, 14, 4], black);
+    (m, wheel_parts)
 }
 
 #[cfg(test)]

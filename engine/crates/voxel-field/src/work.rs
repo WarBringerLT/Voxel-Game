@@ -12,6 +12,10 @@ pub enum AttachmentKind {
     Plough,
     Harrow,
     Cultivator,
+    /// Seed drill: ploughed / harrowed soil → sown rows.
+    Seeder,
+    /// Fertilizer spreader / sprayer: marks columns fertilized.
+    Fertilizer,
 }
 
 /// Working width and which cover the tool writes.
@@ -114,7 +118,7 @@ impl FieldMap {
                     continue;
                 }
                 report.touched += 1;
-                if self.apply_tool(ix, iz, spec.kind) {
+                if self.apply_tool(ix, iz, spec.kind, yaw) {
                     report.converted += 1;
                 }
             }
@@ -122,26 +126,87 @@ impl FieldMap {
         report
     }
 
-    fn apply_tool(&mut self, x: i32, z: i32, kind: AttachmentKind) -> bool {
+    /// Applies one tool to one column. `heading` (yaw, 0 = +Z) sets the
+    /// direction of furrows / seed rows.
+    pub fn apply_tool(&mut self, x: i32, z: i32, kind: AttachmentKind, heading: f32) -> bool {
         let Some(cover) = self.cover(x, z) else {
             return false;
         };
+        let along_x = heading.sin().abs() > heading.cos().abs();
         let next = match kind {
             AttachmentKind::None => return false,
+            AttachmentKind::Fertilizer => return self.fertilize(x, z),
+            // Like Farming Simulator: the plough turns any field over,
+            // standing crops included.
             AttachmentKind::Plough => match cover {
-                Cover::Harvested | Cover::Harrowed | Cover::Mud => Cover::Ploughed,
-                _ => return false,
+                Cover::Growing | Cover::Harvested | Cover::Harrowed | Cover::Mud | Cover::Sown => {
+                    Cover::Ploughed
+                }
+                Cover::Ploughed => return false,
             },
             AttachmentKind::Harrow => match cover {
                 Cover::Ploughed | Cover::Mud => Cover::Harrowed,
                 _ => return false,
             },
             AttachmentKind::Cultivator => match cover {
-                Cover::Harvested | Cover::Ploughed | Cover::Mud => Cover::Harrowed,
+                Cover::Harvested | Cover::Ploughed | Cover::Mud | Cover::Sown => Cover::Harrowed,
+                _ => return false,
+            },
+            AttachmentKind::Seeder => match cover {
+                Cover::Ploughed | Cover::Harrowed => Cover::Sown,
                 _ => return false,
             },
         };
-        self.set_cover(x, z, next)
+        self.set_worked(x, z, next, along_x)
+    }
+
+    /// Works the ground swept by a tool bar moving from `prev` to `cur`
+    /// (each the bar's two ends in world XZ). The swept quad is filled, so
+    /// fast passes and turns leave no gaps; a bar that did not move works
+    /// nothing.
+    pub fn work_bar(
+        &mut self,
+        prev: [[f32; 2]; 2],
+        cur: [[f32; 2]; 2],
+        kind: AttachmentKind,
+        heading: f32,
+    ) -> WorkReport {
+        let mut report = WorkReport::default();
+        if kind == AttachmentKind::None {
+            return report;
+        }
+        let quad = [prev[0], prev[1], cur[1], cur[0]];
+        let moved = (cur[0][0] - prev[0][0]).abs()
+            + (cur[0][1] - prev[0][1]).abs()
+            + (cur[1][0] - prev[1][0]).abs()
+            + (cur[1][1] - prev[1][1]).abs();
+        if moved < 1e-3 {
+            return report;
+        }
+        let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in quad {
+            x0 = x0.min(p[0]);
+            z0 = z0.min(p[1]);
+            x1 = x1.max(p[0]);
+            z1 = z1.max(p[1]);
+        }
+        // Huge jumps (teleports) are not a pass.
+        if x1 - x0 > 2000.0 || z1 - z0 > 2000.0 {
+            return report;
+        }
+        for iz in z0.floor() as i32..=z1.ceil() as i32 {
+            for ix in x0.floor() as i32..=x1.ceil() as i32 {
+                let p = [ix as f32 + 0.5, iz as f32 + 0.5];
+                if !in_quad(&quad, p) && !near_segment(cur[0], cur[1], p, 0.75) {
+                    continue;
+                }
+                report.touched += 1;
+                if self.apply_tool(ix, iz, kind, heading) {
+                    report.converted += 1;
+                }
+            }
+        }
+        report
     }
 
     /// Drive a straight pass covering `[x0, x1)` at `z`, useful for tests / demo.
@@ -175,5 +240,105 @@ fn add_report(a: WorkReport, b: WorkReport) -> WorkReport {
     WorkReport {
         touched: a.touched + b.touched,
         converted: a.converted + b.converted,
+    }
+}
+
+/// Point inside a (possibly self-intersecting when turning on the spot)
+/// quad: inside either triangle of its two diagonal splits.
+fn in_quad(q: &[[f32; 2]; 4], p: [f32; 2]) -> bool {
+    in_tri(q[0], q[1], q[2], p)
+        || in_tri(q[0], q[2], q[3], p)
+        || in_tri(q[0], q[1], q[3], p)
+        || in_tri(q[1], q[2], q[3], p)
+}
+
+fn in_tri(a: [f32; 2], b: [f32; 2], c: [f32; 2], p: [f32; 2]) -> bool {
+    let cross = |o: [f32; 2], u: [f32; 2], v: [f32; 2]| {
+        (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])
+    };
+    let d1 = cross(a, b, p);
+    let d2 = cross(b, c, p);
+    let d3 = cross(c, a, p);
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(neg && pos)
+}
+
+fn near_segment(a: [f32; 2], b: [f32; 2], p: [f32; 2], r: f32) -> bool {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let ap = [p[0] - a[0], p[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 > 0.0 {
+        ((ap[0] * ab[0] + ap[1] * ab[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let d = [a[0] + ab[0] * t - p[0], a[1] + ab[1] * t - p[1]];
+    d[0] * d[0] + d[1] * d[1] <= r * r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crop::CropKind;
+
+    fn field(n: i32) -> FieldMap {
+        let mut f = FieldMap::from_builtin();
+        for z in -n..n {
+            for x in -n..n {
+                f.register_column(x, z, CropKind::Wheat, Cover::Growing);
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn bar_sweep_covers_the_swath_without_gaps() {
+        let mut f = field(120);
+        // 40-cube bar across X, moving north 30 cubes in uneven steps.
+        let mut z = -20.0;
+        for step in [3.0, 7.5, 0.5, 11.0, 8.0] {
+            let prev = [[-20.0, z], [20.0, z]];
+            z += step;
+            let cur = [[-20.0, z], [20.0, z]];
+            f.work_bar(prev, cur, AttachmentKind::Plough, 0.0);
+        }
+        for zz in -19..9 {
+            for xx in -19..19 {
+                assert_eq!(f.cover(xx, zz), Some(Cover::Ploughed), "gap at ({xx},{zz})");
+            }
+        }
+        assert_eq!(f.cover(25, 0), Some(Cover::Growing));
+        // Driving north ⇒ furrows along Z.
+        assert!(!f.cell(0, 0).unwrap().rows_along_x);
+    }
+
+    #[test]
+    fn farm_sim_order_plough_seed_fertilize() {
+        let mut f = field(20);
+        // Seeding standing crops does nothing.
+        assert!(!f.apply_tool(0, 0, AttachmentKind::Seeder, 0.0));
+        assert!(f.apply_tool(0, 0, AttachmentKind::Plough, 0.0));
+        assert!(f.apply_tool(0, 0, AttachmentKind::Seeder, 1.57));
+        let c = f.cell(0, 0).unwrap();
+        assert_eq!(c.cover, Cover::Sown);
+        assert!(c.rows_along_x, "rows follow the seeding pass (east)");
+        assert!(f.apply_tool(0, 0, AttachmentKind::Fertilizer, 0.0));
+        assert!(!f.apply_tool(0, 0, AttachmentKind::Fertilizer, 0.0), "once");
+        let c = f.cell(0, 0).unwrap();
+        assert!(c.fertilized && c.cover == Cover::Sown);
+        // Ploughing again keeps the fertilizer, turns the seedbed over.
+        assert!(f.apply_tool(0, 0, AttachmentKind::Plough, 0.0));
+        let c = f.cell(0, 0).unwrap();
+        assert!(c.fertilized && c.cover == Cover::Ploughed);
+        assert_eq!(f.count_fertilized(), 1);
+    }
+
+    #[test]
+    fn stationary_bar_works_nothing() {
+        let mut f = field(20);
+        let bar = [[-10.0, 0.0], [10.0, 0.0]];
+        let r = f.work_bar(bar, bar, AttachmentKind::Plough, 0.0);
+        assert_eq!(r.converted, 0);
     }
 }

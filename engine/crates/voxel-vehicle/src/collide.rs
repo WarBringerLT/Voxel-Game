@@ -87,6 +87,28 @@ pub fn vehicle_boxes(spec: &DriveSpec, state: &VehicleState) -> [YawBox; 2] {
     ]
 }
 
+/// Collision box of an implement (its folded body; booms and wings that
+/// stick out when unfolded are left walk-through).
+pub fn implement_box(
+    spec: &crate::implements::ImplementSpec,
+    state: &crate::implements::ImplementState,
+) -> YawBox {
+    let (s, c) = state.yaw.sin_cos();
+    let fwd = [s, c];
+    let right = [c, -s];
+    let z0 = spec.z_range[0];
+    let z1 = spec.hitch[2] - 20.0;
+    let mid = (z0 + z1) * 0.5;
+    YawBox {
+        center: [state.pos[0] + fwd[0] * mid, state.pos[2] + fwd[1] * mid],
+        fwd,
+        right,
+        half: [spec.half_width_closed, (z1 - z0) * 0.5],
+        y0: state.pos[1] + 6.0,
+        y1: state.pos[1] + spec.height,
+    }
+}
+
 /// The brick world plus vehicle bodies, for player movement.
 pub struct WithVehicles<'a, W: SolidWorld> {
     pub world: &'a W,

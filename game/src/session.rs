@@ -15,7 +15,7 @@ use voxel_march::{CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, uploa
 use voxel_player::PlayerController;
 use voxel_walkable_map::{apply_garage_door, spring_step};
 
-use crate::drive::{Tractor, VehicleHud, lerp_state};
+use crate::drive::{VehicleHud, lerp_state};
 use crate::loading::{Loading, LoadingSnapshot};
 use crate::map_ui::{
     MapData, MapMarkers, MapRenderer, MapView, draw_full_map_overlay, draw_minimap_overlay,
@@ -46,11 +46,14 @@ struct PlaySnapshot {
     map_view: MapView,
     markers: MapMarkers,
     tractor: voxel_vehicle::VehicleState,
+    implements: Vec<voxel_vehicle::ImplementState>,
+    implement_hud: Option<crate::machinery::ImplementHud>,
+    notice: Option<String>,
     tractor_lamps: bool,
     beacon_phase: f32,
     /// Set while driving: gauges to draw.
     vehicle_hud: Option<VehicleHud>,
-    prompt: Option<&'static str>,
+    prompt: Option<String>,
     /// Seconds in play (map pulse).
     time: f32,
 }
@@ -87,8 +90,8 @@ struct WalkablePlay {
     garage_open: f32,
     map_data: Arc<MapData>,
     map_view: MapView,
-    tractor: Tractor,
-    prompt: Option<&'static str>,
+    machinery: crate::machinery::Machinery,
+    prompt: Option<String>,
     time: f32,
 }
 
@@ -172,7 +175,10 @@ impl Simulation for BootSim {
                         garage_open: 0.0,
                         map_data: loaded.map_data,
                         map_view: MapView::default(),
-                        tractor: Tractor::new(loaded.tractor_spawn),
+                        machinery: crate::machinery::Machinery::new(
+                            loaded.tractor_spawn,
+                            &loaded.implement_spawns,
+                        ),
                         prompt: None,
                         time: 0.0,
                     }));
@@ -204,8 +210,8 @@ impl Simulation for BootSim {
                     let esc = step.input.key_pressed(binds.key(BindAction::Pause));
                     if toggle || (esc && play.map_view.open) {
                         map_consumed_esc = esc;
-                        let at = if play.tractor.occupied {
-                            play.tractor.state.pos
+                        let at = if play.machinery.tractor.occupied {
+                            play.machinery.tractor.state.pos
                         } else {
                             play.player.feet_position()
                         };
@@ -266,24 +272,28 @@ impl Simulation for BootSim {
                         step,
                         play.time,
                         &mut play.player,
-                        &mut play.tractor,
+                        &mut play.machinery,
                         &play.world,
+                        &mut play.fields,
                         &mut play.map_view,
                         &play.map_data,
                     );
                     if scripted {
-                        // The tour drives the tractor itself this tick.
-                    } else if play.tractor.occupied {
+                        // The tour drives the machinery itself this tick.
+                    } else if play.machinery.tractor.occupied {
                         let controls = (!play.map_view.open).then_some((step, &binds, sensitivity));
-                        play.tractor.tick(controls, &play.world, step.dt);
-                        if interact && play.tractor.state.speed.abs() < 1.5 {
-                            play.player = play.tractor.exit(&play.world, sensitivity);
+                        play.prompt =
+                            play.machinery
+                                .tick(controls, &play.world, &mut play.fields, step.dt);
+                        if interact && play.machinery.tractor.state.speed.abs() < 1.5 {
+                            play.player = play.machinery.tractor.exit(&play.world, sensitivity);
                         } else if interact {
-                            play.prompt = Some("Slow down to get out");
+                            play.prompt = Some("Slow down to get out".into());
                         }
                     } else {
-                        play.tractor.tick(None, &play.world, step.dt);
-                        let boxes = play.tractor.boxes();
+                        play.machinery
+                            .tick(None, &play.world, &mut play.fields, step.dt);
+                        let boxes = play.machinery.boxes();
                         let solid = voxel_vehicle::WithVehicles {
                             world: &play.world,
                             boxes: &boxes,
@@ -292,21 +302,21 @@ impl Simulation for BootSim {
                         let pose = play.player.camera_pose();
                         let cam = CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch);
                         let f = cam.forward();
-                        if play.tractor.in_reach(pose.eye, [f.x, f.y, f.z]) {
-                            play.prompt = Some("Press F to drive the tractor");
+                        if play.machinery.tractor.in_reach(pose.eye, [f.x, f.y, f.z]) {
+                            play.prompt = Some("Press F to drive the tractor".into());
                             if interact {
-                                play.tractor.enter();
+                                play.machinery.tractor.enter();
                                 play.prompt = None;
                             }
                         }
                     }
-                    let feet = if play.tractor.occupied {
-                        play.tractor.state.pos
+                    let feet = if play.machinery.tractor.occupied {
+                        play.machinery.tractor.state.pos
                     } else {
                         play.player.feet_position()
                     };
                     let b = play.bounds;
-                    let out = !play.tractor.occupied
+                    let out = !play.machinery.tractor.occupied
                         && (feet[0] < b.min.x as f32
                             || feet[0] >= b.max.x as f32
                             || feet[2] < b.min.z as f32
@@ -385,8 +395,8 @@ impl Simulation for BootSim {
             SessionMode::Walkable(play) => {
                 let pose = play.player.camera_pose();
                 let settings = self.settings.lock().map(|s| s.clone()).unwrap_or_default();
-                let camera = if play.tractor.occupied {
-                    play.tractor.camera(&play.world)
+                let camera = if play.machinery.tractor.occupied {
+                    play.machinery.tractor.camera(&play.world)
                 } else {
                     CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch)
                 };
@@ -398,21 +408,33 @@ impl Simulation for BootSim {
                     map_data: Arc::clone(&play.map_data),
                     map_view: play.map_view,
                     markers: MapMarkers {
-                        player: if play.tractor.occupied {
-                            play.tractor.state.pos
+                        player: if play.machinery.tractor.occupied {
+                            play.machinery.tractor.state.pos
                         } else {
                             feet
                         },
                         player_yaw: camera.yaw,
-                        tractor: play.tractor.state.pos,
-                        tractor_yaw: play.tractor.state.yaw,
-                        driving: play.tractor.occupied,
+                        tractor: play.machinery.tractor.state.pos,
+                        tractor_yaw: play.machinery.tractor.state.yaw,
+                        driving: play.machinery.tractor.occupied,
                     },
-                    tractor: play.tractor.state.clone(),
-                    tractor_lamps: play.tractor.state.engine_on,
-                    beacon_phase: play.tractor.beacon_phase(),
-                    vehicle_hud: play.tractor.occupied.then(|| play.tractor.hud()),
-                    prompt: play.prompt,
+                    tractor: play.machinery.tractor.state.clone(),
+                    implements: play
+                        .machinery
+                        .implements
+                        .iter()
+                        .map(|i| i.state.clone())
+                        .collect(),
+                    implement_hud: play.machinery.implement_hud(),
+                    notice: play.machinery.notice.as_ref().map(|n| n.0.clone()),
+                    tractor_lamps: play.machinery.tractor.state.engine_on,
+                    beacon_phase: play.machinery.tractor.beacon_phase(),
+                    vehicle_hud: play
+                        .machinery
+                        .tractor
+                        .occupied
+                        .then(|| play.machinery.tractor.hud()),
+                    prompt: play.prompt.clone(),
                     time: play.time,
                 }))
             }
@@ -458,18 +480,33 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 _ => return,
             };
             // Vehicles, interpolated between the last two sim ticks.
-            let prev_tractor = match frame.sim.previous.as_ref() {
-                SessionSnapshot::Walkable(p) => p.tractor.clone(),
-                _ => play.tractor.clone(),
+            let prev = match frame.sim.previous.as_ref() {
+                SessionSnapshot::Walkable(p) => Some(p.clone()),
+                _ => None,
             };
-            let tractor = lerp_state(&prev_tractor, &play.tractor, frame.sim.alpha);
-            self.walkable
-                .set_vehicles(vec![voxel_vehicle::VehicleInstance {
-                    mesh: self.walkable.tractor_mesh(),
-                    model: tractor.model_matrix(),
-                    lamps_on: play.tractor_lamps,
-                    beacon_phase: play.beacon_phase,
-                }]);
+            let alpha = frame.sim.alpha;
+            let tractor = match &prev {
+                Some(p) => lerp_state(&p.tractor, &play.tractor, alpha),
+                None => play.tractor.clone(),
+            };
+            let implements: Vec<_> = play
+                .implements
+                .iter()
+                .enumerate()
+                .map(
+                    |(k, b)| match prev.as_ref().and_then(|p| p.implements.get(k)) {
+                        Some(a) => crate::drive::lerp_implement(a, b, alpha),
+                        None => b.clone(),
+                    },
+                )
+                .collect();
+            let instances = self.walkable.fleet_instances(
+                &tractor,
+                &implements,
+                play.tractor_lamps,
+                play.beacon_phase,
+            );
+            self.walkable.set_vehicles(instances);
             self.walkable.render(frame);
 
             let screen = (frame.target.width, frame.target.height);
@@ -502,11 +539,17 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 draw_minimap_overlay(&mut self.ui, &t, &play.map_data, &play.markers);
                 if let Some(hud) = &play.vehicle_hud {
                     crate::hud::draw_vehicle_hud(&mut self.ui, screen, hud);
+                    if let Some(imp) = &play.implement_hud {
+                        crate::hud::draw_implement_hud(&mut self.ui, screen, imp);
+                    }
+                    if let Some(n) = &play.notice {
+                        crate::hud::draw_notice(&mut self.ui, screen, n);
+                    }
                 } else {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
                 }
                 if let Some(text) = play.prompt {
-                    crate::hud::draw_prompt(&mut self.ui, screen, text);
+                    crate::hud::draw_prompt(&mut self.ui, screen, &text);
                 }
             }
             if play.pause.open {
@@ -688,6 +731,9 @@ mod tests {
                 driving: false,
             },
             tractor: voxel_vehicle::VehicleState::parked(&spec, [0.0; 3], 0.0),
+            implements: Vec::new(),
+            implement_hud: None,
+            notice: None,
             tractor_lamps: false,
             beacon_phase: 0.0,
             vehicle_hud: None,

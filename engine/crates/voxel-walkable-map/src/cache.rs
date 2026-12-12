@@ -29,7 +29,7 @@ use crate::{MAP_SIZE_X, MAP_SIZE_Z, STOCK_MAP_ID, walkable_solid_table};
 const MAGIC: &[u8; 4] = b"VXWC";
 const FORMAT_VERSION: u32 = 1;
 /// Bump whenever generation output changes for the same seed.
-pub const GENERATOR_VERSION: u32 = 7;
+pub const GENERATOR_VERSION: u32 = 8;
 /// Bricks per compressed chunk.
 const CHUNK_BRICKS: usize = 32_768;
 
@@ -330,6 +330,12 @@ fn write_meta(out: &mut Vec<u8>, m: &WalkableMapMeta) {
         put_f32(out, v);
     }
     put_f32(out, m.tractor_spawn.yaw_radians);
+    for pose in &m.implement_spawns {
+        for v in pose.position_voxels {
+            put_f32(out, v);
+        }
+        put_f32(out, pose.yaw_radians);
+    }
     put_u32(out, m.plots.width);
     put_u32(out, m.plots.height);
     put_u32(out, m.plots.plots.len() as u32);
@@ -392,6 +398,13 @@ fn read_meta(r: &mut Reader<'_>) -> Result<WalkableMapMeta, CacheError> {
         position_voxels: [r.f32()?, r.f32()?, r.f32()?],
         yaw_radians: r.f32()?,
     };
+    let mut implement_spawns = [tractor_spawn; 3];
+    for pose in &mut implement_spawns {
+        *pose = SpawnPose {
+            position_voxels: [r.f32()?, r.f32()?, r.f32()?],
+            yaw_radians: r.f32()?,
+        };
+    }
     let (width, height) = (r.u32()?, r.u32()?);
     let n = r.u32()? as usize;
     let mut plots = Vec::with_capacity(n.min(1 << 16));
@@ -425,6 +438,7 @@ fn read_meta(r: &mut Reader<'_>) -> Result<WalkableMapMeta, CacheError> {
             plots,
         },
         tractor_spawn,
+        implement_spawns,
     })
 }
 
