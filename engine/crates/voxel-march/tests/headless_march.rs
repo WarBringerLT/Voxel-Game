@@ -4,7 +4,7 @@ use std::env;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use voxel_blocks::BlockTable;
@@ -30,6 +30,16 @@ fn vulkan_missing(error: &GpuError) -> bool {
             msg.contains("Vulkan could not be initialised") || msg.contains("no Vulkan adapter")
         }
     }
+}
+
+/// Both GPU tests share one device. libtest runs them together, and two
+/// `poll(Wait)` calls on that device can leave one readback unfinished until
+/// the 30s timeout. Hold this for the whole render and readback.
+fn gpu_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn shared_context() -> Option<&'static GpuContext> {
@@ -76,6 +86,7 @@ fn cpu_trace_finds_ground_block() {
 
 #[test]
 fn gpu_render_centre_pixel_not_sky() {
+    let _gpu = gpu_test_lock();
     let Some(ctx) = shared_context() else {
         return;
     };
@@ -205,6 +216,7 @@ fn gpu_render_centre_pixel_not_sky() {
 /// the image so ground fills the upper half when looking down.
 #[test]
 fn gpu_looking_down_puts_ground_in_lower_fov() {
+    let _gpu = gpu_test_lock();
     let Some(ctx) = shared_context() else {
         return;
     };
