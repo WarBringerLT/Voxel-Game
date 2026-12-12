@@ -196,7 +196,7 @@ pub fn tick(
                 }
                 // (angle from the front, distance) per implement.
                 let (a, d): (f32, f32) = match (k, f) {
-                    (0, _) => (1.25, 470.0),
+                    (0, _) => (2.45, 300.0),
                     (1, _) => (0.75, 430.0),
                     (_, 0) => (0.9, 430.0),
                     _ => (2.5, 560.0),

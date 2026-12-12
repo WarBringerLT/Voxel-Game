@@ -17,6 +17,28 @@ pub enum CropKind {
 }
 
 impl CropKind {
+    /// Crops the seed drill can sow, in the order G cycles them.
+    pub const SEEDS: [CropKind; 6] = [
+        Self::Wheat,
+        Self::Carrot,
+        Self::Potato,
+        Self::Hay,
+        Self::Sugarcane,
+        Self::Sunflower,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Wheat => "Wheat",
+            Self::Carrot => "Carrots",
+            Self::Potato => "Potatoes",
+            Self::Hay => "Grass (hay)",
+            Self::Sugarcane => "Sugarcane",
+            Self::Sunflower => "Sunflowers",
+            Self::Other => "Other",
+        }
+    }
+
     pub const fn from_u8(v: u8) -> Option<Self> {
         match v {
             1 => Some(Self::Wheat),

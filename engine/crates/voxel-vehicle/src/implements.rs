@@ -285,6 +285,9 @@ const PLOUGH_BODIES: [i32; 6] = [215, 179, 143, 107, 71, 35];
 const PLOUGH_SWING: f32 = -0.80;
 /// Lift of the beam when folded (bodies clear the ground).
 const PLOUGH_LIFT: f32 = 30.0;
+/// Depth / transport wheel hub (beam frame, beam lowered) and radius.
+const PLOUGH_WHEEL: [f32; 3] = [14.0, 17.0, -18.0];
+const PLOUGH_WHEEL_R: f32 = 17.0;
 
 fn plough() -> (Articulated, ImplementSpec) {
     // Blue frame, steel bodies, yellow details.
@@ -333,15 +336,23 @@ fn plough() -> (Articulated, ImplementSpec) {
     for (i, &zb) in PLOUGH_BODIES.iter().enumerate() {
         plough_body(&mut beam, &p, zb, i);
     }
-    // Rear: tail plate, castor fork for the depth / transport wheel,
-    // warning board with lamps.
+    // Rear: tail plate, castor arm out behind the beam with the sleeve of
+    // the depth / transport wheel's king pin, warning board with lamps.
     beam.block([-8, 30, 0], [8, 48, 10], p.frame);
-    beam.block([8, 30, 0], [24, 36, 8], p.frame);
-    beam.block([22, 22, 1], [24, 34, 7], p.steel);
-    beam.block([8, 22, 1], [10, 34, 7], p.steel);
+    beam.block([-4, 38, PLOUGH_WHEEL[2] as i32 - 6], [4, 46, 2], p.frame);
+    beam.block(
+        [4, 38, PLOUGH_WHEEL[2] as i32 - 6],
+        [PLOUGH_WHEEL[0] as i32, 46, PLOUGH_WHEEL[2] as i32 + 6],
+        p.frame,
+    );
+    // King-pin sleeve (the wheel's post slides in it: depth setting).
+    beam.cylinder_y(38, 62, PLOUGH_WHEEL[0], PLOUGH_WHEEL[2], 4.5, p.frame_dark);
+    beam.block(
+        [PLOUGH_WHEEL[0] as i32 - 2, 62, PLOUGH_WHEEL[2] as i32 - 2],
+        [PLOUGH_WHEEL[0] as i32 + 2, 66, PLOUGH_WHEEL[2] as i32 + 2],
+        p.accent,
+    );
     warning_board(&mut beam, &p, -9, 9, 50, 58, 1, true);
-    // Name plate on the beam side.
-    beam.block([-7, 38, 180], [-7, 42, 214], p.accent);
     let b = a.push(
         Part::new("beam", beam, piv)
             .child_of(0)
@@ -362,13 +373,56 @@ fn plough() -> (Articulated, ImplementSpec) {
                 1.0,
             ),
     );
-    // Depth / transport wheel in the castor fork.
-    let mut w = part_grid([9, -1, -20], [24, 46, 26], [16.0, 22.0, 4.0], &pal);
-    wheel(&mut w, &p, 10, 22, 22.0, 4.0, 22.0, false);
+    // Depth / transport wheel on a castor fork behind the beam. It castors
+    // straight while the beam swings out (counter-turn) and stays on the
+    // ground while the beam lifts (its post slides up the sleeve), so it
+    // carries the plough's tail in transport and sets depth at work.
+    let (wx, wy, wz) = (PLOUGH_WHEEL[0], PLOUGH_WHEEL[1], PLOUGH_WHEEL[2]);
+    let r = PLOUGH_WHEEL_R;
+    let mut w = part_grid(
+        [wx as i32 - 12, -1, wz as i32 - r as i32 - 2],
+        [wx as i32 + 13, 76, wz as i32 + r as i32 + 3],
+        PLOUGH_WHEEL,
+        &pal,
+    );
+    wheel(&mut w, &p, wx as i32 - 5, wx as i32 + 5, wy, wz, r, true);
+    // Fork legs, crown and the post up into the sleeve.
+    for side in [-1.0f32, 1.0] {
+        let lx = wx + side * 8.0;
+        w.line(
+            [lx, wy, wz],
+            [lx, wy + r + 3.0, wz + 4.0],
+            1.4,
+            p.frame_dark,
+        );
+        w.cylinder_x(lx as i32 - 1, lx as i32 + 2, wy, wz, 2.6, p.steel);
+    }
+    w.block(
+        [wx as i32 - 9, wy as i32 + r as i32 + 2, wz as i32 + 1],
+        [wx as i32 + 10, wy as i32 + r as i32 + 5, wz as i32 + 7],
+        p.frame_dark,
+    );
+    w.cylinder_y(wy as i32 + r as i32 + 4, 74, wx, wz, 2.8, p.polished);
     a.push(
-        Part::new("wheel", w, [16.0, 22.0, 4.0])
+        Part::new("wheel", w, PLOUGH_WHEEL)
             .child_of(b)
-            .wheel(22.0),
+            .stage(
+                Motion::RotY {
+                    closed: 0.0,
+                    open: -PLOUGH_SWING,
+                },
+                0.0,
+                0.6,
+            )
+            .stage(
+                Motion::Move {
+                    closed: [0.0, -PLOUGH_LIFT, 0.0],
+                    open: [0.0; 3],
+                },
+                0.6,
+                1.0,
+            )
+            .wheel(r),
     );
 
     let spec = ImplementSpec {
@@ -388,9 +442,9 @@ fn plough() -> (Articulated, ImplementSpec) {
         tool_part: b,
         half_width_closed: 30.0,
         half_width_open: 95.0,
-        z_range: [-10.0, 305.0],
+        z_range: [-37.0, 305.0],
         height: 92.0,
-        wheel_radius: 22.0,
+        wheel_radius: PLOUGH_WHEEL_R,
     };
     (a, spec)
 }
@@ -1150,18 +1204,32 @@ impl ImplementState {
         spec.half_width_closed + (spec.half_width_open - spec.half_width_closed) * self.fold
     }
 
-    /// World points around the body that must stay out of walls.
-    pub fn body_samples(&self, spec: &ImplementSpec) -> Vec<[f32; 3]> {
-        let hw = spec.half_width_closed;
-        let (z0, z1) = (spec.z_range[0] + 6.0, spec.hitch[2] - 30.0);
+    /// World points around the body that must stay out of walls: the
+    /// corners and centre of every posed part box, at frame height (34 and
+    /// 70 cubes above the wheels' ground). Parts that only reach into the
+    /// soil (shares, coulters) have no samples.
+    pub fn body_samples(&self, parts: &Articulated) -> Vec<[f32; 3]> {
         let mut out = Vec::new();
-        for y in [34.0, 70.0] {
-            for x in [-hw, 0.0, hw] {
-                for z in [z0, (z0 + z1) * 0.5, z1] {
-                    if x == 0.0 && z != z0 {
-                        continue;
-                    }
-                    out.push(self.to_world([x, y, z]));
+        for b in crate::collide::implement_boxes(parts, self) {
+            for h in [34.0, 70.0] {
+                let y = self.pos[1] + h;
+                if y < b.y0 || y >= b.y1 {
+                    continue;
+                }
+                for (sr, sf) in [
+                    (-1.0, -1.0),
+                    (1.0, -1.0),
+                    (-1.0, 1.0),
+                    (1.0, 1.0),
+                    (0.0, 0.0),
+                ] {
+                    let r = sr * (b.half[0] - 1.0).max(0.0);
+                    let f = sf * (b.half[1] - 1.0).max(0.0);
+                    out.push([
+                        b.center[0] + b.right[0] * r + b.fwd[0] * f,
+                        y,
+                        b.center[1] + b.right[1] * r + b.fwd[1] * f,
+                    ]);
                 }
             }
         }
@@ -1169,8 +1237,8 @@ impl ImplementState {
     }
 
     /// Body sample points inside solid cubes.
-    pub fn body_hits(&self, spec: &ImplementSpec, world: &impl SolidWorld) -> usize {
-        self.body_samples(spec)
+    pub fn body_hits(&self, parts: &Articulated, world: &impl SolidWorld) -> usize {
+        self.body_samples(parts)
             .into_iter()
             .filter(|w| {
                 world.is_solid_at(VoxelPos::new(
@@ -1199,6 +1267,56 @@ fn wrap(a: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+
+    /// Collision follows the fold: the unfolded plough's swung tail is
+    /// inside its boxes, the folded one's boxes stay narrow, and the
+    /// castor wheel points along the plough in both poses.
+    #[test]
+    fn plough_boxes_and_wheel_follow_the_fold() {
+        let (parts, spec) = implement(ImplementKind::Plough);
+        let mut st = ImplementState::parked(ImplementKind::Plough, [0.0, 0.0, 0.0], 0.0);
+        let tail = [0.0, 40.0, 5.0];
+        let beam = spec.tool_part;
+        let span = |st: &ImplementState| {
+            let boxes = crate::collide::implement_boxes(&parts, st);
+            let w = st.to_world(parts.posed_point(beam, tail, st.pose()));
+            let inside = boxes.iter().any(|b| b.contains(w));
+            let max_x = boxes
+                .iter()
+                .map(|b| b.center[0] + b.half[0] * b.right[0].abs() + b.half[1] * b.fwd[0].abs())
+                .fold(f32::MIN, f32::max);
+            (inside, max_x, w)
+        };
+        let (inside, closed_x, _) = span(&st);
+        assert!(inside, "folded tail outside the boxes");
+        st.fold = 1.0;
+        st.fold_target = 1.0;
+        let (inside, open_x, tail_w) = span(&st);
+        assert!(inside, "unfolded tail {tail_w:?} outside the boxes");
+        assert!(
+            open_x > closed_x + 60.0,
+            "open {open_x} vs closed {closed_x}"
+        );
+        // Castor wheel axle stays across the travel direction.
+        let wheel = parts.parts.iter().position(|p| p.name == "wheel").unwrap();
+        for fold in [0.0, 1.0] {
+            let pose = PoseInput {
+                fold,
+                rolled: 0.0,
+                steer: 0.0,
+            };
+            let d = parts.deltas(pose)[wheel];
+            let axle = d.transform_vector3(Vec3::X);
+            assert!(axle.x > 0.99, "wheel axle {axle:?} at fold {fold}");
+            // Tyre bottom stays on the ground (frame y 0).
+            let hub = parts.posed_point(wheel, PLOUGH_WHEEL, pose);
+            assert!(
+                (hub[1] - PLOUGH_WHEEL_R).abs() < 1.5,
+                "hub {hub:?} at fold {fold}"
+            );
+        }
+    }
+
     use super::*;
     use crate::mesh::build_mesh;
 

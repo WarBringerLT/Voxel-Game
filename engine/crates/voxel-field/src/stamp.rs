@@ -165,6 +165,33 @@ fn clear_flora(world: &mut BrickMap, palette: &CropPalette, x: i32, z: i32, top:
     }
 }
 
+/// Fills a standing crop column that the stock map left hollow under its
+/// head: the air between the soil and the lowest crop cube becomes that
+/// cube (the stalk collar). Columns without a plant, or already full, are
+/// left alone. Returns the cubes written.
+pub fn fill_hollow_stalk(world: &mut BrickMap, palette: &CropPalette, x: i32, z: i32) -> usize {
+    let Some(top) = world.max_solid_y(x, z) else {
+        return 0;
+    };
+    let mut lowest = None;
+    for y in (top + 1)..=(top + 48) {
+        let id = world.get(VoxelPos::new(x, y, z));
+        if id != AIR {
+            if palette.is_crop(id) {
+                lowest = Some((y, id));
+            }
+            break;
+        }
+    }
+    let Some((y1, stalk)) = lowest else {
+        return 0;
+    };
+    for y in (top + 1)..y1 {
+        world.set(VoxelPos::new(x, y, z), stalk);
+    }
+    (y1 - top - 1).max(0) as usize
+}
+
 fn is_residue_id(palette: &CropPalette, id: voxel_blocks::BlockId) -> bool {
     palette.crops.iter().any(|(b, _)| *b == id) || matches!(id, 2 | 3 | 12 | 13 | 20 | 21 | 23 | 24)
 }

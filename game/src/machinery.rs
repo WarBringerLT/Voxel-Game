@@ -12,7 +12,7 @@ use voxel_engine::app::StepContext;
 use voxel_field::{AttachmentKind, FieldMap};
 use voxel_vehicle::{
     Articulated, ImplementKind, ImplementSpec, ImplementState, ToolEffect, TowLoad, YawBox,
-    implement, implement_box,
+    implement, implement_boxes,
 };
 use voxel_walkable_map::SpawnPose;
 
@@ -43,6 +43,8 @@ pub struct Machinery {
     pub notice: Option<(String, f32)>,
     /// Parking spot of each implement (machinery park).
     pub parks: Vec<SpawnPose>,
+    /// What the seed drill sows (G cycles).
+    pub seed: voxel_field::CropKind,
 }
 
 /// Implement status for the HUD.
@@ -55,6 +57,8 @@ pub struct ImplementHud {
     pub limit_kmh: f32,
     pub worked_ha: f32,
     pub effect: &'static str,
+    /// Seed drill only: the crop it sows.
+    pub seed: Option<&'static str>,
 }
 
 impl Machinery {
@@ -77,6 +81,7 @@ impl Machinery {
             parts,
             notice: None,
             parks: implement_spawns.to_vec(),
+            seed: voxel_field::CropKind::Wheat,
         }
     }
 
@@ -140,8 +145,8 @@ impl Machinery {
     /// Collision boxes for the player (tractor + implements).
     pub fn boxes(&self) -> Vec<YawBox> {
         let mut out: Vec<YawBox> = self.tractor.boxes().to_vec();
-        for i in &self.implements {
-            out.push(implement_box(&i.spec, &i.state));
+        for (i, parts) in self.implements.iter().zip(&self.parts) {
+            out.extend(implement_boxes(parts, &i.state));
         }
         out
     }
@@ -205,6 +210,18 @@ impl Machinery {
                     None => self.notice("Nothing attached to fold"),
                 }
             }
+            // G: seed type, while the seed drill is on.
+            if step.input.key_pressed(binds.key(BindAction::SeedType)) {
+                match self.hitched() {
+                    Some(k) if self.implements[k].spec.kind == ImplementKind::Seeder => {
+                        let seeds = voxel_field::CropKind::SEEDS;
+                        let at = seeds.iter().position(|&c| c == self.seed).unwrap_or(0);
+                        self.seed = seeds[(at + 1) % seeds.len()];
+                        self.notice(format!("Seed drill: {}", self.seed.label()));
+                    }
+                    _ => self.notice("Attach the seed drill to choose seed"),
+                }
+            }
             if self.hitched().is_none()
                 && let Some((k, d)) = self.nearest_unhitched()
             {
@@ -237,11 +254,12 @@ impl Machinery {
         if let Some(k) = hitched {
             let hitch = self.hitch_world();
             let yaw = self.tractor.state.yaw;
+            let parts = &self.parts[k];
             let i = &mut self.implements[k];
             let before = i.state.clone();
-            let hits = before.body_hits(&i.spec, world);
+            let hits = before.body_hits(parts, world);
             i.state.follow(&i.spec, hitch, yaw, world, dt);
-            if i.state.body_hits(&i.spec, world) > hits {
+            if i.state.body_hits(parts, world) > hits {
                 // The implement would go into a wall: the whole train stops.
                 let fuel = self.tractor.state.fuel_l;
                 self.tractor.state = tractor_before;
@@ -272,7 +290,10 @@ impl Machinery {
                         ToolEffect::Seed => AttachmentKind::Seeder,
                         ToolEffect::Fertilize => AttachmentKind::Fertilizer,
                     };
+                    let seed = (kind == AttachmentKind::Seeder).then_some(self.seed);
+                    fields.set_seed_crop(seed);
                     let report = fields.work_bar(last, bar, kind, i.state.yaw);
+                    fields.set_seed_crop(None);
                     i.worked_ha += report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
                 }
                 i.state.last_bar = Some(bar);
@@ -315,6 +336,7 @@ impl Machinery {
                 i.spec.max_kmh_closed
             },
             worked_ha: i.worked_ha,
+            seed: (i.spec.kind == ImplementKind::Seeder).then(|| self.seed.label()),
             effect: match i.spec.kind.effect() {
                 ToolEffect::Plough => "Ploughing",
                 ToolEffect::Seed => "Sowing",

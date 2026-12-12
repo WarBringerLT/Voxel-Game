@@ -21,7 +21,7 @@ mod sim;
 mod tractor;
 
 pub use articulated::{Articulated, Joint, Motion, Part, PoseInput, Stage};
-pub use collide::{WithVehicles, YawBox, implement_box, vehicle_boxes};
+pub use collide::{WithVehicles, YawBox, implement_boxes, vehicle_boxes};
 pub use draw::{
     MAX_VEHICLE_INSTANCES, MeshId, VehicleDrawer, VehicleInstance, articulated_instances,
 };

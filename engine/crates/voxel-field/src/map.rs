@@ -142,6 +142,16 @@ pub struct FieldMap {
     tiles: HashMap<(i32, i32), Box<Tile>>,
     len: usize,
     dirty: VecDeque<(i32, i32)>,
+    /// Tiles whose standing crop gets its hollow interior filled before
+    /// the next stamps (see [`FieldMap::stamp_budgeted`]).
+    fill_queue: VecDeque<(i32, i32)>,
+    /// Tiles already queued or filled (fill is permanent, so once is enough).
+    filled: std::collections::HashSet<(i32, i32)>,
+    /// Last tile that queued its neighbourhood (skips repeat lookups while a
+    /// tool works one tile).
+    last_fill_tile: Option<(i32, i32)>,
+    /// What the seed drill sows (`None`: keep each column's crop).
+    seed: Option<CropKind>,
     palette: CropPalette,
 }
 
@@ -161,6 +171,10 @@ impl FieldMap {
             tiles: HashMap::new(),
             len: 0,
             dirty: VecDeque::new(),
+            fill_queue: VecDeque::new(),
+            filled: std::collections::HashSet::new(),
+            last_fill_tile: None,
+            seed: None,
             palette,
         }
     }
@@ -421,6 +435,7 @@ impl FieldMap {
         }
         tile.meta[i] = (m & (7 | FERTILIZED | ROWS_ALONG_X)) | ((cover as u8) << 3);
         self.dirty.push_back((x, z));
+        self.queue_fill_around(key);
         true
     }
 
@@ -438,6 +453,7 @@ impl FieldMap {
         let dir = if rows_along_x { ROWS_ALONG_X } else { 0 };
         tile.meta[i] = (m & (7 | FERTILIZED)) | dir | ((cover as u8) << 3);
         self.dirty.push_back((x, z));
+        self.queue_fill_around(key);
         true
     }
 
@@ -475,8 +491,74 @@ impl FieldMap {
         }
     }
 
+    /// Queues the tile `key` and its 8 neighbours for a hollow fill.
+    ///
+    /// The stock map leaves tall crops hollow under their heads deep inside
+    /// a field (rays skip the empty bricks). Once a column nearby is worked
+    /// or harvested that interior faces the open, so every standing-crop
+    /// column within one tile (16–32 cubes) gets its full stalk back first.
+    fn queue_fill_around(&mut self, key: (i32, i32)) {
+        if self.last_fill_tile == Some(key) {
+            return;
+        }
+        self.last_fill_tile = Some(key);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let k = (key.0 + dx, key.1 + dz);
+                if self.tiles.contains_key(&k) && self.filled.insert(k) {
+                    self.fill_queue.push_back(k);
+                }
+            }
+        }
+    }
+
+    /// Sets what seeding passes sow from now on (`None` keeps each
+    /// column's own crop).
+    pub fn set_seed_crop(&mut self, crop: Option<CropKind>) {
+        self.seed = crop;
+    }
+
+    pub fn seed_crop(&self) -> Option<CropKind> {
+        self.seed
+    }
+
+    /// Tiles waiting for a hollow fill.
+    pub fn fill_pending(&self) -> usize {
+        self.fill_queue.len()
+    }
+
+    /// Fills the hollow stalks of every standing-crop column in tile `key`.
+    /// Returns the cubes written.
+    fn fill_tile(&self, world: &mut BrickMap, key: (i32, i32)) -> usize {
+        let Some(tile) = self.tiles.get(&key) else {
+            return 0;
+        };
+        let mut written = 0;
+        for i in 0..TILE_COLS {
+            let m = tile.meta[i];
+            if m == 0 || (m >> 3) & 7 != Cover::Growing as u8 {
+                continue;
+            }
+            let x = key.0 * TILE + i as i32 % TILE;
+            let z = key.1 * TILE + i as i32 / TILE;
+            written += crate::stamp::fill_hollow_stalk(world, &self.palette, x, z);
+        }
+        written
+    }
+
     /// Stamp up to `budget.max_columns` dirty field columns into `world`.
+    ///
+    /// Pending hollow fills run first (at least one tile per call, more for
+    /// bigger budgets), so a freshly worked edge never shows the empty
+    /// interior of the crop beside it.
     pub fn stamp_budgeted(&mut self, world: &mut BrickMap, budget: StampBudget) -> StampStats {
+        let fill_tiles = (budget.max_columns / 64).max(1);
+        for _ in 0..fill_tiles {
+            let Some(key) = self.fill_queue.pop_front() else {
+                break;
+            };
+            self.fill_tile(world, key);
+        }
         let mut stamped = 0;
         while stamped < budget.max_columns {
             let Some((x, z)) = self.dirty.pop_front() else {
@@ -504,7 +586,8 @@ impl FieldMap {
         loop {
             let stats = self.stamp_budgeted(world, StampBudget { max_columns: 4096 });
             total += stats.stamped;
-            if stats.remaining == 0 || stats.stamped == 0 {
+            let fills = !self.fill_queue.is_empty();
+            if (stats.remaining == 0 || stats.stamped == 0) && !fills {
                 return StampStats {
                     stamped: total,
                     remaining: stats.remaining,

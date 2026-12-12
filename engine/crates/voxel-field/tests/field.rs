@@ -480,3 +480,82 @@ fn idle_stamp_is_empty() {
     assert_eq!(stats.stamped, 0);
     assert_eq!(world.dirty_count(), 1); // the initial set
 }
+
+/// Air cubes between the soil and the lowest crop cube of a column (the
+/// hollow the stock map leaves inside tall fields), or `None` without crop.
+fn stalk_gap(map: &WalkableMap, fields: &FieldMap, x: i32, z: i32) -> Option<i32> {
+    let top = map.world.max_solid_y(x, z)?;
+    for y in (top + 1)..=(top + 48) {
+        let id = map.world.get(VoxelPos::new(x, y, z));
+        if id != 0 {
+            return fields.palette().is_crop(id).then_some(y - top - 1);
+        }
+    }
+    None
+}
+
+#[test]
+fn working_beside_a_hollow_crop_fills_its_stalks() {
+    let (mut map, mut fields) = scanned_map();
+    // A hollow standing column deep in the sugarcane plot.
+    let mut found = None;
+    'search: for z in (-500..240).step_by(7) {
+        for x in (-4000..-3300).step_by(7) {
+            if fields.cover(x, z) == Some(Cover::Growing)
+                && stalk_gap(&map, &fields, x, z).is_some_and(|g| g >= 8)
+            {
+                found = Some((x, z));
+                break 'search;
+            }
+        }
+    }
+    let (x, z) = found.expect("the stock plot has hollow interior stalks");
+    // Plough a strip right beside it: the interior now faces the open.
+    for dz in -20..=20 {
+        for dx in 3..8 {
+            fields.set_worked(x + dx, z + dz, Cover::Ploughed, false);
+        }
+    }
+    fields.stamp_all(&mut map.world);
+    assert_eq!(fields.fill_pending(), 0);
+    // Every standing column within a tile of the strip is full again.
+    let mut checked = 0;
+    for dz in -16..=16 {
+        for dx in -16..3 {
+            let (cx, cz) = (x + dx, z + dz);
+            if fields.cover(cx, cz) != Some(Cover::Growing) {
+                continue;
+            }
+            if let Some(gap) = stalk_gap(&map, &fields, cx, cz) {
+                assert_eq!(gap, 0, "hollow stalk left at ({cx}, {cz})");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 50, "only {checked} crop columns checked");
+}
+
+#[test]
+fn seeding_sets_the_chosen_crop_so_one_field_can_mix_crops() {
+    let (_, mut fields) = scanned_map();
+    let ((x, z), cell) = fields
+        .iter_cells()
+        .find(|(_, c)| c.cover == Cover::Growing && c.crop != CropKind::Carrot)
+        .expect("a standing field column");
+    let before = cell.crop;
+    for (dx, crop) in [(0, Some(CropKind::Carrot)), (1, None)] {
+        let cx = x + dx;
+        if fields.cover(cx, z) != Some(Cover::Growing) {
+            continue;
+        }
+        fields.apply_tool(cx, z, voxel_field::AttachmentKind::Plough, 0.0);
+        fields.set_seed_crop(crop);
+        assert!(fields.apply_tool(cx, z, voxel_field::AttachmentKind::Seeder, 0.0));
+        fields.set_seed_crop(None);
+    }
+    assert_eq!(fields.cell(x, z).unwrap().crop, CropKind::Carrot);
+    assert_eq!(fields.cover(x, z), Some(Cover::Sown));
+    if let Some(next) = fields.cell(x + 1, z).filter(|c| c.cover == Cover::Sown) {
+        assert_eq!(next.crop, before, "no seed choice keeps the column's crop");
+    }
+}

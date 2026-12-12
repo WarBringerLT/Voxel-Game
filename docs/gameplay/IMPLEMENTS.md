@@ -21,6 +21,25 @@ nothing is automatic.
 
 Order like Farming Simulator: plough (or cultivate) → sow → fertilize.
 
+The seed drill sows the crop chosen with **G**; each sown column stores
+it, so a field can be split between crops. Stock fields are generated with
+one crop, stage and row direction per physical field (layout keys that
+touch inside a field are merged).
+
+## Standing crop next to worked ground
+
+Tall stock crops are hollow under their heads deep inside a field (ray
+marching skips the empty bricks). When a column is worked or harvested,
+its 16 × 16 tile and the 8 around it are queued; before the next stamps,
+every standing column there gets its full stalk back, so a fresh edge
+never shows the empty interior. Each tile is filled once.
+
+## Collision
+
+Implement collision is one yaw box per posed part (a swung plough beam
+gets a diagonal box, unfolded wings their own), sized to the part's
+cubes; the same boxes give the wall-check samples while towing.
+
 ## Towing model
 
 - Implements are trailers: the axle is pulled toward the hitch at drawbar
