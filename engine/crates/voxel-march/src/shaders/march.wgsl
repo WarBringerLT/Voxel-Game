@@ -1219,7 +1219,8 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 
 /// Terrain surface blocks (dirt, grass, gravel, soil, track, asphalt).
 fn is_ground_block(id: u32) -> bool {
-    return id == 1u || id == 2u || id == 7u || id == 14u || id == 16u || id == 27u;
+    return id == 1u || id == 2u || id == 7u || id == 14u || id == 16u || id == 27u
+        || id == 30u || id == 31u || id == 32u;
 }
 
 /// Block id of one fine cube (0 when air / not resident).

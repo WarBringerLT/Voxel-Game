@@ -1940,6 +1940,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-field"
+version = "0.1.0"
+dependencies = [
+ "voxel-blocks",
+ "voxel-bricks",
+ "voxel-debris",
+ "voxel-walkable-map",
+]
+
+[[package]]
 name = "voxel-homestead"
 version = "0.1.0"
 dependencies = [
@@ -1959,6 +1969,8 @@ dependencies = [
  "pollster",
  "voxel-blocks",
  "voxel-bricks",
+ "voxel-debris",
+ "voxel-field",
  "voxel-upload",
  "voxel-walkable-map",
  "voxel_engine",
@@ -2047,6 +2059,7 @@ dependencies = [
  "voxel-blocks",
  "voxel-bricks",
  "voxel-debris",
+ "voxel-field",
  "voxel-march",
  "voxel-perf-hud",
  "voxel-player",

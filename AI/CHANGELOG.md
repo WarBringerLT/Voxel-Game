@@ -408,3 +408,11 @@ Append-only. **Newest entries at the bottom** (avoids every parallel worker conf
 - The rebind prompt is centered on the dark overlay by its ink, horizontally and vertically, at every window size.
 - Controls uses two bind columns, centered key chips, a finished sensitivity slider, and a clearer hover hint. Look, sensitivity, and Back are real rows.
 - Branch: `cursor/controls-rebind-polish-30ab`
+
+## 2026-12-12 — Field dirt, harvest stubs, and tillage
+
+- New crate `engine/crates/voxel-field`: scan stock fields after map build, leave cheap harvest stubs, stamp plough / harrow / cultivator swaths by attachment width, tyre sink on mud and fresh plough, leave-world drive dirt.
+- Append-only blocks `soil_ploughed` 30, `soil_harrowed` 31, `soil_mud` 32. Marcher shades those as ground. Map generator and envelope unchanged.
+- New Game scans the overlay and keeps growing crop look. Stamp is budgeted (1024 columns/tick); idle fields write no bricks.
+- Capture: `cargo run --release -p voxel-march --example capture_fields`.
+- Branch: `cursor/field-dirt-tillage-b9c5`

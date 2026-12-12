@@ -46,8 +46,11 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 27 | asphalt | `#3A3A40` | S R | 1600 | 0 | Shop spine / yards |
 | 28 | concrete_silo | `#B0B0B0` | S | 1800 | 0 | Bunker silo shell |
 | 29 | metal_store | `#6A7A8A` | S | 2000 | 0 | Store / mechanic accents |
+| 30 | soil_ploughed | `#3A2416` | S R | 1250 | 0 | Fresh plough: raised, dark, uneven |
+| 31 | soil_harrowed | `#6B4A32` | S R | 1180 | 0 | Harrowed seedbed: smoother than plough |
+| 32 | soil_mud | `#3D2E22` | S R | 1400 | 0 | Wet field mud; tyres sink |
 
-IDs 30–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
+IDs 33–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
 
 ## Material guidance
 

@@ -46,4 +46,7 @@ blocks = [
   { id = 27, name = "asphalt",          base_color = "#3A3A40", flags = ["SOLID", "REPLACEABLE"], mass_g = 1600, sell_price = 0 },
   { id = 28, name = "concrete_silo",    base_color = "#B0B0B0", flags = ["SOLID"], mass_g = 1800, sell_price = 0 },
   { id = 29, name = "metal_store",      base_color = "#6A7A8A", flags = ["SOLID"], mass_g = 2000, sell_price = 0 },
+  { id = 30, name = "soil_ploughed",    base_color = "#3A2416", flags = ["SOLID", "REPLACEABLE"], mass_g = 1250, sell_price = 0 },
+  { id = 31, name = "soil_harrowed",    base_color = "#6B4A32", flags = ["SOLID", "REPLACEABLE"], mass_g = 1180, sell_price = 0 },
+  { id = 32, name = "soil_mud",         base_color = "#3D2E22", flags = ["SOLID", "REPLACEABLE"], mass_g = 1400, sell_price = 0 },
 ]
