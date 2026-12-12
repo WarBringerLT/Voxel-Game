@@ -17,7 +17,7 @@ use voxel_engine::app::{RenderTarget, SurfaceInfo};
 use voxel_engine::gpu::{GpuConfig, GpuContext};
 use voxel_field::{AttachmentSpec, DriveDirt, DrivePose, FieldMap, kick_drive_dirt};
 use voxel_march::{CameraSnapshot, MarchRenderer, batch_all_bricks, upload_channel};
-use voxel_walkable_map::build_walkable_map;
+use voxel_walkable_map::{MapRegion, build_walkable_map_region};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -33,7 +33,9 @@ fn main() {
     let queue = ctx.queue();
 
     let built = Instant::now();
-    let mut map = build_walkable_map(0);
+    // The 4x farm needs ~8 GB to build and is larger than the GPU atlas;
+    // the plot this frames (and its neighbours) is the same cubes as a region.
+    let mut map = build_walkable_map_region(0, MapRegion::around(1100, 250, 700));
     let mut fields = FieldMap::from_builtin();
     let scan = fields.scan_world(&map.world);
     eprintln!(
@@ -44,12 +46,12 @@ fn main() {
         built.elapsed()
     );
 
-    // Pick a harvested wheat column near the farmyard north plots.
+    // Pick a field column in the large plot north of the main road.
     let sample = fields
         .iter_cells()
         .find(|((x, z), _)| *x > 850 && *x < 1400 && *z > 80 && *z < 420)
         .map(|(k, _)| k)
-        .expect("wheat field column");
+        .expect("field column");
     eprintln!("sample field column {sample:?}");
 
     fields.harvest_all_growing();

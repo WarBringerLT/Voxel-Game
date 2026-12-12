@@ -2,8 +2,9 @@
 
 ## Current
 
-- **`main`** tip includes #63 (main menu, pause, settings). Menu background is `assets/ui/main_menu.jpg`.
-- **In flight:** controls polish and centered rebind prompt on `cursor/controls-rebind-polish-30ab`.
+- **`main`** tip includes #65 (field dirt / tillage overlay, `voxel-field`).
+- **In flight:** PR #66 `cursor/four-times-map-expansion-edf2` — 4× walkable farm (18432 × 12288 cubes), crops with stages, silo grate, garage shutter, 2 M brick GPU streaming window. Rebased on #65 and reviewed; see the CHANGELOG entry "Review of the 4× farm".
+- **Memory rule:** the full farm needs ~8 GB RAM to build. Tests and captures must use `MapRegion` (`build_walkable_map_region`); never call `build_walkable_map` from a test that CI runs.
 
 ## Read first (new agents)
 
@@ -14,6 +15,7 @@
 
 ## Next
 
+1. On the owner PC: New Game load time and RAM for the 4× farm (build + field scan), FPS and restream hitching while walking; `cargo test -p voxel-walkable-map --release -- --ignored full_farm`.
 1. Re-verify 3060 farm FPS after #60/#61.  
 2. **E11** 3060 acceptance.  
 3. S02 after S01; MP: N01b session crypto (N03 Hello client is on `main`).

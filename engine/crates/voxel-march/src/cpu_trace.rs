@@ -143,7 +143,7 @@ pub fn trace_resident_stats(
         },
         |record, index| {
             if record.mask.get(index) {
-                let id = record.cells[index];
+                let id = u16::from(record.cells[index]);
                 if id != AIR { Some(id) } else { None }
             } else {
                 None

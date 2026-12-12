@@ -13,6 +13,7 @@ use voxel_engine::app::{
 use voxel_field::{FieldMap, StampBudget};
 use voxel_march::{CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, upload_channel};
 use voxel_player::PlayerController;
+use voxel_walkable_map::{apply_garage_door, spring_step};
 
 use crate::loading::{Loading, LoadingSnapshot};
 use crate::menu::{MenuAction, MenuRenderer, MenuShot, MenuSim, MenuSnapshot, draw_pause_overlay};
@@ -64,6 +65,9 @@ struct WalkablePlay {
     bounds: voxel_bricks::VoxelBox,
     pause: PauseState,
     entered: bool,
+    streamer: voxel_march::BrickStreamer,
+    garage_door: voxel_walkable_map::GarageDoorSpec,
+    garage_open: f32,
 }
 
 struct BootSim {
@@ -141,6 +145,9 @@ impl Simulation for BootSim {
                         bounds: loaded.bounds,
                         pause,
                         entered: false,
+                        streamer: loaded.streamer,
+                        garage_door: loaded.garage_door,
+                        garage_open: 0.0,
                     }));
                 }
             }
@@ -198,13 +205,34 @@ impl Simulation for BootSim {
                             PlayerController::with_default_config(play.spawn.0, play.spawn.1);
                         play.player.snap_to_world(&play.world);
                     }
+                    let target = if play.garage_door.contains_xz(feet[0], feet[2], 280.0) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let next_open = spring_step(play.garage_open, target, step.dt);
+                    if (next_open - play.garage_open).abs() > 0.002 {
+                        play.garage_open = next_open;
+                        apply_garage_door(&mut play.world, play.garage_door, play.garage_open);
+                    }
+                    // Stream the GPU window with the player: removals at once,
+                    // adds under a per-tick budget.
+                    play.streamer.update(&play.world, feet);
+                    if let Some(batch) = play
+                        .streamer
+                        .take_batch(&play.world, crate::loading::STREAM_BRICKS_PER_TICK)
+                    {
+                        let _ = self.upload_tx.send(batch);
+                    }
                     // Idle fields stamp nothing. Harvest / driven tools only
                     // dirty columns; this budget keeps large fields cheap.
                     let _ = play
                         .fields
                         .stamp_budgeted(&mut play.world, StampBudget::default());
                     play.upload_queue.enqueue_dirty(&mut play.world);
-                    let batch = play.upload_queue.take_budgeted();
+                    // Edits outside the window stay off the GPU (the window
+                    // uploads them fresh when it reaches them).
+                    let batch = play.streamer.filter(play.upload_queue.take_budgeted());
                     if !batch.is_empty() {
                         let _ = self.upload_tx.send(batch);
                     }

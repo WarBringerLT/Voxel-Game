@@ -2,7 +2,7 @@ const BRICK_SIZE: f32 = 8.0;
 const MAX_STEPS: u32 = 512u;
 /// Coarse air-skip tiles (must match `voxel_march::skip::TILE_BRICKS`).
 const TILE_BRICKS: u32 = 8u;
-// One byte per cube, four per word; slots split over four 2^18-brick parts
+// One byte per cube, four per word; slots split over sixteen 2^18-brick parts
 // (128 MiB each: the portable per-binding storage limit).
 const CELLS_WORDS_PER_BRICK: u32 = 128u;
 const ATLAS_PART_SHIFT: u32 = 18u;
@@ -88,11 +88,26 @@ fn trace_miss(steps: u32, t: f32) -> TraceOut {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<storage, read> page_table: array<u32>;
-@group(0) @binding(2) var<storage, read> brick_headers: array<BrickHeader>;
+@group(0) @binding(2) var<storage, read> brick_headers0: array<BrickHeader>;
+@group(0) @binding(21) var<storage, read> brick_headers1: array<BrickHeader>;
+@group(0) @binding(22) var<storage, read> brick_headers2: array<BrickHeader>;
+@group(0) @binding(23) var<storage, read> brick_headers3: array<BrickHeader>;
 @group(0) @binding(3) var<storage, read> brick_cells0: array<u32>;
 @group(0) @binding(6) var<storage, read> brick_cells1: array<u32>;
 @group(0) @binding(7) var<storage, read> brick_cells2: array<u32>;
 @group(0) @binding(8) var<storage, read> brick_cells3: array<u32>;
+@group(0) @binding(9) var<storage, read> brick_cells4: array<u32>;
+@group(0) @binding(10) var<storage, read> brick_cells5: array<u32>;
+@group(0) @binding(11) var<storage, read> brick_cells6: array<u32>;
+@group(0) @binding(12) var<storage, read> brick_cells7: array<u32>;
+@group(0) @binding(13) var<storage, read> brick_cells8: array<u32>;
+@group(0) @binding(14) var<storage, read> brick_cells9: array<u32>;
+@group(0) @binding(15) var<storage, read> brick_cells10: array<u32>;
+@group(0) @binding(16) var<storage, read> brick_cells11: array<u32>;
+@group(0) @binding(17) var<storage, read> brick_cells12: array<u32>;
+@group(0) @binding(18) var<storage, read> brick_cells13: array<u32>;
+@group(0) @binding(19) var<storage, read> brick_cells14: array<u32>;
+@group(0) @binding(20) var<storage, read> brick_cells15: array<u32>;
 @group(0) @binding(4) var<storage, read> block_colors: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> column_skips: array<i32>;
 
@@ -134,7 +149,7 @@ fn brick_slot(bp: vec3<i32>) -> i32 {
         }
         let slot = i32(entry - 1u);
         // Read only the position (not the whole 112-byte header) per probe.
-        let hp = brick_headers[slot].pos;
+        let hp = brick_header(slot).pos;
         if (hp.x == bp.x && hp.y == bp.y && hp.z == bp.z) {
             return slot;
         }
@@ -156,6 +171,19 @@ fn mask_word(hdr: BrickHeader, word: u32) -> u32 {
     return hdr.mask3[word - 12u];
 }
 
+const HEADER_PART_SHIFT: u32 = 20u;
+
+fn brick_header(slot: i32) -> BrickHeader {
+    let part = u32(slot) >> HEADER_PART_SHIFT;
+    let local = u32(slot) & ((1u << HEADER_PART_SHIFT) - 1u);
+    switch (part) {
+        case 0u: { return brick_headers0[local]; }
+        case 1u: { return brick_headers1[local]; }
+        case 2u: { return brick_headers2[local]; }
+        default: { return brick_headers3[local]; }
+    }
+}
+
 fn mask_get(hdr: BrickHeader, index: u32) -> bool {
     let word = index >> 5u;
     let bit = index & 31u;
@@ -172,7 +200,19 @@ fn cell_id(slot: i32, index: u32) -> u32 {
         case 0u: { packed = brick_cells0[word]; }
         case 1u: { packed = brick_cells1[word]; }
         case 2u: { packed = brick_cells2[word]; }
-        default: { packed = brick_cells3[word]; }
+        case 3u: { packed = brick_cells3[word]; }
+        case 4u: { packed = brick_cells4[word]; }
+        case 5u: { packed = brick_cells5[word]; }
+        case 6u: { packed = brick_cells6[word]; }
+        case 7u: { packed = brick_cells7[word]; }
+        case 8u: { packed = brick_cells8[word]; }
+        case 9u: { packed = brick_cells9[word]; }
+        case 10u: { packed = brick_cells10[word]; }
+        case 11u: { packed = brick_cells11[word]; }
+        case 12u: { packed = brick_cells12[word]; }
+        case 13u: { packed = brick_cells13[word]; }
+        case 14u: { packed = brick_cells14[word]; }
+        default: { packed = brick_cells15[word]; }
     }
     return (packed >> ((index & 3u) * 8u)) & 0xFFu;
 }
@@ -847,7 +887,7 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lo
 
         let slot = brick_slot(brick);
         if (slot >= 0) {
-            let hdr = brick_headers[slot];
+            let hdr = brick_header(slot);
             var enter = true;
             var start_t = t;
             if (skip_empty() && aabb_empty(hdr)) {
@@ -926,10 +966,10 @@ fn slot_mask_bit(slot: i32, index: u32) -> bool {
     let lane = word & 3u;
     var w: u32;
     switch (word >> 2u) {
-        case 0u: { w = brick_headers[slot].mask0[lane]; }
-        case 1u: { w = brick_headers[slot].mask1[lane]; }
-        case 2u: { w = brick_headers[slot].mask2[lane]; }
-        default: { w = brick_headers[slot].mask3[lane]; }
+        case 0u: { w = brick_header(slot).mask0[lane]; }
+        case 1u: { w = brick_header(slot).mask1[lane]; }
+        case 2u: { w = brick_header(slot).mask2[lane]; }
+        default: { w = brick_header(slot).mask3[lane]; }
     }
     return ((w >> (index & 31u)) & 1u) == 1u;
 }

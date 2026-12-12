@@ -133,7 +133,7 @@ pub struct MarchRenderer {
     bind_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     page_table_buf: wgpu::Buffer,
-    headers_buf: wgpu::Buffer,
+    headers_bufs: [wgpu::Buffer; HEADER_PARTS],
     cells_bufs: [wgpu::Buffer; CELL_PARTS],
     colors_buf: wgpu::Buffer,
     column_buf: wgpu::Buffer,
@@ -191,6 +191,21 @@ impl MarchRenderer {
                 storage_entry(6),
                 storage_entry(7),
                 storage_entry(8),
+                storage_entry(9),
+                storage_entry(10),
+                storage_entry(11),
+                storage_entry(12),
+                storage_entry(13),
+                storage_entry(14),
+                storage_entry(15),
+                storage_entry(16),
+                storage_entry(17),
+                storage_entry(18),
+                storage_entry(19),
+                storage_entry(20),
+                storage_entry(21),
+                storage_entry(22),
+                storage_entry(23),
             ],
         });
 
@@ -205,12 +220,15 @@ impl MarchRenderer {
         let page_table_buf =
             storage_buffer(device, "voxel_march_page_table", PAGE_TABLE_SIZE as u64 * 4);
         let atlas_capacity = INITIAL_ATLAS_BRICKS;
-        let headers_buf = storage_buffer(
-            device,
-            "voxel_march_headers",
-            std::mem::size_of::<GpuBrickHeader>() as u64 * atlas_capacity as u64,
-        );
-        // Cells: four parts of up to ATLAS_PART_BRICKS each (128 MiB, the
+        let headers_bufs: [wgpu::Buffer; HEADER_PARTS] = std::array::from_fn(|part| {
+            let bricks = header_part_bricks(atlas_capacity, part);
+            storage_buffer(
+                device,
+                "voxel_march_headers",
+                std::mem::size_of::<GpuBrickHeader>() as u64 * bricks as u64,
+            )
+        });
+        // Cells: sixteen parts of up to ATLAS_PART_BRICKS each (128 MiB, the
         // portable per-binding limit). Unused parts stay tiny.
         let cells_bufs: [wgpu::Buffer; CELL_PARTS] = std::array::from_fn(|part| {
             let bricks = part_bricks(atlas_capacity, part);
@@ -237,7 +255,7 @@ impl MarchRenderer {
             &bind_layout,
             &uniforms,
             &page_table_buf,
-            &headers_buf,
+            &headers_bufs,
             &cells_bufs,
             &colors_buf,
             &column_buf,
@@ -281,7 +299,7 @@ impl MarchRenderer {
             bind_layout,
             uniforms,
             page_table_buf,
-            headers_buf,
+            headers_bufs,
             cells_bufs,
             colors_buf,
             column_buf,
@@ -432,6 +450,37 @@ impl MarchRenderer {
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
     }
 
+    /// Writes headers and cells for slots `start..end`, split at part edges.
+    fn write_slot_range(&self, queue: &wgpu::Queue, start: usize, end: usize) {
+        let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
+        let mut s = start;
+        while s < end {
+            let part = s / HEADER_PART_BRICKS;
+            let e = end.min((part + 1) * HEADER_PART_BRICKS);
+            let headers = self.resident.headers_range(s, e);
+            let local = (s % HEADER_PART_BRICKS) as u64;
+            queue.write_buffer(
+                &self.headers_bufs[part],
+                local * header_size,
+                bytemuck::cast_slice(&headers),
+            );
+            s = e;
+        }
+        let mut s = start;
+        while s < end {
+            let part = s / ATLAS_PART_BRICKS;
+            let e = end.min((part + 1) * ATLAS_PART_BRICKS);
+            let cells = self.resident.cells_flat_range(s, e);
+            let local = (s % ATLAS_PART_BRICKS) as u64;
+            queue.write_buffer(
+                &self.cells_bufs[part],
+                local * cell_bytes(1),
+                bytemuck::cast_slice(&cells),
+            );
+            s = e;
+        }
+    }
+
     fn write_brick_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let dirty = self.resident.take_dirty();
         let high_water = self.resident.slot_high_water();
@@ -442,11 +491,14 @@ impl MarchRenderer {
         // Grow (and fully rewrite) when the resident set outgrows a buffer.
         if high_water > self.atlas_capacity {
             self.atlas_capacity = high_water.next_power_of_two();
-            self.headers_buf = storage_buffer(
-                device,
-                "voxel_march_headers",
-                std::mem::size_of::<GpuBrickHeader>() as u64 * self.atlas_capacity as u64,
-            );
+            self.headers_bufs = std::array::from_fn(|part| {
+                let bricks = header_part_bricks(self.atlas_capacity, part);
+                storage_buffer(
+                    device,
+                    "voxel_march_headers",
+                    std::mem::size_of::<GpuBrickHeader>() as u64 * bricks as u64,
+                )
+            });
             for part in 0..CELL_PARTS {
                 let bricks = part_bricks(self.atlas_capacity, part);
                 self.cells_bufs[part] =
@@ -469,39 +521,19 @@ impl MarchRenderer {
             queue.write_buffer(&self.page_table_buf, 0, bytemuck::cast_slice(page));
         }
 
-        // Many dirty slots (initial load / big rebuild): one bulk write of the
-        // live prefix. Few (gameplay edits): per-slot writes only.
-        if full || dirty.slots.len() > 2048 {
+        // Growth (initial load, a much larger window): one bulk write of the
+        // live prefix. Otherwise write the dirty slots as contiguous runs,
+        // merging runs separated by a few clean slots (rewriting those is
+        // cheaper than another write call). Streaming a new window fills
+        // freed slots lowest-first, so a batch is a few hundred runs, not a
+        // gigabyte rewrite of the whole atlas.
+        if full {
             if high_water > 0 {
-                let headers = self.resident.headers_upto(high_water);
-                queue.write_buffer(&self.headers_buf, 0, bytemuck::cast_slice(&headers));
-                for part in 0..CELL_PARTS {
-                    let start = part * ATLAS_PART_BRICKS;
-                    if start >= high_water {
-                        break;
-                    }
-                    let end = high_water.min(start + ATLAS_PART_BRICKS);
-                    let cells = self.resident.cells_flat_range(start, end);
-                    queue.write_buffer(&self.cells_bufs[part], 0, bytemuck::cast_slice(&cells));
-                }
+                self.write_slot_range(queue, 0, high_water);
             }
         } else {
-            let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
-            for &slot in &dirty.slots {
-                let header = self.resident.header_at(slot);
-                queue.write_buffer(
-                    &self.headers_buf,
-                    slot as u64 * header_size,
-                    bytemuck::bytes_of(&header),
-                );
-                let cells = self.resident.cells_at(slot);
-                let part = slot as usize / ATLAS_PART_BRICKS;
-                let local = (slot as usize % ATLAS_PART_BRICKS) as u64;
-                queue.write_buffer(
-                    &self.cells_bufs[part],
-                    local * cell_bytes(1),
-                    bytemuck::cast_slice(&cells),
-                );
+            for (start, end) in slot_runs(&dirty.slots, 16) {
+                self.write_slot_range(queue, start, end);
             }
         }
 
@@ -528,7 +560,7 @@ impl MarchRenderer {
                 &self.bind_layout,
                 &self.uniforms,
                 &self.page_table_buf,
-                &self.headers_buf,
+                &self.headers_bufs,
                 &self.cells_bufs,
                 &self.colors_buf,
                 &self.column_buf,
@@ -645,7 +677,7 @@ fn make_bind_group(
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
     page_table: &wgpu::Buffer,
-    headers: &wgpu::Buffer,
+    headers: &[wgpu::Buffer; HEADER_PARTS],
     cells: &[wgpu::Buffer; CELL_PARTS],
     colors: &wgpu::Buffer,
     columns: &wgpu::Buffer,
@@ -664,7 +696,19 @@ fn make_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: headers.as_entire_binding(),
+                resource: headers[0].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 21,
+                resource: headers[1].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 22,
+                resource: headers[2].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 23,
+                resource: headers[3].as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
@@ -683,6 +727,54 @@ fn make_bind_group(
                 resource: cells[3].as_entire_binding(),
             },
             wgpu::BindGroupEntry {
+                binding: 9,
+                resource: cells[4].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: cells[5].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: cells[6].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: cells[7].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: cells[8].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: cells[9].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: cells[10].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: cells[11].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 17,
+                resource: cells[12].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 18,
+                resource: cells[13].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 19,
+                resource: cells[14].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 20,
+                resource: cells[15].as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
                 binding: 4,
                 resource: colors.as_entire_binding(),
             },
@@ -694,10 +786,21 @@ fn make_bind_group(
     })
 }
 
-/// Cell buffers bound by the shader (`cells0..cells3`).
-const CELL_PARTS: usize = 4;
+/// Cell buffers bound by the shader (`cells0..cells15`).
+const CELL_PARTS: usize = 16;
+/// Header buffers: 1 M bricks × 112 B stays under the 128 MiB binding cap.
+const HEADER_PARTS: usize = 4;
+const HEADER_PART_BRICKS: usize = 1 << 20;
 
 /// Bricks that part `part` must hold for an atlas of `capacity` bricks.
+fn header_part_bricks(capacity: usize, part: usize) -> usize {
+    // wgpu requires the binding to cover one BrickHeader (112 B) even when
+    // this part is still unused. A 16-byte stub fails the draw.
+    capacity
+        .saturating_sub(part * HEADER_PART_BRICKS)
+        .clamp(1, HEADER_PART_BRICKS)
+}
+
 fn part_bricks(capacity: usize, part: usize) -> usize {
     capacity
         .saturating_sub(part * ATLAS_PART_BRICKS)
@@ -786,5 +889,35 @@ mod size_checks {
         assert!((srgb_to_linear(255) - 1.0).abs() < 1e-6);
         // sRGB 50% grey is ~21.4% linear.
         assert!((srgb_to_linear(128) - 0.2158).abs() < 1e-3);
+    }
+}
+
+/// Sorted, deduplicated slots → half-open runs, merging runs whose gap is at
+/// most `max_gap` clean slots.
+fn slot_runs(slots: &[u32], max_gap: u32) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &slot in slots {
+        let slot = slot as usize;
+        match runs.last_mut() {
+            Some((_, end)) if slot <= *end + max_gap as usize => *end = slot + 1,
+            _ => runs.push((slot, slot + 1)),
+        }
+    }
+    runs
+}
+
+#[cfg(test)]
+mod slot_run_tests {
+    use super::slot_runs;
+
+    #[test]
+    fn runs_merge_small_gaps_only() {
+        assert_eq!(slot_runs(&[], 4), vec![]);
+        assert_eq!(slot_runs(&[3, 4, 5], 0), vec![(3, 6)]);
+        assert_eq!(
+            slot_runs(&[1, 3, 20, 21, 40], 4),
+            vec![(1, 4), (20, 22), (40, 41)]
+        );
+        assert_eq!(slot_runs(&[1, 3, 20, 21, 40], 30), vec![(1, 41)]);
     }
 }

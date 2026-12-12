@@ -1,4 +1,10 @@
 //! Field overlay: scan, harvest stubs, tillage width, sink, stamp budget.
+//!
+//! The full farm needs ~8 GB of RAM, so these tests share one build of a
+//! field block (one large plot round x 900–1200, z ≈ 200, and a corner of
+//! the starter farm) and clone it per test. Cubes inside a region match the full map.
+
+use std::sync::OnceLock;
 
 use voxel_blocks::BlockTable;
 use voxel_bricks::{BrickMap, VoxelPos};
@@ -6,26 +12,39 @@ use voxel_debris::DebrisStore;
 use voxel_field::{
     AttachmentSpec, Cover, CropKind, DrivePose, FieldMap, StampBudget, kick_drive_dirt,
 };
-use voxel_walkable_map::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, build_walkable_map};
+use voxel_walkable_map::{MapRegion, WalkableMap, build_walkable_map_region};
 
 fn id(name: &str) -> u16 {
     BlockTable::builtin().by_name(name).unwrap().id
 }
 
-fn scanned_map() -> (voxel_walkable_map::WalkableMap, FieldMap) {
-    let map = build_walkable_map(0);
-    let mut fields = FieldMap::from_builtin();
-    let stats = fields.scan_world(&map.world);
-    assert!(
-        stats.columns > 1_000,
-        "expected field columns, got {stats:?}"
-    );
-    (map, fields)
+fn region() -> MapRegion {
+    // A large sugarcane plot, plus a corner of the starter farm with road
+    // verges, margins and a track (unworked grass).
+    MapRegion::around(1050, 200, 600).with(MapRegion::around(6000, -4200, 200))
+}
+
+fn shared() -> &'static (WalkableMap, FieldMap) {
+    static MAP: OnceLock<(WalkableMap, FieldMap)> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let map = build_walkable_map_region(0, region());
+        let mut fields = FieldMap::from_builtin();
+        let stats = fields.scan_world(&map.world);
+        assert!(
+            stats.columns > 1_000,
+            "expected field columns, got {stats:?}"
+        );
+        (map, fields)
+    })
+}
+
+fn scanned_map() -> (WalkableMap, FieldMap) {
+    shared().clone()
 }
 
 #[test]
 fn scan_does_not_rewrite_stock_look() {
-    let map = build_walkable_map(0);
+    let map = shared().0.clone();
     let before = map.world.brick_count();
     let dirty_before = map.world.dirty_count();
     let mut fields = FieldMap::from_builtin();
@@ -33,6 +52,7 @@ fn scan_does_not_rewrite_stock_look() {
     assert_eq!(map.world.brick_count(), before);
     assert_eq!(map.world.dirty_count(), dirty_before);
     assert!(fields.count_cover(Cover::Growing) > 0);
+    assert_eq!(fields.len(), shared().1.len(), "scan is deterministic");
 }
 
 #[test]
@@ -42,8 +62,6 @@ fn harvest_leaves_cheap_stubs() {
     assert!(harvested > 1_000);
     fields.stamp_all(&mut map.world);
 
-    let stem = id("crop_gold");
-    let head = id("crop_wheat_ripe");
     let mut stubs = 0;
     let mut tall = 0;
     let mut sampled = 0;
@@ -51,6 +69,8 @@ fn harvest_leaves_cheap_stubs() {
         if cell.cover != Cover::Harvested {
             continue;
         }
+        // Stubs are made of the crop's own blocks.
+        let (stem, head) = fields.palette().residue_ids(cell.crop);
         sampled += 1;
         let top = map.world.max_solid_y(x, z).unwrap();
         let mut h = 0;
@@ -271,25 +291,151 @@ fn tyres_sink_in_plough_and_mud_and_kick_dirt() {
 
 #[test]
 fn unworked_grass_stays_grass() {
-    let map = build_walkable_map(0);
-    let mut fields = FieldMap::from_builtin();
-    fields.scan_world(&map.world);
+    let (map, fields) = shared();
     let grass = id("grass_top");
     let mut checked = 0;
-    for z in (MAP_BOUNDS_MIN[2]..MAP_BOUNDS_MAX[2]).step_by(17) {
-        for x in (MAP_BOUNDS_MIN[0]..MAP_BOUNDS_MAX[0]).step_by(17) {
-            if fields.cell(x, z).is_some() {
-                continue;
-            }
-            if let Some(y) = map.world.max_solid_y(x, z) {
-                let b = map.world.get(VoxelPos::new(x, y, z));
-                if b == grass {
-                    checked += 1;
+    for &[x0, z0, x1, z1] in region().rects() {
+        for z in (z0..z1).step_by(17) {
+            for x in (x0..x1).step_by(17) {
+                if fields.cell(x, z).is_some() {
+                    continue;
+                }
+                if let Some(y) = map.world.max_solid_y(x, z) {
+                    let b = map.world.get(VoxelPos::new(x, y, z));
+                    if b == grass {
+                        checked += 1;
+                    }
                 }
             }
         }
     }
     assert!(checked > 20, "expected unworked grass columns");
+}
+
+#[test]
+fn whole_plot_registers_including_furrows() {
+    let (map, fields) = shared();
+    // The plot round (1050, 200) is sugarcane on seed 0. Every column
+    // (crop, bare soil or furrow) is a field column of that crop, so a
+    // plough pass leaves no unworked stripes.
+    let dirt = id("dirt");
+    let mut furrows = 0;
+    for x in 950..1150 {
+        for z in 150..250 {
+            let cell = fields
+                .cell(x, z)
+                .unwrap_or_else(|| panic!("({x}, {z}) is not a field column"));
+            assert_eq!(cell.crop, CropKind::Sugarcane, "at ({x}, {z})");
+            let top = map.world.max_solid_y(x, z).unwrap();
+            if map.world.get(VoxelPos::new(x, top, z)) == dirt {
+                furrows += 1;
+            }
+        }
+    }
+    assert!(furrows > 1_000, "expected furrow columns, found {furrows}");
+}
+
+/// One soil column with `crop` cubes above it.
+fn crop_column(world: &mut BrickMap, x: i32, z: i32, crop: &str) {
+    world.set(VoxelPos::new(x, 0, z), id("soil_tilled"));
+    for y in 1..4 {
+        world.set(VoxelPos::new(x, y, z), id(crop));
+    }
+}
+
+#[test]
+fn scan_reads_every_crop_block() {
+    let cases = [
+        ("crop_wheat_young", CropKind::Wheat),
+        ("crop_wheat_ripe", CropKind::Wheat),
+        ("crop_gold", CropKind::Wheat),
+        ("crop_carrot_leaf", CropKind::Carrot),
+        ("crop_carrot", CropKind::Carrot),
+        ("crop_potato_leaf", CropKind::Potato),
+        ("crop_potato", CropKind::Potato),
+        ("crop_hay", CropKind::Hay),
+        ("crop_hay_ripe", CropKind::Hay),
+        ("crop_cane", CropKind::Sugarcane),
+        ("crop_cane_ripe", CropKind::Sugarcane),
+        ("crop_sunflower_stem", CropKind::Sunflower),
+        ("crop_sunflower_head", CropKind::Sunflower),
+    ];
+    let mut world = BrickMap::new();
+    for (i, (name, _)) in cases.iter().enumerate() {
+        // One tile apart so each column's bare-soil vote stays its own.
+        crop_column(&mut world, i as i32 * 32, 0, name);
+    }
+    let mut fields = FieldMap::from_builtin();
+    fields.scan_world(&world);
+    for (i, (name, kind)) in cases.iter().enumerate() {
+        let cell = fields.cell(i as i32 * 32, 0).expect(name);
+        assert_eq!(cell.crop, *kind, "{name}");
+    }
+    assert_eq!(fields.len(), cases.len());
+}
+
+#[test]
+fn bare_soil_takes_the_tile_crop_and_skips_covered_soil() {
+    let mut world = BrickMap::new();
+    let soil = id("soil_tilled");
+    for x in 0..16 {
+        for z in 0..16 {
+            world.set(VoxelPos::new(x, 0, z), soil);
+        }
+    }
+    // A few carrot plants; the rest is bare soil between them.
+    for x in (0..16).step_by(3) {
+        crop_column(&mut world, x, 5, "crop_carrot_leaf");
+    }
+    // A shed floor over one column: soil underneath is not the top.
+    world.set(VoxelPos::new(15, 1, 15), id("concrete_silo"));
+    let mut fields = FieldMap::from_builtin();
+    fields.scan_world(&world);
+    assert_eq!(fields.cell(1, 1).map(|c| c.crop), Some(CropKind::Carrot));
+    assert_eq!(fields.cell(15, 15), None, "covered soil is not a field");
+    assert_eq!(fields.len(), 255);
+}
+
+#[test]
+fn furrows_between_soil_rows_join_the_field() {
+    let mut world = BrickMap::new();
+    for x in 0..16 {
+        for z in 0..16 {
+            let block = if x % 7 == 0 { "dirt" } else { "soil_tilled" };
+            world.set(VoxelPos::new(x, 0, z), id(block));
+        }
+    }
+    crop_column(&mut world, 3, 3, "crop_potato_leaf");
+    let mut fields = FieldMap::from_builtin();
+    fields.scan_world(&world);
+    for z in 0..16 {
+        for x in [0, 7, 14] {
+            assert_eq!(
+                fields.cell(x, z).map(|c| c.crop),
+                Some(CropKind::Potato),
+                "furrow ({x}, {z})"
+            );
+        }
+    }
+    assert_eq!(fields.len(), 256);
+}
+
+#[test]
+fn harvest_residue_uses_the_crops_own_blocks() {
+    let palette = FieldMap::from_builtin().palette().clone();
+    for (kind, stem, head) in [
+        (CropKind::Carrot, "crop_carrot_leaf", "crop_carrot"),
+        (CropKind::Potato, "crop_potato_leaf", "crop_potato"),
+        (CropKind::Hay, "crop_hay_ripe", "crop_hay"),
+        (CropKind::Sugarcane, "crop_cane_ripe", "crop_cane"),
+        (
+            CropKind::Sunflower,
+            "crop_sunflower_stem",
+            "crop_sunflower_head",
+        ),
+    ] {
+        assert_eq!(palette.residue_ids(kind), (id(stem), id(head)), "{kind:?}");
+    }
 }
 
 #[test]

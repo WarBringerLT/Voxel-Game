@@ -49,8 +49,20 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 30 | soil_ploughed | `#3A2416` | S R | 1250 | 0 | Fresh plough: raised, dark, uneven |
 | 31 | soil_harrowed | `#6B4A32` | S R | 1180 | 0 | Harrowed seedbed: smoother than plough |
 | 32 | soil_mud | `#3D2E22` | S R | 1400 | 0 | Wet field mud; tyres sink |
+| 33 | crop_carrot_leaf | `#3F8A3A` | S C G P | 40 | 1 | Carrot tops |
+| 34 | crop_carrot | `#E07020` | S C G P | 80 | 3 | Carrot crown |
+| 35 | crop_potato_leaf | `#4B7A32` | S C G P | 40 | 1 | Potato haulm |
+| 36 | crop_potato | `#C2A36B` | S C G P | 90 | 3 | Potato hill |
+| 37 | crop_hay | `#6B8F3A` | S C G P | 50 | 1 | Hay grass |
+| 38 | crop_hay_ripe | `#C4B15A` | S C G P | 60 | 2 | Dry hay grass |
+| 39 | crop_cane | `#5E8A38` | S C G P | 70 | 1 | Sugarcane stalk |
+| 40 | crop_cane_ripe | `#D8C878` | S C G P | 90 | 4 | Ripe cane |
+| 41 | crop_sunflower_stem | `#4E7A32` | S C G P | 60 | 1 | Sunflower stalk |
+| 42 | crop_sunflower_head | `#E8C43A` | S C G P | 50 | 4 | Sunflower head |
+| 43 | bush_leaf | `#3A6B32` | S C G P | 70 | 1 | Walk-through bush |
+| 44 | silo_grate | `#5A6168` | S | 2400 | 0 | Silo dump grate |
 
-IDs 33–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
+IDs 45–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
 
 ## Material guidance
 

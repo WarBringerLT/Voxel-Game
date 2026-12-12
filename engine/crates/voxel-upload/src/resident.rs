@@ -1,6 +1,7 @@
 //! CPU-side resident brick atlas + page table (mirrors GPU buffers).
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 
 use voxel_blocks::BlockId;
 use voxel_bricks::{BRICK_VOXELS, BrickPos};
@@ -13,8 +14,12 @@ use crate::limits::brick_payload_bytes;
 pub const PAGE_TABLE_SIZE: usize = 65_536;
 
 /// Hard ceiling on resident bricks (atlas buffers grow on demand up to this).
-/// 1 M bricks = 512 MiB of cells, split into [`ATLAS_PART_BRICKS`] parts.
-pub const MAX_RESIDENT_BRICKS: u32 = 1 << 20;
+/// 4 M bricks = 2 GiB of cells, split into 16 [`ATLAS_PART_BRICKS`] parts
+/// (128 MiB each). The expanded farm streams a camera window under this cap.
+pub const MAX_RESIDENT_BRICKS: u32 = 1 << 22;
+
+/// Number of 128 MiB cell bindings that cover [`MAX_RESIDENT_BRICKS`].
+pub const ATLAS_CELL_PARTS: usize = 16;
 
 /// GPU cells are one byte per cube (block ids < 256; the shader's colour table
 /// has 256 entries), packed four to a `u32` word.
@@ -48,7 +53,9 @@ pub struct ResidentBricks {
     /// Slot → record. Grows on demand (low slots are reused first).
     slots: Vec<Option<GpuBrickRecord>>,
     pos_to_slot: HashMap<BrickPos, u32>,
-    free_slots: Vec<u32>,
+    /// Freed slots, lowest first: streamed adds fill holes in slot order,
+    /// so the render thread writes them as a few contiguous runs.
+    free_slots: BinaryHeap<Reverse<u32>>,
     page_table: Vec<u32>,
     pub brick_count: u32,
     /// Cumulative payload bytes applied (HUD).
@@ -74,7 +81,7 @@ impl ResidentBricks {
         Self {
             slots: Vec::new(),
             pos_to_slot: HashMap::new(),
-            free_slots: Vec::new(),
+            free_slots: BinaryHeap::new(),
             page_table: vec![0; PAGE_TABLE_SIZE],
             brick_count: 0,
             total_upload_bytes: 0,
@@ -116,7 +123,7 @@ impl ResidentBricks {
     }
 
     fn slot_index(&mut self) -> Option<u32> {
-        if let Some(slot) = self.free_slots.pop() {
+        if let Some(Reverse(slot)) = self.free_slots.pop() {
             return Some(slot);
         }
         let next = self.slots.len() as u32;
@@ -157,7 +164,7 @@ impl ResidentBricks {
             return false;
         };
         self.slots[slot as usize] = None;
-        self.free_slots.push(slot);
+        self.free_slots.push(Reverse(slot));
         self.brick_count = self.pos_to_slot.len() as u32;
         true
     }
@@ -246,6 +253,21 @@ impl ResidentBricks {
         self.headers_upto(self.slots.len())
     }
 
+    /// Headers for slots `start..end` (free slots are zero headers).
+    pub fn headers_range(&self, start: usize, end: usize) -> Vec<GpuBrickHeader> {
+        let end = end.min(self.slots.len());
+        let start = start.min(end);
+        self.slots[start..end]
+            .iter()
+            .map(|maybe| {
+                maybe
+                    .as_ref()
+                    .map(GpuBrickHeader::from_record)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
     /// Headers for slots `0..end` (see [`Self::slot_high_water`]).
     pub fn headers_upto(&self, end: usize) -> Vec<GpuBrickHeader> {
         let end = end.min(self.slots.len());
@@ -318,22 +340,18 @@ impl ResidentBricks {
         if !record.mask.get(index) {
             return None;
         }
-        Some(record.cells[index])
+        Some(u16::from(record.cells[index]))
     }
 }
 
 /// Four 8-bit block ids per word, cube `4i` in the low byte.
-fn pack_cells(cells: &[BlockId; BRICK_VOXELS], out: &mut [u32]) {
+fn pack_cells(cells: &[u8; BRICK_VOXELS], out: &mut [u32]) {
     for (i, word) in out.iter_mut().enumerate().take(CELL_WORDS_PER_BRICK) {
         let c = &cells[i * 4..i * 4 + 4];
-        debug_assert!(
-            c.iter().all(|&id| id < 256),
-            "GPU atlas stores 8-bit block ids"
-        );
-        *word = (c[0] as u32 & 0xFF)
-            | ((c[1] as u32 & 0xFF) << 8)
-            | ((c[2] as u32 & 0xFF) << 16)
-            | ((c[3] as u32 & 0xFF) << 24);
+        *word = u32::from(c[0])
+            | (u32::from(c[1]) << 8)
+            | (u32::from(c[2]) << 16)
+            | (u32::from(c[3]) << 24);
     }
 }
 

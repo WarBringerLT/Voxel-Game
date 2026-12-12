@@ -274,6 +274,9 @@ fn upload_device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         .max_storage_buffer_binding_size
         .max(request.max_storage_buffer_binding_size);
     limits.max_buffer_size = limits.max_buffer_size.max(request.max_buffer_size);
+    // 16 cell parts + 4 header parts + page table + colours + column skips.
+    limits.max_storage_buffers_per_shader_stage =
+        limits.max_storage_buffers_per_shader_stage.max(24);
     limits.or_worse_values_from(&adapter.limits())
 }
 

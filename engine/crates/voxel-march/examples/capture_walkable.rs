@@ -7,6 +7,11 @@
 //! ```text
 //! cargo run --release -p voxel-march --example capture_walkable -- out_dir [WIDTH HEIGHT]
 //! ```
+//!
+//! The full farm needs ~8 GB of RAM. `CAPTURE_REGION` builds only part of it
+//! (cubes inside match the full map): `;`-separated entries, each
+//! `landmarks` (farmyard, garage, silo, main road) or `x,z,half` (a square of
+//! half-size `half` cubes), e.g. `CAPTURE_REGION='landmarks;2000,800,600'`.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -18,9 +23,37 @@ use voxel_blocks::BlockTable;
 use voxel_engine::app::{RenderTarget, SurfaceInfo};
 use voxel_engine::gpu::{GpuConfig, GpuContext};
 use voxel_march::{
-    CameraSnapshot, MarchRenderer, ShadowTechnique, batch_all_bricks, upload_channel,
+    CameraSnapshot, MarchRenderer, ShadowTechnique, UPLOAD_CHUNK_BRICKS, batch_brick_positions,
+    batch_residency_delta, nearest_brick_positions, upload_channel,
 };
-use voxel_walkable_map::build_walkable_map;
+use voxel_walkable_map::{
+    MapRegion, WalkableMap, apply_garage_door, build_walkable_map, build_walkable_map_region,
+};
+
+/// Full farm, or the `CAPTURE_REGION` part of it (see the module docs).
+fn build_map() -> WalkableMap {
+    let Ok(spec) = std::env::var("CAPTURE_REGION") else {
+        return build_walkable_map(0);
+    };
+    let mut region: Option<MapRegion> = None;
+    for part in spec.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let next = if part == "landmarks" {
+            MapRegion::landmarks()
+        } else {
+            let v: Vec<i32> = part
+                .split(',')
+                .filter_map(|s| s.trim().parse().ok())
+                .collect();
+            assert_eq!(v.len(), 3, "CAPTURE_REGION entry {part:?}: want x,z,half");
+            MapRegion::around(v[0], v[1], v[2])
+        };
+        region = Some(match region {
+            Some(r) => r.with(next),
+            None => next,
+        });
+    }
+    build_walkable_map_region(0, region.unwrap_or_else(MapRegion::landmarks))
+}
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -43,22 +76,48 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
         // Aerial over the farmyard looking north-west across the plots.
         (
             "aerial",
-            CameraSnapshot::new([2000.0, 1100.0, -1500.0], -0.75, -0.5),
+            CameraSnapshot::new([7200.0, 780.0, -6200.0], -0.85, -0.48),
+        ),
+        (
+            "expanded",
+            CameraSnapshot::new([0.0, 900.0, -200.0], 0.35, -0.85),
         ),
         // Standing eye (~1.6 m) at spawn in the farmyard, looking north.
         (
             "standing",
-            CameraSnapshot::new([1150.0, 87.0, -690.0], 0.0, -0.04),
+            CameraSnapshot::new([6350.0, 87.0, -4810.0], 0.0, -0.04),
+        ),
+        (
+            "silo",
+            CameraSnapshot::new([-6600.0, 78.0, 4060.0], 0.0, -0.16),
+        ),
+        (
+            "garage",
+            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+        ),
+        // Same framing with the shutter part-way (lifting and rolling back)
+        // and fully open on its ceiling track.
+        (
+            "garage-mid",
+            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+        ),
+        (
+            "garage-open",
+            CameraSnapshot::new([-7240.0, 72.0, -4920.0], 0.0, 0.02),
+        ),
+        (
+            "crops",
+            CameraSnapshot::new([2000.0, 70.0, 800.0], 0.2, -0.08),
         ),
         // Third-person over the yard toward the house, barn and tractor.
         (
             "farmyard",
-            CameraSnapshot::new([1000.0, 300.0, -500.0], 2.35, -0.35),
+            CameraSnapshot::new([6000.0, 300.0, -4500.0], 2.35, -0.35),
         ),
         // Low along the main road, west.
         (
             "road",
-            CameraSnapshot::new([400.0, 110.0, -440.0], -1.45, -0.08),
+            CameraSnapshot::new([800.0, 110.0, -1280.0], -1.45, -0.08),
         ),
     ]
 }
@@ -75,12 +134,13 @@ fn main() {
     let queue = ctx.queue();
 
     let built = Instant::now();
-    let map = build_walkable_map(0);
-    let batch = batch_all_bricks(&map.world);
+    let mut map = build_map();
+    let sample = map.meta.landmarks.crop_sample;
     eprintln!(
-        "walkable map: {} bricks, built in {:.2?}",
+        "walkable map: {} bricks, built in {:.2?}, crop {:?}",
         map.world.brick_count(),
-        built.elapsed()
+        built.elapsed(),
+        sample
     );
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -110,7 +170,8 @@ fn main() {
         height,
     };
     let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
-    renderer.upload_initial(device, queue, batch);
+    let mut resident: Vec<voxel_bricks::BrickPos> = Vec::new();
+    let mut uploaded = false;
     if std::env::var("CAPTURE_SHADOWS").is_ok_and(|v| v == "off") {
         renderer.set_shadow_technique(ShadowTechnique::Off);
     }
@@ -122,7 +183,89 @@ fn main() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    for (name, camera) in views() {
+    let mut view_list = views();
+    if std::env::var("CAPTURE_VIEW").is_err() {
+        view_list.push((
+            "crops",
+            CameraSnapshot::new(
+                [
+                    sample.x as f32,
+                    sample.y as f32 + 18.0,
+                    sample.z as f32 - 40.0,
+                ],
+                0.0,
+                -0.22,
+            ),
+        ));
+    }
+    for (name, camera) in view_list {
+        let door = match name {
+            "garage-mid" => Some(0.5),
+            "garage-open" => Some(1.0),
+            "garage" => Some(0.0),
+            _ => None,
+        };
+        if let Some(open) = door {
+            apply_garage_door(&mut map.world, map.meta.garage_door, open);
+            // Push the edited bricks if they are already resident.
+            let dirty = voxel_march::drain_upload_batch(&mut map.world);
+            if uploaded && !dirty.is_empty() {
+                let keep: std::collections::HashSet<_> = resident.iter().copied().collect();
+                let updates: Vec<_> = dirty
+                    .updates
+                    .into_iter()
+                    .filter(|u| keep.contains(&u.pos))
+                    .collect();
+                renderer.upload_initial(
+                    device,
+                    queue,
+                    voxel_march::BrickUploadBatch {
+                        updates,
+                        upload_bytes: 0,
+                    },
+                );
+            }
+        }
+        // Stills use the same 2 M window as the 6 GB play path. This capture
+        // host keeps lavapipe buffers in RAM, so a failed upload is retried
+        // with a smaller window rather than changing the play budget.
+        let window = std::env::var("CAPTURE_BRICKS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2_000_000);
+        // Stream around the ground under the camera. A high overview eye would
+        // otherwise fill the window with nearby air-adjacent bricks and miss
+        // the fields below.
+        let stream_eye = [camera.eye[0], camera.eye[1].min(90.0), camera.eye[2]];
+        let kept = nearest_brick_positions(&map.world, stream_eye, window);
+        if uploaded {
+            let delta = batch_residency_delta(&map.world, &resident, &kept);
+            let removals: Vec<_> = delta.updates.into_iter().filter(|u| u.removed).collect();
+            if !removals.is_empty() {
+                renderer.upload_initial(
+                    device,
+                    queue,
+                    voxel_march::BrickUploadBatch {
+                        updates: removals,
+                        upload_bytes: 0,
+                    },
+                );
+            }
+        }
+        let adds: Vec<_> = if uploaded {
+            let have: std::collections::HashSet<_> = resident.iter().copied().collect();
+            kept.iter()
+                .copied()
+                .filter(|pos| !have.contains(pos))
+                .collect()
+        } else {
+            kept.clone()
+        };
+        for chunk in adds.chunks(UPLOAD_CHUNK_BRICKS) {
+            renderer.upload_initial(device, queue, batch_brick_positions(&map.world, chunk));
+        }
+        uploaded = true;
+        resident = kept;
         if bench > 0 {
             // GPU time proxy: N frames back-to-back, wait idle, no readback.
             let draw = |renderer: &MarchRenderer| {

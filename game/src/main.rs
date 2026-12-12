@@ -36,8 +36,8 @@ use voxel_engine::app::{
 use voxel_engine::gpu::AdapterPolicy;
 use voxel_engine::input::KeyCode;
 use voxel_march::{
-    CameraSnapshot, FlyCamera, MarchView, ShadowTechnique, UploadQueue, batch_all_bricks,
-    upload_channel,
+    CameraSnapshot, FlyCamera, MarchView, ShadowTechnique, UPLOAD_CHUNK_BRICKS, UploadQueue,
+    batch_all_bricks, batch_brick_positions, upload_channel,
 };
 use voxel_player::PlayerController;
 use voxel_walkable_map::{WalkableMap, build_walkable_map};
@@ -376,8 +376,20 @@ fn run_walkable(cli: Cli) -> ExitCode {
         meta.spawn.yaw_radians
     );
 
-    let initial = batch_all_bricks(&world);
+    let streamer = voxel_march::BrickStreamer::new(
+        &world,
+        meta.spawn.position_voxels,
+        crate::loading::GPU_BRICK_WINDOW,
+    );
+    let gpu_bricks = streamer.window_positions(&world);
+    let initial = batch_brick_positions(
+        &world,
+        &gpu_bricks[..gpu_bricks.len().min(UPLOAD_CHUNK_BRICKS)],
+    );
     let (upload_tx, upload_rx) = upload_channel();
+    for chunk in gpu_bricks.chunks(UPLOAD_CHUNK_BRICKS).skip(1) {
+        let _ = upload_tx.send(batch_brick_positions(&world, chunk));
+    }
 
     let spawn = meta.spawn;
     let mut player =
@@ -399,6 +411,9 @@ fn run_walkable(cli: Cli) -> ExitCode {
         heatmap_enabled: Arc<AtomicBool>,
         shadow_technique: Arc<AtomicU32>,
         logged_motion: bool,
+        streamer: voxel_march::BrickStreamer,
+        garage_door: voxel_walkable_map::GarageDoorSpec,
+        garage_open: f32,
     }
 
     impl Simulation for WalkableSim {
@@ -415,8 +430,30 @@ fn run_walkable(cli: Cli) -> ExitCode {
             );
             let input = player_input_from_step(step, &crate::settings::ControlBinds::default());
             self.player.fixed_update(step.dt, &input, &self.world);
+            let feet = self.player.feet_position();
+            let target = if self.garage_door.contains_xz(feet[0], feet[2], 280.0) {
+                1.0
+            } else {
+                0.0
+            };
+            let next_open = voxel_walkable_map::spring_step(self.garage_open, target, step.dt);
+            if (next_open - self.garage_open).abs() > 0.002 {
+                self.garage_open = next_open;
+                voxel_walkable_map::apply_garage_door(
+                    &mut self.world,
+                    self.garage_door,
+                    self.garage_open,
+                );
+            }
+            self.streamer.update(&self.world, feet);
+            if let Some(batch) = self
+                .streamer
+                .take_batch(&self.world, crate::loading::STREAM_BRICKS_PER_TICK)
+            {
+                let _ = self.upload_tx.send(batch);
+            }
             self.upload_queue.enqueue_dirty(&mut self.world);
-            let batch = self.upload_queue.take_budgeted();
+            let batch = self.streamer.filter(self.upload_queue.take_budgeted());
             if !batch.is_empty() {
                 let _ = self.upload_tx.send(batch);
             }
@@ -485,6 +522,9 @@ fn run_walkable(cli: Cli) -> ExitCode {
             heatmap_enabled: heatmap_for_sim,
             shadow_technique: shadow_for_sim,
             logged_motion: false,
+            streamer,
+            garage_door: meta.garage_door,
+            garage_open: 0.0,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(
@@ -995,10 +1035,10 @@ mod tests {
         let walk_vps = config.walk_speed;
         let hold_s = 0.200_f32;
         let north = walk_vps * hold_s;
-        // Spawn is in the flat farmyard (z ≈ −690); the yard's north edge is z = −640.
-        let end_z = -690.0 + north;
+        // Spawn is in the flat farmyard (z = −4810); the yard's north edge is z = −4760.
+        let end_z = -4810.0 + north;
         assert!(
-            end_z < -640.0,
+            end_z < -4760.0,
             "demo W hold must stay in the flat farmyard (end_z={end_z}, walk={walk_vps} vox/s)"
         );
 
@@ -1044,10 +1084,17 @@ mod tests {
         );
     }
 
-    /// One farm-map build shared by this module's tests (~0.9 M bricks).
+    /// One farm build shared by this module's tests. The full farm needs
+    /// ~8 GB of RAM, so this builds the landmarks region (farmyard, spawn,
+    /// garage, silo; cubes match the full map).
     fn shared_map() -> &'static WalkableMap {
         static MAP: std::sync::OnceLock<WalkableMap> = std::sync::OnceLock::new();
-        MAP.get_or_init(|| build_walkable_map(0))
+        MAP.get_or_init(|| {
+            voxel_walkable_map::build_walkable_map_region(
+                0,
+                voxel_walkable_map::MapRegion::landmarks(),
+            )
+        })
     }
 
     #[test]

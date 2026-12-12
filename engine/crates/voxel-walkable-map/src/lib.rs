@@ -2,18 +2,23 @@
 //!
 //! Builds a [`BrickMap`] for WP-I01 / WP-P00 whose field / road / woodland
 //! layout is a designed farm (mood from `docs/art/refs/07-homestead-map-v1.png`):
-//! ~117 × 78 m with machinery-width roads and tracks, field plots, a woodland
+//! ~468 × 312 m with machinery-width roads and tracks, field plots, a woodland
 //! border and a real-scale farmyard (house, barn, machine shed, tractor).
 //! Flora (grass tufts, flowers, crops, leaves) is walk-through. **Not** stock
 //! id `homestead_01` (that crate owns the full 1280² envelope).
 //!
 //! # Example
 //!
+//! The full farm ([`build_walkable_map`]) needs about 8 GB of RAM. To look at
+//! part of it, build a [`MapRegion`]; cubes inside match the full build.
+//!
 //! ```
-//! use voxel_walkable_map::{build_walkable_map, STOCK_MAP_ID, WalkableMap};
+//! use voxel_walkable_map::{build_walkable_map_region, MapRegion, STOCK_MAP_ID, WalkableMap};
 //! use voxel_bricks::{VoxelPos, AIR};
 //!
-//! let WalkableMap { world, meta } = build_walkable_map(0);
+//! // The farmyard around the spawn point.
+//! let WalkableMap { world, meta } =
+//!     build_walkable_map_region(0, MapRegion::around(6350, -4810, 64));
 //! assert_eq!(meta.stock_map_id, STOCK_MAP_ID);
 //! let l = meta.landmarks;
 //! assert_eq!(world.get(l.spawn_air), AIR);
@@ -22,20 +27,27 @@
 
 #![forbid(unsafe_code)]
 
+mod crops;
+mod garage;
 mod generate;
+mod region;
 
+pub use crops::{CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
+pub use garage::{GarageDoorSpec, apply_garage_door, spring_step};
 pub use generate::{
     BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, SpawnPose, WalkableMap, WalkableMapMeta,
-    build_walkable_map, build_walkable_map_with_progress,
+    build_walkable_map, build_walkable_map_region, build_walkable_map_with_progress,
 };
+pub use region::MapRegion;
 
 /// Stable content id for saves and I01 wiring. **Not** `homestead_01`.
 pub const STOCK_MAP_ID: &str = "walkable_test_01";
 
-/// Map extent in cubes along X / Z (≈ 117 × 78 m): roads are real width
-/// (5 m asphalt, 3.5 m farm tracks) so machinery fits.
-pub const MAP_SIZE_X: i32 = 4608;
-pub const MAP_SIZE_Z: i32 = 3072;
+/// Map extent in cubes along X / Z (≈ 468 × 312 m): four times the previous
+/// 117 × 78 m farm on each axis. Roads stay real width (5 m asphalt, 3.5 m
+/// farm tracks) so machinery fits.
+pub const MAP_SIZE_X: i32 = 18432;
+pub const MAP_SIZE_Z: i32 = 12288;
 
 /// Inclusive-min / exclusive-max bounds of every solid placed by [`build_walkable_map`].
 pub const MAP_BOUNDS_MIN: [i32; 3] = [-MAP_SIZE_X / 2, -64, -MAP_SIZE_Z / 2];
