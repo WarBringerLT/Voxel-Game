@@ -6,12 +6,23 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use voxel_bricks::BrickMap;
-use voxel_march::{BrickUploadBatch, batch_all_bricks};
+use voxel_field::FieldMap;
+use voxel_march::{BrickStreamer, BrickUploadBatch, UPLOAD_CHUNK_BRICKS, batch_brick_positions};
 use voxel_perf_hud::{TextBlock, TextLine};
 use voxel_player::PlayerController;
 use voxel_walkable_map::{BuildStage, WalkableMap, build_walkable_map_with_progress};
 
 use crate::menu::MenuAction;
+
+/// GPU window kept around the camera. 2 M bricks keeps the atlas near 1.25 GB
+/// after capacity rounding, inside the RTX 3060 6 GB / 2.5 GB atlas budget.
+/// The 64 GB machine can hold the full CPU farm; VRAM cannot.
+pub const GPU_BRICK_WINDOW: usize = 2_000_000;
+
+/// Bricks streamed in per simulation tick after the window moves (~12 MB).
+/// A 10 m step changes roughly a quarter million bricks, so a restream
+/// finishes in about ten ticks without a long frame.
+pub const STREAM_BRICKS_PER_TICK: usize = 24_000;
 
 /// Broad steps shown on the loading screen, in order.
 const STEPS: [&str; 9] = [
@@ -42,9 +53,14 @@ fn stage_step(stage: BuildStage) -> usize {
 pub struct Loaded {
     pub world: BrickMap,
     pub player: PlayerController,
+    /// Field overlay scanned from the stock map. Growing columns keep stock look.
+    pub fields: FieldMap,
     /// Respawn pose (feet, yaw) and playable XZ / min-Y bounds.
     pub spawn: ([f32; 3], f32),
     pub bounds: voxel_bricks::VoxelBox,
+    /// Which bricks are on the GPU; moves with the player.
+    pub streamer: BrickStreamer,
+    pub garage_door: voxel_walkable_map::GarageDoorSpec,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -88,8 +104,16 @@ impl Loading {
                 if action == MenuAction::Continue {
                     log::info!("Continue: no save system yet — starting the stock farm");
                 }
+                let seed = if action == MenuAction::NewGame {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(1)
+                } else {
+                    0
+                };
                 let WalkableMap { world, meta } =
-                    build_walkable_map_with_progress(0, |stage, t| set(stage_step(stage), t));
+                    build_walkable_map_with_progress(seed, |stage, t| set(stage_step(stage), t));
                 log::info!(
                     "map id={} bricks={} spawn feet={:?}",
                     meta.stock_map_id,
@@ -97,10 +121,30 @@ impl Loading {
                     meta.spawn.position_voxels
                 );
                 set(6, 0.0);
-                let batch = batch_all_bricks(&world);
+                let scan_start = std::time::Instant::now();
+                let mut fields = FieldMap::from_builtin();
+                let scan = fields.scan_world(&world);
+                log::info!(
+                    "field overlay: {} columns in {:.1?} (stock look unchanged until harvest/tillage)",
+                    scan.columns,
+                    scan_start.elapsed()
+                );
+                let streamer =
+                    BrickStreamer::new(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
+                let gpu_bricks = streamer.window_positions(&world);
+                log::info!(
+                    "GPU window: {} of {} bricks within {:.0} m",
+                    gpu_bricks.len(),
+                    world.brick_count(),
+                    streamer.radius_cubes() * voxel_bricks::VOXEL_SIZE_M
+                );
                 set(STEP_UPLOAD, 0.0);
-                if let Err(error) = upload_tx.send(batch) {
-                    log::error!("upload channel closed: {error}");
+                for chunk in gpu_bricks.chunks(UPLOAD_CHUNK_BRICKS) {
+                    let batch = batch_brick_positions(&world, chunk);
+                    if let Err(error) = upload_tx.send(batch) {
+                        log::error!("upload channel closed: {error}");
+                        break;
+                    }
                 }
                 set(STEP_SPAWN, 0.0);
                 let spawn = meta.spawn;
@@ -115,8 +159,11 @@ impl Loading {
                 let _ = tx.send(Loaded {
                     world,
                     player,
+                    fields,
                     spawn: (spawn.position_voxels, spawn.yaw_radians),
                     bounds: meta.bounds,
+                    streamer,
+                    garage_door: meta.garage_door,
                 });
             })
             .expect("spawn loader thread");

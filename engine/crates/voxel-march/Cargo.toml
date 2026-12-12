@@ -24,3 +24,5 @@ pollster = "1"
 voxel_engine = { path = "../.." }
 # Offline stills for shader work (`--example capture_walkable`).
 voxel-walkable-map = { path = "../voxel-walkable-map" }
+voxel-field = { path = "../voxel-field" }
+voxel-debris = { path = "../voxel-debris" }

@@ -15,26 +15,44 @@ use voxel_walkable_map::{build_walkable_map, WalkableMap, STOCK_MAP_ID};
 
 let WalkableMap { world, meta } = build_walkable_map(0);
 assert_eq!(meta.stock_map_id, STOCK_MAP_ID);
-// I01: upload `world` (BrickMap) with `batch_all_bricks`, spawn from `meta.spawn`.
+// I01: stream `world` to the GPU with `BrickStreamer`, spawn from `meta.spawn`.
 ```
 
-`cargo run --release -p voxel-walkable-map --example map_stats` prints build time, brick count and checks for holes.
+The full farm is ~8.8 M bricks and needs **about 8 GB of RAM** to build (the owner PC has 64 GB; CI runners have 7). To build part of it, use a `MapRegion`: the layout (roads, plots, crop rolls, buildings, tree placement) is decided for the whole map, but only cubes inside the region's rectangles are written, and every one of them matches the full build.
+
+```rust
+use voxel_walkable_map::{build_walkable_map_region, MapRegion};
+
+// Farmyard, garage, silo and a stretch of main road (~0.3 M bricks, ~1.5 GB peak).
+let map = build_walkable_map_region(0, MapRegion::landmarks());
+// Or any squares: MapRegion::around(x, z, half).with(MapRegion::around(...)).
+```
+
+Tests use regions; `tests/build_map.rs::full_farm` checks the whole map and is `#[ignore]`d — run it on a 16 GB+ machine with `cargo test -p voxel-walkable-map --release -- --ignored full_farm`. `cargo run --release -p voxel-walkable-map --example map_stats` prints build time, brick count and checks for holes (full map). Stills: `CAPTURE_REGION='landmarks;2000,800,600' cargo run --release -p voxel-march --example capture_walkable -- out 640 360`.
+
+The farm holds more bricks than the GPU atlas, so play streams a window of ~2 M bricks round the player (`voxel_upload::BrickStreamer`): the window is recomputed every ~10 m walked, removals go out at once and adds are spread over ticks.
 
 ## Layout (designed; mood from `docs/art/refs/07-homestead-map-v1.png`)
 
-Map **4608 × 3072** cubes ≈ **117 × 78 m**, origin at the centre, +Z north. Everything is real scale (1 cube = 1 inch):
+Map **18432 × 12288** cubes ≈ **468 × 312 m**, origin at the centre, +Z north. Everything is real scale (1 cube = 1 inch):
 
 | Feature | Size / notes |
 |---|---|
 | Main roads (E–W + north branch) | asphalt **5 m** (200 cubes) + gravel verge, dashed centre line, gentle curves |
 | Farm driveway | asphalt **4 m** from the main road into the yard |
 | Dirt farm tracks (4) | **3.5 m**: grassy crown, two wheel ruts sunk **3 cubes**, packed shoulders |
-| Plots | wheat (~0.8 m, drill rows), stubble, pasture, meadow; 1.5 m wildflower margins |
+| Plots | carrots, wheat, potatoes, hay grass, sugarcane, sunflowers; each plot gets a random crop and growing stage; wildflower margins |
 | Woodland belt | ~5.5 m round the edge (birch / oak / conifer) |
 | Birch avenue | both sides of the main E–W road |
 | Farmyard (SE) | two-storey farmhouse, plank barn (tractor-width doors), open machine shed, red tractor |
+| Plot buildings | barns and field sheds on some plots away from the starter fields; no plot fences or labels |
+| Silo (NW pad) | concrete tank with a floor dump grate (`silo_grate`) on the paved pad south of it (`landmarks.silo_grate`) |
+| Mechanic garage (SW pad) | sectional shutter: `apply_garage_door(world, meta.garage_door, open)` runs the door up the opening and back under the ceiling, torsion spring above; `spring_step` eases `open` toward 0 / 1 |
+| Bushes | sparse walk-through `bush_leaf` clumps on margins, verges and woodland edges |
 
-Terrain: long, low swells (walkable everywhere); flattened under roads and the yard.
+Terrain: long, low swells and dips (walkable everywhere); flattened under roads, the yard, the pads and the starter fields.
+
+Crops: `CropKind` × `GrowthStage` (`crops.rs`). `assign_plot(plot_id, seed)` gives each plot a crop and stage; New Game uses a clock seed, Continue seed 0. `meta.plot_crops` lists every plot's roll. The field overlay (`voxel-field`) reads the crop back from the cubes.
 
 Flora (grass tufts, flowers, crops, leaves) is **not solid for movement** (the map's `SolidTable` clears those ids) — the player walks through wheat and long grass; ground, trunks and buildings are solid.
 
@@ -44,8 +62,8 @@ In the farmyard just north of the farmhouse, feet on the gravel (`meta.spawn`), 
 
 ## Landmarks
 
-`Landmarks` carries probe cubes for tests: `house_wall`, `barn_wall`, `tractor_body`, `road_surface`, `track_rut`, `tree_trunk`.
+`Landmarks` carries probe cubes for tests: `house_wall`, `barn_wall`, `tractor_body`, `road_surface`, `track_rut`, `tree_trunk`, `silo_grate`, `garage_shutter`, `crop_sample`. In a region build, `track_rut`, `tree_trunk` and `crop_sample` are searched inside the region when it holds one.
 
 ## Timing / residency
 
-Release: ~5 s and ~0.9 M bricks (≈ 0.55 GB of GPU atlas). The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`) so `cargo test` stays quick. The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.
+Full farm: ~8.8 M bricks and ~7–8 GB of RAM (≈ 600 B per mixed brick plus height tiles and the layout distance fields). The landmarks region: ~0.3 M bricks, ~1.5 GB peak, ~7–9 s (most of it the whole-map distance fields). The generator and `voxel-bricks` build with `opt-level = 3` even in dev profiles (root `Cargo.toml`). The ground is written through `BrickMap::insert_brick_cells` (bulk path); props use normal fills.

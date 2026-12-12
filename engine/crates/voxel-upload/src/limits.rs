@@ -84,8 +84,8 @@ mod tests {
         assert!(req.max_buffer_size >= part);
         assert_eq!(
             atlas_cells_bytes(),
-            part * 4,
-            "four cell parts cover the ceiling"
+            part * crate::resident::ATLAS_CELL_PARTS as u64,
+            "cell parts cover the ceiling"
         );
     }
 }
