@@ -58,9 +58,9 @@ cubes; the same boxes give the wall-check samples while towing.
 
 ## Tutorial grass attachments
 
-Parked on the barn bays the map already records. The current tractor exposes a rear
-drawbar (`tractor_hitch` / `tractor_rear_hitch`) and a front nose pin
-(`tractor_front_hitch`) so a later tractor pass can reuse the same points.
+Parked on the barn bays the map already records. Attachments use the hitch
+points the tractor catalog already publishes: rear drawbar
+(`tractor_hitch` / `tractor_rear_hitch`) and front pin (`tractor_front_hitch`).
 
 | Implement | Hitch | Work |
 |---|---|---|

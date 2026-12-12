@@ -487,7 +487,7 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 ## 2026-12-12 — Tutorial grass attachments
 
-- Front mower, grass collector (800 L), and grass trailer (3500 L), painted like the current tractor. The mower mounts on a nose pin; the collector and trailer use the rear drawbar, and the collector has a rear pin so the trailer can chain behind it.
+- Front mower, grass collector (800 L), and grass trailer (3500 L), painted like the current tractor. The mower mounts on the existing front hitch; the collector and trailer use the rear drawbar, and the collector has a rear pin so the trailer can chain behind it.
 - Mowing turns growing hay into residue. Collecting turns that residue into collected stubble and fills the hopper; a hitched trailer then takes the load. Other crops are left alone.
 - The three machines park on the barn bays the map already provides. Map envelope, barn size, and shops are unchanged.
 - Branch: `cursor/tutorial-attachments-653b`
