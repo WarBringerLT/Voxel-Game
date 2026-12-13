@@ -18,6 +18,8 @@ Leaf crates on the engine side of the workspace (for example the block table and
 | `voxel-weather` | weather | Seeded weather chain, temperature, wetness, snow depth, forecast, dev API ([WEATHER.md](../../docs/architecture/WEATHER.md)) |
 | `voxel-vehicle` | vehicles | Meshed voxel vehicles (tractor), drive physics on the brick world, raster pass over the march depth |
 | `voxel-prof` | profiling | F3 timing table: CPU / GPU / sim timers, lag-spike capture |
+| `voxel-net` | WP-N03 | VXMP multiplayer framing + cleartext `Hello` client (byte-exact contract, [PACKET_DESIGN.md](../../docs/multiplayer/PACKET_DESIGN.md)) |
+| `voxel-perf-hud` | WP-E12 | In-game perf overlay: FPS / 1% low / 99% high, CPU/RAM/GPU samples, WGSL panel ([PERFORMANCE.md](../../docs/architecture/PERFORMANCE.md)) |
 
 Rules:
 

@@ -18,7 +18,8 @@ use voxel_march::{LodConfig, LodScale, select_lod};
 
 const SHADER: &str = include_str!("../src/shaders/march.wgsl");
 
-/// Source of `fn <name>(` up to its closing brace at column 0.
+/// Source of `fn <name>(` up to its closing brace at column 0. Accepts LF or
+/// CRLF line endings so the test passes on `core.autocrlf=true` checkouts too.
 fn wgsl_fn(name: &str) -> &'static str {
     let start = SHADER
         .find(&format!("\nfn {name}("))
@@ -26,6 +27,7 @@ fn wgsl_fn(name: &str) -> &'static str {
         + 1;
     let len = SHADER[start..]
         .find("\n}\n")
+        .or_else(|| SHADER[start..].find("\n}\r\n"))
         .unwrap_or_else(|| panic!("fn {name} has no closing brace"));
     &SHADER[start..start + len + 2]
 }
