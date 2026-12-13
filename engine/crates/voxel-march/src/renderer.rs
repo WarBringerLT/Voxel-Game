@@ -18,6 +18,7 @@ use crate::upload::{
 };
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
+const POSTFX_SHADER: &str = include_str!("shaders/postfx.wgsl");
 
 /// Depth format of the march pass (reverse-Z: 1 = near, 0 = far / sky).
 pub const MARCH_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -174,6 +175,10 @@ pub struct SceneLighting {
     pub haze_start: f32,
     /// Haze reaches ~95% here (cube units).
     pub haze_end: f32,
+    /// How far the real sun is above the horizon, 0..1 (0 at night). `sun_dir`
+    /// is the key light — the moon at night — so it can't tell day from night;
+    /// post effects that should follow the sun (god rays) fade on this.
+    pub sun_up: f32,
 }
 
 impl Default for SceneLighting {
@@ -193,6 +198,8 @@ impl Default for SceneLighting {
             // 1 cube = 1 inch: clear for ~15 m, ~95% haze by ~1 km.
             haze_start: 600.0,
             haze_end: 40_000.0,
+            // The default rig is a 24° sun: full daylight.
+            sun_up: 1.0,
         }
     }
 }
@@ -284,6 +291,17 @@ pub struct MarchRenderer {
     /// Reduced-resolution colour target while `render_scale < 1`.
     scene: Option<SceneTarget>,
     upscale: Upscaler,
+    /// Lens post-processing (god rays + grade); replaces the upscaler when on.
+    postfx: Postfx,
+    /// "Lens FX" setting: contrast / saturation / sharpen boost.
+    lens_fx: bool,
+    /// "Vignette" setting.
+    vignette: bool,
+    /// "God Rays" setting.
+    god_rays: bool,
+    /// Sun screen position for god rays: `[uv_x, uv_y, strength, 0]`,
+    /// recomputed every [`Self::draw`].
+    postfx_sun: [f32; 4],
     format: wgpu::TextureFormat,
     weather: SceneWeather,
     precip: crate::precip::PrecipPass,
@@ -435,6 +453,283 @@ impl Upscaler {
             sampler,
             uniforms,
         }
+    }
+}
+
+/// Lens post-processing (god rays + composite grade). When any effect is on,
+/// [`MarchRenderer::present`] runs the composite pass instead of the plain
+/// upscaler; the composite also does the bilinear upscale, so nothing is
+/// sharpened twice. The rays pass renders into a small additive buffer at
+/// quarter resolution; the two passes share one uniform buffer but need
+/// separate bind-group layouts, because a subpass may not sample the image
+/// it renders into (the rays pass has no binding for the rays texture).
+struct Postfx {
+    rays_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    /// Format of the ray buffer (R16Float: renderable, filterable, no
+    /// device feature needed, 16-bit precision so the glow has no banding).
+    rays_format: wgpu::TextureFormat,
+    /// Bindings 0 (scene), 2 (sampler), 3 (uniforms).
+    rays_layout: wgpu::BindGroupLayout,
+    /// Bindings 0 (scene), 1 (rays), 2 (sampler), 3 (uniforms).
+    composite_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniforms: wgpu::Buffer,
+    /// Quarter-res additive ray buffer, sized to the last target.
+    rays: Option<RaysTarget>,
+    /// Cached bind groups + the scene / rays sizes they were built for.
+    rays_bind: Option<RaysBind>,
+    composite_bind: Option<CompositeBind>,
+}
+
+/// Cached rays bind group + the scene size it was built for.
+type RaysBind = (wgpu::BindGroup, (u32, u32));
+/// Cached composite bind group + the scene / rays sizes it was built for.
+type CompositeBind = (wgpu::BindGroup, (u32, u32), (u32, u32));
+
+/// Additive god-ray buffer (linear, quarter-res of the target).
+struct RaysTarget {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+}
+
+/// Must match `PostfxUniforms` in `postfx.wgsl` (four vec4s, no padding).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct PostfxUniforms {
+    /// x/y unused; z lens strength, w vignette strength.
+    grade: [f32; 4],
+    /// x/y sun UV (v=0 top), z rays strength.
+    rays: [f32; 4],
+    /// x/y 1 / scene-texel size; z 1 = non-sRGB scene (decode / encode).
+    texel: [f32; 4],
+    /// x ray step scale, z base sharpen amount.
+    params: [f32; 4],
+}
+
+impl Postfx {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        // R16Float is renderable + filterable with no device feature, and its
+        // 16-bit precision keeps the additive glow gradient banding-free.
+        let rays_format = wgpu::TextureFormat::R16Float;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("voxel_march_postfx"),
+            source: wgpu::ShaderSource::Wgsl(POSTFX_SHADER.into()),
+        });
+        let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let sampler_entry = wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
+        let uniforms_entry = wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        // The rays pass renders into the rays texture, so its layout must not
+        // include a binding for it (Vulkan forbids sampling an image that is
+        // a color attachment in the same subpass).
+        let rays_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("voxel_march_postfx_rays_bgl"),
+            entries: &[tex_entry(0), sampler_entry, uniforms_entry],
+        });
+        let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("voxel_march_postfx_composite_bgl"),
+            entries: &[tex_entry(0), tex_entry(1), sampler_entry, uniforms_entry],
+        });
+        let rays_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("voxel_march_postfx_rays_pl"),
+            bind_group_layouts: &[Some(&rays_layout)],
+            immediate_size: 0,
+        });
+        let composite_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("voxel_march_postfx_composite_pl"),
+            bind_group_layouts: &[Some(&composite_layout)],
+            immediate_size: 0,
+        });
+        let vertex = wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        };
+        let rays_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("voxel_march_postfx_rays"),
+            layout: Some(&rays_pl),
+            vertex: vertex.clone(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("rays_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: rays_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("voxel_march_postfx_composite"),
+            layout: Some(&composite_pl),
+            vertex,
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("composite_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("voxel_march_postfx_sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel_march_postfx_uniforms"),
+            size: std::mem::size_of::<PostfxUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            rays_pipeline,
+            composite_pipeline,
+            rays_format,
+            rays_layout,
+            composite_layout,
+            sampler,
+            uniforms,
+            rays: None,
+            rays_bind: None,
+            composite_bind: None,
+        }
+    }
+
+    /// (Re)create the quarter-res ray buffer for a `width × height` target.
+    fn ensure_rays(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        if self.rays.as_ref().is_some_and(|r| r.size == size) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("voxel_march_rays"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.rays_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.rays = Some(RaysTarget {
+            _texture: texture,
+            view,
+            size,
+        });
+    }
+
+    /// Bind group for the rays pass (scene only — the rays pass must not
+    /// sample the rays texture it renders into). Rebuilt only on resize.
+    fn rays_bind(&mut self, device: &wgpu::Device, scene: &SceneTarget) -> wgpu::BindGroup {
+        if let Some((bind, _)) = self.rays_bind.as_ref().filter(|(_, s)| *s == scene.size) {
+            return bind.clone();
+        }
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel_march_postfx_rays_bg"),
+            layout: &self.rays_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.uniforms.as_entire_binding(),
+                },
+            ],
+        });
+        self.rays_bind = Some((bind.clone(), scene.size));
+        bind
+    }
+
+    /// Bind group for the composite pass (scene + rays). Rebuilt only when
+    /// either texture is resized.
+    fn composite_bind(&mut self, device: &wgpu::Device, scene: &SceneTarget) -> wgpu::BindGroup {
+        let rays = self.rays.as_ref().expect("rays target allocated");
+        let key = (scene.size, rays.size);
+        if let Some((bind, _, _)) = self
+            .composite_bind
+            .as_ref()
+            .filter(|(_, s, r)| (*s, *r) == key)
+        {
+            return bind.clone();
+        }
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel_march_postfx_composite_bg"),
+            layout: &self.composite_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&rays.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.uniforms.as_entire_binding(),
+                },
+            ],
+        });
+        self.composite_bind = Some((bind.clone(), key.0, key.1));
+        bind
     }
 }
 
@@ -617,6 +912,11 @@ impl MarchRenderer {
             render_scale: 1.0,
             scene: None,
             upscale: Upscaler::new(device, surface.format),
+            postfx: Postfx::new(device, surface.format),
+            lens_fx: false,
+            vignette: false,
+            god_rays: false,
+            postfx_sun: [0.0, 0.0, 0.0, 0.0],
             format: surface.format,
             weather: SceneWeather::default(),
             precip,
@@ -641,6 +941,52 @@ impl MarchRenderer {
 
     pub fn render_scale(&self) -> f32 {
         self.render_scale
+    }
+
+    /// "Lens FX": contrast / saturation / sharpen boost in the composite.
+    pub fn set_lens_fx(&mut self, on: bool) {
+        self.lens_fx = on;
+    }
+
+    /// "Vignette": corner darkening in the composite.
+    pub fn set_vignette(&mut self, on: bool) {
+        self.vignette = on;
+    }
+
+    /// "God Rays": screen-space radial blur from the sun.
+    pub fn set_god_rays(&mut self, on: bool) {
+        self.god_rays = on;
+    }
+
+    /// True when any lens effect is on (forces the offscreen scene texture).
+    fn postfx_on(&self) -> bool {
+        self.lens_fx || self.vignette || self.god_rays
+    }
+
+    /// Projects the sun into screen space for the god-ray pass and stores
+    /// `[u, v, strength, 0]` in `postfx_sun`. `strength` is zero when the sun
+    /// is behind the camera or below the horizon (night), and fades out as the
+    /// sun approaches the screen edge.
+    fn update_postfx_sun(
+        &mut self,
+        sun: Vec3,
+        sun_up: f32,
+        camera: CameraSnapshot,
+        tan_half: f32,
+        aspect: f32,
+    ) {
+        let forward = camera.forward();
+        let right = camera.right();
+        let up = camera.up();
+        let z = sun.dot(forward);
+        if z <= 0.001 {
+            self.postfx_sun = [0.0, 0.0, 0.0, 0.0];
+            return;
+        }
+        let ndc_x = sun.dot(right) / (z * tan_half * aspect);
+        let ndc_y = sun.dot(up) / (z * tan_half);
+        let edge = 1.0 - smoothstep(1.0, 1.5, ndc_x.abs().max(ndc_y.abs()));
+        self.postfx_sun = [ndc_x * 0.5 + 0.5, 0.5 - ndc_y * 0.5, sun_up * edge, 0.0];
     }
 
     /// Size the march traces at for a `width × height` target.
@@ -708,24 +1054,105 @@ impl MarchRenderer {
 
     /// Upscales the reduced-resolution scene into the frame (no-op at full
     /// resolution). Call after every pass that draws into
-    /// [`Self::scene_view`].
-    pub fn present(&self, target: &mut RenderTarget<'_>) {
+    /// [`Self::scene_view`]. When any lens effect is on, the composite pass
+    /// replaces the plain upscaler and also does the bilinear upscale.
+    pub fn present(&mut self, target: &mut RenderTarget<'_>) {
         let Some(scene) = &self.scene else {
             return;
         };
-        let texel = [
-            1.0 / scene.size.0 as f32,
-            1.0 / scene.size.1 as f32,
-            ((1.0 - self.render_scale) * 1.6).clamp(0.0, 0.6),
-            0.0,
-        ];
+        if !self.postfx_on() {
+            let texel = [
+                1.0 / scene.size.0 as f32,
+                1.0 / scene.size.1 as f32,
+                ((1.0 - self.render_scale) * 1.6).clamp(0.0, 0.6),
+                0.0,
+            ];
+            target
+                .queue
+                .write_buffer(&self.upscale.uniforms, 0, bytemuck::cast_slice(&texel));
+            let mut pass = target
+                .encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("voxel_march_upscale"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            pass.set_pipeline(&self.upscale.pipeline);
+            pass.set_bind_group(0, &scene.bind, &[]);
+            pass.draw(0..3, 0..1);
+            return;
+        }
+        // Lens path: god rays into a quarter-res buffer, then a composite
+        // that grades, sharpens and upscales in one pass.
+        let rays_size = ((target.width / 4).max(1), (target.height / 4).max(1));
+        self.postfx.ensure_rays(target.device, rays_size);
+        let uniforms = PostfxUniforms {
+            grade: [
+                0.0,
+                0.0,
+                if self.lens_fx { 1.0 } else { 0.0 },
+                if self.vignette { 1.0 } else { 0.0 },
+            ],
+            rays: [
+                self.postfx_sun[0],
+                self.postfx_sun[1],
+                if self.god_rays {
+                    self.postfx_sun[2]
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
+            texel: [
+                1.0 / scene.size.0 as f32,
+                1.0 / scene.size.1 as f32,
+                if self.encode_srgb { 1.0 } else { 0.0 },
+                0.0,
+            ],
+            params: [
+                1.0,
+                0.0,
+                ((1.0 - self.render_scale) * 1.6).clamp(0.0, 0.6),
+                0.0,
+            ],
+        };
         target
             .queue
-            .write_buffer(&self.upscale.uniforms, 0, bytemuck::cast_slice(&texel));
-        let mut pass = target
+            .write_buffer(&self.postfx.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        let rays_bind = self.postfx.rays_bind(target.device, scene);
+        let rays_view = &self.postfx.rays.as_ref().expect("rays target").view;
+        let mut rays_pass = target
             .encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("voxel_march_upscale"),
+                label: Some("voxel_march_postfx_rays"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: rays_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        rays_pass.set_pipeline(&self.postfx.rays_pipeline);
+        rays_pass.set_bind_group(0, &rays_bind, &[]);
+        rays_pass.draw(0..3, 0..1);
+        drop(rays_pass);
+        let composite_bind = self.postfx.composite_bind(target.device, scene);
+        let mut composite_pass = target
+            .encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("voxel_march_postfx_composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target.view,
                     depth_slice: None,
@@ -737,9 +1164,9 @@ impl MarchRenderer {
                 })],
                 ..Default::default()
             });
-        pass.set_pipeline(&self.upscale.pipeline);
-        pass.set_bind_group(0, &scene.bind, &[]);
-        pass.draw(0..3, 0..1);
+        composite_pass.set_pipeline(&self.postfx.composite_pipeline);
+        composite_pass.set_bind_group(0, &composite_bind, &[]);
+        composite_pass.draw(0..3, 0..1);
     }
 
     /// Reverse-Z depth written by the last [`Self::draw`] (same size as its
@@ -1175,7 +1602,10 @@ impl MarchRenderer {
     pub fn draw(&mut self, target: &mut RenderTarget<'_>, camera: CameraSnapshot, aspect: f32) {
         let size = self.scene_size(target.width, target.height);
         self.ensure_depth(target.device, size.0, size.1);
-        if size != (target.width.max(1), target.height.max(1)) {
+        // Post-processing always needs the offscreen scene texture, even at
+        // full resolution, so `present()` has something to composite.
+        let full = size == (target.width.max(1), target.height.max(1));
+        if !full || self.postfx_on() {
             self.ensure_scene(target.device, size);
         } else {
             self.scene = None;
@@ -1185,9 +1615,10 @@ impl MarchRenderer {
         let up = camera.up();
         let light = self.lighting;
         let sun = light.sun_dir.normalize_or(Vec3::Y);
-        let grid = self.resident.column_grid();
         let aspect = aspect.max(0.01);
         let tan_half = (self.fov_y * 0.5).tan();
+        self.update_postfx_sun(sun, light.sun_up, camera, tan_half, aspect);
+        let grid = self.resident.column_grid();
         let v4 = |v: Vec3| [v.x, v.y, v.z, 0.0];
         let rad_per_px = 2.0 * tan_half / size.1.max(1) as f32;
         // Unscaled ring 2 enter; LOD Distance scales the result below.
@@ -1932,6 +2363,11 @@ fn slot_runs(slots: &[u32], max_gap: u32) -> Vec<(usize, usize)> {
         }
     }
     runs
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

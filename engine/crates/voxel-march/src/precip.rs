@@ -285,6 +285,7 @@ mod tests {
     fn shaders_parse_and_validate() {
         validate("precip.wgsl", SHADER);
         validate("march.wgsl", include_str!("shaders/march.wgsl"));
+        validate("postfx.wgsl", include_str!("shaders/postfx.wgsl"));
     }
 
     #[test]

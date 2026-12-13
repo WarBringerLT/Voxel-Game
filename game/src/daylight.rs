@@ -208,6 +208,9 @@ pub fn lighting_for_sun(sun: SunPosition) -> SceneLighting {
         exposure: key.exposure,
         haze_start: base.haze_start,
         haze_end: base.haze_end,
+        // Real sun elevation, not the clamped key direction: god rays and
+        // other lens effects fade out at night.
+        sun_up: smoothstep(-2.0, 8.0, elev),
     }
 }
 

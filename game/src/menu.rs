@@ -941,6 +941,9 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
             format!("{:.0}%", settings.render_scale * 100.0),
         ),
         ("Compass".into(), on_off(settings.show_compass)),
+        ("Lens FX".into(), on_off(settings.lens_fx)),
+        ("Vignette".into(), on_off(settings.vignette)),
+        ("God Rays".into(), on_off(settings.god_rays)),
         ("Back".into(), String::new()),
     ]
 }

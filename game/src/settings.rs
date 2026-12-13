@@ -554,6 +554,15 @@ pub struct GameSettings {
     /// Top compass and nearby gear marks. On by default.
     #[serde(default = "default_compass")]
     pub show_compass: bool,
+    /// "Lens FX": contrast / saturation / sharpen boost. Off by default.
+    #[serde(default)]
+    pub lens_fx: bool,
+    /// "Vignette": corner darkening. Off by default.
+    #[serde(default)]
+    pub vignette: bool,
+    /// "God Rays": screen-space radial blur from the sun. Off by default.
+    #[serde(default)]
+    pub god_rays: bool,
 }
 
 fn default_render_scale() -> f32 {
@@ -598,6 +607,9 @@ impl Default for GameSettings {
             far_lod_distance: 1.0,
             lod_debug_tint: false,
             show_compass: true,
+            lens_fx: false,
+            vignette: false,
+            god_rays: false,
         }
     }
 }
@@ -817,6 +829,7 @@ mod tests {
         assert_eq!(s.max_fps, 0);
         assert!(s.show_overlay);
         assert!(s.show_compass);
+        assert!(!s.lens_fx && !s.vignette && !s.god_rays);
         assert_eq!(s.mouse_sensitivity, 1.0);
         assert_eq!(s.binds.key(BindAction::MoveForward), KeyCode::KeyW);
         assert_eq!(s.binds.key(BindAction::Pause), KeyCode::Escape);

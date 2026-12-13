@@ -360,6 +360,9 @@ impl MarchOverlayRenderer {
         self.march.set_hq_shadow_level(settings.hq_close_shadow);
         self.march.set_far_lod(settings.far_lod());
         self.march.set_lod_debug(settings.lod_debug_tint);
+        self.march.set_lens_fx(settings.lens_fx);
+        self.march.set_vignette(settings.vignette);
+        self.march.set_god_rays(settings.god_rays);
         self.shadow_technique
             .store(settings.shadow_technique().pack(), Ordering::Relaxed);
     }

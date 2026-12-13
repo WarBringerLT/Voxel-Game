@@ -45,6 +45,14 @@ impl Drop for ChildServer {
 fn spawn_server(server_dir: &PathBuf) -> Child {
     let mut last_err = None;
     for bin in ["python3", "python"] {
+        // Some systems have a broken `python3` (e.g. the Windows Store stub)
+        // that spawns fine but immediately exits with an error. Probe the
+        // interpreter first so we fall through to a working one instead of
+        // handing back a child that dies before printing anything.
+        if !interpreter_works(bin) {
+            last_err = Some((bin, std::io::Error::other("interpreter not usable")));
+            continue;
+        }
         match Command::new(bin)
             .current_dir(server_dir)
             .env("PYTHONUNBUFFERED", "1")
@@ -59,6 +67,19 @@ fn spawn_server(server_dir: &PathBuf) -> Child {
     }
     let (bin, err) = last_err.expect("at least one attempt");
     panic!("could not spawn {bin} -m vxmp_server: {err}");
+}
+
+/// Returns true if `bin` is a working Python interpreter (exits 0 on
+/// `--version`). Broken stubs like the Windows Store alias spawn but exit
+/// with a non-zero status, so a successful spawn alone is not enough.
+fn interpreter_works(bin: &str) -> bool {
+    Command::new(bin)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 fn wait_for_port(child: &mut Child) -> u16 {
