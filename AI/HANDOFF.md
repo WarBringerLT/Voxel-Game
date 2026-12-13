@@ -2,9 +2,9 @@
 
 ## Current
 
-- **`main`** tip includes scattered field plants (#81). This branch widens grown sunflower heads and keeps field stalks solid. Barn size, farm envelope, shop buying, jump, and the compass stay as on `main`.
+- **`main`** tip includes wider sunflower heads and solid field stalks (#82). This branch tilts grown sunflower heads 45 degrees toward the sunrise, thickens the seed center, and makes the heads a little smaller. Barn size, farm envelope, shop buying, jump, and the compass stay as on `main`.
 - **Memory rule:** the full farm needs several GB of RAM. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`. The 2.6 M brick GPU window streams; the larger farm does not stay fully resident on the RTX 3060.
-- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **23** (grown sunflower heads are about four times wider, and field stalks stay solid).
+- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **24** (grown sunflower heads tilt toward the sunrise, the seed center is three cubes thick, and the heads are a little smaller).
 
 ## Read first (new agents)
 
