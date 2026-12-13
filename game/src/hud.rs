@@ -380,11 +380,40 @@ pub fn draw_compass(
     let h = 36.0 * k;
     let x = screen.0 as f32 * 0.5 - w * 0.5;
     let y = 14.0 * k;
-    ui.rect(x, y, w, h, COMPASS_PANEL);
+    let radius = (8.0 * k).max(5.0);
+    ui.rounded_rect(x, y, w, h, radius, COMPASS_PANEL);
     let mid = x + w * 0.5;
     // Heading strip: N at yaw 0 (+Z). Always draw the nearest cardinal so a
     // heading between two marks still shows a letter.
     let heading = yaw;
+    let visible = 1.15;
+    let strip = w * 0.46;
+    let tick_color = [0.82, 0.78, 0.68, 0.9];
+    let major_tick = [0.96, 0.94, 0.88, 0.95];
+    for step in -12..=12 {
+        let angle = step as f32 * (std::f32::consts::PI / 12.0);
+        let mut rel = angle - heading;
+        while rel > std::f32::consts::PI {
+            rel -= std::f32::consts::TAU;
+        }
+        while rel < -std::f32::consts::PI {
+            rel += std::f32::consts::TAU;
+        }
+        if rel.abs() > visible {
+            continue;
+        }
+        let px = mid + rel / visible * strip;
+        let major = step % 3 == 0;
+        let tick_h = if major { h * 0.28 } else { h * 0.16 };
+        let tick_w = if major { 2.0 } else { 1.0 };
+        ui.rect(
+            px - tick_w * 0.5,
+            y + h - tick_h - 3.0 * k,
+            tick_w,
+            tick_h,
+            if major { major_tick } else { tick_color },
+        );
+    }
     let mut nearest = ("N", f32::MAX);
     for (label, angle) in [
         ("N", 0.0),
@@ -402,15 +431,15 @@ pub fn draw_compass(
         if rel.abs() < nearest.1 {
             nearest = (label, rel.abs());
         }
-        if rel.abs() > 1.15 {
+        if rel.abs() > visible {
             continue;
         }
-        let px = mid + rel / 1.15 * (w * 0.46);
+        let px = mid + rel / visible * strip;
         let size = (18.0 * k).max(12.0);
         let tw = ui.text_width(true, size, label);
         ui.text(true, size, px - tw * 0.5, y + 4.0 * k, label, INK);
     }
-    if nearest.1 > 1.15 {
+    if nearest.1 > visible {
         let size = (18.0 * k).max(12.0);
         let tw = ui.text_width(true, size, nearest.0);
         ui.text(true, size, mid - tw * 0.5, y + 4.0 * k, nearest.0, INK);
@@ -418,7 +447,7 @@ pub fn draw_compass(
     // Heading tick sits under the letters so it does not cut through N.
     ui.rect(mid - 1.0, y + h * 0.62, 2.0, h * 0.32, AMBER);
     for mark in marks {
-        let px = mid + mark.bearing / 1.15 * (w * 0.46);
+        let px = mid + mark.bearing / visible * strip;
         let tw = ui.text_width(true, 13.0 * k, mark.label);
         ui.text(
             true,

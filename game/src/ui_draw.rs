@@ -305,6 +305,24 @@ impl UiDraw {
         push_solid(&mut self.verts, x, y, w, h, color);
     }
 
+    /// Axis-aligned panel with quarter-circle corners.
+    pub fn rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: [f32; 4]) {
+        let r = radius.max(0.0).min(w * 0.5).min(h * 0.5);
+        if r < 0.5 {
+            self.rect(x, y, w, h, color);
+            return;
+        }
+        self.rect(x + r, y, w - 2.0 * r, h, color);
+        self.rect(x, y + r, r, h - 2.0 * r, color);
+        self.rect(x + w - r, y + r, r, h - 2.0 * r, color);
+        let segs = 8;
+        let pi = std::f32::consts::PI;
+        self.arc([x + r, y + r], 0.0, r, pi, pi * 1.5, segs, color);
+        self.arc([x + w - r, y + r], 0.0, r, pi * 1.5, pi * 2.0, segs, color);
+        self.arc([x + w - r, y + h - r], 0.0, r, 0.0, pi * 0.5, segs, color);
+        self.arc([x + r, y + h - r], 0.0, r, pi * 0.5, pi, segs, color);
+    }
+
     /// Solid triangle (gauge needles, map markers).
     pub fn tri(&mut self, a: [f32; 2], b: [f32; 2], c: [f32; 2], color: [f32; 4]) {
         let u = -1.0;

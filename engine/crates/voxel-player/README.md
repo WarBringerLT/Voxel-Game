@@ -1,6 +1,6 @@
 # voxel-player (WP-P00)
 
-First-person player controller: gravity, walk/sprint, jump (~1.2 m), auto-step one cube, swept upright AABB collision against `voxel-bricks` solids, and camera pose (eye + yaw + pitch in voxel units).
+First-person player controller: gravity, walk/sprint, jump (half the 1.7 m standing height, 0.85 m), auto-step one cube, swept upright AABB collision against `voxel-bricks` solids, and camera pose (eye + yaw + pitch in voxel units). One jump press launches once, and only while grounded.
 
 ## Integration
 

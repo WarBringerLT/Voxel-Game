@@ -180,16 +180,19 @@ fn jump_hits_low_ceiling_and_stops_rising() {
     assert!(player.is_grounded());
 
     let peak_before = player.feet_position()[1];
-    tick(
-        &mut player,
-        &map,
-        PlayerInput {
+    player.fixed_update(
+        1.0 / 60.0,
+        &PlayerInput {
             jump: true,
             ..Default::default()
         },
-        30,
+        &map,
     );
-    let peak = player.feet_position()[1];
+    let mut peak = player.feet_position()[1];
+    for _ in 0..29 {
+        player.fixed_update(1.0 / 60.0, &PlayerInput::default(), &map);
+        peak = peak.max(player.feet_position()[1]);
+    }
     assert!(peak > peak_before + 1.0);
     let max_feet = ceiling_base as f32 - config.capsule_height - 0.1;
     assert!(
@@ -206,31 +209,94 @@ fn jump_reaches_configured_clearance_on_open_ground() {
     let mut map = BrickMap::new();
     solid_floor(&mut map, [-30, 0, -30], [30, 1, 30]);
 
-    let mut config = PlayerConfig::realistic_scale();
-    config.jump_height = 10.0;
-    config.gravity = 100.0;
+    let config = PlayerConfig::realistic_scale();
     let mut player = PlayerController::new([0.0, 1.0, 0.0], 0.0, config);
     player.snap_to_world(&map);
 
     tick(&mut player, &map, PlayerInput::default(), 3);
     let base = player.feet_position()[1];
-    let mut apex = 0.0f32;
-    let dt = 1.0 / 60.0;
-    for _ in 0..40 {
-        player.fixed_update(
-            dt,
-            &PlayerInput {
-                jump: true,
-                ..Default::default()
-            },
-            &map,
-        );
+    player.fixed_update(
+        1.0 / 60.0,
+        &PlayerInput {
+            jump: true,
+            ..Default::default()
+        },
+        &map,
+    );
+    let mut apex = player.feet_position()[1] - base;
+    for _ in 0..50 {
+        player.fixed_update(1.0 / 60.0, &PlayerInput::default(), &map);
         apex = apex.max(player.feet_position()[1] - base);
     }
-    let expected = config.jump_height;
+    let expected = config.capsule_height * 0.5;
     assert!(
-        (apex - expected).abs() < 0.75,
-        "apex {apex} expected ~{expected}"
+        (apex - expected).abs() < 1.5,
+        "apex {apex} expected half player height ~{expected}"
+    );
+    assert!(
+        (config.jump_height - expected).abs() < 0.05,
+        "authored jump height {} should be half the capsule {}",
+        config.jump_height,
+        config.capsule_height
+    );
+}
+
+#[test]
+fn holding_jump_does_not_rejump_after_landing() {
+    let mut map = BrickMap::new();
+    solid_floor(&mut map, [-20, 0, -20], [20, 1, 20]);
+
+    let config = PlayerConfig::realistic_scale();
+    let mut player = PlayerController::new([0.0, 1.0, 0.0], 0.0, config);
+    player.snap_to_world(&map);
+    tick(&mut player, &map, PlayerInput::default(), 3);
+    assert!(player.is_grounded());
+
+    let held = PlayerInput {
+        jump: true,
+        ..Default::default()
+    };
+    let mut launches = 0u32;
+    let mut was_grounded = true;
+    for _ in 0..180 {
+        player.fixed_update(1.0 / 60.0, &held, &map);
+        if was_grounded && !player.is_grounded() {
+            launches += 1;
+        }
+        was_grounded = player.is_grounded();
+    }
+    assert_eq!(launches, 1, "holding jump launched {launches} times");
+    assert!(
+        player.is_grounded(),
+        "should stay landed while jump is held"
+    );
+    assert!(player.velocity()[1].abs() < 0.05);
+}
+
+#[test]
+fn fall_from_standing_height_follows_gravity() {
+    let mut map = BrickMap::new();
+    solid_floor(&mut map, [-20, 0, -20], [20, 1, 20]);
+
+    let config = PlayerConfig::realistic_scale();
+    let drop = config.capsule_height;
+    let mut player = PlayerController::new([0.0, 1.0 + drop, 0.0], 0.0, config);
+    assert!(!player.is_grounded());
+
+    let dt = 1.0 / 60.0;
+    let mut ticks = 0u32;
+    while !player.is_grounded() && ticks < 180 {
+        player.fixed_update(dt, &PlayerInput::default(), &map);
+        ticks += 1;
+    }
+    assert!(player.is_grounded(), "did not land after {ticks} ticks");
+
+    let drop_m = voxel_bricks::voxels_to_meters(drop);
+    let expected_s = (2.0 * drop_m / 9.81).sqrt();
+    let expected_ticks = expected_s / dt;
+    assert!(
+        (ticks as f32 - expected_ticks).abs() < 8.0,
+        "fall took {ticks} ticks, gravity drop should take ~{expected_ticks:.1}"
     );
 }
 

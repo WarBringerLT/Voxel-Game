@@ -323,7 +323,7 @@ P00 (player) ─────────────→ I01
 ### WP-P00 — Player capsule + first-person camera (**walkable**)
 - **Docs:** [PHYSICS.md](architecture/PHYSICS.md) Player; [ENGINE.md](architecture/ENGINE.md) axes / heading / units (D05, D28–D30)
 - **Depends on:** E02 (solid queries), E04 (input + fixed step). Rendered view needs E06 but controller unit tests do not
-- **Owns:** player controller in `engine/` or `game/` (document choice): gravity, walk/sprint, jump (~1.2 m), auto-step 1 cube, swept capsule vs solids (no tunneling), grounded detection, first-person yaw/pitch camera at realistic eye height. Capsule ≈ 0.35 m radius × 1.7 m height → ~14 × 67 cubes
+- **Owns:** player controller in `engine/` or `game/` (document choice): gravity, walk/sprint, jump (half standing height, 0.85 m), auto-step 1 cube, swept capsule vs solids (no tunneling), grounded detection, first-person yaw/pitch camera at realistic eye height. Capsule ≈ 0.35 m radius × 1.7 m height → ~14 × 67 cubes
 - **Non-scope:** vehicles (V01); interact/reach ray beyond what camera already needs; debris; network prediction
 - **Exposes:** pose (eye position cubes + yaw + pitch) to E06/I01 each tick — **cite merged API**
 - **Done when:** unit tests cover fall onto floor, walk into wall, step up 1 cube, hit overhang head, jump clearance; manual/I01: WASD + mouse on C06

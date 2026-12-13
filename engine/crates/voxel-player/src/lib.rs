@@ -31,7 +31,7 @@ pub use collision::{
     CollisionResult, is_grounded, move_horizontal_with_step, resolve_penetration, snap_to_support,
     stick_to_ground, support_feet_y,
 };
-pub use config::PlayerConfig;
+pub use config::{JUMP_HEIGHT_M, JUMP_HEIGHT_VOXELS, JUMP_VELOCITY, PLAYER_HEIGHT_M, PlayerConfig};
 pub use controller::PlayerController;
 pub use input::PlayerInput;
 pub use pose::CameraPose;
