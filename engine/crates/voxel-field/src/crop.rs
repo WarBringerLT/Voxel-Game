@@ -208,6 +208,7 @@ impl CropPalette {
             ("crop_cane_ripe", CropKind::Sugarcane),
             ("crop_sunflower_stem", CropKind::Sunflower),
             ("crop_sunflower_head", CropKind::Sunflower),
+            ("crop_sunflower_center", CropKind::Sunflower),
         ] {
             let bid = id(name);
             if bid != 0 {

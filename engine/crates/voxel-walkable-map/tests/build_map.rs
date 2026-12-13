@@ -137,6 +137,7 @@ fn flora_is_walk_through_but_ground_is_solid() {
         "crop_carrot",
         "crop_hay",
         "crop_sunflower_head",
+        "crop_sunflower_center",
         "bush_leaf",
         "flower_red",
         "flower_blue",
@@ -257,7 +258,7 @@ fn full_farm() {
 }
 
 #[test]
-fn wheat_interior_is_hollow_under_the_head() {
+fn wheat_interior_keeps_a_solid_stalk() {
     let map = landmarks_map();
     let stem = id("crop_gold");
     let head = id("crop_wheat_ripe");
@@ -287,10 +288,9 @@ fn wheat_interior_is_hollow_under_the_head() {
                     head_ys.push(y);
                 }
             }
-            if head_ys.is_empty() && stem_ys.len() < 8 {
-                continue;
-            }
-            if head_ys.is_empty() {
+            // A head cube can sit beside the stalk. Only a column that
+            // actually holds stem cubes is a stalk.
+            if stem_ys.is_empty() || head_ys.is_empty() {
                 continue;
             }
             let head_lo = *head_ys.iter().min().unwrap();
@@ -307,37 +307,102 @@ fn wheat_interior_is_hollow_under_the_head() {
             }
         }
     }
-    // Ripe wheat may be rare for a given seed; hay / cane / sunflower also
-    // hollow. Accept any tall hollow crop interior if wheat is absent.
-    if hollow < 20 {
-        let hay = id("crop_hay_ripe");
-        let cane = id("crop_cane_ripe");
+    // Ripe wheat may be rare for a given seed. Count solid hay, cane, and
+    // sunflower stalks too. Head-only columns are ignored: wide heads sit
+    // beside the stalk.
+    if full_edge < 8 {
+        let hay = id("crop_hay");
+        let hay_ripe = id("crop_hay_ripe");
+        let cane = id("crop_cane");
+        let cane_ripe = id("crop_cane_ripe");
+        let sunflower = id("crop_sunflower_stem");
         for z in (z0..z1).step_by(19) {
             for x in (x0..x1).step_by(19) {
                 let Some(top) = map.world.max_solid_y(x, z) else {
                     continue;
                 };
-                let mut tops = 0;
-                let mut gap = 0;
-                for y in (top + 1)..(top + 48) {
+                let mut stem_ys = Vec::new();
+                for y in (top + 1)..(top + 100) {
                     let b = map.world.get(VoxelPos::new(x, y, z));
-                    if b == hay || b == cane || b == stem || b == head {
-                        tops += 1;
-                    } else if tops > 0 {
-                        gap += 1;
+                    // Ripe cane keeps green joints, so both cane ids are stalk.
+                    if b == hay
+                        || b == hay_ripe
+                        || b == cane
+                        || b == cane_ripe
+                        || b == stem
+                        || b == sunflower
+                    {
+                        stem_ys.push(y);
                     }
                 }
-                if gap >= 8 && tops >= 2 {
+                if stem_ys.len() < 2 {
+                    continue;
+                }
+                // Sunflower leaves use the stem block, but they start well
+                // above the soil. Only a rooted column is a stalk.
+                if stem_ys[0] > top + 3 {
+                    continue;
+                }
+                let lo = stem_ys[0];
+                let hi = *stem_ys.last().unwrap();
+                let missing = (hi - lo + 1) as usize - stem_ys.len();
+                if missing >= 8 {
                     hollow += 1;
+                } else if stem_ys.len() >= 12 {
+                    full_edge += 1;
                 }
             }
         }
     }
     assert!(
-        hollow >= 8,
-        "expected hollow tall-crop interiors, found {hollow}"
+        hollow < 8,
+        "spaced fields should keep solid stalks, found {hollow} hollow interiors"
     );
-    let _ = full_edge;
+    assert!(
+        full_edge >= 8,
+        "expected solid tall-crop stalks, found {full_edge}"
+    );
+}
+
+#[test]
+fn crop_fields_leave_visible_gaps_and_uneven_hay() {
+    let map = build_walkable_map_region(0, MapRegion::around(3400, -1540, 420));
+    let hay = id("crop_hay");
+    let ripe = id("crop_hay_ripe");
+    let mut columns = 0usize;
+    let mut planted = 0usize;
+    let mut heights = Vec::new();
+    for z in (-1740..-1340).step_by(2) {
+        for x in (2880..3360).step_by(2) {
+            let Some(top) = map.world.max_solid_y(x, z) else {
+                continue;
+            };
+            columns += 1;
+            let mut high = 0i32;
+            for dy in 1..=28 {
+                let b = map.world.get(VoxelPos::new(x, top + dy, z));
+                if b == hay || b == ripe {
+                    high = dy;
+                }
+            }
+            if high > 0 {
+                planted += 1;
+                heights.push(high);
+            }
+        }
+    }
+    assert!(columns > 100, "tutorial hay field was not in the region");
+    let frac = planted as f32 / columns as f32;
+    assert!(
+        frac > 0.08 && frac < 0.62,
+        "hay should cover the field without filling every cube, planted {planted}/{columns}"
+    );
+    let min_h = *heights.iter().min().unwrap();
+    let max_h = *heights.iter().max().unwrap();
+    assert!(
+        max_h >= min_h + 3,
+        "hay stalks should vary in height, {min_h}..{max_h}"
+    );
 }
 
 #[test]
@@ -473,14 +538,17 @@ fn two_grown_grass_fields_sit_by_the_house() {
                 let Some(top) = map.world.max_solid_y(x, z) else {
                     continue;
                 };
-                let stalk = map.world.get(VoxelPos::new(x, top + 4, z));
-                if stalk == hay {
+                let ripe = (1..=28).any(|dy| {
+                    let id_at = map.world.get(VoxelPos::new(x, top + dy, z));
+                    id_at == hay || id_at == id("crop_hay")
+                });
+                if ripe {
                     grown[i] += 1;
                 }
             }
         }
         assert!(
-            grown[i] >= 40,
+            grown[i] >= 20,
             "tutorial field {i} should be grown hay grass, hits {}",
             grown[i]
         );

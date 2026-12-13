@@ -127,6 +127,8 @@ fn mix(plot_id: u32, seed: u64, salt: u32) -> u32 {
 }
 
 /// Voxel look of one crop column (walk-through flora above the soil).
+/// Kept for callers that still read a column height; field plants are
+/// stamped from [`PlantRecipe`].
 #[derive(Debug, Clone, Copy)]
 pub struct CropLook {
     pub stem: u16,
@@ -135,6 +137,377 @@ pub struct CropLook {
     pub head_h: i32,
     /// Hollow the stem under the head on tall ripe crops (march cost).
     pub hollow: bool,
+}
+
+/// Most cubes one plant recipe may hold (stem, leaves, head).
+pub const MAX_PLANT_CUBES: usize = 1400;
+
+/// One cube of a plant, offset from the plant's soil column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlantCube {
+    pub dx: i8,
+    /// Cubes above the soil top. `1` sits on the ground.
+    pub dy: u8,
+    pub dz: i8,
+    pub id: u16,
+}
+
+/// Data-driven shape of one crop plant at one growth stage.
+#[derive(Debug, Clone, Copy)]
+pub struct PlantRecipe {
+    /// Candidate grid pitch in cubes. Plants do not fill every ground cube.
+    pub spacing: i32,
+    /// Previous pitch-cell keep rate. Scatter radii keep about this plant count.
+    pub density: f32,
+    pub cubes: [PlantCube; MAX_PLANT_CUBES],
+    pub len: u16,
+    /// Stem height in cubes, used for the hollow-interior collar.
+    pub stem_h: i32,
+    /// Hollow the stem under the head on tall crops deep inside a field.
+    pub hollow: bool,
+    pub stem: u16,
+}
+
+impl PlantRecipe {
+    /// Pitch used when placing this crop. Wider for plants that must read
+    /// as individuals (sunflowers), closer for cereals, never one plant
+    /// per ground cube.
+    pub fn spacing(kind: CropKind) -> i32 {
+        match kind {
+            CropKind::Sunflower => 11,
+            CropKind::Potato => 8,
+            CropKind::Sugarcane => 7,
+            CropKind::HayGrass => 6,
+            CropKind::Carrot => 5,
+            CropKind::Wheat => 4,
+        }
+    }
+
+    /// Fraction of pitch cells that grow a plant.
+    pub fn density(kind: CropKind) -> f32 {
+        match kind {
+            CropKind::Wheat => 0.78,
+            CropKind::HayGrass => 0.94,
+            CropKind::Carrot => 0.86,
+            _ => 0.90,
+        }
+    }
+
+    /// Build the plant that grows on one site.
+    ///
+    /// `wobble` is 0..1 height noise. `face` is 0..3 and turns the plant.
+    pub fn build(
+        kind: CropKind,
+        stage: GrowthStage,
+        b: CropBlocks,
+        wobble: f32,
+        face: u32,
+    ) -> Self {
+        let mut recipe = Self {
+            spacing: Self::spacing(kind),
+            density: Self::density(kind),
+            cubes: [PlantCube {
+                dx: 0,
+                dy: 1,
+                dz: 0,
+                id: 0,
+            }; MAX_PLANT_CUBES],
+            len: 0,
+            stem_h: 1,
+            hollow: false,
+            stem: b.wheat_stem,
+        };
+        let s = stage.index();
+        let extra = |span: i32| (wobble.clamp(0.0, 0.999) * span as f32) as i32;
+        match kind {
+            // Heads all face the sunrise: east and 45 degrees up.
+            CropKind::Sunflower => recipe.sunflower(stage, b, extra, 0),
+            CropKind::Potato => recipe.potato(stage, b, extra, face),
+            CropKind::Wheat => recipe.wheat(stage, b, extra, face),
+            CropKind::HayGrass => recipe.hay(stage, b, extra, face),
+            CropKind::Carrot => recipe.carrot(stage, b, extra, face),
+            CropKind::Sugarcane => recipe.cane(stage, b, extra, face),
+        }
+        let _ = s;
+        recipe
+    }
+
+    fn push(&mut self, dx: i8, dy: i32, dz: i8, id: u16, face: u32) {
+        // Tall sunflower stalks rise past the standing eye. The old cap of 60
+        // cubes would clip those heads. `dy` is stored as `u8`.
+        if self.len as usize >= MAX_PLANT_CUBES || !(1..=120).contains(&dy) || id == 0 {
+            return;
+        }
+        let (dx, dz) = rotate(dx, dz, face);
+        let cube = PlantCube {
+            dx,
+            dy: dy as u8,
+            dz,
+            id,
+        };
+        if self.cubes[..self.len as usize].contains(&cube) {
+            return;
+        }
+        self.cubes[self.len as usize] = cube;
+        self.len += 1;
+    }
+
+    fn stem_column(&mut self, h: i32, id: u16, face: u32) {
+        self.stem = id;
+        self.stem_h = h.max(1);
+        for dy in 1..=self.stem_h {
+            self.push(0, dy, 0, id, face);
+        }
+    }
+
+    fn sunflower(
+        &mut self,
+        stage: GrowthStage,
+        b: CropBlocks,
+        extra: impl Fn(i32) -> i32,
+        face: u32,
+    ) {
+        let s = stage.index();
+        // Standing eye is 1.6 m, 62.99 inch-cubes. Mature and ripe stalks
+        // start just above that eye and stay taller when the height wobbles.
+        let h = [8, 20, 66, 72][s as usize] + extra(if s >= 2 { 4 } else { 3 });
+        self.stem_column(h, b.sunflower_stem, face);
+        self.hollow = s >= 2 && h >= 16;
+        // A slightly thicker foot, like the reference stalk.
+        if s >= 1 {
+            self.push(0, 1, 1, b.sunflower_stem, face);
+            self.push(0, 2, 1, b.sunflower_stem, face);
+        }
+        // Broad leaves run north–south so the east-facing head stays clear.
+        let leaf = b.sunflower_stem;
+        match s {
+            0 => {
+                self.sun_leaf(1, 3, 2, leaf, face);
+                self.sun_leaf(-1, 4, 2, leaf, face);
+            }
+            1 => {
+                self.sun_leaf(1, 5, 3, leaf, face);
+                self.sun_leaf(-1, 7, 3, leaf, face);
+                self.sun_leaf(1, 9, 2, leaf, face);
+            }
+            2 => {
+                self.sun_leaf(1, 16, 4, leaf, face);
+                self.sun_leaf(-1, 26, 4, leaf, face);
+                self.sun_leaf(1, 38, 3, leaf, face);
+                self.sun_leaf(-1, 48, 3, leaf, face);
+            }
+            _ => {
+                self.sun_leaf(1, 16, 4, leaf, face);
+                self.sun_leaf(-1, 28, 4, leaf, face);
+                self.sun_leaf(1, 40, 4, leaf, face);
+                self.sun_leaf(-1, 50, 3, leaf, face);
+                self.sun_leaf(1, 58, 3, leaf, face);
+            }
+        }
+        // Grown heads tilt 45 degrees toward the sunrise: the seed face
+        // looks east and up. They are a little smaller than the last pass
+        // so neighbouring heads overlap less.
+        let cy = h + 1;
+        self.push(0, cy, 0, b.sunflower_stem, face);
+        match s {
+            0 => self.push(1, cy, 0, b.sunflower_stem, face),
+            1 => {
+                // Closed yellow bud, just starting to open.
+                self.push(1, cy, 0, b.sunflower_head, face);
+                self.push(1, cy + 1, 0, b.sunflower_head, face);
+                self.push(1, cy, 1, b.sunflower_head, face);
+                self.push(1, cy, -1, b.sunflower_stem, face);
+            }
+            2 => self.sun_head(cy, 9, b.sunflower_head, b.sunflower_center, face),
+            _ => self.sun_head(cy, 12, b.sunflower_head, b.sunflower_center, face),
+        }
+    }
+
+    /// One broad leaf out to `reach` cubes, drooping at the tip.
+    fn sun_leaf(&mut self, side: i8, y: i32, reach: i8, id: u16, face: u32) {
+        if y < 3 {
+            return;
+        }
+        for i in 1..=reach {
+            self.push(0, y, side * i, id, face);
+            if i >= 2 {
+                self.push(0, y - 1, side * i, id, face);
+            }
+            if i == reach {
+                self.push(1, y - 1, side * i, id, face);
+            }
+        }
+    }
+
+    /// Round head tilted 45 degrees toward the sunrise. The seed face looks
+    /// east and up. The brown center is three cubes thick; the petal ring is two.
+    fn sun_head(&mut self, cy: i32, radius: i32, petal: u16, center: u16, face: u32) {
+        let center_r = (radius - 2).max(0);
+        for u in -radius..=radius {
+            for v in -radius..=radius {
+                let r2 = u * u + v * v;
+                if r2 > radius * radius {
+                    continue;
+                }
+                let seed = r2 <= center_r * center_r + i32::from(radius >= 3);
+                let id = if seed { center } else { petal };
+                let layers = if seed { 3 } else { 2 };
+                for layer in 0..layers {
+                    // One step east and one step up is a 45 degree face.
+                    let dx = 1 + u + layer;
+                    let dy = cy + u + layer;
+                    self.push(dx as i8, dy, v as i8, id, face);
+                }
+            }
+        }
+    }
+
+    fn potato(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
+        let s = stage.index();
+        let h = [3, 6, 9, 11][s as usize] + extra(3);
+        self.stem = b.potato_leaf;
+        self.stem_h = h;
+        self.hollow = false;
+        // Bent haulm: the stem leans as it rises, like potato tops.
+        for dy in 1..=h {
+            let lean = if dy > h / 2 { 1 } else { 0 };
+            self.push(lean, dy, 0, b.potato_leaf, face);
+        }
+        if s >= 1 {
+            self.push(2, h, 0, b.potato_leaf, face);
+            self.push(1, h - 1, 1, b.potato_leaf, face);
+        }
+        if s >= 2 {
+            self.push(-1, (h / 2).max(2), 0, b.potato_leaf, face);
+        }
+        // Small brown tuber showing at the soil so the field reads as potatoes.
+        if s >= 2 {
+            self.push(1, 1, 0, b.potato, face);
+            if s >= 3 {
+                self.push(0, 1, 1, b.potato, face);
+            }
+        }
+    }
+
+    fn wheat(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
+        let s = stage.index();
+        // Wide height spread so some stalks stick out of the stand.
+        let h = [4, 11, 20, 26][s as usize] + extra(if s >= 2 { 10 } else { 4 });
+        let stem = if s < 2 { b.wheat_young } else { b.wheat_stem };
+        self.stem_column(h, stem, face);
+        self.hollow = s >= 2 && h >= 16;
+        let head = if s >= 3 { b.wheat_ripe } else { b.wheat_young };
+        let ear = [1, 2, 3, 5][s as usize];
+        for i in 1..=ear {
+            self.push(0, h + i, 0, head, face);
+        }
+        // Awn / lean: ripe ears tip a cube sideways, not all the same way.
+        if s >= 2 {
+            self.push(1, h + ear, 0, head, face);
+        }
+        if s >= 3 && h % 2 == 0 {
+            self.push(0, h + ear, 1, head, face);
+        }
+    }
+
+    fn hay(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
+        let s = stage.index();
+        let base = [3, 7, 12, 16][s as usize];
+        let stem = if s >= 3 { b.hay_ripe } else { b.hay };
+        let tip = if s >= 2 { b.hay_ripe } else { b.hay };
+        self.stem = stem;
+        self.hollow = s >= 3;
+        // A small clump of blades, each a different height. Blades stay
+        // inside the pitch cell so soil shows between clumps.
+        let blades: [(i8, i8, i32); 4] = [(0, 0, 0), (1, 0, 2), (0, 1, 4), (-1, 0, 1)];
+        let mut tallest = 1;
+        for (i, &(dx, dz, salt)) in blades.iter().enumerate() {
+            if s == 0 && i > 1 {
+                continue;
+            }
+            let h = base + extra(6) - salt + (i as i32 % 3);
+            let h = h.max(2);
+            tallest = tallest.max(h);
+            for dy in 1..=h {
+                let id = if dy > h - 2 { tip } else { stem };
+                self.push(dx, dy, dz, id, face);
+            }
+        }
+        self.stem_h = tallest;
+    }
+
+    fn carrot(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
+        let s = stage.index();
+        let h = [2, 5, 8, 10][s as usize] + extra(3);
+        self.stem = b.carrot_leaf;
+        self.stem_h = h;
+        self.hollow = false;
+        // Feathery tops: several short spikes, not one stick.
+        let spikes: [(i8, i8, i32); 4] = [(0, 0, 0), (1, 0, 1), (-1, 0, 2), (0, 1, 1)];
+        for (i, &(dx, dz, drop)) in spikes.iter().enumerate() {
+            if s == 0 && i > 0 {
+                continue;
+            }
+            if s == 1 && i > 2 {
+                continue;
+            }
+            let top = (h - drop).max(2);
+            for dy in 1..=top {
+                self.push(dx, dy, dz, b.carrot_leaf, face);
+            }
+        }
+        // Orange crown at the soil once the root has sized up.
+        if s >= 2 {
+            self.push(0, 1, 0, b.carrot, face);
+        }
+        if s >= 3 {
+            self.push(1, 1, 0, b.carrot, face);
+        }
+    }
+
+    fn cane(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
+        let s = stage.index();
+        let h = [6, 14, 26, 36][s as usize] + extra(if s >= 2 { 10 } else { 4 });
+        let stalk = if s >= 3 { b.cane_ripe } else { b.cane };
+        self.stem = stalk;
+        self.stem_h = h;
+        self.hollow = s >= 2 && h >= 16;
+        for dy in 1..=h {
+            // Ripe cane pales toward the top; joints stay the greener stalk.
+            let id = if s >= 3 && dy > h / 3 && dy % 6 != 0 {
+                b.cane_ripe
+            } else {
+                b.cane
+            };
+            self.push(0, dy, 0, id, face);
+        }
+        if s >= 1 {
+            // Long leaves angling off the upper stalk.
+            let leaf_y = (h * 2 / 3).max(4);
+            self.leaf_blade(1, leaf_y, 0, b.cane, face);
+            if s >= 2 {
+                self.leaf_blade(-1, leaf_y + 3, 1, b.cane, face);
+            }
+            if s >= 3 {
+                self.leaf_blade(0, leaf_y - 2, -1, b.cane, face);
+            }
+        }
+    }
+
+    fn leaf_blade(&mut self, sx: i8, y: i32, sz: i8, id: u16, face: u32) {
+        self.push(sx, y, sz, id, face);
+        self.push(sx * 2, y, sz * 2, id, face);
+        self.push(sx * 2, y - 1, sz * 2, id, face);
+    }
+}
+
+fn rotate(dx: i8, dz: i8, face: u32) -> (i8, i8) {
+    match face % 4 {
+        0 => (dx, dz),
+        1 => (-dz, dx),
+        2 => (-dx, -dz),
+        _ => (dz, -dx),
+    }
 }
 
 /// Block ids the crop looks resolve against.
@@ -153,6 +526,7 @@ pub struct CropBlocks {
     pub cane_ripe: u16,
     pub sunflower_stem: u16,
     pub sunflower_head: u16,
+    pub sunflower_center: u16,
     pub vine: u16,
 }
 
@@ -174,6 +548,7 @@ impl CropBlocks {
             cane_ripe: id("crop_cane_ripe"),
             sunflower_stem: id("crop_sunflower_stem"),
             sunflower_head: id("crop_sunflower_head"),
+            sunflower_center: id("crop_sunflower_center"),
             vine: id("vine_green"),
         }
     }
@@ -237,7 +612,7 @@ impl CropLook {
                 }
             }
             CropKind::Sunflower => {
-                let h = [5, 14, 24, 32][s as usize] + w;
+                let h = [8, 20, 66, 72][s as usize] + w;
                 Self {
                     stem: b.sunflower_stem,
                     stem_h: h,
@@ -246,7 +621,13 @@ impl CropLook {
                     } else {
                         b.sunflower_stem
                     },
-                    head_h: if s >= 3 { 5 } else { 2 },
+                    head_h: if s >= 3 {
+                        25
+                    } else if s >= 2 {
+                        19
+                    } else {
+                        2
+                    },
                     hollow: s >= 2,
                 }
             }
@@ -277,6 +658,278 @@ mod tests {
             assert_eq!(start_stage(p.crop, p.stage), p.stage, "plausible on 1 Jun");
             if p.stage == GrowthStage::Ripe {
                 assert_eq!(p.crop, CropKind::HayGrass, "only grass is ripe in June");
+            }
+        }
+    }
+
+    fn blocks() -> CropBlocks {
+        CropBlocks {
+            wheat_young: 12,
+            wheat_ripe: 13,
+            wheat_stem: 20,
+            carrot_leaf: 33,
+            carrot: 34,
+            potato_leaf: 35,
+            potato: 36,
+            hay: 37,
+            hay_ripe: 38,
+            cane: 39,
+            cane_ripe: 40,
+            sunflower_stem: 41,
+            sunflower_head: 42,
+            sunflower_center: 51,
+            vine: 24,
+        }
+    }
+
+    fn cubes(kind: CropKind, stage: GrowthStage, wobble: f32) -> PlantRecipe {
+        PlantRecipe::build(kind, stage, blocks(), wobble, 0)
+    }
+
+    fn head_z_span(recipe: &PlantRecipe) -> i32 {
+        let zs: Vec<i8> = recipe.cubes[..recipe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dz)
+            .collect();
+        match (zs.iter().min(), zs.iter().max()) {
+            (Some(lo), Some(hi)) => i32::from(*hi) - i32::from(*lo),
+            _ => 0,
+        }
+    }
+
+    fn has(recipe: &PlantRecipe, id: u16, pred: impl Fn(&PlantCube) -> bool) -> bool {
+        recipe.cubes[..recipe.len as usize]
+            .iter()
+            .any(|c| c.id == id && pred(c))
+    }
+
+    #[test]
+    fn spacing_leaves_ground_between_plants() {
+        for kind in CropKind::ALL {
+            let recipe = cubes(kind, GrowthStage::Ripe, 0.4);
+            assert!(
+                recipe.spacing >= 4,
+                "{} pitch {} fills the ground",
+                kind.name(),
+                recipe.spacing
+            );
+            assert!(recipe.density < 1.0, "{} plants every site", kind.name());
+            assert!(recipe.len > 0);
+            assert!(recipe.len as usize <= MAX_PLANT_CUBES);
+        }
+        assert!(PlantRecipe::spacing(CropKind::Sunflower) >= 8);
+        assert!(PlantRecipe::spacing(CropKind::Potato) >= 6);
+    }
+
+    #[test]
+    fn sunflower_has_stem_leaves_and_a_head() {
+        let ripe = cubes(CropKind::Sunflower, GrowthStage::Ripe, 0.3);
+        assert!(has(&ripe, 41, |c| c.dx == 0 && c.dz == 0 && c.dy >= 8));
+        assert!(has(&ripe, 41, |c| c.dx.abs() + c.dz.abs() >= 2));
+        assert!(has(&ripe, 42, |c| c.dy > ripe.stem_h as u8));
+        let heads = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .count();
+        assert!(
+            heads >= 12,
+            "ripe head should read as a petal ring, got {heads}"
+        );
+        let head_span = head_z_span(&ripe);
+        assert!(
+            (22..=26).contains(&head_span),
+            "ripe head should stay wide but a bit smaller than the last pass, span {head_span}"
+        );
+        assert!(
+            has(&ripe, 51, |c| c.dx >= 1),
+            "ripe head needs a brown center"
+        );
+        let seeds: Vec<_> = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 51)
+            .collect();
+        let mut thickness = 0;
+        for seed in &seeds {
+            let stack = (0..4)
+                .filter(|k| {
+                    seeds.iter().any(|c| {
+                        c.dz == seed.dz
+                            && i32::from(c.dx) == i32::from(seed.dx) + k
+                            && i32::from(c.dy) == i32::from(seed.dy) + k
+                    })
+                })
+                .count();
+            thickness = thickness.max(stack);
+        }
+        assert!(
+            thickness >= 3,
+            "sunflower seed center should be at least 3 cubes thick, got {thickness}"
+        );
+        let east = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .max_by_key(|c| c.dx)
+            .unwrap();
+        let west = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .min_by_key(|c| c.dx)
+            .unwrap();
+        assert!(
+            east.dy > west.dy + 8,
+            "ripe head should rise toward the east at about 45 degrees, east y {} west y {}",
+            east.dy,
+            west.dy
+        );
+        let turned = PlantRecipe::build(CropKind::Sunflower, GrowthStage::Ripe, blocks(), 0.3, 2);
+        let turned_east = turned.cubes[..turned.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dx)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            turned_east >= 8,
+            "sunflower heads still face east when the plant roll asks to turn, east {turned_east}"
+        );
+        let head_z: Vec<i8> = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dz)
+            .collect();
+        assert!(
+            head_z.iter().max() > head_z.iter().min(),
+            "ripe head should spread across the face"
+        );
+        let eye = voxel_bricks::meters_to_voxels(1.6);
+        let mature = cubes(CropKind::Sunflower, GrowthStage::Mature, 0.0);
+        assert!(
+            mature.stem_h as f32 > eye,
+            "mature stalk {} should stand just above the {eye} cube eye",
+            mature.stem_h
+        );
+        assert!(
+            ripe.stem_h as f32 > eye,
+            "ripe stalk {} should stand just above the {eye} cube eye",
+            ripe.stem_h
+        );
+        let seedling = cubes(CropKind::Sunflower, GrowthStage::Seedling, 0.2);
+        let growing = cubes(CropKind::Sunflower, GrowthStage::Growing, 0.2);
+        assert!(seedling.stem_h < mature.stem_h);
+        assert!(growing.stem_h < mature.stem_h);
+        assert!((seedling.stem_h as f32) < eye);
+        assert!((growing.stem_h as f32) < eye);
+        assert!(seedling.stem_h < ripe.stem_h);
+        assert!(!has(&seedling, 42, |_| true));
+        assert!(!has(&seedling, 51, |_| true));
+        assert!(has(&growing, 42, |c| c.dx >= 1));
+        let mature = cubes(CropKind::Sunflower, GrowthStage::Mature, 0.2);
+        let mature_heads = mature.cubes[..mature.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .count();
+        assert!(mature_heads > 4 && mature_heads < heads);
+        let mature_span = head_z_span(&mature);
+        assert!(
+            (16..=20).contains(&mature_span),
+            "mature head should stay wide but a bit smaller than the last pass, span {mature_span}"
+        );
+        assert!(
+            ripe.len as usize > 12 && ripe.len as usize <= MAX_PLANT_CUBES,
+            "ripe sunflower recipe length {}",
+            ripe.len
+        );
+        let top = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dy)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            top > ripe.stem_h as u8 + 2,
+            "ripe head was cut off before the top petals"
+        );
+    }
+
+    #[test]
+    fn potato_has_a_bent_stem_and_a_tuber() {
+        let ripe = cubes(CropKind::Potato, GrowthStage::Ripe, 0.5);
+        assert!(has(&ripe, 36, |c| c.dy == 1));
+        let bent = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .any(|c| c.id == 35 && (c.dx != 0 || c.dz != 0) && c.dy >= 3);
+        assert!(bent, "potato haulm should lean out of the ground");
+        let seedling = cubes(CropKind::Potato, GrowthStage::Seedling, 0.1);
+        assert!(!has(&seedling, 36, |_| true));
+        assert!(seedling.stem_h < ripe.stem_h);
+    }
+
+    #[test]
+    fn wheat_and_hay_vary_in_height() {
+        let short = cubes(CropKind::Wheat, GrowthStage::Ripe, 0.05);
+        let tall = cubes(CropKind::Wheat, GrowthStage::Ripe, 0.95);
+        assert!(
+            tall.stem_h >= short.stem_h + 6,
+            "wheat {} vs {}",
+            short.stem_h,
+            tall.stem_h
+        );
+        assert!(has(&tall, 13, |c| c.dy > tall.stem_h as u8));
+        let hay_short = cubes(CropKind::HayGrass, GrowthStage::Ripe, 0.05);
+        let hay_tall = cubes(CropKind::HayGrass, GrowthStage::Ripe, 0.95);
+        assert!(hay_tall.stem_h >= hay_short.stem_h + 4);
+        let heights: Vec<u8> = hay_tall.cubes[..hay_tall.len as usize]
+            .iter()
+            .filter(|c| c.dx == 0 && c.dz == 0)
+            .map(|c| c.dy)
+            .collect();
+        let other: Vec<u8> = hay_tall.cubes[..hay_tall.len as usize]
+            .iter()
+            .filter(|c| c.dx != 0 || c.dz != 0)
+            .map(|c| c.dy)
+            .collect();
+        assert!(!heights.is_empty() && !other.is_empty());
+        assert_ne!(
+            heights.iter().max(),
+            other.iter().max(),
+            "hay blades in one clump should not share one height"
+        );
+    }
+
+    #[test]
+    fn carrot_and_cane_stages_are_recognizable() {
+        let carrot = cubes(CropKind::Carrot, GrowthStage::Ripe, 0.4);
+        assert!(has(&carrot, 34, |c| c.dy == 1));
+        assert!(has(&carrot, 33, |c| c.dy >= 4));
+        let tops = carrot.cubes[..carrot.len as usize]
+            .iter()
+            .filter(|c| c.id == 33 && (c.dx != 0 || c.dz != 0))
+            .count();
+        assert!(tops >= 2, "carrot tops should fork, got {tops}");
+        let young = cubes(CropKind::Carrot, GrowthStage::Seedling, 0.2);
+        assert!(!has(&young, 34, |_| true));
+
+        let cane = cubes(CropKind::Sugarcane, GrowthStage::Ripe, 0.6);
+        let sprout = cubes(CropKind::Sugarcane, GrowthStage::Seedling, 0.2);
+        assert!(cane.stem_h >= sprout.stem_h + 16);
+        assert!(has(&cane, 39, |c| c.dx.abs() + c.dz.abs() >= 2));
+        assert!(has(&cane, 40, |c| c.dx == 0 && c.dz == 0));
+    }
+
+    #[test]
+    fn growth_stages_get_taller() {
+        for kind in CropKind::ALL {
+            let mut prev = 0;
+            for stage in GrowthStage::ALL {
+                let h = cubes(kind, stage, 0.0).stem_h;
+                assert!(
+                    h > prev,
+                    "{} {} height {h} did not rise past {prev}",
+                    kind.name(),
+                    stage.name()
+                );
+                prev = h;
             }
         }
     }

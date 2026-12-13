@@ -16,7 +16,7 @@ Player, vehicles, cut debris, and **ground piles**. Design only.
 |---|---|
 | Collider | Capsule ≈ **0.35 m** radius, **1.7 m** height (~14 × 67 inch-cubes) |
 | Move | Walk / sprint; grounded on cube support |
-| Step | Auto-step 1 cube; jump ~1.2 m |
+| Step | Auto-step 1 cube; jump half the standing height (0.85 m from 1.7 m) |
 | Interact | Camera ray; reach ~5 m |
 
 Swept capsule vs solids; no tunneling. Eye height realistic relative to tractor seats later.

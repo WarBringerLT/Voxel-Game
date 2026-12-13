@@ -18,7 +18,7 @@ use voxel_bricks::{
     AIR, BRICK_VOXELS, BlockId, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos,
 };
 
-use crate::crops::{CropBlocks, CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
+use crate::crops::{CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, assign_plot};
 use crate::garage::{GarageDoorSpec, apply_garage_door};
 use crate::overview::{PlotLayout, PlotSample, build_plot_layout};
 use crate::region::{self, ClipGuard, MapRegion};
@@ -143,6 +143,7 @@ struct Palette {
     cane_ripe: u16,
     sunflower_stem: u16,
     sunflower_head: u16,
+    sunflower_center: u16,
     bush: u16,
     grate: u16,
     wheat_young: u16,
@@ -188,6 +189,7 @@ impl Palette {
             cane_ripe: id("crop_cane_ripe"),
             sunflower_stem: id("crop_sunflower_stem"),
             sunflower_head: id("crop_sunflower_head"),
+            sunflower_center: id("crop_sunflower_center"),
             bush: id("bush_leaf"),
             grate: id("silo_grate"),
             wheat_young: id("crop_wheat_young"),
@@ -209,13 +211,14 @@ impl Palette {
             cane_ripe: self.cane_ripe,
             sunflower_stem: self.sunflower_stem,
             sunflower_head: self.sunflower_head,
+            sunflower_center: self.sunflower_center,
             vine: self.vine,
         }
     }
 
     /// Plants the player walks through (movement ignores them; they still
     /// render and are cuttable).
-    fn flora(&self) -> [u16; 22] {
+    fn flora(&self) -> [u16; 23] {
         [
             self.scrub,
             self.vine,
@@ -237,6 +240,7 @@ impl Palette {
             self.cane_ripe,
             self.sunflower_stem,
             self.sunflower_head,
+            self.sunflower_center,
             self.bush,
             12,
         ]
@@ -284,12 +288,6 @@ const TRACK_HALF: u8 = 70;
 const RUT_DEPTH: i32 = 3;
 /// Grass / wildflower strip between a plot and its road, track or hedge.
 const MARGIN: i32 = 60;
-/// Tall crops keep full stalks this many cubes in from a plot's visible
-/// edge; deeper in only the head and a [`STEM_COLLAR`] stand (the hollow
-/// interior is never seen from outside the field).
-const EDGE_FULL: i32 = 48;
-/// Stem cubes kept under the head of a hollow interior column.
-const STEM_COLLAR: i32 = 4;
 
 /// Original 117 × 78 m farm span; the road curves that use this factor stay
 /// at the previous farm's world positions. The 30% larger envelope adds land
@@ -1198,22 +1196,9 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
             let along = along + (2.0 * (other as f32 * 0.013).sin()).round() as i32;
             let furrow = along.rem_euclid(7) == 0;
             c.surface = if furrow { p.dirt } else { p.soil };
-            let rim = smoothstep(0.0, 40.0, edge as f32);
-            let density = match crop {
-                CropKind::HayGrass => 0.42 + 0.2 * rim,
-                CropKind::Carrot | CropKind::Potato => 0.5 + 0.15 * rim,
-                _ => 0.55 + 0.17 * rim,
-            };
-            if !furrow && h(19) < density {
-                let look = CropLook::for_stage(crop, stage, p.crops(), h(20));
-                c.stem = look.stem;
-                c.stem_h = look.stem_h.max(1);
-                c.head = look.head;
-                c.head_h = look.head_h.max(1);
-                if look.hollow && edge > EDGE_FULL {
-                    c.hollow_below = (c.stem_h - STEM_COLLAR).max(0);
-                }
-            }
+            // Plants are stamped later from [`PlantRecipe`], spaced so the
+            // soil stays visible. The ground pass only paints the seedbed.
+            let _ = (crop, stage, edge);
         }
     }
     c
@@ -2161,6 +2146,133 @@ fn put_leaf(world: &mut BrickMap, x: i32, y: i32, z: i32, id: BlockId) {
     region::set(world, pos, id);
 }
 
+/// Stamp spaced crop plants. Each site grows one [`PlantRecipe`]: stem,
+/// leaves and a head or root hint, with soil left visible between plants.
+fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
+    let blocks = p.crops();
+    for &[x0, z0, x1, z1] in region.rects() {
+        // Origins can sit one pitch outside the written rect and still
+        // drop a leaf inside it, so the scan starts a little early.
+        let pad = 12;
+        for z in (z0 - pad)..(z1 + pad) {
+            for x in (x0 - pad)..(x1 + pad) {
+                let Surface::Plot {
+                    crop,
+                    stage,
+                    edge,
+                    plot_id,
+                    ..
+                } = f.surface(x, z)
+                else {
+                    continue;
+                };
+                if !scattered_site(f, x, z, crop, plot_id) {
+                    continue;
+                }
+                let wobble = hash01(x, 4, z, 80);
+                let face = (hash01(x, 5, z, 81) * 4.0) as u32;
+                let recipe = PlantRecipe::build(crop, stage, blocks, wobble, face);
+                // Scatter radii are tuned to this crop's previous plant count.
+                if !(recipe.density > 0.0 && recipe.density < 1.0) {
+                    continue;
+                }
+                // Keep the full stalk. Skipping the stem inside a spaced field
+                // leaves floating heads and lets the view see straight through.
+                let _ = edge;
+                for cube in &recipe.cubes[..recipe.len as usize] {
+                    let dy = i32::from(cube.dy);
+                    // Sunflower heads are wider than the old pitch. Keep the
+                    // guard above that head so petals are not clipped.
+                    let reach = recipe.spacing.max(16);
+                    if i32::from(cube.dx).abs().max(i32::from(cube.dz).abs()) > reach {
+                        continue;
+                    }
+                    let px = x + i32::from(cube.dx);
+                    let pz = z + i32::from(cube.dz);
+                    if !matches!(f.surface(px, pz), Surface::Plot { .. }) {
+                        continue;
+                    }
+                    let py_ground = f.ground_top(px, pz);
+                    let pos = VoxelPos::new(px, py_ground + dy, pz);
+                    if world.get(pos) == AIR {
+                        region::set(world, pos, cube.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Exclusion radius in cubes. Chosen so a scattered field keeps about the
+/// same plant count, and a similar gap, as the old pitch cells.
+fn scatter_radius(crop: CropKind) -> f32 {
+    match crop {
+        CropKind::Wheat => 2.3,
+        CropKind::Carrot => 3.1,
+        CropKind::HayGrass => 3.2,
+        CropKind::Sugarcane => 4.2,
+        CropKind::Potato => 4.5,
+        CropKind::Sunflower => 6.5,
+    }
+}
+
+fn plant_priority(seed: u64, plot_id: u32, x: i32, z: i32) -> u32 {
+    let salt = 91u32 ^ (seed as u32) ^ (seed >> 32) as u32 ^ plot_id.wrapping_mul(0x9E37_79B9);
+    (hash01(x, plot_id as i32, z, salt) * 65535.0) as u32
+}
+
+/// True when `(x, z)` is a scattered plant site.
+///
+/// A site wins when no other column of the same plot, closer than the crop's
+/// exclusion radius, has a higher priority. Priorities come from the world
+/// seed, so the scatter is stable and is not locked to a pitch grid.
+fn scattered_site(f: &Fields, x: i32, z: i32, crop: CropKind, plot_id: u32) -> bool {
+    let radius = scatter_radius(crop);
+    let radius_sq = radius * radius;
+    let reach = radius.ceil() as i32;
+    let mine = plant_priority(f.seed, plot_id, x, z);
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let dist_sq = (dx * dx + dz * dz) as f32;
+            if dist_sq >= radius_sq {
+                continue;
+            }
+            let nx = x + dx;
+            let nz = z + dz;
+            let Surface::Plot {
+                plot_id: other,
+                crop: other_crop,
+                ..
+            } = f.surface(nx, nz)
+            else {
+                continue;
+            };
+            if other != plot_id || other_crop != crop {
+                continue;
+            }
+            let theirs = plant_priority(f.seed, plot_id, nx, nz);
+            if theirs > mine || (theirs == mine && (nx, nz) < (x, z)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Old one-plant-per-cell rule, kept so tests can compare plant counts.
+#[cfg(test)]
+fn jittered_cell_site(x: i32, z: i32, spacing: i32) -> bool {
+    let spacing = spacing.max(2);
+    let cx = x.div_euclid(spacing);
+    let cz = z.div_euclid(spacing);
+    let ox = cx * spacing + (hash01(cx, 0, cz, 71) * spacing as f32) as i32;
+    let oz = cz * spacing + (hash01(cx, 1, cz, 72) * spacing as f32) as i32;
+    x == ox && z == oz
+}
+
 /// Minecraft-like wildflowers: varied stem, a small bloom, a visible center,
 /// and one or two leaves. Sparse enough to scatter on the 3060.
 fn plant_flowers(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
@@ -2600,6 +2712,7 @@ fn build_region(
     progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
     plant_bushes(&mut world, &f, &p);
+    plant_crops(&mut world, &f, &p, &region);
     plant_flowers(&mut world, &f, &p, &region);
     scatter_verge_pebbles(&mut world, &f, &p, &region);
     place_yard_woodpile(&mut world, &p, y0);
@@ -2669,14 +2782,19 @@ fn build_region(
             let mut found = VoxelPos::new(spawn_x, spawn_y + 4, spawn_z + 200);
             'crop: for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(16) {
                 for x in (X0 + BORDER..X0 + MAP_W - BORDER).step_by(16) {
-                    if let Surface::Plot { stage, .. } = f.surface(x, z) {
+                    if matches!(f.surface(x, z), Surface::Plot { .. }) {
                         let top = f.ground_top(x, z);
-                        let y = top + 3;
-                        let id = world.get(VoxelPos::new(x, y, z));
-                        if id != AIR {
-                            found = VoxelPos::new(x, y, z);
-                            let _ = stage;
-                            break 'crop;
+                        // Spaced plants leave gaps, so search a small patch.
+                        for dz in 0..8 {
+                            for dx in 0..8 {
+                                for y in (top + 1)..=(top + 36) {
+                                    let id = world.get(VoxelPos::new(x + dx, y, z + dz));
+                                    if id != AIR {
+                                        found = VoxelPos::new(x + dx, y, z + dz);
+                                        break 'crop;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2828,59 +2946,84 @@ mod tests {
         assert!(joined > 0, "no split fields were joined");
     }
 
-    /// A plot column deep enough to be hollow (`edge > EDGE_FULL`) must have
-    /// field all round it: any road, verge, track, yard or margin close by
-    /// would look under the canopy into the empty interior. The driveway
-    /// crosses both tutorial rectangles, which once broke this.
     #[test]
-    fn hollow_crop_interior_is_never_near_open_ground() {
+    fn crop_sites_are_scattered_with_similar_gaps() {
         let f = Fields::build(0);
-        // Chamfer distances run up to ~8 % long on diagonals: probe a bit
-        // inside EDGE_FULL so the bound holds for every direction.
-        let reach = EDGE_FULL * 7 / 8;
-        let dirs = [
-            (1, 0),
-            (-1, 0),
-            (0, 1),
-            (0, -1),
-            (5, 5),
-            (5, -5),
-            (-5, 5),
-            (-5, -5),
-        ];
-        let mut deep = 0;
-        let mut tutorial = 0;
-        let step = 12;
-        for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(step) {
-            for x in (X0 + BORDER..X0 + MAP_W - BORDER).step_by(step) {
-                let Surface::Plot { edge, .. } = f.surface(x, z) else {
-                    continue;
-                };
-                if edge <= EDGE_FULL {
-                    continue;
-                }
-                deep += 1;
-                tutorial += usize::from(tutorial_field_at(x, z).is_some());
-                for (dx, dz) in dirs {
-                    let len = ((dx * dx + dz * dz) as f32).sqrt();
-                    for r in [reach / 3, 2 * reach / 3, reach] {
-                        let k = r as f32 / len;
-                        let (qx, qz) = (
-                            x + (dx as f32 * k).round() as i32,
-                            z + (dz as f32 * k).round() as i32,
-                        );
-                        assert!(
-                            matches!(f.surface(qx, qz), Surface::Plot { .. }),
-                            "hollow interior at ({x}, {z}) (edge {edge}) is {r} cubes \
-                             from open ground at ({qx}, {qz}): {:?}",
-                            f.surface(qx, qz)
-                        );
-                    }
+        let mut origin = None;
+        'find: for z in (Z0 + 200..Z0 + MAP_D - 200).step_by(16) {
+            for x in (X0 + 200..X0 + MAP_W - 200).step_by(16) {
+                if let Surface::Plot { edge, .. } = f.surface(x, z)
+                    && edge > 48
+                {
+                    origin = Some((x, z));
+                    break 'find;
                 }
             }
         }
-        assert!(deep > 10_000, "only {deep} deep plot samples");
-        assert!(tutorial > 100, "only {tutorial} deep tutorial samples");
+        let (x0, z0) = origin.expect("a field interior");
+        let Surface::Plot { crop, plot_id, .. } = f.surface(x0, z0) else {
+            panic!("interior left the plot");
+        };
+        let span = 72;
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        let spacing = PlantRecipe::spacing(crop);
+        let density = PlantRecipe::density(crop);
+        for z in z0..z0 + span {
+            for x in x0..x0 + span {
+                let Surface::Plot {
+                    plot_id: here,
+                    crop: here_crop,
+                    ..
+                } = f.surface(x, z)
+                else {
+                    continue;
+                };
+                if here != plot_id || here_crop != crop {
+                    continue;
+                }
+                if jittered_cell_site(x, z, spacing) {
+                    let cx = x.div_euclid(spacing.max(2));
+                    let cz = z.div_euclid(spacing.max(2));
+                    if hash01(cx, 2, cz, 73) < density {
+                        old.push((x, z));
+                    }
+                }
+                if scattered_site(&f, x, z, crop, plot_id) {
+                    new.push((x, z));
+                }
+            }
+        }
+        assert!(old.len() > 20, "old placement too sparse: {}", old.len());
+        let ratio = new.len() as f32 / old.len() as f32;
+        assert!(
+            (0.7..1.35).contains(&ratio),
+            "scatter count {} vs old {} ratio {ratio}",
+            new.len(),
+            old.len()
+        );
+        let mut doubled = 0;
+        let mut seen = std::collections::HashSet::new();
+        for &(x, z) in &new {
+            let cell = (x.div_euclid(spacing), z.div_euclid(spacing));
+            if !seen.insert(cell) {
+                doubled += 1;
+            }
+        }
+        assert!(doubled > 0, "scattered sites still sit one per pitch cell");
+        assert_eq!(new, {
+            let mut again = Vec::new();
+            for z in z0..z0 + span {
+                for x in x0..x0 + span {
+                    if matches!(f.surface(x, z), Surface::Plot { plot_id: here, .. } if here == plot_id)
+                        && scattered_site(&f, x, z, crop, plot_id)
+                    {
+                        again.push((x, z));
+                    }
+                }
+            }
+            again
+        });
     }
 
     #[test]

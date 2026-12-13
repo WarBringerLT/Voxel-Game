@@ -513,6 +513,43 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `--ui-screen shop-seeds|shop-tractors|shop-attachments` opens that shop after the map loads, for captures. Barn size and farm envelope are unchanged.
 - Branch: `cursor/shop-buy-screens-0723`
 
+## 2026-12-12 — Spaced crop plants
+
+- Field crops are stamped as individual plants from `PlantRecipe`, with soil gaps between them. Sunflowers have a stem, leaves and a flower head. Potatoes have bent haulms and a brown tuber at the soil. Wheat and hay vary in stalk height. Carrots show feathery tops and an orange crown; sugarcane has jointed stalks and side leaves. Growth stages stay shorter and greener before the ripe look.
+- Tall interior stalks stay hollow under the collar. A leaf hanging over bare soil is left alone when a worked edge refills stalks. Hay clumps sit farther apart so a close hay field shows soil between plants. Generator version 19.
+- Branch: `cursor/realistic-crop-fields-dd9c`
+
+## 2026-12-13 — Sunflower heads face east
+
+- Sunflowers now follow the owner's look ref: a stalk, broad drooping leaves, and a yellow petal ring around a brown seed disk. Every head faces east, toward the sunrise. Seedling and growing plants stay smaller, with a green bud and then a small yellow bud before the open head. Block `crop_sunflower_center` (id 51) is the seed disk. Generator version 20.
+- Branch: `cursor/realistic-crop-fields-dd9c`
+
+## 2026-12-13 — Jump feel and compass ticks
+
+- Jump apex is half the 1.7 m standing height (0.85 m). Launch speed is the hard-coded 160.7775 voxels/s from that height and 9.81 m/s². One press jumps once, only while grounded; holding Space does not retrigger on landing. Vertical motion uses the full gravity step; the old 1-cube tick cap made falling look like a glide. Thin floors still use the segmented sweep.
+- The top compass panel has rounded corners and small heading ticks. Sunflower height is unchanged.
+- Branch: `cursor/jump-compass-ticks-ba48`
+
+## 2026-12-13 — Tall mature sunflowers
+
+- Standing eye height is 1.6 m, 62.99 inch-cubes. Mature sunflower stalks are 66 cubes and ripe stalks are 72 cubes, both just above that eye. Seedling and growing stalks stay shorter. Leaves, the east-facing head, and plant spacing stay as they were. The plant height cap rose so those heads are not clipped. Jump and the compass are unchanged. Generator version 21.
+- Branch: `cursor/tall-sunflower-stalks-dd9c`
+
+## 2026-12-13 — Scattered crop plants
+
+- Field plants sit on scattered sites inside each plot. Each site is a local priority maximum, so plants are offset from one another instead of sharing one pitch grid. Exclusion radii keep about the same plant count and a similar gap as the previous spacing. Crop shapes, growth stages, and sunflower stalk height stay. Jump and the compass are unchanged. Generator version 22.
+- Branch: `cursor/scattered-crop-plants-dd9c`
+
+## 2026-12-13 — Bigger sunflower heads and solid stalks
+
+- Mature sunflower heads are radius 10 and ripe heads are radius 14, about four times the old disk width. The brown seed disk scales with the head. Grown stalks stay above the standing eye. Seedling and growing heads stay small.
+- Field plants keep their full stalks. The old interior skip left floating heads and seed disks, and spaced plants made that gap easy to see through. Jump and the compass are unchanged. Generator version 23.
+- Branch: `cursor/bigger-sunflower-heads-dd9c`
+
+## 2026-12-13 — Angled sunflower heads
+
+- Grown sunflower heads tilt 45 degrees toward the sunrise, so the seed face looks east and up. The brown center is three cubes thick and the petal ring is two. Mature heads are radius 9 and ripe heads are radius 12, a little smaller than the previous pass so neighbouring heads overlap less. Seedling and growing heads stay small. Stalk height, scatter spacing, jump, and the compass are unchanged. Generator version 24.
+- Branch: `cursor/angled-sunflower-heads-dd9c`
 ## 2026-12-13 — Game clock and day / night light
 
 - New crate `engine/crates/voxel-time`: `GameClock` with a 36-day calendar (12 months × 3 days, years from 2026), one game day = 40 real minutes (05:00–21:00 over 25 min, night over 15 min, split exactly at the boundaries), seasons, monotonic `game_days_elapsed`, set / add helpers, `time_scale` / `paused` (not saved), serde. `sun_position` puts the sun on a fixed summer arc at 52° N, on the horizon at 05:00 / 21:00, peak 61° at 13:00. Contract for later work (growth, weather, F8 dev menu): `docs/architecture/GAME_TIME.md`. D42.
