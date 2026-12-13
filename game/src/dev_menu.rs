@@ -160,6 +160,13 @@ pub enum DevAction {
     AddMoney(i64),
     ToggleOverlay,
     ToggleLodTint,
+    ToggleParticles,
+    ToggleResidue,
+    ResidueKind(u8),
+    ResidueAmount(i8),
+    ResidueRadius(i32),
+    PaintResidue,
+    ClearResidue,
     /// Weather tab; the id is defined by [`weather_rows`].
     Weather(u32),
 }
@@ -1515,8 +1522,62 @@ fn misc_rows(play: &WalkablePlay, env: &DevEnv<'_>) -> Vec<DevRow> {
                 tint,
             )],
         ),
+        DevRow::heading("Field residue"),
+        DevRow::buttons(
+            "Particles",
+            vec![toggle(
+                if play.particles_on { "On" } else { "Off" },
+                DevAction::ToggleParticles,
+                play.particles_on,
+            )],
+        ),
+        DevRow::buttons(
+            "Residue slabs",
+            vec![toggle(
+                if play.residue_visible { "On" } else { "Off" },
+                DevAction::ToggleResidue,
+                play.residue_visible,
+            )],
+        ),
+        DevRow::buttons(
+            format!(
+                "Paint kind {} amount {} radius {}",
+                play.residue_kind, play.residue_amount, play.residue_radius
+            ),
+            vec![
+                btn("Grass", DevAction::ResidueKind(1)),
+                btn("Hay", DevAction::ResidueKind(2)),
+                btn("Straw", DevAction::ResidueKind(3)),
+                btn("Amt −", DevAction::ResidueAmount(-1)),
+                btn("Amt +", DevAction::ResidueAmount(1)),
+                btn("R −", DevAction::ResidueRadius(-2)),
+                btn("R +", DevAction::ResidueRadius(2)),
+                btn("Paint", DevAction::PaintResidue),
+                btn("Clear", DevAction::ClearResidue),
+            ],
+        ),
+        DevRow::info(residue_cursor_line(play)),
+        DevRow::info(format!(
+            "Particles live {} · spawns/frame {} · dirty bricks {} · restamp {:.2} ms",
+            play.particles.live(),
+            play.particles.spawned_frame,
+            play.fields.residue_bricks_queued(),
+            play.fields.last_residue_restamp_ms(),
+        )),
         DevRow::info("Fly / noclip: not available (the player controller has no fly mode)."),
     ]
+}
+
+fn residue_cursor_line(play: &WalkablePlay) -> String {
+    let feet = play.player.feet_position();
+    let x = feet[0].floor() as i32;
+    let z = feet[2].floor() as i32;
+    let byte = play.fields.residue(x, z);
+    format!(
+        "Under feet ({x}, {z}): residue byte {byte} ({} amount {})",
+        voxel_field::residue_kind(byte).label(),
+        voxel_field::residue_amount(byte),
+    )
 }
 
 /// Rows for the current tab, from the live session.
@@ -1627,6 +1688,56 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
             }
             Err(_) => "Settings are busy".to_string(),
         },
+        DevAction::ToggleParticles => {
+            play.particles_on = !play.particles_on;
+            play.particles.set_enabled(play.particles_on);
+            format!("Particles {}", if play.particles_on { "on" } else { "off" })
+        }
+        DevAction::ToggleResidue => {
+            play.residue_visible = !play.residue_visible;
+            play.fields.set_residue_visible(play.residue_visible);
+            format!(
+                "Residue slabs {}",
+                if play.residue_visible { "on" } else { "off" }
+            )
+        }
+        DevAction::ResidueKind(k) => {
+            play.residue_kind = k.clamp(1, 3);
+            format!("Residue kind {}", play.residue_kind)
+        }
+        DevAction::ResidueAmount(d) => {
+            let next = (play.residue_amount as i16 + d as i16).clamp(1, 3) as u8;
+            play.residue_amount = next;
+            format!("Residue amount {}", play.residue_amount)
+        }
+        DevAction::ResidueRadius(d) => {
+            play.residue_radius = (play.residue_radius + d).clamp(1, 32);
+            format!("Residue radius {}", play.residue_radius)
+        }
+        DevAction::PaintResidue => {
+            let feet = play.player.feet_position();
+            let byte = voxel_field::pack_residue(
+                voxel_field::ResidueKind::from_u8(play.residue_kind),
+                play.residue_amount,
+            );
+            let n = play.fields.paint_residue_radius(
+                feet[0].floor() as i32,
+                feet[2].floor() as i32,
+                play.residue_radius,
+                byte,
+            );
+            format!("Painted residue on {n} columns")
+        }
+        DevAction::ClearResidue => {
+            let feet = play.player.feet_position();
+            let n = play.fields.paint_residue_radius(
+                feet[0].floor() as i32,
+                feet[2].floor() as i32,
+                play.residue_radius,
+                0,
+            );
+            format!("Cleared residue on {n} columns")
+        }
         DevAction::Weather(id) => dev_weather_actions(play, id),
         // Time actions returned above.
         _ => String::new(),

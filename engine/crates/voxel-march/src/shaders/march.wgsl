@@ -73,7 +73,8 @@ struct FrameUniforms {
     /// up faces 0..1, y = ground wetness 0..1, z = cloud cover 0..1,
     /// w = falling rain 0..1.
     weather: vec4<f32>,
-    /// xy = cloud layer drift (sky units), z = seconds (wraps), w = reserved.
+    /// xy = cloud layer drift (sky units), z = seconds (wraps),
+    /// w = 1 when residue slabs are drawn (0 hides them; data stays).
     weather_anim: vec4<f32>,
 }
 
@@ -450,6 +451,44 @@ fn skip_canopy() -> bool {
     return (frame.skip_flags & 4u) != 0u;
 }
 
+/// Residue byte of cube column (x, z). Plane sits after the skip words.
+fn residue_byte(x: i32, z: i32) -> u32 {
+    let cx = x - frame.height_origin_bx * 8;
+    let cz = z - frame.height_origin_bz * 8;
+    let cols_x = i32(frame.height_size_x) * 8;
+    let cols_z = i32(frame.height_size_z) * 8;
+    if (cx < 0 || cz < 0 || cx >= cols_x || cz >= cols_z) {
+        return 0u;
+    }
+    let i = u32(cx + cz * cols_x);
+    let base = frame.height_size_x * frame.height_size_z * 2u + frame.tiles_x * frame.tiles_z;
+    let word = u32(column_skips[base + i / 4u]);
+    return (word >> ((i & 3u) * 8u)) & 255u;
+}
+
+fn residue_shown() -> bool {
+    // Snow cover hides the slab. The byte is unchanged.
+    return frame.weather_anim.w > 0.5 && frame.weather.x < 0.05;
+}
+
+/// Slab height in cubes: amount 1..3 → about 1/16, 2/16, 3/16, with a
+/// small deterministic jitter that stays inside the surface cube.
+fn residue_slab_h(byte: u32, x: i32, z: i32) -> f32 {
+    let amount = (byte >> 4u) & 3u;
+    if (amount == 0u) {
+        return 0.0;
+    }
+    var n = bitcast<u32>(x) * 0x9E3779B1u ^ bitcast<u32>(z) * 0x85EBCA6Bu ^ 0x51ED5EEDu * 0xC2B2AE35u;
+    n ^= n >> 16u;
+    n *= 0x7FEB352Du;
+    n ^= n >> 15u;
+    n *= 0x846CA68Bu;
+    n ^= n >> 16u;
+    let h01 = f32(n) / 4294967295.0;
+    let base = f32(amount) / 16.0;
+    return clamp(base + (h01 - 0.5) * (0.5 / 16.0), 1.0 / 32.0, 3.5 / 16.0);
+}
+
 fn column_at(bx: i32, bz: i32) -> vec2<i32> {
     let ix = bx - frame.height_origin_bx;
     let iz = bz - frame.height_origin_bz;
@@ -552,6 +591,47 @@ fn march_brick(
         }
         let sample = sample_virtual_cell(slot, hdr, base, voxel, scale);
         if (sample.w >= 0.0) {
+            // Residue slab: a thin sheet at the bottom of the surface cube.
+            // A miss continues the march so stubs and soil stay visible.
+            let ground = column_at(
+                i32(floor(f32(voxel.x) / BRICK_SIZE)),
+                i32(floor(f32(voxel.z) / BRICK_SIZE)),
+            ).y;
+            let byte = residue_byte(voxel.x, voxel.z);
+            let slab_h = residue_slab_h(byte, voxel.x, voxel.z);
+            let surface = voxel.y == ground + 1 || (scale > 1 && voxel.y <= ground + 1 && voxel.y + scale > ground + 1);
+            if (residue_shown() && slab_h > 0.0 && surface) {
+                let smin = vec3<f32>(f32(voxel.x), f32(ground + 1), f32(voxel.z));
+                let ssize = vec3<f32>(f32(scale), slab_h, f32(scale));
+                let shit = box_hit(origin, dir, smin, ssize);
+                if (shit.w > -0.5 && shit.y >= start_t - 1e-3) {
+                    let face = box_entry(origin, dir, smin, ssize);
+                    return TraceOut(
+                        vec4<f32>(face.xyz, 52.0),
+                        *steps,
+                        max(face.w, start_t),
+                        vec4<i32>(voxel.x, ground + 1, voxel.z, scale),
+                    );
+                }
+            }
+            // The occupancy cube of a bare slab is air for the rest of the ray.
+            if (u32(sample.w) == 52u) {
+                let axis_skip = smallest_axis(t_max);
+                if (axis_skip == 0) {
+                    voxel.x += step.x;
+                    t = t_max.x;
+                    t_max.x += t_delta.x;
+                } else if (axis_skip == 1) {
+                    voxel.y += step.y;
+                    t = t_max.y;
+                    t_max.y += t_delta.y;
+                } else {
+                    voxel.z += step.z;
+                    t = t_max.z;
+                    t_max.z += t_delta.z;
+                }
+                continue;
+            }
             // Hit box = virtual cube with its top clipped to the highest solid
             // fine cube inside it, so coarse rings keep the true ground height
             // (no 1–3 cube step + shadow band at each LOD ring boundary).
@@ -1535,6 +1615,13 @@ struct Surface {
 
 /// Snow lying on up faces: sky-exposed tops of their brick column only
 /// (nothing under roofs or tree crowns), patchy while the cover is thin.
+fn srgb_lin(c: f32) -> f32 {
+    if (c <= 0.04045) {
+        return c / 12.92;
+    }
+    return pow((c + 0.055) / 1.055, 2.4);
+}
+
 fn snow_amount(pos: vec3<f32>, n_shade: vec3<f32>, dist: f32) -> f32 {
     let cover = frame.weather.x;
     if (cover < 0.002 || n_shade.y < 0.5) {
@@ -1642,6 +1729,17 @@ fn near_surface(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> Surface {
         }
     }
     var albedo = block_colors[bid].rgb;
+    if (bid == 52u) {
+        let rb = residue_byte(hit_cell.x, hit_cell.z);
+        let kind = rb & 15u;
+        var srgb = vec3<f32>(0.42, 0.58, 0.22);
+        if (kind == 2u) {
+            srgb = vec3<f32>(0.72, 0.64, 0.28);
+        } else if (kind == 3u || kind == 0u) {
+            srgb = vec3<f32>(0.78, 0.66, 0.32);
+        }
+        albedo = vec3<f32>(srgb_lin(srgb.x), srgb_lin(srgb.y), srgb_lin(srgb.z));
+    }
 
     // Per-cube albedo jitter (reads as texture up close, fades before it aliases).
     let jitter_fade = 1.0 - smoothstep(0.35, 1.2, footprint);

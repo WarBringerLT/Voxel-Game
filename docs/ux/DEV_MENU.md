@@ -77,6 +77,11 @@ You land on the top solid cube of the target column (keeping your heading). If y
 | Wallet | +£1,000 / +£10,000 / +£100,000 through `profile::add_money` (saved to `wallet.json`, the HUD updates) |
 | Perf overlay (F3) | Same as F3 |
 | LOD debug tint | Same as Settings → LOD → LOD Debug Tint (saved like the setting) |
+| Particles | Toggle field-work particles |
+| Residue slabs | Show or hide residue. The saved byte stays |
+| Paint / clear | Kind (grass, hay, straw), amount 1–3, radius, paint or clear around your feet |
+| Under feet | Residue byte, kind, and amount of the column you stand on |
+| Counters | Live particles, spawns this frame, dirty residue bricks, last restamp ms |
 
 Fly / noclip is **not** offered: the player controller has no fly mode, so it is skipped rather than faked.
 

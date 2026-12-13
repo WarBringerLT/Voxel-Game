@@ -90,6 +90,7 @@ pub struct MarchOverlayRenderer {
     implements: Vec<(voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>)>,
     /// Vehicles to draw this frame (set by the session before `render`).
     pending_vehicles: Vec<voxel_vehicle::VehicleInstance>,
+    pending_work: Vec<voxel_march::WorkParticle>,
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
@@ -146,6 +147,7 @@ impl MarchOverlayRenderer {
             tractors: catalog,
             implements,
             pending_vehicles: Vec::new(),
+            pending_work: Vec::new(),
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
             heatmap_enabled,
@@ -244,6 +246,18 @@ impl MarchOverlayRenderer {
         self.pending_vehicles = vehicles;
     }
 
+    pub fn column_grid_dims(&self) -> (i32, i32, u32, u32) {
+        self.march.column_grid_dims()
+    }
+
+    pub fn set_residue_plane(&mut self, plane: Vec<u8>, visible: bool) {
+        self.march.set_residue_plane(plane, visible);
+    }
+
+    pub fn set_work_particles(&mut self, particles: Vec<voxel_march::WorkParticle>) {
+        self.pending_work = particles;
+    }
+
     /// Catalog tractor meshes are uploaded with the starter tractor.
     pub fn ensure_shot_tractors(&mut self, _device: &wgpu::Device) {}
 
@@ -318,6 +332,8 @@ where
                 &self.pending_vehicles,
             );
         }
+        self.march
+            .draw_work_particles(&mut frame.target, camera, &self.pending_work);
         self.march.draw_precipitation(&mut frame.target, camera);
         self.march.present(&mut frame.target);
 

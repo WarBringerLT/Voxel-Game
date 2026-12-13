@@ -112,6 +112,8 @@ pub(crate) struct Tile {
     pub(crate) queued: bool,
     /// Changed by a tool or by growth since the map was scanned (saved).
     pub(crate) touched: bool,
+    /// Residue byte per column (kind | amount << 4). 0 = none.
+    pub(crate) residue: [u8; TILE_COLS],
 }
 
 impl Tile {
@@ -123,6 +125,7 @@ impl Tile {
             shown: crate::growth::SHOWN_UNKNOWN,
             queued: false,
             touched: false,
+            residue: [0; TILE_COLS],
         })
     }
 }
@@ -172,6 +175,16 @@ pub struct FieldMap {
     pub(crate) palette: CropPalette,
     /// Crop calendar state: sowings, the clock, the growth stamp queue.
     pub(crate) growth: crate::growth::Growth,
+    /// Columns whose residue slab needs a cheap restamp (not a cover change).
+    pub(crate) residue_dirty: VecDeque<(i32, i32)>,
+    /// Residue bricks queued this frame (coalesced).
+    residue_bricks: Vec<(i32, i32, i32)>,
+    /// When false, residue stays in data and slabs are cleared from voxels.
+    pub(crate) residue_visible: bool,
+    /// CPU milliseconds of the last residue restamp.
+    pub(crate) last_residue_ms: f32,
+    /// Columns converted since the particle system last drained them.
+    pub(crate) work_events: Vec<crate::residue::WorkEvent>,
 }
 
 impl std::fmt::Debug for FieldMap {
@@ -196,6 +209,11 @@ impl FieldMap {
             seed: None,
             palette,
             growth: crate::growth::Growth::default(),
+            residue_dirty: VecDeque::new(),
+            residue_bricks: Vec::new(),
+            residue_visible: true,
+            last_residue_ms: 0.0,
+            work_events: Vec::new(),
         }
     }
 
@@ -430,7 +448,7 @@ impl FieldMap {
             .collect();
         let n = keys.len();
         for key in keys {
-            self.set_cover(key.0, key.1, Cover::Harvested);
+            self.harvest_column(key.0, key.1);
         }
         n
     }
@@ -438,7 +456,19 @@ impl FieldMap {
     pub fn harvest_column(&mut self, x: i32, z: i32) -> bool {
         match self.cover(x, z) {
             Some(Cover::Growing) => {
-                self.set_cover(x, z, Cover::Harvested);
+                // Stage is only valid while the column is still growing.
+                let kind = self
+                    .cell(x, z)
+                    .map(|c| crate::residue::residue_kind_for(c.crop))
+                    .unwrap_or(crate::residue::ResidueKind::Straw);
+                let amount = self
+                    .crop_status(x, z)
+                    .map(|s| crate::residue::residue_amount_for(Some(&s.state)))
+                    .unwrap_or(3);
+                if !self.set_cover(x, z, Cover::Harvested) {
+                    return false;
+                }
+                self.deposit_residue(x, z, kind, amount);
                 true
             }
             _ => false,
@@ -595,12 +625,28 @@ impl FieldMap {
             }
             let ground = stamp_column(world, &self.palette, x, z, cell);
             self.set_ground(x, z, ground);
+            crate::stamp::stamp_residue_slab(
+                world,
+                x,
+                z,
+                ground,
+                self.residue(x, z),
+                self.residue_visible,
+            );
             stamped += 1;
         }
         // Growth stages: whole tiles, at least one per call so a big stage
         // change (a time skip) keeps moving without hitching a frame.
         let growth_tiles = (budget.max_columns / 512).max(1);
         stamped += self.stamp_growth_tiles(world, growth_tiles);
+        // Play restamps a few residue bricks per tick. A full drain (load,
+        // capture) passes a large column budget and clears the queue.
+        let residue_bricks = if budget.max_columns >= 4096 {
+            usize::MAX
+        } else {
+            4
+        };
+        let _ = self.stamp_residue_budget(world, residue_bricks);
         StampStats {
             stamped,
             remaining: self.dirty.len() + self.growth_pending(),
@@ -614,7 +660,10 @@ impl FieldMap {
             let stats = self.stamp_budgeted(world, StampBudget { max_columns: 4096 });
             total += stats.stamped;
             let fills = !self.fill_queue.is_empty();
-            if (stats.remaining == 0 || stats.stamped == 0) && !fills && self.growth_pending() == 0
+            if (stats.remaining == 0 || stats.stamped == 0)
+                && !fills
+                && self.growth_pending() == 0
+                && self.residue_dirty.is_empty()
             {
                 return StampStats {
                     stamped: total,
@@ -640,6 +689,121 @@ impl FieldMap {
     /// True when every registered column has `cover`. Empty maps return false.
     pub fn all_worked(&self, cover: Cover) -> bool {
         self.len > 0 && self.count_cover(cover) == self.len
+    }
+
+    /// Restamp residue slabs for at most `max_bricks` bricks. Residue-only
+    /// edits are coalesced per brick so a paint stroke does not rewrite the
+    /// whole field in one frame. Returns columns stamped.
+    pub fn stamp_residue_budget(&mut self, world: &mut BrickMap, max_bricks: usize) -> usize {
+        let started = std::time::Instant::now();
+        self.residue_bricks.clear();
+        let mut stamped = 0;
+        let mut kept = VecDeque::new();
+        while let Some((x, z)) = self.residue_dirty.pop_front() {
+            let brick = (x.div_euclid(8), 0, z.div_euclid(8));
+            let known = self.residue_bricks.contains(&brick);
+            if !known && self.residue_bricks.len() >= max_bricks {
+                kept.push_back((x, z));
+                continue;
+            }
+            if !known {
+                self.residue_bricks.push(brick);
+            }
+            let Some(cell) = self.cell(x, z) else {
+                continue;
+            };
+            if cell.cover == Cover::Growing {
+                continue;
+            }
+            let ground = if cell.ground_y == i32::MIN {
+                world.max_solid_y(x, z).unwrap_or(i32::MIN)
+            } else {
+                cell.ground_y
+            };
+            if ground == i32::MIN {
+                continue;
+            }
+            crate::stamp::stamp_residue_slab(
+                world,
+                x,
+                z,
+                ground,
+                self.residue(x, z),
+                self.residue_visible,
+            );
+            stamped += 1;
+        }
+        self.residue_dirty = kept;
+        self.last_residue_ms = started.elapsed().as_secs_f32() * 1000.0;
+        stamped
+    }
+
+    /// Residue bricks queued for the next restamp (coalesced).
+    pub fn residue_bricks_queued(&self) -> usize {
+        let mut bricks = Vec::new();
+        for &(x, z) in &self.residue_dirty {
+            let b = (x.div_euclid(8), z.div_euclid(8));
+            if !bricks.contains(&b) {
+                bricks.push(b);
+            }
+        }
+        bricks.len()
+    }
+
+    /// Tiles that currently hold any residue byte. Cheap to share.
+    pub fn residue_tiles(&self) -> Vec<((i32, i32), [u8; TILE_COLS])> {
+        self.tiles
+            .iter()
+            .filter(|(_, t)| t.residue.iter().any(|&b| b != 0))
+            .map(|(&k, t)| (k, t.residue))
+            .collect()
+    }
+
+    /// Snapshot of residue bytes for the resident skip grid.
+    /// `origin` and `size` are brick coordinates (`ColumnSkipGrid`).
+    /// Returns one byte per cube column, row-major in X then Z, packed
+    /// later by the renderer. Hidden residue uploads as zeros.
+    pub fn residue_plane(
+        &self,
+        origin_bx: i32,
+        origin_bz: i32,
+        size_x: u32,
+        size_z: u32,
+    ) -> Vec<u8> {
+        let cols_x = size_x as usize * 8;
+        let cols_z = size_z as usize * 8;
+        let mut out = vec![0u8; cols_x * cols_z];
+        if !self.residue_visible || cols_x == 0 {
+            return out;
+        }
+        let x0 = origin_bx * 8;
+        let z0 = origin_bz * 8;
+        for (&(tx, tz), tile) in &self.tiles {
+            let bx = tx * TILE;
+            let bz = tz * TILE;
+            if bx + TILE <= x0
+                || bz + TILE <= z0
+                || bx >= x0 + cols_x as i32
+                || bz >= z0 + cols_z as i32
+            {
+                continue;
+            }
+            for i in 0..TILE_COLS {
+                let byte = tile.residue[i];
+                if byte == 0 || tile.meta[i] == 0 {
+                    continue;
+                }
+                let x = bx + i as i32 % TILE;
+                let z = bz + i as i32 / TILE;
+                let cx = x - x0;
+                let cz = z - z0;
+                if cx < 0 || cz < 0 || cx >= cols_x as i32 || cz >= cols_z as i32 {
+                    continue;
+                }
+                out[cx as usize + cz as usize * cols_x] = byte;
+            }
+        }
+        out
     }
 
     pub fn iter_cells(&self) -> impl Iterator<Item = ((i32, i32), FieldCell)> + '_ {

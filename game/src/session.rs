@@ -34,6 +34,8 @@ use crate::ui_draw::UiDraw;
 /// (seconds at its current speed), so bricks in front stream in first.
 const STREAM_LEAD_SECONDS: f32 = 1.5;
 
+type ResidueTiles = std::sync::Arc<Vec<((i32, i32), [u8; 256])>>;
+
 /// F8 developer menu. A child module so it can reach `WalkablePlay`.
 #[path = "dev_menu.rs"]
 pub(crate) mod dev_menu;
@@ -79,6 +81,9 @@ struct PlaySnapshot {
     weather: voxel_weather::WeatherSample,
     /// F8 developer menu (drawn when open).
     dev: dev_menu::DevMenu,
+    residue_tiles: ResidueTiles,
+    residue_visible: bool,
+    work_particles: Vec<voxel_march::WorkParticle>,
 }
 
 impl MarchView for SessionSnapshot {
@@ -131,6 +136,13 @@ struct WalkablePlay {
     weather: voxel_weather::Weather,
     /// F8 developer menu (`docs/ux/DEV_MENU.md`).
     dev: dev_menu::DevMenu,
+    particles: voxel_field::ParticlePool,
+    particles_on: bool,
+    residue_visible: bool,
+    /// F8 paint: kind 1–3 and amount 1–3. Radius in cubes.
+    residue_kind: u8,
+    residue_amount: u8,
+    residue_radius: i32,
 }
 
 impl Drop for WalkablePlay {
@@ -238,6 +250,12 @@ impl Simulation for BootSim {
                         clock_save_timer: 0.0,
                         weather: loaded.weather,
                         dev: dev_menu::DevMenu::default(),
+                        particles: voxel_field::ParticlePool::new(),
+                        particles_on: true,
+                        residue_visible: true,
+                        residue_kind: 1,
+                        residue_amount: 2,
+                        residue_radius: 8,
                     }));
                 }
             }
@@ -266,6 +284,18 @@ impl Simulation for BootSim {
                         play.dev.open_menu(&play.clock, feet);
                         step.app.request_focus();
                         step.app.set_cursor_captured(false);
+                    } else if crate::loading::MOW_FIELD.load(std::sync::atomic::Ordering::Relaxed) {
+                        mow_tutorial_field(play);
+                        if std::env::var_os("VOXEL_HIDE_RESIDUE").is_some() {
+                            play.residue_visible = false;
+                            play.fields.set_residue_visible(false);
+                            play.fields.stamp_all(&mut play.world);
+                        }
+                        if self.allow_mouse_lock && !play.pause.open {
+                            step.app.request_focus();
+                            step.app.set_cursor_captured(true);
+                        }
+                        log::info!("Mowed field ready for capture");
                     } else if self.allow_mouse_lock && !play.pause.open {
                         step.app.request_focus();
                         step.app.set_cursor_captured(true);
@@ -585,6 +615,27 @@ impl Simulation for BootSim {
                     let _ = play
                         .fields
                         .stamp_budgeted(&mut play.world, StampBudget::default());
+                    let events = play.fields.take_work_events();
+                    let eye = play.player.camera_pose().eye;
+                    let fwd = play.player.camera_pose();
+                    let forward =
+                        voxel_march::CameraSnapshot::from_pose(fwd.eye, fwd.yaw, fwd.pitch)
+                            .forward();
+                    let heading = if play.machinery.tractor.occupied {
+                        play.machinery.tractor.state.yaw
+                    } else {
+                        fwd.yaw
+                    };
+                    let wet = play.weather.sample(&play.clock).wetness;
+                    play.particles.emit(
+                        &events,
+                        eye,
+                        [forward.x, forward.y, forward.z],
+                        heading,
+                        wet,
+                        |x, z| play.world.max_solid_y(x, z),
+                    );
+                    play.particles.step(step.dt);
                     play.upload_queue.enqueue_dirty(&mut play.world);
                     // Edits outside the window stay off the GPU (the window
                     // uploads them fresh when it reaches them).
@@ -716,6 +767,17 @@ impl Simulation for BootSim {
                     clock: play.clock,
                     weather: play.weather.sample(&play.clock),
                     dev: play.dev.clone(),
+                    residue_tiles: std::sync::Arc::new(play.fields.residue_tiles()),
+                    residue_visible: play.residue_visible && play.fields.residue_visible(),
+                    work_particles: play
+                        .particles
+                        .draws()
+                        .into_iter()
+                        .map(|d| voxel_march::WorkParticle {
+                            pos: [d.pos[0], d.pos[1], d.pos[2], d.size * 0.5],
+                            color: [d.color[0], d.color[1], d.color[2], 1.0],
+                        })
+                        .collect(),
                 }))
             }
         }
@@ -799,6 +861,14 @@ impl Renderer<SessionSnapshot> for BootRenderer {
             ));
             self.walkable
                 .set_weather(crate::weather::scene(&play.weather));
+            let resident = self.walkable.poll_uploads(&frame.target);
+            self.gpu_resident.store(resident, Ordering::Relaxed);
+            let (ox, oz, sx, sz) = self.walkable.column_grid_dims();
+            let plane =
+                residue_plane_for(&play.residue_tiles, ox, oz, sx, sz, play.residue_visible);
+            self.walkable.set_residue_plane(plane, play.residue_visible);
+            self.walkable
+                .set_work_particles(play.work_particles.clone());
             self.walkable.render(frame);
 
             let screen = (frame.target.width, frame.target.height);
@@ -1024,6 +1094,72 @@ pub fn run_boot(
     }
 }
 
+fn residue_plane_for(
+    tiles: &[((i32, i32), [u8; 256])],
+    origin_bx: i32,
+    origin_bz: i32,
+    size_x: u32,
+    size_z: u32,
+    visible: bool,
+) -> Vec<u8> {
+    let cols_x = size_x as usize * 8;
+    let cols_z = size_z as usize * 8;
+    let mut out = vec![0u8; cols_x.saturating_mul(cols_z)];
+    if !visible || cols_x == 0 {
+        return out;
+    }
+    let x0 = origin_bx * 8;
+    let z0 = origin_bz * 8;
+    for &((tx, tz), ref bytes) in tiles {
+        let bx = tx * 16;
+        let bz = tz * 16;
+        for (i, &byte) in bytes.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            let x = bx + (i as i32 % 16);
+            let z = bz + (i as i32 / 16);
+            let cx = x - x0;
+            let cz = z - z0;
+            if cx < 0 || cz < 0 || cx >= cols_x as i32 || cz >= cols_z as i32 {
+                continue;
+            }
+            out[cx as usize + cz as usize * cols_x] = byte;
+        }
+    }
+    out
+}
+
+/// Mow every growing hay column, stamp the field, and stand at the south
+/// edge of the tutorial hay looking north.
+fn mow_tutorial_field(play: &mut WalkablePlay) {
+    let cols: Vec<(i32, i32)> = play
+        .fields
+        .iter_cells()
+        .filter(|(_, c)| {
+            c.crop == voxel_field::CropKind::Hay && c.cover == voxel_field::Cover::Growing
+        })
+        .map(|(k, _)| k)
+        .collect();
+    for (x, z) in cols {
+        play.fields
+            .apply_tool(x, z, voxel_field::AttachmentKind::Mower, 0.0);
+    }
+    play.fields.stamp_all(&mut play.world);
+    play.upload_queue.enqueue_dirty(&mut play.world);
+    let (x, z) = (3120.0, -1820.0);
+    let y = play
+        .world
+        .max_solid_y(x as i32, z as i32)
+        .map(|g| g as f32 + 2.0)
+        .unwrap_or(80.0);
+    play.player = PlayerController::with_default_config([x, y, z], 0.0);
+    play.player.snap_to_world(&play.world);
+    play.streamer
+        .update(&play.world, play.player.feet_position());
+    log::info!("mow-field: {} residue columns", play.fields.count_residue());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1086,6 +1222,9 @@ mod tests {
             clock: voxel_time::GameClock::default(),
             weather: voxel_weather::WeatherSample::default(),
             dev: dev_menu::DevMenu::default(),
+            residue_tiles: std::sync::Arc::new(Vec::new()),
+            residue_visible: true,
+            work_particles: Vec::new(),
         }));
         assert_eq!(snap.march_camera(), CameraSnapshot::TEST_OVER_SLAB);
     }

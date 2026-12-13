@@ -70,6 +70,8 @@ pub static REGEN_MAP: AtomicBool = AtomicBool::new(false);
 /// Set by `--test-map`: build only the small landmarks region (seconds,
 /// for testing; never cached).
 pub static TEST_MAP: AtomicBool = AtomicBool::new(false);
+/// `--mow-field`: after the window loads, mow every growing hay column.
+pub static MOW_FIELD: AtomicBool = AtomicBool::new(false);
 
 /// Where the generated farm is stored between runs (local only; `saves/`
 /// is git-ignored). `VOXEL_WORLD_CACHE` overrides it. Without that, the

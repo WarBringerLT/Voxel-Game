@@ -13,6 +13,8 @@ mod crop;
 mod drive;
 mod growth;
 mod map;
+mod particles;
+mod residue;
 mod stamp;
 mod work;
 
@@ -21,6 +23,14 @@ pub use crop::{CropKind, CropPalette, ResidueRecipe};
 pub use drive::{DirtKick, DriveDirt, TyreResponse, kick_drive_dirt, tyre_response_for};
 pub use growth::{CropStatus, FieldLoadStats, GrowthNow, SAME_SOWING_DAYS, Sowing};
 pub use map::{Cover, FieldCell, FieldMap, ScanStats, StampBudget, StampStats, surface_id};
+pub use particles::{
+    LIVE_CAP as PARTICLE_LIVE_CAP, ParticleDraw, ParticlePool, SPAWN_CAP as PARTICLE_SPAWN_CAP,
+};
+pub use residue::{
+    COLLECTOR_REDUCE, RESIDUE_BLOCK, RESIDUE_SEED, ResidueEffect, ResidueKind,
+    SOWING_CLEARS_RESIDUE, WorkEvent, pack_residue, residue_amount, residue_amount_for,
+    residue_color, residue_effect, residue_kind, residue_kind_for, slab_height,
+};
 pub use stamp::{FURROW_WIDTH, SEED_ROW_SPACING, cover_surface, support_y};
 pub use work::{AttachmentKind, AttachmentSpec, DrivePose, WorkReport};
 

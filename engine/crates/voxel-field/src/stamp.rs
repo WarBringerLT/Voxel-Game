@@ -165,7 +165,8 @@ pub(crate) fn clear_flora(world: &mut BrickMap, palette: &CropPalette, x: i32, z
         if id == AIR {
             continue;
         }
-        if palette.is_crop(id) || is_residue_id(palette, id) {
+        if palette.is_crop(id) || is_residue_id(palette, id) || id == crate::residue::RESIDUE_BLOCK
+        {
             world.set(VoxelPos::new(x, y, z), AIR);
         }
     }
@@ -262,6 +263,34 @@ fn stamp_collected_stubble(
     }
     let (stem, _) = palette.residue_ids(cell.crop);
     world.set(VoxelPos::new(x, top + 1, z), stem);
+}
+
+/// Place or clear the residue slab cube directly above `ground`.
+/// Writes [`crate::residue::RESIDUE_BLOCK`] only when that cube is air or
+/// already the slab. A harvest stub keeps its own voxel; the shader draws
+/// the slab through the stub from the residue plane.
+pub fn stamp_residue_slab(
+    world: &mut BrickMap,
+    x: i32,
+    z: i32,
+    ground: i32,
+    byte: u8,
+    visible: bool,
+) {
+    if ground == i32::MIN {
+        return;
+    }
+    let y = ground + 1;
+    let pos = VoxelPos::new(x, y, z);
+    let id = world.get(pos);
+    let want = visible && crate::residue::residue_amount(byte) > 0;
+    if want {
+        if id == AIR || id == crate::residue::RESIDUE_BLOCK {
+            world.set(pos, crate::residue::RESIDUE_BLOCK);
+        }
+    } else if id == crate::residue::RESIDUE_BLOCK {
+        world.set(pos, AIR);
+    }
 }
 
 /// Furrow ridge height: 1–7 cubes (2.5–18 cm) across each furrow slice,

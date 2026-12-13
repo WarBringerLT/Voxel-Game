@@ -136,6 +136,7 @@ impl FieldMap {
         let Some(cover) = self.cover(x, z) else {
             return false;
         };
+        let had_residue = self.residue(x, z) != 0;
         let along_x = heading.sin().abs() > heading.cos().abs();
         let next = match kind {
             AttachmentKind::None => return false,
@@ -176,8 +177,21 @@ impl FieldMap {
                 }
                 _ => return false,
             },
-            AttachmentKind::Mower => return self.mow_column(x, z),
-            AttachmentKind::Collector => return self.collect_column(x, z),
+            AttachmentKind::Mower => {
+                let changed = self.mow_column(x, z);
+                if changed {
+                    self.push_work_event(x, z, kind, had_residue);
+                }
+                return changed;
+            }
+            AttachmentKind::Collector => {
+                let changed = self.collect_column(x, z);
+                if changed {
+                    self.apply_residue_effect(x, z, kind);
+                    self.push_work_event(x, z, kind, had_residue);
+                }
+                return changed;
+            }
         };
         let changed = self.set_worked(x, z, next, along_x);
         if changed && kind == AttachmentKind::Seeder {
@@ -188,20 +202,34 @@ impl FieldMap {
             }
             self.note_sowing(x, z);
         }
+        if changed {
+            self.apply_residue_effect(x, z, kind);
+            self.push_work_event(x, z, kind, had_residue);
+        }
         changed
     }
 
     /// Cuts a growing hay column. Other crops stay standing.
+    /// Deposits grass residue from the stage at the cut.
     pub fn mow_column(&mut self, x: i32, z: i32) -> bool {
+        let amount = self
+            .crop_status(x, z)
+            .map(|s| crate::residue::residue_amount_for(Some(&s.state)))
+            .unwrap_or(3);
         match self.cell(x, z) {
             Some(c) if c.crop == crate::CropKind::Hay && c.cover == Cover::Growing => {
-                self.set_cover(x, z, Cover::Harvested)
+                if !self.set_cover(x, z, Cover::Harvested) {
+                    return false;
+                }
+                self.deposit_residue(x, z, crate::residue::ResidueKind::Grass, amount);
+                true
             }
             _ => false,
         }
     }
 
     /// Picks harvested hay residue into the collector. Other covers stay.
+    /// Residue amount drops by the collector rule; scraps stay.
     pub fn collect_column(&mut self, x: i32, z: i32) -> bool {
         match self.cell(x, z) {
             Some(c) if c.crop == crate::CropKind::Hay && c.cover == Cover::Harvested => {

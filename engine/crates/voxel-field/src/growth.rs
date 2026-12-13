@@ -510,6 +510,9 @@ impl FieldMap {
             let rle = rle_encode(&t.meta);
             out.extend_from_slice(&(rle.len() as u16).to_le_bytes());
             out.extend_from_slice(&rle);
+            let residue = rle_encode(&t.residue);
+            out.extend_from_slice(&(residue.len() as u16).to_le_bytes());
+            out.extend_from_slice(&residue);
         }
         out
     }
@@ -524,9 +527,9 @@ impl FieldMap {
             return Err("not a field save".into());
         }
         let version = u16::from_le_bytes(r.array()?);
-        if version != SAVE_VERSION {
+        if version != 1 && version != SAVE_VERSION {
             return Err(format!(
-                "field save version {version} (expected {SAVE_VERSION})"
+                "field save version {version} (expected 1 or {SAVE_VERSION})"
             ));
         }
         let n_sow = r.u32()? as usize;
@@ -561,7 +564,13 @@ impl FieldMap {
             }
             let len = u16::from_le_bytes(r.array()?) as usize;
             let meta = rle_decode(r.take(len)?)?;
-            decoded.push(((tx, tz), s, meta));
+            let residue = if version >= 2 {
+                let rlen = u16::from_le_bytes(r.array()?) as usize;
+                Some(rle_decode(r.take(rlen)?)?)
+            } else {
+                None
+            };
+            decoded.push(((tx, tz), s, meta, residue));
         }
         // Fully parsed: apply.
         self.growth.sowings.extend(loaded);
@@ -572,7 +581,7 @@ impl FieldMap {
             sowings: n_sow,
             ..FieldLoadStats::default()
         };
-        for (key, s, saved) in decoded {
+        for (key, s, saved, residue) in decoded {
             let Some(tile) = self.tiles.get_mut(&key) else {
                 continue;
             };
@@ -587,10 +596,13 @@ impl FieldMap {
                 }
                 tile.meta[i] = m;
                 tile.ground[i] = NO_GROUND;
+                // Version 1 files have no residue plane: every column loads as 0.
+                tile.residue[i] = residue.as_ref().map(|r| r[i]).unwrap_or(0);
                 stats.columns += 1;
-                if (m >> 3) & 7 != Cover::Growing as u8 {
-                    let x = key.0 * TILE + i as i32 % TILE;
-                    let z = key.1 * TILE + i as i32 / TILE;
+                let cover = (m >> 3) & 7;
+                let x = key.0 * TILE + i as i32 % TILE;
+                let z = key.1 * TILE + i as i32 / TILE;
+                if cover != Cover::Growing as u8 {
                     self.dirty.push_back((x, z));
                     worked = true;
                 }
@@ -613,7 +625,7 @@ impl FieldMap {
 }
 
 const SAVE_MAGIC: &[u8; 4] = b"VXFS";
-const SAVE_VERSION: u16 = 1;
+const SAVE_VERSION: u16 = 2;
 
 fn stock_sowing(crop: CropKind, stage: u32, start: GrowthNow) -> Sowing {
     let cal = calendar(crop);
@@ -1007,6 +1019,60 @@ mod tests {
         // Corrupt input is rejected without touching the map.
         assert!(g.load_growth_bytes(&bytes[..bytes.len() - 3]).is_err());
         assert!(g.load_growth_bytes(b"nope").is_err());
+    }
+
+    #[test]
+    fn version_1_save_loads_with_zero_residue() {
+        let mut f = FieldMap::from_builtin();
+        f.register_column(1, 1, CropKind::Hay, Cover::Growing);
+        f.apply_tool(1, 1, AttachmentKind::Mower, 0.0);
+        assert_ne!(f.residue(1, 1), 0);
+        let v2 = f.save_growth_bytes();
+        // Rebuild the version-1 layout: same header with version 1, and no
+        // residue run after each tile's meta run.
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(&v2[..4]);
+        v1.extend_from_slice(&1u16.to_le_bytes());
+        let mut at = 6usize;
+        let n_sow = u32::from_le_bytes(v2[at..at + 4].try_into().unwrap()) as usize;
+        v1.extend_from_slice(&v2[at..at + 4]);
+        at += 4;
+        let sow_bytes = n_sow * (1 + 1 + 4 + 8 + 8);
+        v1.extend_from_slice(&v2[at..at + sow_bytes]);
+        at += sow_bytes;
+        let n_tiles = u32::from_le_bytes(v2[at..at + 4].try_into().unwrap()) as usize;
+        v1.extend_from_slice(&v2[at..at + 4]);
+        at += 4;
+        for _ in 0..n_tiles {
+            v1.extend_from_slice(&v2[at..at + 12]);
+            at += 12;
+            let len = u16::from_le_bytes(v2[at..at + 2].try_into().unwrap()) as usize;
+            v1.extend_from_slice(&v2[at..at + 2 + len]);
+            at += 2 + len;
+            let rlen = u16::from_le_bytes(v2[at..at + 2].try_into().unwrap()) as usize;
+            at += 2 + rlen;
+        }
+        let mut g = FieldMap::from_builtin();
+        g.register_column(1, 1, CropKind::Hay, Cover::Growing);
+        g.load_growth_bytes(&v1).unwrap();
+        assert_eq!(g.cover(1, 1), Some(Cover::Harvested));
+        assert_eq!(g.residue(1, 1), 0);
+    }
+
+    #[test]
+    fn version_2_round_trip_keeps_residue_bytes() {
+        let mut f = FieldMap::from_builtin();
+        f.register_column(2, 2, CropKind::Hay, Cover::Growing);
+        f.apply_tool(2, 2, AttachmentKind::Mower, 0.0);
+        let byte = f.residue(2, 2);
+        assert_ne!(byte, 0);
+        let bytes = f.save_growth_bytes();
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 2);
+        let mut g = FieldMap::from_builtin();
+        g.register_column(2, 2, CropKind::Hay, Cover::Growing);
+        g.load_growth_bytes(&bytes).unwrap();
+        assert_eq!(g.residue(2, 2), byte);
+        assert_eq!(g.save_growth_bytes(), bytes);
     }
 
     #[test]
