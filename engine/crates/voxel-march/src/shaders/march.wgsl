@@ -592,26 +592,32 @@ fn march_brick(
         let sample = sample_virtual_cell(slot, hdr, base, voxel, scale);
         if (sample.w >= 0.0) {
             // Residue slab: a thin sheet at the bottom of the surface cube.
-            // A miss continues the march so stubs and soil stay visible.
-            let ground = column_at(
-                i32(floor(f32(voxel.x) / BRICK_SIZE)),
-                i32(floor(f32(voxel.z) / BRICK_SIZE)),
-            ).y;
-            let byte = residue_byte(voxel.x, voxel.z);
-            let slab_h = residue_slab_h(byte, voxel.x, voxel.z);
-            let surface = voxel.y == ground + 1 || (scale > 1 && voxel.y <= ground + 1 && voxel.y + scale > ground + 1);
-            if (residue_shown() && slab_h > 0.0 && surface) {
-                let smin = vec3<f32>(f32(voxel.x), f32(ground + 1), f32(voxel.z));
-                let ssize = vec3<f32>(f32(scale), slab_h, f32(scale));
-                let shit = box_hit(origin, dir, smin, ssize);
-                if (shit.w > -0.5 && shit.y >= start_t - 1e-3) {
-                    let face = box_entry(origin, dir, smin, ssize);
-                    return TraceOut(
-                        vec4<f32>(face.xyz, 52.0),
-                        *steps,
-                        max(face.w, start_t),
-                        vec4<i32>(voxel.x, ground + 1, voxel.z, scale),
-                    );
+            // Empty columns skip the slab test. A miss continues the march
+            // so stubs and soil stay visible.
+            if (residue_shown()) {
+                let byte = residue_byte(voxel.x, voxel.z);
+                let amount = (byte >> 4u) & 3u;
+                if (amount != 0u) {
+                    let ground = column_at(
+                        i32(floor(f32(voxel.x) / BRICK_SIZE)),
+                        i32(floor(f32(voxel.z) / BRICK_SIZE)),
+                    ).y;
+                    let slab_h = residue_slab_h(byte, voxel.x, voxel.z);
+                    let surface = voxel.y == ground + 1 || (scale > 1 && voxel.y <= ground + 1 && voxel.y + scale > ground + 1);
+                    if (slab_h > 0.0 && surface) {
+                        let smin = vec3<f32>(f32(voxel.x), f32(ground + 1), f32(voxel.z));
+                        let ssize = vec3<f32>(f32(scale), slab_h, f32(scale));
+                        let shit = box_hit(origin, dir, smin, ssize);
+                        if (shit.w > -0.5 && shit.y >= start_t - 1e-3) {
+                            let face = box_entry(origin, dir, smin, ssize);
+                            return TraceOut(
+                                vec4<f32>(face.xyz, 52.0),
+                                *steps,
+                                max(face.w, start_t),
+                                vec4<i32>(voxel.x, ground + 1, voxel.z, scale),
+                            );
+                        }
+                    }
                 }
             }
             // The occupancy cube of a bare slab is air for the rest of the ray.
