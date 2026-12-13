@@ -118,7 +118,7 @@ pub struct CropLook {
 }
 
 /// Most cubes one plant recipe may hold (stem, leaves, head).
-pub const MAX_PLANT_CUBES: usize = 896;
+pub const MAX_PLANT_CUBES: usize = 1400;
 
 /// One cube of a plant, offset from the plant's soil column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,7 +198,7 @@ impl PlantRecipe {
         let s = stage.index();
         let extra = |span: i32| (wobble.clamp(0.0, 0.999) * span as f32) as i32;
         match kind {
-            // Heads all face east, toward the sunrise, so the field reads as one stand.
+            // Heads all face the sunrise: east and 45 degrees up.
             CropKind::Sunflower => recipe.sunflower(stage, b, extra, 0),
             CropKind::Potato => recipe.potato(stage, b, extra, face),
             CropKind::Wheat => recipe.wheat(stage, b, extra, face),
@@ -282,8 +282,9 @@ impl PlantRecipe {
                 self.sun_leaf(1, 58, 3, leaf, face);
             }
         }
-        // Head sits on the east face of the stem. The disk is in the YZ
-        // plane, so every plant looks toward +X.
+        // Grown heads tilt 45 degrees toward the sunrise: the seed face
+        // looks east and up. They are a little smaller than the last pass
+        // so neighbouring heads overlap less.
         let cy = h + 1;
         self.push(0, cy, 0, b.sunflower_stem, face);
         match s {
@@ -295,9 +296,8 @@ impl PlantRecipe {
                 self.push(1, cy, 1, b.sunflower_head, face);
                 self.push(1, cy, -1, b.sunflower_stem, face);
             }
-            // Grown heads are about four times the old disk width.
-            2 => self.sun_head(cy, 10, b.sunflower_head, b.sunflower_center, face),
-            _ => self.sun_head(cy, 14, b.sunflower_head, b.sunflower_center, face),
+            2 => self.sun_head(cy, 9, b.sunflower_head, b.sunflower_center, face),
+            _ => self.sun_head(cy, 12, b.sunflower_head, b.sunflower_center, face),
         }
     }
 
@@ -317,21 +317,25 @@ impl PlantRecipe {
         }
     }
 
-    /// Round head: brown seed disk inside a yellow petal ring, facing +X.
+    /// Round head tilted 45 degrees toward the sunrise. The seed face looks
+    /// east and up. The brown center is three cubes thick; the petal ring is two.
     fn sun_head(&mut self, cy: i32, radius: i32, petal: u16, center: u16, face: u32) {
         let center_r = (radius - 2).max(0);
-        for dy in -radius..=radius {
-            for dz in -radius..=radius {
-                let r2 = dy * dy + dz * dz;
+        for u in -radius..=radius {
+            for v in -radius..=radius {
+                let r2 = u * u + v * v;
                 if r2 > radius * radius {
                     continue;
                 }
-                let id = if r2 <= center_r * center_r + i32::from(radius >= 3) {
-                    center
-                } else {
-                    petal
-                };
-                self.push(1, cy + dy, dz as i8, id, face);
+                let seed = r2 <= center_r * center_r + i32::from(radius >= 3);
+                let id = if seed { center } else { petal };
+                let layers = if seed { 3 } else { 2 };
+                for layer in 0..layers {
+                    // One step east and one step up is a 45 degree face.
+                    let dx = 1 + u + layer;
+                    let dy = cy + u + layer;
+                    self.push(dx as i8, dy, v as i8, id, face);
+                }
             }
         }
     }
@@ -572,9 +576,9 @@ impl CropLook {
                         b.sunflower_stem
                     },
                     head_h: if s >= 3 {
-                        29
+                        25
                     } else if s >= 2 {
-                        21
+                        19
                     } else {
                         2
                     },
@@ -681,20 +685,60 @@ mod tests {
         );
         let head_span = head_z_span(&ripe);
         assert!(
-            head_span >= 24,
-            "ripe head should be about four times the old width, span {head_span}"
+            (22..=26).contains(&head_span),
+            "ripe head should stay wide but a bit smaller than the last pass, span {head_span}"
         );
         assert!(
-            has(&ripe, 51, |c| c.dx == 1),
+            has(&ripe, 51, |c| c.dx >= 1),
             "ripe head needs a brown center"
         );
-        let turned = PlantRecipe::build(CropKind::Sunflower, GrowthStage::Ripe, blocks(), 0.3, 2);
+        let seeds: Vec<_> = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 51)
+            .collect();
+        let mut thickness = 0;
+        for seed in &seeds {
+            let stack = (0..4)
+                .filter(|k| {
+                    seeds.iter().any(|c| {
+                        c.dz == seed.dz
+                            && i32::from(c.dx) == i32::from(seed.dx) + k
+                            && i32::from(c.dy) == i32::from(seed.dy) + k
+                    })
+                })
+                .count();
+            thickness = thickness.max(stack);
+        }
         assert!(
-            turned.cubes[..turned.len as usize]
-                .iter()
-                .filter(|c| c.id == 42 || c.id == 51)
-                .all(|c| c.dx >= 1),
-            "sunflower heads face east even when the plant roll asks to turn"
+            thickness >= 3,
+            "sunflower seed center should be at least 3 cubes thick, got {thickness}"
+        );
+        let east = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .max_by_key(|c| c.dx)
+            .unwrap();
+        let west = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .min_by_key(|c| c.dx)
+            .unwrap();
+        assert!(
+            east.dy > west.dy + 8,
+            "ripe head should rise toward the east at about 45 degrees, east y {} west y {}",
+            east.dy,
+            west.dy
+        );
+        let turned = PlantRecipe::build(CropKind::Sunflower, GrowthStage::Ripe, blocks(), 0.3, 2);
+        let turned_east = turned.cubes[..turned.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dx)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            turned_east >= 8,
+            "sunflower heads still face east when the plant roll asks to turn, east {turned_east}"
         );
         let head_z: Vec<i8> = ripe.cubes[..ripe.len as usize]
             .iter()
@@ -735,8 +779,8 @@ mod tests {
         assert!(mature_heads > 4 && mature_heads < heads);
         let mature_span = head_z_span(&mature);
         assert!(
-            mature_span >= 16,
-            "mature head should be about four times the old width, span {mature_span}"
+            (16..=20).contains(&mature_span),
+            "mature head should stay wide but a bit smaller than the last pass, span {mature_span}"
         );
         assert!(
             ripe.len as usize > 12 && ripe.len as usize <= MAX_PLANT_CUBES,

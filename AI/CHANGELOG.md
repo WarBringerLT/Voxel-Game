@@ -545,3 +545,8 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Mature sunflower heads are radius 10 and ripe heads are radius 14, about four times the old disk width. The brown seed disk scales with the head. Grown stalks stay above the standing eye. Seedling and growing heads stay small.
 - Field plants keep their full stalks. The old interior skip left floating heads and seed disks, and spaced plants made that gap easy to see through. Jump and the compass are unchanged. Generator version 23.
 - Branch: `cursor/bigger-sunflower-heads-dd9c`
+
+## 2026-12-13 — Angled sunflower heads
+
+- Grown sunflower heads tilt 45 degrees toward the sunrise, so the seed face looks east and up. The brown center is three cubes thick and the petal ring is two. Mature heads are radius 9 and ripe heads are radius 12, a little smaller than the previous pass so neighbouring heads overlap less. Seedling and growing heads stay small. Stalk height, scatter spacing, jump, and the compass are unchanged. Generator version 24.
+- Branch: `cursor/angled-sunflower-heads-dd9c`
