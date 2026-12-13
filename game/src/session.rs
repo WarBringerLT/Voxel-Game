@@ -50,6 +50,8 @@ struct PlaySnapshot {
     map_view: MapView,
     markers: MapMarkers,
     tractor: voxel_vehicle::VehicleState,
+    /// Model of the active tractor (mesh to draw for [`Self::tractor`]).
+    tractor_kind: voxel_vehicle::TractorKind,
     extra_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
     implements: Vec<voxel_vehicle::ImplementState>,
     implement_hud: Option<crate::machinery::ImplementHud>,
@@ -495,8 +497,23 @@ impl Simulation for BootSim {
                         if play.shop.open.is_some() {
                             // Shop menu owns F / clicks.
                         } else if play.machinery.tractor.in_reach(pose.eye, [f.x, f.y, f.z]) {
-                            play.prompt = Some("Press F to drive the tractor".into());
+                            play.prompt = Some(format!(
+                                "Press F to drive the {}",
+                                play.machinery.tractor.kind.name()
+                            ));
                             if interact {
+                                play.machinery.tractor.enter();
+                                play.prompt = None;
+                            }
+                        } else if let Some(i) =
+                            play.machinery.parked_in_reach(pose.eye, [f.x, f.y, f.z])
+                        {
+                            let name = play
+                                .machinery
+                                .parked_kind(i)
+                                .map_or("tractor", |k| k.name());
+                            play.prompt = Some(format!("Press F to drive the {name}"));
+                            if interact && play.machinery.take_parked(i) {
                                 play.machinery.tractor.enter();
                                 play.prompt = None;
                             }
@@ -626,6 +643,7 @@ impl Simulation for BootSim {
                         driving: play.machinery.tractor.occupied,
                     },
                     tractor: play.machinery.tractor.state.clone(),
+                    tractor_kind: play.machinery.tractor.kind,
                     extra_tractors: play.machinery.parked_tractors(),
                     implements: play
                         .machinery
@@ -734,9 +752,12 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 _ => None,
             };
             let alpha = frame.sim.alpha;
+            // No sweep across the farm on the tick the active tractor swaps.
             let tractor = match &prev {
-                Some(p) => lerp_state(&p.tractor, &play.tractor, alpha),
-                None => play.tractor.clone(),
+                Some(p) if p.tractor_kind == play.tractor_kind => {
+                    lerp_state(&p.tractor, &play.tractor, alpha)
+                }
+                _ => play.tractor.clone(),
             };
             let implements: Vec<_> = play
                 .implements
@@ -752,6 +773,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
             self.walkable.ensure_shot_tractors(frame.target.device);
             let instances = self.walkable.fleet_instances(
                 &tractor,
+                play.tractor_kind,
                 &play.extra_tractors,
                 &implements,
                 play.tractor_lamps,
@@ -1029,6 +1051,7 @@ mod tests {
                 driving: false,
             },
             tractor: voxel_vehicle::VehicleState::parked(&spec, [0.0; 3], 0.0),
+            tractor_kind: voxel_vehicle::TractorKind::Mid,
             extra_tractors: Vec::new(),
             implements: Vec::new(),
             implement_hud: None,

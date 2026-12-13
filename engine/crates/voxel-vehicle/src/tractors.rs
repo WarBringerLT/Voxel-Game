@@ -1,9 +1,20 @@
-//! Tractor catalog: the parked mid tractor plus models in the same look.
+//! Tractor catalog: the hand-authored mid tractor plus procedural models.
 //!
-//! Every tractor is authored like [`crate::tractor`]: inch cubes, red paint,
-//! white roof cap, yellow bonnet stripe, lugged tyres, dished red rims,
-//! four-post glass cab, exhaust, beacon. Proportions change with the job;
-//! the paint and the voxel language stay the same.
+//! Every procedural tractor is authored in the same voxel language as
+//! [`crate::tractor`]: inch cubes, lugged tyres, dished rims, bonnet with
+//! grille slats and a side stripe, exhaust, beacon. What changes per model
+//! lives in one [`Look`] entry: proportions, paint, cab style (glass cab or
+//! open ROPS station), front end (weights or a front three-point), rear
+//! duals, and the drive tuning (speed, pulling power, steering, brakes).
+//!
+//! ## Adding a tractor
+//!
+//! 1. Add a variant to [`TractorKind`] and to [`TractorKind::ALL`].
+//! 2. Add its [`Look`] arm in `look()` (copy the closest model and tune it).
+//!
+//! That is all: the shop, F8 developer menu, renderer meshes, collision,
+//! hitching and driving all read the catalog. `cargo test -p voxel-vehicle`
+//! checks ids are unique, models sit on the ground and specs are sane.
 //!
 //! Hitch points are in vehicle space: origin at the rear-axle centre on the
 //! ground, `+x` right, `+y` up, `+z` forward, units cubes (1 inch). An
@@ -18,34 +29,41 @@ use crate::tractor::{TRACTOR_SIZE, tractor_front_hitch, tractor_hitch, tractor_p
 /// Which tractor a map or shop can park.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TractorKind {
-    /// The current farm tractor. Rear drawbar; front point is the bumper.
+    /// The farm's starting tractor (hand-authored model in `tractor.rs`).
     Mid,
-    /// Compact yard tractor. Same paint, shorter wheelbase and lower cab.
-    Utility,
-    /// Grass-tutorial tractor. Front three-point sized for a front mower.
-    Mower,
-    /// Longer field tractor. Bigger rear tyres, taller cab, same family.
-    Field,
+    /// Smaller sibling of the mid tractor: same red look, lighter, quicker.
+    MidCompact,
+    /// Bigger sibling of the mid tractor: same red look, more power.
+    MidPro,
+    /// Green open-station classic with a ROPS canopy and front three-point.
+    Classic,
+    /// Large blue 4WD with near-equal wheels and rear duals.
+    Titan,
 }
 
 impl TractorKind {
-    /// Catalog order. The mid tractor stays first so existing spawn code
-    /// can keep treating it as the default.
-    pub const ALL: [TractorKind; 4] = [Self::Mid, Self::Utility, Self::Mower, Self::Field];
+    /// Catalog order (shop and developer menu). The mid tractor stays first
+    /// so existing spawn code can keep treating it as the default.
+    pub const ALL: [TractorKind; 5] = [
+        Self::Mid,
+        Self::MidCompact,
+        Self::MidPro,
+        Self::Classic,
+        Self::Titan,
+    ];
 
-    /// Stable id a map or save can store.
+    /// Procedural models (everything but the hand-authored mid tractor).
+    pub const NEW: [TractorKind; 4] = [Self::MidCompact, Self::MidPro, Self::Classic, Self::Titan];
+
+    /// Stable id a map, save or inventory can store.
     pub fn id(self) -> &'static str {
-        match self {
-            Self::Mid => "mid",
-            Self::Utility => "utility",
-            Self::Mower => "mower",
-            Self::Field => "field",
-        }
+        look(self).id
     }
 
-    /// New models added beside the current tractor. The mid tractor is the
-    /// look baseline and is not in this list.
-    pub const NEW: [TractorKind; 3] = [Self::Utility, Self::Mower, Self::Field];
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        look(self).name
+    }
 
     pub fn parse(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.id() == id)
@@ -55,9 +73,7 @@ impl TractorKind {
 /// Where an attachment pins on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitchMount {
-    /// Rear drawbar. Trailed tools, including the current plough, drill and
-    /// sprayer, meet this point. Same point as [`tractor_hitch`] on the mid
-    /// tractor.
+    /// Rear drawbar. Trailed tools meet this point.
     RearDrawbar,
     /// Front mount. A front mower meets this point and hangs ahead of it.
     FrontThreePoint,
@@ -71,18 +87,20 @@ pub struct Hitch {
     pub mount: HitchMount,
 }
 
-/// Static description a map can park and an attachment can hitch to.
+/// Static description a map can park, a shop can sell and an attachment
+/// can hitch to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TractorDef {
     pub kind: TractorKind,
     pub id: &'static str,
     pub name: &'static str,
+    /// One-line shop description.
+    pub blurb: &'static str,
+    /// Shop price in pence.
+    pub price_pence: i64,
     pub spec: DriveSpec,
     pub front: Hitch,
     pub rear: Hitch,
-    /// True when the front hitch is a three-point built to carry the
-    /// grass-tutorial front mower.
-    pub carries_front_mower: bool,
 }
 
 /// Catalog entry for `kind`.
@@ -90,8 +108,10 @@ pub fn tractor_def(kind: TractorKind) -> TractorDef {
     let look = look(kind);
     TractorDef {
         kind,
-        id: kind.id(),
+        id: look.id,
         name: look.name,
+        blurb: look.blurb,
+        price_pence: look.price_pence,
         spec: spec_of(kind),
         front: Hitch {
             point: front_hitch(kind),
@@ -101,7 +121,6 @@ pub fn tractor_def(kind: TractorKind) -> TractorDef {
             point: rear_hitch(kind),
             mount: HitchMount::RearDrawbar,
         },
-        carries_front_mower: kind == TractorKind::Mower,
     }
 }
 
@@ -111,6 +130,7 @@ pub fn spec_of(kind: TractorKind) -> DriveSpec {
         return crate::tractor::tractor_spec();
     }
     let l = look(kind);
+    let d = l.drive;
     let rear_c = (l.rear_wheel[0] + l.rear_wheel[1]) as f32 * 0.5;
     let front_c = (l.front_wheel[0] + l.front_wheel[1]) as f32 * 0.5;
     let w = l.size[0] as f32;
@@ -122,21 +142,21 @@ pub fn spec_of(kind: TractorKind) -> DriveSpec {
         rear_overhang: l.rear_z - 4.0,
         front_overhang: l.size[2] as f32 - l.rear_z,
         height: l.cab_y1 as f32 + 10.0,
-        max_forward_ms: l.max_forward_ms,
-        max_reverse_ms: 4.0,
-        accel_ms2: l.accel_ms2,
-        gentle_brake_ms2: 2.2,
-        hard_brake_ms2: 7.0,
+        max_forward_ms: d.max_forward_ms,
+        max_reverse_ms: d.max_reverse_ms,
+        accel_ms2: d.accel_ms2,
+        gentle_brake_ms2: d.gentle_brake_ms2,
+        hard_brake_ms2: d.hard_brake_ms2,
         rolling_ms2: 0.35,
         engine_brake_ms2: 0.8,
-        max_steer_rad: l.max_steer,
-        steer_rate_rad_s: 1.4,
-        fuel_capacity_l: l.fuel_l,
+        max_steer_rad: d.max_steer_rad,
+        steer_rate_rad_s: d.steer_rate_rad_s,
+        fuel_capacity_l: d.fuel_l,
         fuel_idle_lph: 2.2,
-        fuel_full_lph: l.fuel_full_lph,
+        fuel_full_lph: d.fuel_full_lph,
         idle_rpm: 850.0,
-        max_rpm: 2300.0,
-        mass_kg: l.mass_kg,
+        max_rpm: d.max_rpm,
+        mass_kg: d.mass_kg,
         max_step: 14.0,
         seat_eye: [0.0, l.cab_y0 as f32 + 48.0, 4.0],
         exit_offset: [-(l.cx as f32 + 28.0), 0.0, 24.0],
@@ -152,17 +172,16 @@ pub fn rear_hitch(kind: TractorKind) -> [f32; 3] {
     [0.0, 20.0, 2.0 - l.rear_z]
 }
 
-/// Front hitch pin in vehicle space. The mower tractor's pin sits at the
-/// end of its three-point arms, ahead of the nose.
+/// Front hitch pin in vehicle space. A front three-point's pin sits at the
+/// end of its arms, ahead of the nose; a weight block carries a short pin.
 pub fn front_hitch(kind: TractorKind) -> [f32; 3] {
     if kind == TractorKind::Mid {
         return tractor_front_hitch();
     }
     let l = look(kind);
-    let z = if kind == TractorKind::Mower {
-        l.size[2] as f32 - 2.0
-    } else {
-        l.size[2] as f32 - 4.0
+    let z = match l.front {
+        FrontEnd::ThreePoint => l.size[2] as f32 - 2.0,
+        FrontEnd::Weights => l.size[2] as f32 - 4.0,
     };
     [0.0, l.front_hitch_y, z - l.rear_z]
 }
@@ -198,8 +217,68 @@ pub fn parts_of(kind: TractorKind) -> Articulated {
     a
 }
 
+/// Operator station.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cab {
+    /// Four-post glass cab with a white roof cap (mid tractor look).
+    Glass,
+    /// Open platform: roll bar behind the seat carrying a flat canopy.
+    Open,
+}
+
+/// What hangs off the nose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrontEnd {
+    /// Stacked weight block with a short pin.
+    Weights,
+    /// Front three-point arms (built for the front mower).
+    ThreePoint,
+}
+
+/// Paint scheme (sRGB).
+#[derive(Debug, Clone, Copy)]
+struct Paint {
+    body: [u8; 3],
+    body_dark: [u8; 3],
+    rim: [u8; 3],
+    stripe: [u8; 3],
+    roof: [u8; 3],
+}
+
+const RED: Paint = Paint {
+    body: [196, 22, 18],
+    body_dark: [142, 14, 12],
+    rim: [176, 30, 22],
+    stripe: [240, 210, 60],
+    roof: [236, 234, 226],
+};
+
+/// Handling. Each model differs from the mid tractor (11.1 m/s, 2.0 m/s²,
+/// 2.2 / 7.0 m/s² brakes, 0.62 rad at 1.4 rad/s) in speed, pull, turn-in
+/// and stopping. Heavier tractors lose less acceleration to a towed load.
+#[derive(Debug, Clone, Copy)]
+struct Tuning {
+    mass_kg: f32,
+    max_forward_ms: f32,
+    max_reverse_ms: f32,
+    /// Pulling power: acceleration before a towed load shares it.
+    accel_ms2: f32,
+    gentle_brake_ms2: f32,
+    hard_brake_ms2: f32,
+    max_steer_rad: f32,
+    steer_rate_rad_s: f32,
+    fuel_l: f32,
+    fuel_full_lph: f32,
+    max_rpm: f32,
+}
+
+/// Everything that makes one catalog tractor. Geometry is in model cubes
+/// (left half; the builder mirrors it), wheel ranges are left-side x.
 struct Look {
+    id: &'static str,
     name: &'static str,
+    blurb: &'static str,
+    price_pence: i64,
     size: [i32; 3],
     cx: i32,
     rear_z: f32,
@@ -207,30 +286,35 @@ struct Look {
     rear_r: f32,
     front_r: f32,
     rear_wheel: [i32; 2],
+    /// Outer dual tyre beside the rear wheel (left-side x range).
+    rear_dual: Option<[i32; 2]>,
     front_wheel: [i32; 2],
     bonnet_x: i32,
     bonnet_z0: i32,
     bonnet_z1: i32,
     bonnet_y0: i32,
     bonnet_top: i32,
+    cab: Cab,
     cab_x: i32,
     cab_z0: i32,
     cab_z1: i32,
     cab_y0: i32,
     cab_y1: i32,
+    front: FrontEnd,
     front_hitch_y: f32,
-    mass_kg: f32,
-    max_forward_ms: f32,
-    accel_ms2: f32,
-    max_steer: f32,
-    fuel_l: f32,
-    fuel_full_lph: f32,
+    paint: Paint,
+    drive: Tuning,
 }
 
 fn look(kind: TractorKind) -> Look {
     match kind {
+        // Reference entry: the hand-authored model and spec in `tractor.rs`
+        // are what play uses; these numbers only describe it.
         TractorKind::Mid => Look {
+            id: "mid",
             name: "Mid tractor",
+            blurb: "The farm's all-round tractor",
+            price_pence: 1_200_000,
             size: TRACTOR_SIZE,
             cx: 62,
             rear_z: 52.0,
@@ -238,111 +322,220 @@ fn look(kind: TractorKind) -> Look {
             rear_r: 34.5,
             front_r: 21.5,
             rear_wheel: [2, 26],
+            rear_dual: None,
             front_wheel: [14, 29],
             bonnet_x: 40,
             bonnet_z0: 98,
             bonnet_z1: 186,
             bonnet_y0: 50,
             bonnet_top: 84,
+            cab: Cab::Glass,
             cab_x: 30,
             cab_z0: 24,
             cab_z1: 96,
             cab_y0: 54,
             cab_y1: 122,
+            front: FrontEnd::Weights,
             front_hitch_y: 28.0,
-            mass_kg: 5200.0,
-            max_forward_ms: 11.1,
-            accel_ms2: 2.0,
-            max_steer: 0.62,
-            fuel_l: 160.0,
-            fuel_full_lph: 22.0,
+            paint: RED,
+            drive: Tuning {
+                mass_kg: 5200.0,
+                max_forward_ms: 11.1,
+                max_reverse_ms: 4.2,
+                accel_ms2: 2.0,
+                gentle_brake_ms2: 2.2,
+                hard_brake_ms2: 7.0,
+                max_steer_rad: 0.62,
+                steer_rate_rad_s: 1.4,
+                fuel_l: 160.0,
+                fuel_full_lph: 22.0,
+                max_rpm: 2300.0,
+            },
         },
-        // Shorter yard tractor: same cab language, lower roof, tighter turn.
-        TractorKind::Utility => Look {
-            name: "Utility tractor",
-            size: [108, 116, 168],
-            cx: 54,
+        // Mid look, scaled down: nimble yard and grass tractor.
+        TractorKind::MidCompact => Look {
+            id: "mid_compact",
+            name: "Mid Compact 95",
+            blurb: "Mid look, lighter: quick, tight turns, sharp brakes",
+            price_pence: 950_000,
+            size: [112, 126, 186],
+            cx: 56,
+            rear_z: 46.0,
+            front_z: 140.0,
+            rear_r: 30.0,
+            front_r: 19.0,
+            rear_wheel: [2, 24],
+            rear_dual: None,
+            front_wheel: [12, 27],
+            bonnet_x: 36,
+            bonnet_z0: 86,
+            bonnet_z1: 164,
+            bonnet_y0: 46,
+            bonnet_top: 78,
+            cab: Cab::Glass,
+            cab_x: 27,
+            cab_z0: 20,
+            cab_z1: 84,
+            cab_y0: 50,
+            cab_y1: 112,
+            front: FrontEnd::Weights,
+            front_hitch_y: 24.0,
+            paint: RED,
+            drive: Tuning {
+                mass_kg: 3900.0,
+                max_forward_ms: 11.9,
+                max_reverse_ms: 4.6,
+                accel_ms2: 2.35,
+                gentle_brake_ms2: 2.6,
+                hard_brake_ms2: 7.8,
+                max_steer_rad: 0.68,
+                steer_rate_rad_s: 1.7,
+                fuel_l: 110.0,
+                fuel_full_lph: 15.0,
+                max_rpm: 2500.0,
+            },
+        },
+        // Mid look, scaled up: more pull for the big implements.
+        TractorKind::MidPro => Look {
+            id: "mid_pro",
+            name: "Mid Pro 180",
+            blurb: "Mid look, bigger: faster, more pull, stronger brakes",
+            price_pence: 1_850_000,
+            size: [136, 142, 224],
+            cx: 68,
+            rear_z: 56.0,
+            front_z: 176.0,
+            rear_r: 38.0,
+            front_r: 24.0,
+            rear_wheel: [2, 30],
+            rear_dual: None,
+            front_wheel: [16, 33],
+            bonnet_x: 44,
+            bonnet_z0: 104,
+            bonnet_z1: 202,
+            bonnet_y0: 54,
+            bonnet_top: 92,
+            cab: Cab::Glass,
+            cab_x: 34,
+            cab_z0: 26,
+            cab_z1: 102,
+            cab_y0: 58,
+            cab_y1: 128,
+            front: FrontEnd::Weights,
+            front_hitch_y: 28.0,
+            paint: RED,
+            drive: Tuning {
+                mass_kg: 6900.0,
+                max_forward_ms: 13.0,
+                max_reverse_ms: 5.0,
+                accel_ms2: 2.45,
+                gentle_brake_ms2: 2.7,
+                hard_brake_ms2: 8.4,
+                max_steer_rad: 0.64,
+                steer_rate_rad_s: 1.6,
+                fuel_l: 260.0,
+                fuel_full_lph: 30.0,
+                max_rpm: 2200.0,
+            },
+        },
+        // Open-station classic: green, roll bar and canopy, narrow nose,
+        // stack on the bonnet, front three-point for the mower.
+        TractorKind::Classic => Look {
+            id: "classic",
+            name: "Classic 65 Open",
+            blurb: "Open-station classic: light, nimble, front three-point",
+            price_pence: 780_000,
+            size: [104, 120, 176],
+            cx: 52,
             rear_z: 44.0,
-            front_z: 124.0,
-            rear_r: 27.0,
-            front_r: 17.0,
+            front_z: 132.0,
+            rear_r: 30.0,
+            front_r: 15.0,
             rear_wheel: [2, 22],
-            front_wheel: [12, 26],
+            rear_dual: None,
+            front_wheel: [14, 24],
             bonnet_x: 34,
-            bonnet_z0: 78,
-            bonnet_z1: 148,
-            bonnet_y0: 42,
-            bonnet_top: 72,
+            bonnet_z0: 80,
+            bonnet_z1: 140,
+            bonnet_y0: 40,
+            bonnet_top: 70,
+            cab: Cab::Open,
             cab_x: 26,
             cab_z0: 18,
             cab_z1: 76,
-            cab_y0: 46,
-            cab_y1: 104,
-            front_hitch_y: 22.0,
-            mass_kg: 3100.0,
-            max_forward_ms: 8.3,
-            accel_ms2: 2.2,
-            max_steer: 0.70,
-            fuel_l: 90.0,
-            fuel_full_lph: 14.0,
-        },
-        // Tutorial tractor: mid proportions, nose opened for a front mower.
-        TractorKind::Mower => Look {
-            name: "Mower tractor",
-            size: [124, 128, 228],
-            cx: 62,
-            rear_z: 50.0,
-            front_z: 152.0,
-            rear_r: 32.5,
-            front_r: 20.5,
-            rear_wheel: [2, 26],
-            front_wheel: [14, 29],
-            bonnet_x: 40,
-            bonnet_z0: 96,
-            bonnet_z1: 184,
-            bonnet_y0: 48,
-            bonnet_top: 82,
-            cab_x: 30,
-            cab_z0: 22,
-            cab_z1: 94,
-            cab_y0: 52,
-            cab_y1: 118,
+            cab_y0: 44,
+            cab_y1: 108,
+            front: FrontEnd::ThreePoint,
             front_hitch_y: 20.0,
-            mass_kg: 4300.0,
-            max_forward_ms: 9.7,
-            accel_ms2: 2.0,
-            max_steer: 0.64,
-            fuel_l: 130.0,
-            fuel_full_lph: 18.0,
+            paint: Paint {
+                body: [44, 112, 52],
+                body_dark: [26, 72, 32],
+                rim: [232, 190, 40],
+                stripe: [236, 234, 226],
+                roof: [232, 190, 40],
+            },
+            drive: Tuning {
+                mass_kg: 3300.0,
+                max_forward_ms: 11.4,
+                max_reverse_ms: 4.4,
+                accel_ms2: 2.2,
+                gentle_brake_ms2: 2.5,
+                hard_brake_ms2: 7.6,
+                max_steer_rad: 0.72,
+                steer_rate_rad_s: 1.8,
+                fuel_l: 85.0,
+                fuel_full_lph: 11.0,
+                max_rpm: 2400.0,
+            },
         },
-        // Longer field tractor: bigger rear tyres, taller cab, same paint.
-        TractorKind::Field => Look {
-            name: "Field tractor",
-            size: [140, 150, 240],
-            cx: 70,
-            rear_z: 60.0,
-            front_z: 188.0,
+        // Big 4WD: blue, near-equal wheels, rear duals, long bonnet.
+        TractorKind::Titan => Look {
+            id: "titan_4wd",
+            name: "Titan 4WD 320",
+            blurb: "Big 4WD with duals: top speed, most pull, best brakes",
+            price_pence: 3_400_000,
+            size: [156, 168, 264],
+            cx: 78,
+            rear_z: 66.0,
+            front_z: 198.0,
             rear_r: 40.0,
-            front_r: 24.0,
-            rear_wheel: [2, 30],
-            front_wheel: [16, 34],
-            bonnet_x: 44,
-            bonnet_z0: 112,
-            bonnet_z1: 214,
-            bonnet_y0: 56,
-            bonnet_top: 96,
-            cab_x: 34,
-            cab_z0: 26,
-            cab_z1: 110,
-            cab_y0: 62,
-            cab_y1: 136,
-            front_hitch_y: 26.0,
-            mass_kg: 7100.0,
-            max_forward_ms: 12.5,
-            accel_ms2: 1.8,
-            max_steer: 0.55,
-            fuel_l: 220.0,
-            fuel_full_lph: 28.0,
+            front_r: 33.0,
+            rear_wheel: [28, 52],
+            rear_dual: Some([2, 24]),
+            front_wheel: [22, 46],
+            bonnet_x: 54,
+            bonnet_z0: 122,
+            bonnet_z1: 238,
+            bonnet_y0: 62,
+            bonnet_top: 106,
+            cab: Cab::Glass,
+            cab_x: 56,
+            cab_z0: 30,
+            cab_z1: 118,
+            cab_y0: 70,
+            cab_y1: 150,
+            front: FrontEnd::Weights,
+            front_hitch_y: 30.0,
+            paint: Paint {
+                body: [28, 76, 152],
+                body_dark: [18, 48, 104],
+                rim: [214, 214, 210],
+                stripe: [236, 234, 226],
+                roof: [236, 234, 226],
+            },
+            drive: Tuning {
+                mass_kg: 11_000.0,
+                max_forward_ms: 13.9,
+                max_reverse_ms: 5.2,
+                accel_ms2: 2.6,
+                gentle_brake_ms2: 2.9,
+                hard_brake_ms2: 9.0,
+                max_steer_rad: 0.60,
+                steer_rate_rad_s: 1.6,
+                fuel_l: 520.0,
+                fuel_full_lph: 48.0,
+                max_rpm: 2100.0,
+            },
         },
     }
 }
@@ -352,19 +545,11 @@ type WheelPart = (&'static str, VoxelModel, [f32; 3], f32, bool);
 fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
     let l = look(kind);
     let mut m = VoxelModel::new(l.size, [l.cx as f32, 0.0, l.rear_z]);
-    let p = Palette::new(&mut m);
+    let p = Palette::new(&mut m, l.paint);
     let mut wheels = Vec::new();
     if with_wheels {
-        paint_wheel(
-            &mut m,
-            &p,
-            l.rear_wheel[0],
-            l.rear_wheel[1],
-            l.rear_r,
-            l.rear_z,
-            l.rear_r,
-            true,
-        );
+        // Left side only; the mirror below copies them to the right.
+        paint_rear(&mut m, &p, &l, true);
         paint_wheel(
             &mut m,
             &p,
@@ -377,10 +562,11 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
         );
     } else {
         let w = l.size[0];
+        let rear_x0 = l.rear_dual.map_or(l.rear_wheel[0], |d| d[0]);
         for (name, x0, x1, r, cz, left, steers) in [
             (
                 "rear_left",
-                l.rear_wheel[0],
+                rear_x0,
                 l.rear_wheel[1],
                 l.rear_r,
                 l.rear_z,
@@ -390,7 +576,7 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
             (
                 "rear_right",
                 w - l.rear_wheel[1],
-                w - l.rear_wheel[0],
+                w - rear_x0,
                 l.rear_r,
                 l.rear_z,
                 false,
@@ -422,12 +608,16 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
                 [(x0 + x1) as f32 * 0.5, r, cz],
             )
             .with_palette(&m);
-            paint_wheel(&mut wm, &p, x0, x1, r, cz, r, left);
+            if steers {
+                paint_wheel(&mut wm, &p, x0, x1, r, cz, r, left);
+            } else {
+                paint_rear(&mut wm, &p, &l, left);
+            }
             wheels.push((name, wm, [(x0 + x1) as f32 * 0.5, r, cz], r, steers));
         }
     }
 
-    // Axles and a front beam, same steel as the mid tractor.
+    // Axles and a front beam.
     m.cylinder_x(l.rear_wheel[1], l.cx, l.rear_r, l.rear_z, 4.0, p.steel);
     m.cylinder_x(l.front_wheel[1], l.cx, l.front_r, l.front_z, 3.0, p.steel);
     m.fill(
@@ -454,7 +644,7 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
             20,
             l.bonnet_z1 - l.bonnet_z0 - 8,
         ],
-        p.red_dark,
+        p.body_dark,
     );
     m.fill(
         [l.bonnet_x + 6, 20, l.bonnet_z0 + 4],
@@ -466,7 +656,7 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
         p.black,
     );
 
-    // Bonnet: rounded top, slight nose taper, side vents, yellow stripe.
+    // Bonnet: rounded top, slight nose taper, side vents, stripe.
     let bonnet_len = (l.bonnet_z1 - l.bonnet_z0).max(1) as f32;
     for z in l.bonnet_z0..l.bonnet_z1 {
         let taper = ((z - l.bonnet_z0) as f32 / bonnet_len * 4.0) as i32;
@@ -480,7 +670,7 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
                 0
             };
             for y in l.bonnet_y0..top - round {
-                m.set(x, y, z, p.red);
+                m.set(x, y, z, p.body);
             }
         }
     }
@@ -526,25 +716,24 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
         p.amber,
     );
 
-    // Front: weights on utility and field; the mower tractor carries a
-    // three-point instead, so a front deck has a clear place to sit.
-    if kind == TractorKind::Mower {
-        paint_front_three_point(&mut m, &p, &l);
-    } else {
-        let weight_z = nose + 4;
-        for k in 0..4 {
+    match l.front {
+        FrontEnd::ThreePoint => paint_front_three_point(&mut m, &p, &l),
+        FrontEnd::Weights => {
+            let weight_z = nose + 4;
+            for k in 0..4 {
+                m.fill(
+                    [l.bonnet_x - 4, 16 + k * 6, weight_z],
+                    [(l.cx - l.bonnet_x + 4) * 2, 5, 10],
+                    p.steel,
+                );
+            }
             m.fill(
-                [l.bonnet_x - 4, 16 + k * 6, weight_z],
-                [(l.cx - l.bonnet_x + 4) * 2, 5, 10],
-                p.steel,
+                [l.bonnet_x - 6, l.bonnet_y0 - 4, weight_z],
+                [(l.cx - l.bonnet_x + 6) * 2, 4, 12],
+                p.black,
             );
+            paint_front_pin(&mut m, &p, &l);
         }
-        m.fill(
-            [l.bonnet_x - 6, l.bonnet_y0 - 4, weight_z],
-            [(l.cx - l.bonnet_x + 6) * 2, 4, 12],
-            p.black,
-        );
-        paint_front_pin(&mut m, &p, &l);
     }
 
     // Front mudguards.
@@ -558,11 +747,11 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
         m.fill(
             [l.front_wheel[0] - 2, y as i32, z as i32 - 1],
             [l.front_wheel[1] - l.front_wheel[0] + 2, 3, 3],
-            p.red,
+            p.body,
         );
     }
 
-    // Rear fenders, lights, tank, steps.
+    // Rear fenders (over the duals too), lights, tank, steps.
     for i in 0..=36 {
         let a = std::f32::consts::PI * (0.04 + 0.92 * i as f32 / 36.0);
         let (s, c) = a.sin_cos();
@@ -571,7 +760,7 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
         m.fill(
             [0, y as i32, z as i32 - 1],
             [l.rear_wheel[1] + 4, 4, 3],
-            p.red,
+            p.body,
         );
     }
     m.fill(
@@ -597,57 +786,19 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
         );
     }
 
-    // Cab: floor, posts, glass, white roof cap, work lights, mirror.
+    // Operator station: floor, then a glass cab or an open ROPS canopy.
     let (cx0, cz0, cz1, cy0, cy1) = (l.cab_x, l.cab_z0, l.cab_z1, l.cab_y0, l.cab_y1);
     m.fill([cx0, cy0 - 4, cz0], [l.cx - cx0, 4, cz1 - cz0], p.black);
-    let mid_z = (cz0 + cz1) / 2;
-    for z in [cz0, cz1 - 4, mid_z] {
-        m.fill([cx0, cy0, z], [4, cy1 - cy0, 4], p.black);
-    }
-    m.fill(
-        [cx0, cy0 + 2, cz0 + 4],
-        [1, cy1 - cy0 - 4, (mid_z - cz0 - 6).max(4)],
-        p.glass,
-    );
-    m.fill(
-        [cx0, cy0 + 2, mid_z + 4],
-        [1, cy1 - cy0 - 4, (cz1 - 4 - mid_z - 4).max(4)],
-        p.glass,
-    );
-    m.fill(
-        [cx0 + 4, cy0 + 2, cz1 - 2],
-        [l.cx - cx0 - 4, cy1 - cy0 - 4, 1],
-        p.glass,
-    );
-    m.fill(
-        [cx0 + 4, cy0 + 18, cz0],
-        [l.cx - cx0 - 4, cy1 - cy0 - 20, 1],
-        p.glass,
-    );
-    m.fill([cx0 + 4, cy0, cz0], [l.cx - cx0 - 4, 18, 2], p.red_dark);
-    m.fill([cx0 - 1, cy0 + 32, mid_z - 4], [1, 2, 5], p.steel_light);
-    m.fill([cx0, cy0 + 16, cz0], [1, 2, cz1 - cz0], p.black);
-    m.fill(
-        [cx0 - 4, cy1, cz0 - 4],
-        [l.cx - cx0 + 4, 5, cz1 - cz0 + 8],
-        p.red,
-    );
-    m.fill(
-        [cx0 - 2, cy1 + 5, cz0 - 2],
-        [l.cx - cx0 + 2, 2, cz1 - cz0 + 4],
-        p.white,
-    );
-    m.fill([cx0 - 4, cy1 - 2, cz1 + 2], [l.cx - cx0 + 4, 2, 6], p.black);
-    m.fill([cx0 - 2, cy1 + 1, cz1 + 3], [6, 4, 2], p.head);
-    m.fill([cx0 - 2, cy1 + 1, cz0 - 5], [6, 3, 2], p.tail);
-    m.line(
-        [cx0 as f32, (cy1 - 14) as f32, (cz1 - 2) as f32],
-        [8.0, (cy1 - 8) as f32, (cz1 + 2) as f32],
-        0.8,
-        p.black,
-    );
-    m.fill([4, cy1 - 16, cz1], [6, 12, 2], p.black);
-    m.fill([5, cy1 - 14, cz1 + 2], [4, 8, 1], p.steel_light);
+    let roof_top = match l.cab {
+        Cab::Glass => {
+            paint_glass_cab(&mut m, &p, &l);
+            cy1 + 7
+        }
+        Cab::Open => {
+            paint_open_station(&mut m, &p, &l);
+            cy1 + 3
+        }
+    };
 
     // Seat and dash.
     m.fill([l.cx - 12, cy0, cz0 + 12], [12, 8, 16], p.seat);
@@ -677,32 +828,66 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
 
     m.mirror_x_left_to_right();
 
-    // Asymmetric bits, same places as the mid tractor: exhaust on the
-    // right, pre-cleaner on the left, beacon, wheel, PTO, plate, drawbar.
-    let ex = (l.cx + 16) as f32;
-    let stack_z = (l.cab_z1 + 14) as f32;
-    m.cylinder_y(l.bonnet_y0 + 28, l.cab_y1 + 6, ex, stack_z, 2.4, p.black);
-    m.cylinder_y(l.cab_y1 + 4, l.cab_y1 + 8, ex, stack_z, 3.0, p.steel);
-    let ax = (l.cx - 16) as f32;
+    // Asymmetric bits: exhaust on the right, pre-cleaner on the left (by
+    // the cab pillar on cab tractors, on the bonnet on open ones), beacon,
+    // steering wheel, PTO, plate, drawbar.
+    match l.cab {
+        Cab::Glass => {
+            let ex = (l.cx + 16) as f32;
+            let stack_z = (l.cab_z1 + 14) as f32;
+            m.cylinder_y(l.bonnet_y0 + 28, cy1 + 6, ex, stack_z, 2.4, p.black);
+            m.cylinder_y(cy1 + 4, cy1 + 8, ex, stack_z, 3.0, p.steel);
+            let ax = (l.cx - 16) as f32;
+            m.cylinder_y(
+                l.bonnet_y0 + 28,
+                l.bonnet_y0 + 54,
+                ax,
+                stack_z - 2.0,
+                2.0,
+                p.black,
+            );
+            m.cylinder_y(
+                l.bonnet_y0 + 54,
+                l.bonnet_y0 + 64,
+                ax,
+                stack_z - 2.0,
+                4.6,
+                p.black,
+            );
+        }
+        Cab::Open => {
+            let stack_z = (l.bonnet_z1 - 22) as f32;
+            let base = l.bonnet_top - 4;
+            m.cylinder_y(base, base + 34, (l.cx + 9) as f32, stack_z, 2.2, p.black);
+            m.cylinder_y(
+                base + 32,
+                base + 36,
+                (l.cx + 9) as f32,
+                stack_z,
+                2.8,
+                p.steel,
+            );
+            m.cylinder_y(
+                base,
+                base + 12,
+                (l.cx - 9) as f32,
+                stack_z + 4.0,
+                1.8,
+                p.black,
+            );
+            m.cylinder_y(
+                base + 12,
+                base + 20,
+                (l.cx - 9) as f32,
+                stack_z + 4.0,
+                4.0,
+                p.steel_light,
+            );
+        }
+    }
     m.cylinder_y(
-        l.bonnet_y0 + 28,
-        l.bonnet_y0 + 54,
-        ax,
-        stack_z - 2.0,
-        2.0,
-        p.black,
-    );
-    m.cylinder_y(
-        l.bonnet_y0 + 54,
-        l.bonnet_y0 + 64,
-        ax,
-        stack_z - 2.0,
-        4.6,
-        p.black,
-    );
-    m.cylinder_y(
-        cy1 + 7,
-        cy1 + 11,
+        roof_top,
+        roof_top + 4,
         (cx0 + 8) as f32,
         (cz0 + 8) as f32,
         3.2,
@@ -740,6 +925,116 @@ fn build(kind: TractorKind, with_wheels: bool) -> (VoxelModel, Vec<WheelPart>) {
     m.fill([l.cx - 10, 20, 18], [20, 12, 4], p.black);
 
     (m, wheels)
+}
+
+/// Rear wheel (plus its outer dual) on one side. `left` is the model's
+/// left side; right-side x ranges are mirrored about the model width.
+fn paint_rear(m: &mut VoxelModel, p: &Palette, l: &Look, left: bool) {
+    let w = l.size[0];
+    let side = |r: [i32; 2]| if left { r } else { [w - r[1], w - r[0]] };
+    let inner = side(l.rear_wheel);
+    paint_wheel(m, p, inner[0], inner[1], l.rear_r, l.rear_z, l.rear_r, left);
+    if let Some(dual) = l.rear_dual {
+        let d = side(dual);
+        paint_wheel(m, p, d[0], d[1], l.rear_r, l.rear_z, l.rear_r, left);
+        // Spacer ring between the pair.
+        let (a, b) = if left {
+            (d[1], inner[0])
+        } else {
+            (inner[1], d[0])
+        };
+        m.cylinder_x(a, b, l.rear_r, l.rear_z, l.rear_r * 0.3, p.hub);
+    }
+}
+
+/// Four-post glass cab, red roof with the white cap, work lights, mirror
+/// (left half; the builder mirrors it).
+fn paint_glass_cab(m: &mut VoxelModel, p: &Palette, l: &Look) {
+    let (cx0, cz0, cz1, cy0, cy1) = (l.cab_x, l.cab_z0, l.cab_z1, l.cab_y0, l.cab_y1);
+    let mid_z = (cz0 + cz1) / 2;
+    for z in [cz0, cz1 - 4, mid_z] {
+        m.fill([cx0, cy0, z], [4, cy1 - cy0, 4], p.black);
+    }
+    m.fill(
+        [cx0, cy0 + 2, cz0 + 4],
+        [1, cy1 - cy0 - 4, (mid_z - cz0 - 6).max(4)],
+        p.glass,
+    );
+    m.fill(
+        [cx0, cy0 + 2, mid_z + 4],
+        [1, cy1 - cy0 - 4, (cz1 - 4 - mid_z - 4).max(4)],
+        p.glass,
+    );
+    m.fill(
+        [cx0 + 4, cy0 + 2, cz1 - 2],
+        [l.cx - cx0 - 4, cy1 - cy0 - 4, 1],
+        p.glass,
+    );
+    m.fill(
+        [cx0 + 4, cy0 + 18, cz0],
+        [l.cx - cx0 - 4, cy1 - cy0 - 20, 1],
+        p.glass,
+    );
+    m.fill([cx0 + 4, cy0, cz0], [l.cx - cx0 - 4, 18, 2], p.body_dark);
+    m.fill([cx0 - 1, cy0 + 32, mid_z - 4], [1, 2, 5], p.steel_light);
+    m.fill([cx0, cy0 + 16, cz0], [1, 2, cz1 - cz0], p.black);
+    m.fill(
+        [cx0 - 4, cy1, cz0 - 4],
+        [l.cx - cx0 + 4, 5, cz1 - cz0 + 8],
+        p.body,
+    );
+    m.fill(
+        [cx0 - 2, cy1 + 5, cz0 - 2],
+        [l.cx - cx0 + 2, 2, cz1 - cz0 + 4],
+        p.white,
+    );
+    m.fill([cx0 - 4, cy1 - 2, cz1 + 2], [l.cx - cx0 + 4, 2, 6], p.black);
+    m.fill([cx0 - 2, cy1 + 1, cz1 + 3], [6, 4, 2], p.head);
+    m.fill([cx0 - 2, cy1 + 1, cz0 - 5], [6, 3, 2], p.tail);
+    m.line(
+        [cx0 as f32, (cy1 - 14) as f32, (cz1 - 2) as f32],
+        [8.0, (cy1 - 8) as f32, (cz1 + 2) as f32],
+        0.8,
+        p.black,
+    );
+    m.fill([4, cy1 - 16, cz1], [6, 12, 2], p.black);
+    m.fill([5, cy1 - 14, cz1 + 2], [4, 8, 1], p.steel_light);
+}
+
+/// Open station: two-post roll bar behind the seat with a cross bar, a
+/// flat canopy braced forward, foot plates and grab handle (left half).
+fn paint_open_station(m: &mut VoxelModel, p: &Palette, l: &Look) {
+    let (cx0, cz0, cz1, cy0, cy1) = (l.cab_x, l.cab_z0, l.cab_z1, l.cab_y0, l.cab_y1);
+    let post_x = cx0 + 2;
+    // Roll bar posts rise from the fender line.
+    m.fill([post_x, cy0 - 4, cz0], [4, cy1 - cy0 + 4, 4], p.steel);
+    m.fill([post_x, cy1 - 4, cz0], [l.cx - post_x, 4, 4], p.steel);
+    // Canopy: a thin roof over most of the platform, slightly drooped edge.
+    let len = ((cz1 - cz0) * 4 / 5).max(12);
+    m.fill(
+        [cx0 - 3, cy1, cz0 - 4],
+        [l.cx - cx0 + 3, 3, len + 4],
+        p.roof,
+    );
+    m.fill([cx0 - 3, cy1 - 2, cz0 - 4], [2, 2, len + 4], p.roof);
+    // Forward brace from the bar to the canopy's front edge.
+    m.line(
+        [(post_x + 2) as f32, (cy1 - 18) as f32, (cz0 + 3) as f32],
+        [(post_x + 2) as f32, cy1 as f32, (cz0 + len - 4) as f32],
+        1.2,
+        p.steel,
+    );
+    // Work light under the canopy front, tail light on the bar.
+    m.fill([cx0 + 2, cy1 - 3, cz0 + len - 6], [6, 3, 2], p.head);
+    m.fill([post_x, cy1 - 14, cz0 - 1], [4, 3, 1], p.tail);
+    // Low side guard and grab handle on the platform edge.
+    m.fill([cx0, cy0, cz0 + 4], [2, 10, cz1 - cz0 - 8], p.body_dark);
+    m.line(
+        [cx0 as f32, (cy0 + 12) as f32, (cz0 + 14) as f32],
+        [cx0 as f32, (cy0 + 30) as f32, (cz0 + 22) as f32],
+        0.9,
+        p.black,
+    );
 }
 
 fn paint_front_pin(m: &mut VoxelModel, p: &Palette, l: &Look) {
@@ -793,8 +1088,8 @@ fn paint_front_three_point(m: &mut VoxelModel, p: &Palette, l: &Look) {
 }
 
 struct Palette {
-    red: u8,
-    red_dark: u8,
+    body: u8,
+    body_dark: u8,
     tyre: u8,
     tyre_lug: u8,
     rim: u8,
@@ -805,6 +1100,7 @@ struct Palette {
     grille: u8,
     glass: u8,
     white: u8,
+    roof: u8,
     seat: u8,
     head: u8,
     tail: u8,
@@ -814,13 +1110,13 @@ struct Palette {
 }
 
 impl Palette {
-    fn new(m: &mut VoxelModel) -> Self {
+    fn new(m: &mut VoxelModel, paint: Paint) -> Self {
         Self {
-            red: m.material(Material::paint([196, 22, 18], 0.55)),
-            red_dark: m.material(Material::paint([142, 14, 12], 0.4)),
+            body: m.material(Material::paint(paint.body, 0.55)),
+            body_dark: m.material(Material::paint(paint.body_dark, 0.4)),
             tyre: m.material(Material::opaque([30, 30, 32])),
             tyre_lug: m.material(Material::opaque([22, 22, 24])),
-            rim: m.material(Material::paint([176, 30, 22], 0.5)),
+            rim: m.material(Material::paint(paint.rim, 0.5)),
             hub: m.material(Material::opaque([70, 70, 74])),
             steel: m.material(Material::paint([88, 90, 96], 0.3)),
             steel_light: m.material(Material::paint([150, 154, 160], 0.5)),
@@ -828,12 +1124,13 @@ impl Palette {
             grille: m.material(Material::opaque([36, 36, 40])),
             glass: m.material(Material::glass([150, 190, 210])),
             white: m.material(Material::paint([236, 234, 226], 0.3)),
+            roof: m.material(Material::paint(paint.roof, 0.4)),
             seat: m.material(Material::opaque([48, 46, 44])),
             head: m.material(Material::lamp([255, 244, 214])),
             tail: m.material(Material::lamp([235, 30, 24])),
             amber: m.material(Material::lamp([255, 150, 20])),
             gauge: m.material(Material::lamp([120, 220, 160])),
-            decal: m.material(Material::paint([240, 210, 60], 0.3)),
+            decal: m.material(Material::paint(paint.stripe, 0.3)),
         }
     }
 }
@@ -868,7 +1165,7 @@ fn paint_wheel(
     let face = if outer_left { x0 } else { x1 - 2 };
     m.cylinder_x(face, face + 2, cy, cz, r * 0.62, p.rim);
     m.cylinder_x(face, face + 2, cy, cz, r * 0.5, 0);
-    m.cylinder_x(face + 2, face + 3, cy, cz, r * 0.5, p.red_dark);
+    m.cylinder_x(face + 2, face + 3, cy, cz, r * 0.5, p.body_dark);
     for k in 0..6 {
         let a = k as f32 / 6.0 * std::f32::consts::TAU + 0.3;
         let (s, c) = a.sin_cos();
@@ -911,18 +1208,19 @@ mod tests {
     use crate::mesh::build_mesh;
 
     #[test]
-    fn catalog_hitches_and_mower_flag() {
+    fn catalog_ids_hitches_and_prices() {
         let mid = tractor_def(TractorKind::Mid);
         assert_eq!(mid.rear.point, tractor_hitch());
         assert_eq!(mid.front.point, tractor_front_hitch());
-        assert!(!mid.carries_front_mower);
         assert_eq!(mid.rear.mount, HitchMount::RearDrawbar);
         assert_eq!(mid.front.mount, HitchMount::FrontThreePoint);
 
-        let mut mowers = 0;
+        let mut ids = std::collections::HashSet::new();
         for kind in TractorKind::ALL {
             let def = tractor_def(kind);
+            assert!(ids.insert(def.id), "duplicate id {}", def.id);
             assert_eq!(def.id, kind.id());
+            assert!(def.price_pence > 0 && !def.blurb.is_empty());
             assert!(
                 def.rear.point[2] < 0.0,
                 "{kind:?} rear hitch {:?}",
@@ -935,14 +1233,25 @@ mod tests {
             );
             assert!(def.front.point[1] > 8.0 && def.front.point[1] < 40.0);
             assert!(def.rear.point[1] > 8.0 && def.rear.point[1] < 32.0);
-            if def.carries_front_mower {
-                mowers += 1;
-                assert_eq!(kind, TractorKind::Mower);
-            }
             assert_eq!(TractorKind::parse(kind.id()), Some(kind));
         }
-        assert_eq!(mowers, 1);
-        assert_eq!(TractorKind::NEW.len(), 3);
+        assert_eq!(TractorKind::NEW.len() + 1, TractorKind::ALL.len());
+        assert!(!TractorKind::NEW.contains(&TractorKind::Mid));
+    }
+
+    #[test]
+    fn every_new_tractor_is_faster_pulls_harder_and_stops_quicker() {
+        let mid = spec_of(TractorKind::Mid);
+        for kind in TractorKind::NEW {
+            let s = spec_of(kind);
+            assert!(s.hard_brake_ms2 > mid.hard_brake_ms2, "{kind:?} brakes");
+            assert!(s.accel_ms2 > mid.accel_ms2, "{kind:?} pull");
+            assert!(
+                s.steer_rate_rad_s > mid.steer_rate_rad_s,
+                "{kind:?} steering"
+            );
+            assert!(s.max_forward_ms > mid.max_forward_ms, "{kind:?} speed");
+        }
     }
 
     #[test]

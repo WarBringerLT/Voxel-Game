@@ -50,12 +50,15 @@ pub struct Machinery {
     pub parks: Vec<SpawnPose>,
     /// What the seed drill sows (G cycles).
     pub seed: voxel_field::CropKind,
-    /// Tractors bought at the roadside shop, parked on that apron.
+    /// Tractors bought at the roadside shop, parked on that apron. Any
+    /// parked tractor can be driven: getting in swaps it with
+    /// [`Self::tractor`] (see [`Self::take_parked`]).
     pub bought_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
-    /// Parked tractors spawned from the F8 developer menu. Like bought
-    /// tractors they are drawn and solid but not drivable (only
-    /// [`Self::tractor`] is).
+    /// Parked tractors spawned from the F8 developer menu (drivable like
+    /// bought ones).
     pub dev_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
+    /// The active tractor came from the developer menu (despawn removes it).
+    active_is_dev: bool,
 }
 
 /// Implement status for the HUD.
@@ -106,11 +109,12 @@ impl Machinery {
             seed: voxel_field::CropKind::Wheat,
             bought_tractors: Vec::new(),
             dev_tractors: Vec::new(),
+            active_is_dev: false,
         }
     }
 
-    /// Every parked (not drivable) tractor: shop purchases, then developer
-    /// menu spawns. The renderer draws these beside the farm tractor.
+    /// Every parked tractor (nobody in it): shop purchases, then developer
+    /// menu spawns. The renderer draws these beside the active tractor.
     pub fn parked_tractors(
         &self,
     ) -> Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)> {
@@ -128,9 +132,81 @@ impl Machinery {
         self.dev_tractors
             .push((kind, voxel_vehicle::VehicleState::parked(&spec, pos, yaw)));
         self.notice(format!(
-            "{} spawned (parked, not drivable)",
+            "{} spawned (F to drive)",
             voxel_vehicle::tractor_def(kind).name
         ));
+    }
+
+    /// Index (into [`Self::parked_tractors`] order) of the parked tractor the
+    /// player at `eye` looking along `dir` can get into, nearest first.
+    pub fn parked_in_reach(&self, eye: [f32; 3], dir: [f32; 3]) -> Option<usize> {
+        self.bought_tractors
+            .iter()
+            .chain(&self.dev_tractors)
+            .enumerate()
+            .filter_map(|(i, (kind, state))| {
+                let spec = voxel_vehicle::spec_of(*kind);
+                state
+                    .ray_hit(&spec, eye, dir, crate::drive::ENTER_REACH)
+                    .map(|t| (i, t))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// Kind of parked tractor `i` (same order as [`Self::parked_tractors`]).
+    pub fn parked_kind(&self, i: usize) -> Option<voxel_vehicle::TractorKind> {
+        self.bought_tractors
+            .iter()
+            .chain(&self.dev_tractors)
+            .nth(i)
+            .map(|(kind, _)| *kind)
+    }
+
+    /// Makes parked tractor `i` the active (drivable) one. The tractor that
+    /// was active is parked where it stands with its state kept (engine,
+    /// fuel, odometer), and implements are unhitched where they stand so
+    /// nothing gets dragged by the other machine. Returns false for a bad
+    /// index or while someone is driving.
+    pub fn take_parked(&mut self, i: usize) -> bool {
+        if self.tractor.occupied {
+            return false;
+        }
+        let n_bought = self.bought_tractors.len();
+        let from_dev = i >= n_bought;
+        let (kind, state) = if !from_dev {
+            self.bought_tractors.remove(i)
+        } else if i - n_bought < self.dev_tractors.len() {
+            self.dev_tractors.remove(i - n_bought)
+        } else {
+            return false;
+        };
+        self.unhitch_all();
+        let mut parked = self.tractor.state.clone();
+        parked.speed = 0.0;
+        let old = (self.tractor.kind, parked);
+        if self.active_is_dev {
+            self.dev_tractors.push(old);
+        } else {
+            self.bought_tractors.push(old);
+        }
+        self.active_is_dev = from_dev;
+        self.set_active(kind, state);
+        self.notice(format!("Switched to the {}", kind.name()));
+        true
+    }
+
+    fn set_active(&mut self, kind: voxel_vehicle::TractorKind, state: voxel_vehicle::VehicleState) {
+        let script = self.tractor.script;
+        self.tractor = crate::drive::Tractor::with_kind(kind, state);
+        self.tractor.script = script;
+    }
+
+    fn unhitch_all(&mut self) {
+        for implement in &mut self.implements {
+            implement.state.attached = false;
+            implement.state.last_bar = None;
+        }
     }
 
     /// Developer menu: a new unhitched implement of `kind` at `pos`. Its
@@ -157,6 +233,17 @@ impl Machinery {
     pub fn despawn_dev(&mut self) -> usize {
         let mut removed = self.dev_tractors.len();
         self.dev_tractors.clear();
+        // A developer tractor being driven stays until the player gets out;
+        // a parked-but-active one goes, and an owned tractor takes its place.
+        if self.active_is_dev
+            && !self.tractor.occupied
+            && let Some((kind, state)) = self.bought_tractors.pop()
+        {
+            self.unhitch_all();
+            self.set_active(kind, state);
+            self.active_is_dev = false;
+            removed += 1;
+        }
         for k in (0..self.implements.len()).rev() {
             if self.implements[k].dev_spawned {
                 self.implements.remove(k);
@@ -170,7 +257,9 @@ impl Machinery {
 
     /// Number of developer-spawned machines in the world.
     pub fn dev_spawned_count(&self) -> usize {
-        self.dev_tractors.len() + self.implements.iter().filter(|i| i.dev_spawned).count()
+        self.dev_tractors.len()
+            + usize::from(self.active_is_dev)
+            + self.implements.iter().filter(|i| i.dev_spawned).count()
     }
 
     /// Developer menu: puts the farm tractor upright and stopped at `pos`
@@ -178,10 +267,7 @@ impl Machinery {
     /// unhitched where they stand first, so nothing is dragged across the
     /// map.
     pub fn recover_tractor(&mut self, pos: [f32; 3], yaw: f32) {
-        for i in &mut self.implements {
-            i.state.attached = false;
-            i.state.last_bar = None;
-        }
+        self.unhitch_all();
         let old = self.tractor.state.clone();
         let mut state = voxel_vehicle::VehicleState::parked(&self.tractor.spec, pos, yaw);
         state.engine_on = old.engine_on;
@@ -305,8 +391,8 @@ impl Machinery {
 
     pub fn hitch_world_for(&self, mount: HitchMount) -> [f32; 3] {
         let local = match mount {
-            HitchMount::Front => voxel_vehicle::tractor_front_hitch(),
-            HitchMount::Rear => voxel_vehicle::tractor_rear_hitch(),
+            HitchMount::Front => voxel_vehicle::front_hitch(self.tractor.kind),
+            HitchMount::Rear => voxel_vehicle::rear_hitch(self.tractor.kind),
         };
         self.tractor.state.to_world(local)
     }
@@ -718,7 +804,7 @@ mod tests {
         let base = m.implements.len();
         m.park_bought_implement(ImplementKind::Plough);
         m.spawn_dev_implement(ImplementKind::Seeder, [1.0, 2.0, 3.0], 0.5);
-        m.spawn_dev_tractor(voxel_vehicle::TractorKind::Field, [4.0, 5.0, 6.0], 1.0);
+        m.spawn_dev_tractor(voxel_vehicle::TractorKind::Titan, [4.0, 5.0, 6.0], 1.0);
         m.spawn_dev_implement(ImplementKind::GrassTrailer, [7.0, 8.0, 9.0], 0.0);
         assert_eq!(m.implements.len(), base + 3);
         assert_eq!(m.parked_tractors().len(), 1);
@@ -733,6 +819,29 @@ mod tests {
         assert_eq!(m.parts.len(), m.implements.len());
         assert_eq!(m.parks.len(), m.implements.len());
         assert!(m.parked_tractors().is_empty());
+    }
+
+    #[test]
+    fn parked_tractors_can_be_taken_and_the_old_one_parks() {
+        let mut m = farm();
+        m.park_bought_tractor(voxel_vehicle::TractorKind::MidPro);
+        m.spawn_dev_tractor(voxel_vehicle::TractorKind::Classic, [9.0, 1.0, 9.0], 0.0);
+        m.hitch_in_place(0, 0.0);
+        assert!(m.take_parked(1));
+        assert_eq!(m.tractor.kind, voxel_vehicle::TractorKind::Classic);
+        assert_eq!(
+            m.tractor.spec,
+            voxel_vehicle::spec_of(voxel_vehicle::TractorKind::Classic)
+        );
+        assert!(m.implements.iter().all(|i| !i.state.attached));
+        assert_eq!(m.parked_tractors().len(), 2);
+        assert_eq!(m.parked_kind(1), Some(voxel_vehicle::TractorKind::Mid));
+        // Despawning the dev tractor hands back an owned one.
+        assert_eq!(m.dev_spawned_count(), 1);
+        assert_eq!(m.despawn_dev(), 1);
+        assert_ne!(m.tractor.kind, voxel_vehicle::TractorKind::Classic);
+        assert_eq!(m.parked_tractors().len(), 1);
+        assert!(!m.take_parked(5));
     }
 
     #[test]

@@ -29,13 +29,26 @@ forward axis.
 | Rear | `HitchMount::RearDrawbar` | Trailed tools. On the mid tractor this is `tractor_hitch()`. |
 | Front | `HitchMount::FrontThreePoint` | Front tools. |
 
-`TractorKind::Mower` is the grass-tutorial tractor. `carries_front_mower` is
-true only for it. Its front hitch is a three-point (two lower arms, a top
-link, and a centre pin) ahead of the nose, low enough for a front mower
-deck. The mid tractor keeps its current bumper; `tractor_front_hitch()` is
-the bumper centre so a front tool still has a defined pin. Utility and
-field tractors have a front pin of the same kind.
+The mid tractor keeps its current bumper; `tractor_front_hitch()` is the
+bumper centre so a front tool still has a defined pin. Catalog tractors have
+either a weight block with a pin or a front three-point (two lower arms, a
+top link and a centre pin) ahead of the nose; any front tool can use either.
 
-`TractorKind::ALL` is the parkable set. `id()` is the stable name
-(`mid`, `utility`, `mower`, `field`). `spec_of`, `parts_of` and
-`tractor_def` are what a map needs to park one.
+### Catalog (`tractors.rs`)
+
+| Kind | Id | Look | Handling vs mid |
+|---|---|---|---|
+| `Mid` | `mid` | hand-authored red glass cab (`tractor.rs`) | baseline |
+| `MidCompact` | `mid_compact` | mid look, smaller | faster, quicker pull, tighter turn, stops sooner; light, so loads slow it more |
+| `MidPro` | `mid_pro` | mid look, bigger, front weights | faster, more pull, stronger brakes |
+| `Classic` | `classic` | green open station, ROPS canopy, front three-point | a bit faster, most nimble |
+| `Titan` | `titan_4wd` | blue 4WD, near-equal wheels, rear duals | fastest, most pull, best brakes, heavy |
+
+Every tractor is drivable: walking up to a parked one and pressing F makes
+it the active tractor (`Machinery::take_parked`); the previous one parks
+where it stands and implements are unhitched.
+
+**Adding a tractor:** add a `TractorKind` variant (and to `ALL` / `NEW`)
+and one `Look` arm in `look()` (id, name, blurb, price, geometry, `Cab`,
+`FrontEnd`, `Paint`, `Tuning`). Shop stock, the F8 spawn row, renderer
+meshes, collision, hitch points and driving all read the catalog.

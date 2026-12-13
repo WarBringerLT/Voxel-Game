@@ -80,10 +80,8 @@ pub fn handle_debug_toggles(
 pub struct MarchOverlayRenderer {
     march: MarchRenderer,
     vehicles: voxel_vehicle::VehicleDrawer,
-    /// Tractor parts and their meshes.
-    tractor: (voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>),
-    /// Extra catalog models, uploaded when a tractor shot asks for them.
-    shot_tractors: Vec<(
+    /// Every catalog tractor's parts and meshes, in `TractorKind::ALL` order.
+    tractors: Vec<(
         voxel_vehicle::TractorKind,
         voxel_vehicle::Articulated,
         Vec<voxel_vehicle::MeshId>,
@@ -123,10 +121,8 @@ impl MarchOverlayRenderer {
         );
         let started = std::time::Instant::now();
         let mut vehicles = voxel_vehicle::VehicleDrawer::new(surface.device, surface.format);
-        let tractor_parts = voxel_vehicle::tractor_parts();
-        let tractor_ids = vehicles.add_articulated(surface.device, &tractor_parts);
         let mut catalog = Vec::new();
-        for kind in voxel_vehicle::TractorKind::NEW {
+        for kind in voxel_vehicle::TractorKind::ALL {
             let parts = voxel_vehicle::parts_of(kind);
             let ids = vehicles.add_articulated(surface.device, &parts);
             catalog.push((kind, parts, ids));
@@ -147,8 +143,7 @@ impl MarchOverlayRenderer {
         Self {
             march,
             vehicles,
-            tractor: (tractor_parts, tractor_ids),
-            shot_tractors: catalog,
+            tractors: catalog,
             implements,
             pending_vehicles: Vec::new(),
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
@@ -178,23 +173,21 @@ impl MarchOverlayRenderer {
         &self,
         kind: voxel_vehicle::TractorKind,
     ) -> (&voxel_vehicle::Articulated, &[voxel_vehicle::MeshId]) {
-        if kind == voxel_vehicle::TractorKind::Mid {
-            return (&self.tractor.0, &self.tractor.1);
-        }
-        self.shot_tractors
+        // Every kind is uploaded at start-up (catalog order), so the lookup
+        // only falls back to the first model if the catalog changed shape.
+        let (_, parts, ids) = self
+            .tractors
             .iter()
             .find(|(k, _, _)| *k == kind)
-            .map(|(_, parts, ids)| (parts, ids.as_slice()))
-            .unwrap_or_else(|| {
-                log::warn!("no mesh for {}", kind.id());
-                (&self.tractor.0, &self.tractor.1)
-            })
+            .unwrap_or(&self.tractors[0]);
+        (parts, ids.as_slice())
     }
 
     /// Instances for the tractor and every implement in their poses.
     pub fn fleet_instances(
         &self,
         tractor: &voxel_vehicle::VehicleState,
+        tractor_kind: voxel_vehicle::TractorKind,
         extra_tractors: &[(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)],
         implements: &[voxel_vehicle::ImplementState],
         lamps_on: bool,
@@ -206,7 +199,7 @@ impl MarchOverlayRenderer {
             rolled: tractor.rolled,
             steer: tractor.steer,
         };
-        let subject = crate::tractor_shots::subject().unwrap_or(voxel_vehicle::TractorKind::Mid);
+        let subject = crate::tractor_shots::subject().unwrap_or(tractor_kind);
         let (parts, ids) = self.tractor_mesh(subject);
         let mut out =
             voxel_vehicle::articulated_instances(parts, ids, world, pose, lamps_on, beacon_phase);

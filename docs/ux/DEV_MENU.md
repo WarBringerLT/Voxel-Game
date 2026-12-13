@@ -47,7 +47,7 @@ Everything goes through the `GameClock` API (`docs/architecture/GAME_TIME.md`).
 
 | Row | Does |
 |---|---|
-| Tractors | Spawns each tractor model (Mid, Utility, Mower, Field) in front of you |
+| Tractors | Spawns each catalog tractor (Mid, Mid Compact 95, Mid Pro 180, Classic 65 Open, Titan 4WD 320) in front of you; walk up and press F to drive it |
 | Implements | Spawns each implement (plough, seed drill, fertilizer sprayer, front mower, grass collector, grass trailer) in front of you |
 | Farm tractor | "Upright + bring to me": the drivable tractor is put upright, stopped, in front of you (engine and fuel kept). While driving it reads "Put upright here" and rights it in place. Hitched implements are unhitched where they stand first, so nothing is dragged across the map |
 | Bring implement | One button per implement in the world (numbered when there are several of a kind): moves it, folded and unhitched, in front of you |

@@ -34,13 +34,14 @@ static TOUR: Mutex<Option<Tour>> = Mutex::new(None);
 static SUBJECT: Mutex<Option<TractorKind>> = Mutex::new(None);
 static CAMERA: Mutex<Option<CameraSnapshot>> = Mutex::new(None);
 
-/// Shots in order: each new tractor from the front-left, then the mower
-/// tractor's front hitch up close.
-const SHOTS: [(&str, TractorKind, bool); 4] = [
-    ("tractor-utility", TractorKind::Utility, false),
-    ("tractor-mower", TractorKind::Mower, false),
-    ("tractor-mower-front-hitch", TractorKind::Mower, true),
-    ("tractor-field", TractorKind::Field, false),
+/// Shots in order: each catalog tractor from the front-left, then the
+/// classic's front three-point up close.
+const SHOTS: [(&str, TractorKind, bool); 5] = [
+    ("tractor-mid-compact", TractorKind::MidCompact, false),
+    ("tractor-mid-pro", TractorKind::MidPro, false),
+    ("tractor-classic", TractorKind::Classic, false),
+    ("tractor-classic-front-hitch", TractorKind::Classic, true),
+    ("tractor-titan", TractorKind::Titan, false),
 ];
 
 const WARMUP_FRAMES: u64 = 8;
@@ -129,6 +130,7 @@ pub fn tick(step: &StepContext<'_>, machinery: &mut Machinery, world: &voxel_bri
 
     let spec = voxel_vehicle::spec_of(kind);
     machinery.tractor.spec = spec;
+    machinery.tractor.kind = kind;
     machinery.tractor.state.pos = home_pos;
     machinery.tractor.state.yaw = home_yaw;
     machinery.tractor.state.speed = 0.0;

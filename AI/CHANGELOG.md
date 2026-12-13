@@ -591,3 +591,9 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Machinery: spawned tractors are parked models (`Machinery::dev_tractors`, only the farm tractor drives); spawned implements are full instances marked `dev_spawned`.
 - Launch args `--dev-menu`, `--dev-tab <tab>`, `--ui-screen dev-menu`. Contract: `docs/ux/DEV_MENU.md`. Captures of every tab at 800×600 and 1920×1080 checked on software Vulkan with `--test-map`.
 - Branch: `claude/dev-menu`
+
+## 2026-12-13 — Crop LOD canopy, taller crops, drivable tractor catalog
+
+- LOD: field crops no longer vanish into soil specks in the 4× ring. `march.wgsl` `sample_virtual_cell` lets sparse crop layers stand (`is_crop_block`), `march_brick` widens a crop cell to its full 4×4 footprint (canopy like the far proxy), and `near_surface` keeps the crop colour instead of the soil a probe reaches under it.
+- Crops +30 % taller (`crops::taller`, `CROP_HEIGHT_PERCENT`) in stock recipes and in-game growth looks; growth looks spread heights with the crop size and add leaf / joint / seed-head nodes (`CropLook::stem_at`). Field code scans `MAX_FLORA_HEIGHT` (128) up a column (was 48, which already missed sunflower heads). Generator version 26.
+- Tractors: Utility / Mower / Field removed. New catalog: Mid Compact 95, Mid Pro 180 (mid look), Classic 65 Open (green, ROPS canopy, front three-point), Titan 4WD 320 (blue, duals). Each is faster, pulls harder, steers quicker and brakes harder than the mid. One `Look` entry per model (`voxel-vehicle/src/tractors.rs`); shop stock comes from the catalog. Any parked tractor is drivable (F swaps it in, `Machinery::take_parked`); hitch points follow the active model.
