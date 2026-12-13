@@ -30,6 +30,10 @@ use crate::settings::BindAction;
 use crate::settings::GameSettings;
 use crate::ui_draw::UiDraw;
 
+/// While driving, the GPU window is centred this far ahead of the tractor
+/// (seconds at its current speed), so bricks in front stream in first.
+const STREAM_LEAD_SECONDS: f32 = 1.5;
+
 /// F8 developer menu. A child module so it can reach `WalkablePlay`.
 #[path = "dev_menu.rs"]
 pub(crate) mod dev_menu;
@@ -558,9 +562,18 @@ impl Simulation for BootSim {
                         play.garage_open = next_open;
                         apply_garage_door(&mut play.world, play.garage_door, play.garage_open);
                     }
-                    // Stream the GPU window with the player: removals at once,
-                    // adds under a per-tick budget.
-                    play.streamer.update(&play.world, feet);
+                    // Stream the GPU window with the player (removals and adds
+                    // under a per-tick budget). While driving, centre it ahead
+                    // of the tractor so the edge it drives toward loads first.
+                    let stream_focus = if play.machinery.tractor.occupied {
+                        let s = &play.machinery.tractor.state;
+                        let lead = s.speed * STREAM_LEAD_SECONDS / voxel_bricks::VOXEL_SIZE_M;
+                        let f = s.forward_xz();
+                        [feet[0] + f[0] * lead, feet[1], feet[2] + f[1] * lead]
+                    } else {
+                        feet
+                    };
+                    play.streamer.update(&play.world, stream_focus);
                     if let Some(batch) = play
                         .streamer
                         .take_batch(&play.world, crate::loading::STREAM_BRICKS_PER_TICK)
