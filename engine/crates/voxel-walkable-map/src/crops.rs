@@ -118,7 +118,7 @@ pub struct CropLook {
 }
 
 /// Most cubes one plant recipe may hold (stem, leaves, head).
-pub const MAX_PLANT_CUBES: usize = 192;
+pub const MAX_PLANT_CUBES: usize = 896;
 
 /// One cube of a plant, offset from the plant's soil column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +138,7 @@ pub struct PlantRecipe {
     /// Previous pitch-cell keep rate. Scatter radii keep about this plant count.
     pub density: f32,
     pub cubes: [PlantCube; MAX_PLANT_CUBES],
-    pub len: u8,
+    pub len: u16,
     /// Stem height in cubes, used for the hollow-interior collar.
     pub stem_h: i32,
     /// Hollow the stem under the head on tall crops deep inside a field.
@@ -295,8 +295,9 @@ impl PlantRecipe {
                 self.push(1, cy, 1, b.sunflower_head, face);
                 self.push(1, cy, -1, b.sunflower_stem, face);
             }
-            2 => self.sun_head(cy, 2, b.sunflower_head, b.sunflower_center, face),
-            _ => self.sun_head(cy, 3, b.sunflower_head, b.sunflower_center, face),
+            // Grown heads are about four times the old disk width.
+            2 => self.sun_head(cy, 10, b.sunflower_head, b.sunflower_center, face),
+            _ => self.sun_head(cy, 14, b.sunflower_head, b.sunflower_center, face),
         }
     }
 
@@ -570,7 +571,13 @@ impl CropLook {
                     } else {
                         b.sunflower_stem
                     },
-                    head_h: if s >= 3 { 5 } else { 2 },
+                    head_h: if s >= 3 {
+                        29
+                    } else if s >= 2 {
+                        21
+                    } else {
+                        2
+                    },
                     hollow: s >= 2,
                 }
             }
@@ -622,6 +629,18 @@ mod tests {
         PlantRecipe::build(kind, stage, blocks(), wobble, 0)
     }
 
+    fn head_z_span(recipe: &PlantRecipe) -> i32 {
+        let zs: Vec<i8> = recipe.cubes[..recipe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dz)
+            .collect();
+        match (zs.iter().min(), zs.iter().max()) {
+            (Some(lo), Some(hi)) => i32::from(*hi) - i32::from(*lo),
+            _ => 0,
+        }
+    }
+
     fn has(recipe: &PlantRecipe, id: u16, pred: impl Fn(&PlantCube) -> bool) -> bool {
         recipe.cubes[..recipe.len as usize]
             .iter()
@@ -654,11 +673,16 @@ mod tests {
         assert!(has(&ripe, 42, |c| c.dy > ripe.stem_h as u8));
         let heads = ripe.cubes[..ripe.len as usize]
             .iter()
-            .filter(|c| c.id == 42)
+            .filter(|c| c.id == 42 || c.id == 51)
             .count();
         assert!(
             heads >= 12,
             "ripe head should read as a petal ring, got {heads}"
+        );
+        let head_span = head_z_span(&ripe);
+        assert!(
+            head_span >= 24,
+            "ripe head should be about four times the old width, span {head_span}"
         );
         assert!(
             has(&ripe, 51, |c| c.dx == 1),
@@ -709,6 +733,11 @@ mod tests {
             .filter(|c| c.id == 42 || c.id == 51)
             .count();
         assert!(mature_heads > 4 && mature_heads < heads);
+        let mature_span = head_z_span(&mature);
+        assert!(
+            mature_span >= 16,
+            "mature head should be about four times the old width, span {mature_span}"
+        );
         assert!(
             ripe.len as usize > 12 && ripe.len as usize <= MAX_PLANT_CUBES,
             "ripe sunflower recipe length {}",

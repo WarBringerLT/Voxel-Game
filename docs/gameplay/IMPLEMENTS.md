@@ -28,11 +28,10 @@ touch inside a field are merged).
 
 ## Standing crop next to worked ground
 
-Tall stock crops are hollow under their heads deep inside a field (ray
-marching skips the empty bricks). When a column is worked or harvested,
-its 16 × 16 tile and the 8 around it are queued; before the next stamps,
-every standing column there gets its full stalk back, so a fresh edge
-never shows the empty interior. Each tile is filled once.
+Stock crop stalks stay solid, including deep inside a field. A worked or
+harvested tile still queues its 16 × 16 tile and the 8 around it, and
+`fill_hollow_stalk` fills any standing column that is missing stem cubes
+under the head. Each tile is filled once.
 
 ## Collision
 
