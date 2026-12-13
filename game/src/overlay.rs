@@ -246,12 +246,13 @@ impl MarchOverlayRenderer {
         self.pending_vehicles = vehicles;
     }
 
-    pub fn column_grid_dims(&self) -> (i32, i32, u32, u32) {
-        self.march.column_grid_dims()
-    }
-
-    pub fn set_residue_plane(&mut self, plane: Vec<u8>, visible: bool) {
-        self.march.set_residue_plane(plane, visible);
+    pub fn sync_residue_tiles(
+        &mut self,
+        tiles: &[((i32, i32), [u8; 256])],
+        generation: u64,
+        visible: bool,
+    ) {
+        self.march.sync_residue_tiles(tiles, generation, visible);
     }
 
     pub fn set_work_particles(&mut self, particles: Vec<voxel_march::WorkParticle>) {

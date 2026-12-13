@@ -620,7 +620,7 @@ impl FieldMap {
             }
         }
         self.growth.force = true;
-        self.bump_residue_generation();
+        self.invalidate_residue_tiles();
         Ok(stats)
     }
 }

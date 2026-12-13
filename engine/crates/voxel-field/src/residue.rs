@@ -177,6 +177,7 @@ impl FieldMap {
         tile.residue[i] = next;
         tile.touched = true;
         self.bump_residue_generation();
+        self.sync_residue_tile(key);
         self.note_residue_edit(x, z);
         true
     }
@@ -193,6 +194,7 @@ impl FieldMap {
         tile.residue[i] = byte;
         tile.touched = true;
         self.bump_residue_generation();
+        self.sync_residue_tile(key);
         self.note_residue_edit(x, z);
         true
     }
@@ -408,6 +410,23 @@ mod tests {
         assert!(f.deposit_residue(0, 0, ResidueKind::Straw, 2));
         assert_eq!(residue_kind(f.residue(0, 0)), ResidueKind::Straw);
         assert_eq!(residue_amount(f.residue(0, 0)), 3);
+    }
+
+    #[test]
+    fn residue_tile_cache_patches_the_edited_tile() {
+        let mut f = hay_field();
+        let empty = f.residue_tiles();
+        assert!(empty.is_empty());
+        assert!(f.apply_tool(0, 0, AttachmentKind::Mower, 0.0));
+        let tiles = f.residue_tiles();
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(residue_kind(tiles[0].1[0]), ResidueKind::Grass);
+        assert_eq!(residue_amount(tiles[0].1[0]), 3);
+        let again = f.residue_tiles();
+        assert!(std::sync::Arc::ptr_eq(&tiles, &again));
+        assert!(f.clear_residue(0, 0));
+        assert!(f.residue_tiles().is_empty());
+        assert_eq!(f.residue_generation(), 2);
     }
 
     #[test]

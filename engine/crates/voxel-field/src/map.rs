@@ -11,6 +11,15 @@ use crate::stamp::stamp_column;
 /// Live residue bytes, one 16×16 tile of columns per entry.
 pub type ResidueTiles = std::sync::Arc<Vec<((i32, i32), [u8; TILE_COLS])>>;
 
+/// Cached residue tiles plus a key → index map so one edited tile can be
+/// patched without rescanning the farm.
+#[derive(Clone)]
+struct ResidueTileCache {
+    generation: u64,
+    tiles: ResidueTiles,
+    index: HashMap<(i32, i32), usize>,
+}
+
 /// Field cover for one XZ column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -190,7 +199,7 @@ pub struct FieldMap {
     /// Bumped whenever a residue byte changes. The render snapshot reuses
     /// the cached tile list until this moves.
     residue_gen: u64,
-    residue_tiles_cache: std::sync::Mutex<Option<(u64, ResidueTiles)>>,
+    residue_tiles_cache: std::sync::Mutex<Option<ResidueTileCache>>,
 }
 
 impl std::fmt::Debug for FieldMap {
@@ -791,35 +800,82 @@ impl FieldMap {
         self.residue_gen
     }
 
-    /// Tiles that currently hold any residue byte. Rebuilt only after a
-    /// residue edit, then shared with the renderer.
+    /// Tiles that currently hold any residue byte. A full rebuild happens
+    /// only when the cache is empty (load, or the first request). Later
+    /// residue edits patch the cached tile.
     pub fn residue_tiles(&self) -> ResidueTiles {
         let mut cache = self
             .residue_tiles_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((generation, tiles)) = cache.as_ref()
-            && *generation == self.residue_gen
+        if let Some(cache) = cache.as_ref()
+            && cache.generation == self.residue_gen
         {
-            return std::sync::Arc::clone(tiles);
+            return std::sync::Arc::clone(&cache.tiles);
         }
-        let tiles = std::sync::Arc::new(
-            self.tiles
-                .iter()
-                .filter(|(_, t)| t.residue.iter().any(|&b| b != 0))
-                .map(|(&k, t)| (k, t.residue))
-                .collect::<Vec<_>>(),
-        );
-        *cache = Some((self.residue_gen, std::sync::Arc::clone(&tiles)));
+        let mut tiles = Vec::new();
+        let mut index = HashMap::new();
+        for (&key, tile) in &self.tiles {
+            if tile.residue.iter().any(|&b| b != 0) {
+                index.insert(key, tiles.len());
+                tiles.push((key, tile.residue));
+            }
+        }
+        let tiles = std::sync::Arc::new(tiles);
+        *cache = Some(ResidueTileCache {
+            generation: self.residue_gen,
+            tiles: std::sync::Arc::clone(&tiles),
+            index,
+        });
         tiles
     }
 
     pub(crate) fn bump_residue_generation(&mut self) {
         self.residue_gen = self.residue_gen.wrapping_add(1);
+    }
+
+    /// Drop the tile snapshot after a bulk residue load. The next
+    /// [`Self::residue_tiles`] rebuilds it once.
+    pub(crate) fn invalidate_residue_tiles(&mut self) {
+        self.bump_residue_generation();
         self.residue_tiles_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
+    }
+
+    /// Patch one tile in the live snapshot. No-op when nothing has asked
+    /// for the snapshot yet; the next request rebuilds from the tiles.
+    pub(crate) fn sync_residue_tile(&mut self, key: (i32, i32)) {
+        let Some(tile) = self.tiles.get(&key) else {
+            return;
+        };
+        let residue = tile.residue;
+        let any = residue.iter().any(|&b| b != 0);
+        let mut cache = self
+            .residue_tiles_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(cache) = cache.as_mut() else {
+            return;
+        };
+        let tiles = std::sync::Arc::make_mut(&mut cache.tiles);
+        match cache.index.get(&key).copied() {
+            Some(i) if any => tiles[i].1 = residue,
+            Some(i) => {
+                tiles.swap_remove(i);
+                cache.index.remove(&key);
+                if i < tiles.len() {
+                    cache.index.insert(tiles[i].0, i);
+                }
+            }
+            None if any => {
+                cache.index.insert(key, tiles.len());
+                tiles.push((key, residue));
+            }
+            None => {}
+        }
+        cache.generation = self.residue_gen;
     }
 
     /// Snapshot of residue bytes for the resident skip grid.
