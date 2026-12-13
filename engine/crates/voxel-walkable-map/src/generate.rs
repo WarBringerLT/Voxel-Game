@@ -18,7 +18,7 @@ use voxel_bricks::{
     AIR, BRICK_VOXELS, BlockId, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos,
 };
 
-use crate::crops::{CropBlocks, CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
+use crate::crops::{CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, assign_plot};
 use crate::garage::{GarageDoorSpec, apply_garage_door};
 use crate::overview::{PlotLayout, PlotSample, build_plot_layout};
 use crate::region::{self, ClipGuard, MapRegion};
@@ -1179,26 +1179,9 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
             let along = along + (2.0 * (other as f32 * 0.013).sin()).round() as i32;
             let furrow = along.rem_euclid(7) == 0;
             c.surface = if furrow { p.dirt } else { p.soil };
-            let rim = smoothstep(0.0, 40.0, edge as f32);
-            let density = match crop {
-                CropKind::HayGrass => 0.42 + 0.2 * rim,
-                CropKind::Carrot | CropKind::Potato => 0.5 + 0.15 * rim,
-                _ => 0.55 + 0.17 * rim,
-            };
-            if !furrow && h(19) < density {
-                let look = CropLook::for_stage(crop, stage, p.crops(), h(20));
-                c.stem = look.stem;
-                c.stem_h = look.stem_h.max(1);
-                c.head = look.head;
-                c.head_h = look.head_h.max(1);
-                if look.hollow {
-                    const EDGE_FULL: i32 = 48;
-                    const STEM_COLLAR: i32 = 4;
-                    if edge > EDGE_FULL {
-                        c.hollow_below = (c.stem_h - STEM_COLLAR).max(0);
-                    }
-                }
-            }
+            // Plants are stamped later from [`PlantRecipe`], spaced so the
+            // soil stays visible. The ground pass only paints the seedbed.
+            let _ = (crop, stage, edge);
         }
     }
     c
@@ -2146,6 +2129,76 @@ fn put_leaf(world: &mut BrickMap, x: i32, y: i32, z: i32, id: BlockId) {
     region::set(world, pos, id);
 }
 
+/// Stamp spaced crop plants. Each site grows one [`PlantRecipe`]: stem,
+/// leaves and a head or root hint, with soil left visible between plants.
+fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
+    let blocks = p.crops();
+    for &[x0, z0, x1, z1] in region.rects() {
+        // Origins can sit one pitch outside the written rect and still
+        // drop a leaf inside it, so the scan starts a little early.
+        let pad = 12;
+        for z in (z0 - pad)..(z1 + pad) {
+            for x in (x0 - pad)..(x1 + pad) {
+                let Surface::Plot {
+                    crop, stage, edge, ..
+                } = f.surface(x, z)
+                else {
+                    continue;
+                };
+                let spacing = PlantRecipe::spacing(crop);
+                if !plant_site(x, z, spacing) {
+                    continue;
+                }
+                let wobble = hash01(x, 4, z, 80);
+                let face = (hash01(x, 5, z, 81) * 4.0) as u32;
+                let recipe = PlantRecipe::build(crop, stage, blocks, wobble, face);
+                let cx = x.div_euclid(recipe.spacing.max(2));
+                let cz = z.div_euclid(recipe.spacing.max(2));
+                if hash01(cx, 2, cz, 73) >= recipe.density {
+                    continue;
+                }
+                let hollow = recipe.hollow && edge > 48;
+                const COLLAR: i32 = 4;
+                for cube in &recipe.cubes[..recipe.len as usize] {
+                    let dy = i32::from(cube.dy);
+                    // Deep inside a tall field, omit the buried stem so rays
+                    // skip empty mid bricks. The collar and head stay.
+                    if hollow
+                        && cube.dx == 0
+                        && cube.dz == 0
+                        && dy <= (recipe.stem_h - COLLAR).max(0)
+                    {
+                        continue;
+                    }
+                    if i32::from(cube.dx).abs().max(i32::from(cube.dz).abs()) > recipe.spacing {
+                        continue;
+                    }
+                    let px = x + i32::from(cube.dx);
+                    let pz = z + i32::from(cube.dz);
+                    if !matches!(f.surface(px, pz), Surface::Plot { .. }) {
+                        continue;
+                    }
+                    let py_ground = f.ground_top(px, pz);
+                    let pos = VoxelPos::new(px, py_ground + dy, pz);
+                    if world.get(pos) == AIR {
+                        region::set(world, pos, cube.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// True when `(x, z)` is the jittered origin of a planted pitch cell.
+fn plant_site(x: i32, z: i32, spacing: i32) -> bool {
+    let spacing = spacing.max(2);
+    let cx = x.div_euclid(spacing);
+    let cz = z.div_euclid(spacing);
+    let ox = cx * spacing + (hash01(cx, 0, cz, 71) * spacing as f32) as i32;
+    let oz = cz * spacing + (hash01(cx, 1, cz, 72) * spacing as f32) as i32;
+    x == ox && z == oz
+}
+
 /// Minecraft-like wildflowers: varied stem, a small bloom, a visible center,
 /// and one or two leaves. Sparse enough to scatter on the 3060.
 fn plant_flowers(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
@@ -2585,6 +2638,7 @@ fn build_region(
     progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
     plant_bushes(&mut world, &f, &p);
+    plant_crops(&mut world, &f, &p, &region);
     plant_flowers(&mut world, &f, &p, &region);
     scatter_verge_pebbles(&mut world, &f, &p, &region);
     place_yard_woodpile(&mut world, &p, y0);
@@ -2654,14 +2708,19 @@ fn build_region(
             let mut found = VoxelPos::new(spawn_x, spawn_y + 4, spawn_z + 200);
             'crop: for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(16) {
                 for x in (X0 + BORDER..X0 + MAP_W - BORDER).step_by(16) {
-                    if let Surface::Plot { stage, .. } = f.surface(x, z) {
+                    if matches!(f.surface(x, z), Surface::Plot { .. }) {
                         let top = f.ground_top(x, z);
-                        let y = top + 3;
-                        let id = world.get(VoxelPos::new(x, y, z));
-                        if id != AIR {
-                            found = VoxelPos::new(x, y, z);
-                            let _ = stage;
-                            break 'crop;
+                        // Spaced plants leave gaps, so search a small patch.
+                        for dz in 0..8 {
+                            for dx in 0..8 {
+                                for y in (top + 1)..=(top + 36) {
+                                    let id = world.get(VoxelPos::new(x + dx, y, z + dz));
+                                    if id != AIR {
+                                        found = VoxelPos::new(x + dx, y, z + dz);
+                                        break 'crop;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -191,6 +191,17 @@ pub fn fill_hollow_stalk(world: &mut BrickMap, palette: &CropPalette, x: i32, z:
     let Some((y1, stalk)) = lowest else {
         return 0;
     };
+    // A leaf or petal hanging over bare soil is not a hollow stalk.
+    // Filling those gaps would turn the leaf into a pillar.
+    let mut crop_cubes = 0;
+    for y in y1..=(top + 48) {
+        if palette.is_crop(world.get(VoxelPos::new(x, y, z))) {
+            crop_cubes += 1;
+        }
+    }
+    if crop_cubes < 4 {
+        return 0;
+    }
     for y in (top + 1)..y1 {
         world.set(VoxelPos::new(x, y, z), stalk);
     }

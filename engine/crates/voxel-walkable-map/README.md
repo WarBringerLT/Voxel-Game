@@ -55,7 +55,7 @@ Map **11968 × 8000** cubes ≈ **304 × 203 m**, origin at the centre, +Z north
 
 Terrain: long, low swells and dips (walkable everywhere); flattened under roads, the yard, the pads and the starter fields.
 
-Crops: `CropKind` × `GrowthStage` (`crops.rs`). `assign_plot(plot_id, seed)` gives each plot a crop and stage; New Game uses a clock seed, Continue seed 0. `meta.plot_crops` lists every plot's roll. The field overlay (`voxel-field`) reads the crop back from the cubes.
+Crops: `CropKind` × `GrowthStage` (`crops.rs`). `assign_plot(plot_id, seed)` gives each plot a crop and stage; New Game uses a clock seed, Continue seed 0. `meta.plot_crops` lists every plot's roll. Each plant is a `PlantRecipe`: spaced sites, a stem, and the leaves, head or root that make the crop readable. Soil stays visible between plants. The field overlay (`voxel-field`) reads the crop back from the cubes.
 
 Flora (grass tufts, flowers, crops, leaves) is **not solid for movement** (the map's `SolidTable` clears those ids) — the player walks through wheat and long grass; ground, trunks and buildings are solid.
 
