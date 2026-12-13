@@ -521,3 +521,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - HUD: time and `1 Jun 2026 · Summer` top right. Launch args `--time HH:MM`, `--date YYYY-MM-DD`, `--time-scale X` (never saved; shot tours freeze the clock unless `--time-scale` is given).
 - Checked on software Vulkan with `--test-map` captures at 05:30, 08:00, 12:00, 18:10, 19:30, 21:00, 21:40 and 02:00 (full farm cache was stale, and regenerating it ran out of memory on the shared runner). **Not yet seen on the 3060 PC.**
 - Branch: `claude/game-clock`
+
+## 2026-12-13 — Field edges no longer show the crop's hollow inside
+
+- Owner report: a field by a road looked like a cut-open cross-section from 10–40 m, "sometimes". Cause 1: the tutorial fields measured their hollow-interior rim to their rectangles, but the driveway crosses both, so the road-side edge was hollow and you saw under the canopy (the reddish "strip"). Tutorial `edge` now also measures to roads / tracks / yards like other plots; generator version 18. Cause 2: swapped `select()` arguments in the shader's `select_lod_near` made rings go 1× → 4× → 1× at 10–20 m instead of 2×. Details: `docs/research/FAR_LOD.md` "Field edges".
+- Tests: `hollow_crop_interior_is_never_near_open_ground` (generator), `voxel-march/tests/shader_lod_rings.rs` (WGSL rings vs CPU rings in a compute pass).
+- `--lod-shots` views `field_edge_side`, `field_edge_face`, `field_edge_road`, `field_edge_rise` (game README).
+- Branch: `claude/field-edge-fix`

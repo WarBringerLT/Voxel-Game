@@ -284,6 +284,12 @@ const TRACK_HALF: u8 = 70;
 const RUT_DEPTH: i32 = 3;
 /// Grass / wildflower strip between a plot and its road, track or hedge.
 const MARGIN: i32 = 60;
+/// Tall crops keep full stalks this many cubes in from a plot's visible
+/// edge; deeper in only the head and a [`STEM_COLLAR`] stand (the hollow
+/// interior is never seen from outside the field).
+const EDGE_FULL: i32 = 48;
+/// Stem cubes kept under the head of a hollow interior column.
+const STEM_COLLAR: i32 = 4;
 
 /// Original 117 × 78 m farm span; the road curves that use this factor stay
 /// at the previous farm's world positions. The 30% larger envelope adds land
@@ -438,13 +444,16 @@ fn tutorial_margin(x: i32, z: i32) -> bool {
     })
 }
 
+/// Cubes outside the nearest tutorial rectangle, measured the same way as
+/// [`tutorial_margin`] (square corners), so a plot's `edge` reaches 0 just
+/// where that margin starts.
 fn tutorial_outside(x: i32, z: i32) -> f32 {
     TUTORIAL_FIELDS
         .iter()
         .map(|&(x0, x1, z0, z1, _)| {
-            let dx = (x0 - x).max(x - x1 + 1).max(0) as f32;
-            let dz = (z0 - z).max(z - z1 + 1).max(0) as f32;
-            (dx * dx + dz * dz).sqrt()
+            let dx = (x0 - x).max(x - x1 + 1).max(0);
+            let dz = (z0 - z).max(z - z1 + 1).max(0);
+            dx.max(dz) as f32
         })
         .fold(f32::MAX, f32::min)
 }
@@ -898,8 +907,29 @@ impl Fields {
         if SILO_PAD.contains(x, z) || INTAKE_PAD.contains(x, z) || on_shop_pad(x, z) {
             return Surface::Hub;
         }
+        // Cubes to the nearest road verge, track, yard, pad or woodland: the
+        // ground that wins over a plot in the checks above.
+        let open = (ew.min(ns) as i32 - (ROAD_HALF + VERGE) as i32)
+            .min(drive as i32 - (DRIVE_HALF + VERGE) as i32)
+            .min(track as i32 - TRACK_HALF as i32)
+            .min(Self::border(x, z))
+            .min(FARMYARD.outside(x, z) as i32)
+            .min(MACHINERY_PARK.outside(x, z) as i32)
+            .min(COMMERCIAL.outside(x, z) as i32)
+            .min(SILO_PAD.outside(x, z) as i32)
+            .min(INTAKE_PAD.outside(x, z) as i32)
+            .min(shop_outside(x, z) as i32);
         if let Some((x0, x1, z0, z1, plot_id)) = tutorial_field_at(x, z) {
-            let edge = (x - x0).min(x1 - 1 - x).min(z - z0).min(z1 - 1 - z);
+            // The driveway runs over both tutorial rectangles, so their
+            // visible edge is the verge, not the rectangle: measure to
+            // whichever is nearer. (Measuring to the rectangle alone left
+            // the hollow crop interior open to the road; see FAR_LOD.md
+            // "Field edges".)
+            let edge = (x - x0)
+                .min(x1 - 1 - x)
+                .min(z - z0)
+                .min(z1 - 1 - z)
+                .min(open);
             return Surface::Plot {
                 crop: CropKind::HayGrass,
                 stage: GrowthStage::Ripe,
@@ -911,18 +941,7 @@ impl Fields {
         if tutorial_margin(x, z) {
             return Surface::Margin;
         }
-        let edge = (ew.min(ns) as i32 - (ROAD_HALF + VERGE) as i32)
-            .min(drive as i32 - (DRIVE_HALF + VERGE) as i32)
-            .min(track as i32 - TRACK_HALF as i32)
-            .min(Self::border(x, z))
-            .min(FARMYARD.outside(x, z) as i32)
-            .min(MACHINERY_PARK.outside(x, z) as i32)
-            .min(COMMERCIAL.outside(x, z) as i32)
-            .min(SILO_PAD.outside(x, z) as i32)
-            .min(INTAKE_PAD.outside(x, z) as i32)
-            .min(tutorial_outside(x, z) as i32)
-            .min(shop_outside(x, z) as i32)
-            - MARGIN;
+        let edge = open.min(tutorial_outside(x, z) as i32) - MARGIN;
         if edge < 0 {
             return Surface::Margin;
         }
@@ -1191,12 +1210,8 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
                 c.stem_h = look.stem_h.max(1);
                 c.head = look.head;
                 c.head_h = look.head_h.max(1);
-                if look.hollow {
-                    const EDGE_FULL: i32 = 48;
-                    const STEM_COLLAR: i32 = 4;
-                    if edge > EDGE_FULL {
-                        c.hollow_below = (c.stem_h - STEM_COLLAR).max(0);
-                    }
+                if look.hollow && edge > EDGE_FULL {
+                    c.hollow_below = (c.stem_h - STEM_COLLAR).max(0);
                 }
             }
         }
@@ -2811,6 +2826,61 @@ mod tests {
         assert!(pairs > 10_000);
         // The stock layout does have line extensions across fields.
         assert!(joined > 0, "no split fields were joined");
+    }
+
+    /// A plot column deep enough to be hollow (`edge > EDGE_FULL`) must have
+    /// field all round it: any road, verge, track, yard or margin close by
+    /// would look under the canopy into the empty interior. The driveway
+    /// crosses both tutorial rectangles, which once broke this.
+    #[test]
+    fn hollow_crop_interior_is_never_near_open_ground() {
+        let f = Fields::build(0);
+        // Chamfer distances run up to ~8 % long on diagonals: probe a bit
+        // inside EDGE_FULL so the bound holds for every direction.
+        let reach = EDGE_FULL * 7 / 8;
+        let dirs = [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (5, 5),
+            (5, -5),
+            (-5, 5),
+            (-5, -5),
+        ];
+        let mut deep = 0;
+        let mut tutorial = 0;
+        let step = 12;
+        for z in (Z0 + BORDER..Z0 + MAP_D - BORDER).step_by(step) {
+            for x in (X0 + BORDER..X0 + MAP_W - BORDER).step_by(step) {
+                let Surface::Plot { edge, .. } = f.surface(x, z) else {
+                    continue;
+                };
+                if edge <= EDGE_FULL {
+                    continue;
+                }
+                deep += 1;
+                tutorial += usize::from(tutorial_field_at(x, z).is_some());
+                for (dx, dz) in dirs {
+                    let len = ((dx * dx + dz * dz) as f32).sqrt();
+                    for r in [reach / 3, 2 * reach / 3, reach] {
+                        let k = r as f32 / len;
+                        let (qx, qz) = (
+                            x + (dx as f32 * k).round() as i32,
+                            z + (dz as f32 * k).round() as i32,
+                        );
+                        assert!(
+                            matches!(f.surface(qx, qz), Surface::Plot { .. }),
+                            "hollow interior at ({x}, {z}) (edge {edge}) is {r} cubes \
+                             from open ground at ({qx}, {qz}): {:?}",
+                            f.surface(qx, qz)
+                        );
+                    }
+                }
+            }
+        }
+        assert!(deep > 10_000, "only {deep} deep plot samples");
+        assert!(tutorial > 100, "only {tutorial} deep tutorial samples");
     }
 
     #[test]
