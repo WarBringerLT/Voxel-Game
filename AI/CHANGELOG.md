@@ -603,3 +603,8 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Owner report: 100+ FPS walking, 10–20 FPS driving fast. Each ~10 m window step sent every removal (~100 k bricks) in one batch and adds at 10 k bricks / tick, all applied on the render thread. `BrickStreamer::take_batch` now drains removals under 4× the add budget (adds wait until removals are done, so the resident set never overshoots), skips removals whose column is back in the window, and builds brick records on up to 8 threads. `STREAM_BRICKS_PER_TICK` 10 k → 6 k. While driving, the window centre leads the tractor by 1.5 s of travel (`STREAM_LEAD_SECONDS`).
 - Not measured on the 3060 yet; F3 overlay upload numbers while driving will confirm.
+
+## 2026-12-13 — Plough rear tyre rolls on a fixed fork
+
+- The plough's depth / transport wheel was one part, so the castor fork, crown and king-pin post spun with the tyre. The fork is now a child of the beam (castor + lift unchanged) and only the tyre, rim and hub roll.
+- Crop looks, jump and the compass are unchanged.
