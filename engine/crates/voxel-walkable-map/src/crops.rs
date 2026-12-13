@@ -137,7 +137,35 @@ pub struct CropLook {
     pub head_h: i32,
     /// Hollow the stem under the head on tall ripe crops (march cost).
     pub hollow: bool,
+    /// Leaf / joint cube set into the stem every [`Self::node_every`] cubes
+    /// so a column reads as a plant, not a stick (0 = plain stem).
+    pub node: u16,
+    pub node_every: i32,
 }
+
+impl CropLook {
+    /// Block of stem cube `y` (1 = on the soil).
+    pub fn stem_at(&self, y: i32) -> u16 {
+        if self.node != 0 && self.node_every > 1 && y > 2 && y % self.node_every == 0 {
+            self.node
+        } else {
+            self.stem
+        }
+    }
+}
+
+/// Crop heights are authored as numbers below and stretched by this much
+/// (owner, 2026-12-13: growing crops read too low, +30 %).
+pub const CROP_HEIGHT_PERCENT: i32 = 130;
+
+/// `h` cubes of authored crop height, stretched by [`CROP_HEIGHT_PERCENT`].
+pub const fn taller(h: i32) -> i32 {
+    (h * CROP_HEIGHT_PERCENT + 50) / 100
+}
+
+/// Highest crop cube above the soil (any stage, look or recipe). Field code
+/// scans this far up a column to find / clear a plant.
+pub const MAX_FLORA_HEIGHT: i32 = 128;
 
 /// Most cubes one plant recipe may hold (stem, leaves, head).
 pub const MAX_PLANT_CUBES: usize = 1400;
@@ -270,7 +298,7 @@ impl PlantRecipe {
         let s = stage.index();
         // Standing eye is 1.6 m, 62.99 inch-cubes. Mature and ripe stalks
         // start just above that eye and stay taller when the height wobbles.
-        let h = [8, 20, 66, 72][s as usize] + extra(if s >= 2 { 4 } else { 3 });
+        let h = taller([8, 20, 66, 72][s as usize]) + extra(if s >= 2 { 4 } else { 3 });
         self.stem_column(h, b.sunflower_stem, face);
         self.hollow = s >= 2 && h >= 16;
         // A slightly thicker foot, like the reference stalk.
@@ -325,6 +353,7 @@ impl PlantRecipe {
 
     /// One broad leaf out to `reach` cubes, drooping at the tip.
     fn sun_leaf(&mut self, side: i8, y: i32, reach: i8, id: u16, face: u32) {
+        let y = taller(y);
         if y < 3 {
             return;
         }
@@ -364,7 +393,7 @@ impl PlantRecipe {
 
     fn potato(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
         let s = stage.index();
-        let h = [3, 6, 9, 11][s as usize] + extra(3);
+        let h = taller([3, 6, 9, 11][s as usize]) + extra(3);
         self.stem = b.potato_leaf;
         self.stem_h = h;
         self.hollow = false;
@@ -392,12 +421,12 @@ impl PlantRecipe {
     fn wheat(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
         let s = stage.index();
         // Wide height spread so some stalks stick out of the stand.
-        let h = [4, 11, 20, 26][s as usize] + extra(if s >= 2 { 10 } else { 4 });
+        let h = taller([4, 11, 20, 26][s as usize]) + extra(if s >= 2 { 10 } else { 4 });
         let stem = if s < 2 { b.wheat_young } else { b.wheat_stem };
         self.stem_column(h, stem, face);
         self.hollow = s >= 2 && h >= 16;
         let head = if s >= 3 { b.wheat_ripe } else { b.wheat_young };
-        let ear = [1, 2, 3, 5][s as usize];
+        let ear = taller([1, 2, 3, 5][s as usize]);
         for i in 1..=ear {
             self.push(0, h + i, 0, head, face);
         }
@@ -412,7 +441,7 @@ impl PlantRecipe {
 
     fn hay(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
         let s = stage.index();
-        let base = [3, 7, 12, 16][s as usize];
+        let base = taller([3, 7, 12, 16][s as usize]);
         let stem = if s >= 3 { b.hay_ripe } else { b.hay };
         let tip = if s >= 2 { b.hay_ripe } else { b.hay };
         self.stem = stem;
@@ -438,7 +467,7 @@ impl PlantRecipe {
 
     fn carrot(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
         let s = stage.index();
-        let h = [2, 5, 8, 10][s as usize] + extra(3);
+        let h = taller([2, 5, 8, 10][s as usize]) + extra(3);
         self.stem = b.carrot_leaf;
         self.stem_h = h;
         self.hollow = false;
@@ -467,7 +496,7 @@ impl PlantRecipe {
 
     fn cane(&mut self, stage: GrowthStage, b: CropBlocks, extra: impl Fn(i32) -> i32, face: u32) {
         let s = stage.index();
-        let h = [6, 14, 26, 36][s as usize] + extra(if s >= 2 { 10 } else { 4 });
+        let h = taller([6, 14, 26, 36][s as usize]) + extra(if s >= 2 { 10 } else { 4 });
         let stalk = if s >= 3 { b.cane_ripe } else { b.cane };
         self.stem = stalk;
         self.stem_h = h;
@@ -555,82 +584,93 @@ impl CropBlocks {
 }
 
 impl CropLook {
-    /// Stage look. Heights are inch cubes; ripe wheat stays ~0.8 m.
+    /// Stage look. Heights are inch cubes (stretched by [`taller`]); ripe
+    /// wheat stands ~1 m. `wobble` (0..1) spreads heights in proportion to
+    /// the crop so a stand has an uneven, natural top instead of a flat lid.
     pub fn for_stage(kind: CropKind, stage: GrowthStage, b: CropBlocks, wobble: f32) -> Self {
-        let s = stage.index();
-        let w = (wobble * 3.0) as i32;
+        let s = stage.index() as usize;
+        let wobble = wobble.clamp(0.0, 0.999);
+        // Up to ~2 cubes plus a fifth of the authored height.
+        let spread = |base: i32| (wobble * (2.0 + base as f32 * 0.2)) as i32;
+        let grown = |heights: [i32; 4]| taller(heights[s]) + spread(heights[s]);
+        let plain = |stem: u16, stem_h: i32, head: u16, head_h: i32, hollow: bool| Self {
+            stem,
+            stem_h,
+            head,
+            head_h,
+            hollow,
+            node: 0,
+            node_every: 0,
+        };
         match kind {
-            CropKind::Wheat => {
-                let stem_h = [4, 12, 22, 28][s as usize] + w;
-                let head_h = [1, 2, 4, 6][s as usize];
-                Self {
-                    stem: if s < 2 { b.wheat_young } else { b.wheat_stem },
-                    stem_h,
-                    head: if s >= 3 { b.wheat_ripe } else { b.wheat_young },
-                    head_h,
-                    hollow: s >= 2,
-                }
-            }
-            CropKind::Carrot => {
-                let leaf_h = [2, 5, 8, 10][s as usize] + w.min(2);
-                Self {
-                    stem: b.carrot_leaf,
-                    stem_h: leaf_h,
-                    head: if s >= 2 { b.carrot } else { b.carrot_leaf },
-                    head_h: if s == 0 { 1 } else { 2 },
-                    hollow: false,
-                }
-            }
-            CropKind::Potato => {
-                let leaf_h = [2, 6, 9, 11][s as usize] + w.min(2);
-                Self {
-                    stem: b.potato_leaf,
-                    stem_h: leaf_h,
-                    head: if s >= 3 { b.potato } else { b.potato_leaf },
-                    head_h: if s >= 2 { 2 } else { 1 },
-                    hollow: false,
-                }
-            }
-            CropKind::HayGrass => {
-                let h = [3, 8, 14, 18][s as usize] + w;
-                Self {
-                    stem: if s >= 3 { b.hay_ripe } else { b.hay },
-                    stem_h: h,
-                    head: if s >= 2 { b.hay_ripe } else { b.hay },
-                    head_h: 2,
-                    hollow: s >= 3,
-                }
-            }
-            CropKind::Sugarcane => {
-                let h = [6, 16, 28, 40][s as usize] + w;
-                Self {
-                    stem: if s >= 3 { b.cane_ripe } else { b.cane },
-                    stem_h: h,
-                    head: if s >= 2 { b.cane_ripe } else { b.cane },
-                    head_h: 3,
-                    hollow: s >= 2,
-                }
-            }
-            CropKind::Sunflower => {
-                let h = [8, 20, 66, 72][s as usize] + w;
-                Self {
-                    stem: b.sunflower_stem,
-                    stem_h: h,
-                    head: if s >= 2 {
-                        b.sunflower_head
-                    } else {
-                        b.sunflower_stem
-                    },
-                    head_h: if s >= 3 {
-                        25
-                    } else if s >= 2 {
-                        19
-                    } else {
-                        2
-                    },
-                    hollow: s >= 2,
-                }
-            }
+            CropKind::Wheat => Self {
+                // Green leaf joints on the golden stalk until it ripens.
+                node: if s == 2 { b.wheat_young } else { 0 },
+                node_every: 5,
+                ..plain(
+                    if s < 2 { b.wheat_young } else { b.wheat_stem },
+                    grown([4, 12, 22, 28]),
+                    if s >= 3 { b.wheat_ripe } else { b.wheat_young },
+                    taller([1, 2, 4, 6][s]),
+                    s >= 2,
+                )
+            },
+            CropKind::Carrot => plain(
+                b.carrot_leaf,
+                grown([2, 5, 8, 10]),
+                if s >= 2 { b.carrot } else { b.carrot_leaf },
+                if s == 0 { 1 } else { 2 },
+                false,
+            ),
+            CropKind::Potato => plain(
+                b.potato_leaf,
+                grown([2, 6, 9, 11]),
+                if s >= 3 { b.potato } else { b.potato_leaf },
+                if s >= 2 { 2 } else { 1 },
+                false,
+            ),
+            CropKind::HayGrass => Self {
+                // Seed heads dotted up the blade once the grass is grown.
+                node: if s >= 2 { b.hay_ripe } else { 0 },
+                node_every: 4,
+                ..plain(
+                    if s >= 3 { b.hay_ripe } else { b.hay },
+                    grown([3, 8, 14, 18]),
+                    if s >= 2 { b.hay_ripe } else { b.hay },
+                    taller(2),
+                    s >= 3,
+                )
+            },
+            CropKind::Sugarcane => Self {
+                // Green joints on the pale ripe cane, like the stock plants.
+                node: if s >= 3 { b.cane } else { 0 },
+                node_every: 6,
+                ..plain(
+                    if s >= 3 { b.cane_ripe } else { b.cane },
+                    grown([6, 16, 28, 40]),
+                    if s >= 2 { b.cane_ripe } else { b.cane },
+                    taller(3),
+                    s >= 2,
+                )
+            },
+            // Tallest crop: small spread so the head stays in the scan range.
+            CropKind::Sunflower => plain(
+                b.sunflower_stem,
+                taller([8, 20, 66, 72][s]) + (wobble * 3.0) as i32,
+                if s >= 2 {
+                    b.sunflower_head
+                } else {
+                    b.sunflower_stem
+                },
+                if s >= 3 {
+                    25
+                } else if s >= 2 {
+                    19
+                } else {
+                    2
+                },
+                s >= 2,
+            ),
         }
     }
 }
@@ -915,6 +955,30 @@ mod tests {
         assert!(cane.stem_h >= sprout.stem_h + 16);
         assert!(has(&cane, 39, |c| c.dx.abs() + c.dz.abs() >= 2));
         assert!(has(&cane, 40, |c| c.dx == 0 && c.dz == 0));
+    }
+
+    #[test]
+    fn crop_looks_are_taller_and_stay_in_the_flora_scan() {
+        for kind in CropKind::ALL {
+            let mut prev = 0;
+            for stage in GrowthStage::ALL {
+                let low = CropLook::for_stage(kind, stage, blocks(), 0.0);
+                let high = CropLook::for_stage(kind, stage, blocks(), 0.999);
+                assert!(low.stem_h > prev, "{} {}", kind.name(), stage.name());
+                assert!(high.stem_h >= low.stem_h);
+                assert!(
+                    high.stem_h + high.head_h <= MAX_FLORA_HEIGHT,
+                    "{} {} top {}",
+                    kind.name(),
+                    stage.name(),
+                    high.stem_h + high.head_h
+                );
+                prev = low.stem_h;
+            }
+        }
+        let ripe = CropLook::for_stage(CropKind::Wheat, GrowthStage::Ripe, blocks(), 0.0);
+        assert_eq!(ripe.stem_h, taller(28));
+        assert_eq!(taller(10), 13);
     }
 
     #[test]

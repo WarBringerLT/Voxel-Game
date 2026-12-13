@@ -376,10 +376,14 @@ fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3
                 pick = vec3<i32>(local.x + i32(firstTrailingBit(bits)), y, z);
             }
         }
-        if (count > 0u && count >= need) {
+        if (count > 0u) {
             let index = u32(pick.x) + u32(pick.z) * 8u + u32(pick.y) * 64u;
             let bid = cell_id(slot, index);
-            if (bid != 0u) {
+            // Field crops are thin stems on a pitch grid, so a layer is
+            // always sparse; they still stand (as a canopy cell, see
+            // `march_brick`) or a growing field reads as bare soil with green
+            // specks between the fine ring and the far proxy.
+            if (bid != 0u && (count >= need || is_crop_block(bid))) {
                 return vec4<f32>(vec3<f32>(base + pick), f32(bid));
             }
         }
@@ -559,6 +563,15 @@ fn march_brick(
                 let tight = cell_bounds(hdr, base, voxel, scale, i32(sample.y));
                 bmin = vec3<f32>(base) + tight.lo;
                 bsize = tight.hi - tight.lo;
+                if (scale >= 4 && is_crop_block(u32(sample.w))) {
+                    // Crop canopy: fill the cell's footprint so stems spaced a
+                    // few cubes apart read as one stand, like the far proxy
+                    // (`seen` coverage) instead of 1-cube flickering specks.
+                    bmin.x = f32(voxel.x);
+                    bmin.z = f32(voxel.z);
+                    bsize.x = f32(scale);
+                    bsize.z = f32(scale);
+                }
             }
             var entry = box_hit(origin, dir, bmin, bsize);
             if (entry.w > -0.5) {
@@ -1626,7 +1639,11 @@ fn near_surface(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> Surface {
         for (var k = 0; k < 4; k++) {
             let fine = fine_block(hit_cell - ni * k);
             if (fine != 0u) {
-                bid = fine;
+                // A crop canopy cell is mostly air: keep the crop colour
+                // rather than the soil a short probe can reach under it.
+                if (!is_crop_block(bid) || is_crop_block(fine)) {
+                    bid = fine;
+                }
                 break;
             }
         }
@@ -1687,6 +1704,12 @@ fn near_surface(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> Surface {
 fn is_ground_block(id: u32) -> bool {
     return id == 1u || id == 2u || id == 7u || id == 14u || id == 16u || id == 27u
         || id == 30u || id == 31u || id == 32u;
+}
+
+/// Field crop cubes (`crop_*` rows in `assets/blocks.toml`): thin stems
+/// that coarse LOD rings draw as a canopy instead of dropping.
+fn is_crop_block(id: u32) -> bool {
+    return id == 12u || id == 13u || id == 20u || (id >= 33u && id <= 42u) || id == 51u;
 }
 
 /// Block id of one fine cube (0 when air / not resident).

@@ -5,6 +5,7 @@
 //! misclick does not purchase. Prices are placeholders until a balance pass.
 
 use std::fs;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use voxel_engine::app::StepContext;
@@ -69,7 +70,7 @@ impl ShopKind {
     pub fn items(self) -> &'static [ShopItem] {
         match self {
             Self::Seeds => SEED_ITEMS,
-            Self::Tractors => TRACTOR_ITEMS,
+            Self::Tractors => TRACTOR_ITEMS.as_slice(),
             Self::Attachments => ATTACH_ITEMS,
         }
     }
@@ -137,32 +138,22 @@ const SEED_ITEMS: &[ShopItem] = &[
     },
 ];
 
-const TRACTOR_ITEMS: &[ShopItem] = &[
-    ShopItem {
-        name: "Mid tractor",
-        detail: "The farm's current tractor look",
-        price_pence: 1_200_000,
-        grant: Grant::Tractor(TractorKind::Mid),
-    },
-    ShopItem {
-        name: "Utility tractor",
-        detail: "Compact yard tractor, same paint",
-        price_pence: 850_000,
-        grant: Grant::Tractor(TractorKind::Utility),
-    },
-    ShopItem {
-        name: "Mower tractor",
-        detail: "Front three-point for the grass mower",
-        price_pence: 920_000,
-        grant: Grant::Tractor(TractorKind::Mower),
-    },
-    ShopItem {
-        name: "Field tractor",
-        detail: "Longer field tractor, same family",
-        price_pence: 2_200_000,
-        grant: Grant::Tractor(TractorKind::Field),
-    },
-];
+/// Tractor stand stock, straight from the vehicle catalog: a new
+/// `TractorKind` shows up here with its own name, blurb and price.
+static TRACTOR_ITEMS: LazyLock<Vec<ShopItem>> = LazyLock::new(|| {
+    TractorKind::ALL
+        .iter()
+        .map(|&kind| {
+            let def = voxel_vehicle::tractor_def(kind);
+            ShopItem {
+                name: def.name,
+                detail: def.blurb,
+                price_pence: def.price_pence,
+                grant: Grant::Tractor(kind),
+            }
+        })
+        .collect()
+});
 
 const ATTACH_ITEMS: &[ShopItem] = &[
     ShopItem {
@@ -739,7 +730,7 @@ mod tests {
     #[test]
     fn catalogs_cover_the_three_shops() {
         assert_eq!(ShopKind::Seeds.items().len(), 7);
-        assert_eq!(ShopKind::Tractors.items().len(), 4);
+        assert_eq!(ShopKind::Tractors.items().len(), TractorKind::ALL.len());
         assert_eq!(ShopKind::Attachments.items().len(), 6);
         for kind in [ShopKind::Seeds, ShopKind::Tractors, ShopKind::Attachments] {
             assert!(!kind.title().is_empty());

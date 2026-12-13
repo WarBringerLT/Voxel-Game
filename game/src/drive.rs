@@ -14,7 +14,7 @@ use voxel_engine::app::StepContext;
 use voxel_march::CameraSnapshot;
 use voxel_player::{PlayerController, SolidWorld};
 use voxel_vehicle::{
-    DriveInput, DriveSpec, VehicleState, WithVehicles, YawBox, tractor_spec, vehicle_boxes,
+    DriveInput, DriveSpec, TractorKind, VehicleState, WithVehicles, YawBox, spec_of, vehicle_boxes,
 };
 use voxel_walkable_map::SpawnPose;
 
@@ -32,6 +32,8 @@ pub enum VehicleCamera {
 /// The tractor and who is driving it.
 #[derive(Debug, Clone)]
 pub struct Tractor {
+    /// Catalog model being driven (mesh, hitch points, handling).
+    pub kind: TractorKind,
     pub spec: DriveSpec,
     pub state: VehicleState,
     pub occupied: bool,
@@ -61,10 +63,17 @@ pub struct VehicleHud {
 
 impl Tractor {
     pub fn new(spawn: SpawnPose) -> Self {
-        let spec = tractor_spec();
+        let spec = spec_of(TractorKind::Mid);
+        let state = VehicleState::parked(&spec, spawn.position_voxels, spawn.yaw_radians);
+        Self::with_kind(TractorKind::Mid, state)
+    }
+
+    /// A drivable tractor of `kind` in `state` (nobody in it).
+    pub fn with_kind(kind: TractorKind, state: VehicleState) -> Self {
         Self {
-            state: VehicleState::parked(&spec, spawn.position_voxels, spawn.yaw_radians),
-            spec,
+            kind,
+            spec: spec_of(kind),
+            state,
             occupied: false,
             camera: VehicleCamera::Cab,
             look_yaw: 0.0,
@@ -91,7 +100,10 @@ impl Tractor {
         self.occupied = true;
         self.look_yaw = 0.0;
         self.look_pitch = -0.08;
-        log::info!("entered the tractor (F exits, E engine, V camera)");
+        log::info!(
+            "entered the {} (F exits, E engine, V camera)",
+            self.kind.name()
+        );
     }
 
     /// Gets out on the driver's side (or the other side / behind when that

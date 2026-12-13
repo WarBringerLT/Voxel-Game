@@ -2,6 +2,7 @@
 
 use voxel_blocks::AIR;
 use voxel_bricks::{BrickMap, VoxelPos};
+use voxel_walkable_map::MAX_FLORA_HEIGHT;
 
 use crate::crop::CropPalette;
 use crate::map::{Cover, FieldCell, hash01, surface_id};
@@ -159,7 +160,7 @@ pub(crate) fn strip_worked_raise(
 }
 
 pub(crate) fn clear_flora(world: &mut BrickMap, palette: &CropPalette, x: i32, z: i32, top: i32) {
-    for y in (top + 1)..=(top + 48) {
+    for y in (top + 1)..=(top + MAX_FLORA_HEIGHT) {
         let id = world.get(VoxelPos::new(x, y, z));
         if id == AIR {
             continue;
@@ -179,7 +180,7 @@ pub fn fill_hollow_stalk(world: &mut BrickMap, palette: &CropPalette, x: i32, z:
         return 0;
     };
     let mut lowest = None;
-    for y in (top + 1)..=(top + 48) {
+    for y in (top + 1)..=(top + MAX_FLORA_HEIGHT) {
         let id = world.get(VoxelPos::new(x, y, z));
         if id != AIR {
             if palette.is_crop(id) {
@@ -194,7 +195,7 @@ pub fn fill_hollow_stalk(world: &mut BrickMap, palette: &CropPalette, x: i32, z:
     // A leaf or petal hanging over bare soil is not a hollow stalk.
     // Filling those gaps would turn the leaf into a pillar.
     let mut crop_cubes = 0;
-    for y in y1..=(top + 48) {
+    for y in y1..=(top + MAX_FLORA_HEIGHT) {
         if palette.is_crop(world.get(VoxelPos::new(x, y, z))) {
             crop_cubes += 1;
         }

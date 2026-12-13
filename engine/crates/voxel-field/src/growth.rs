@@ -21,7 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use voxel_blocks::AIR;
 use voxel_bricks::{BrickMap, VoxelPos};
 use voxel_time::GameClock;
-use voxel_walkable_map::{CropLook, GrowthStage};
+use voxel_walkable_map::{CropLook, GrowthStage, MAX_FLORA_HEIGHT};
 
 use crate::calendar::{CropState, calendar, month_of_day, stock_progress};
 use crate::crop::{CropKind, CropPalette};
@@ -658,7 +658,7 @@ fn plant(
         0
     };
     for y in (hollow_below + 1)..=stem_h {
-        world.set(VoxelPos::new(x, top + y, z), look.stem);
+        world.set(VoxelPos::new(x, top + y, z), look.stem_at(y));
     }
     for y in 1..=head_h {
         world.set(VoxelPos::new(x, top + stem_h + y, z), look.head);
@@ -704,7 +704,7 @@ fn restamp_plant(
         return false;
     };
     let mut has_plant = false;
-    for y in (top + 1)..=(top + 48) {
+    for y in (top + 1)..=(top + MAX_FLORA_HEIGHT) {
         let id = world.get(VoxelPos::new(x, y, z));
         if id != AIR {
             has_plant = palette.is_crop(id);
