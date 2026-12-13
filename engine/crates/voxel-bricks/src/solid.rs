@@ -160,10 +160,31 @@ blocks = [
     }
 
     #[test]
-    fn builtin_blocks_are_all_solid_today() {
-        let table = SolidTable::from_block_table(BlockTable::builtin());
-        for block in BlockTable::builtin().blocks() {
-            assert_eq!(table.is_solid(block.id), block.id != AIR, "{}", block.name);
+    fn builtin_blocks_follow_the_solid_flag() {
+        let blocks = BlockTable::builtin();
+        let table = SolidTable::from_block_table(blocks);
+        let mut saw_residue = false;
+        for block in blocks.blocks() {
+            // Air and non-solid flora, including field_residue, stay walk-through.
+            // Every other builtin block still carries SOLID.
+            let expect_solid = block.id != AIR && block.flags.contains(BlockFlags::SOLID);
+            assert_eq!(table.is_solid(block.id), expect_solid, "{}", block.name);
+            if block.name == "field_residue" {
+                saw_residue = true;
+                assert!(
+                    !block.flags.contains(BlockFlags::SOLID),
+                    "field_residue stays non-solid"
+                );
+                assert!(!table.is_solid(block.id), "field_residue stays non-solid");
+            } else if block.id != AIR {
+                assert!(
+                    block.flags.contains(BlockFlags::SOLID),
+                    "{} is not flora residue and must stay solid",
+                    block.name
+                );
+            }
         }
+        assert!(saw_residue, "builtin table includes field_residue");
+        assert!(!table.all_non_air_solid());
     }
 }
