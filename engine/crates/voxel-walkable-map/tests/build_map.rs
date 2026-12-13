@@ -258,7 +258,7 @@ fn full_farm() {
 }
 
 #[test]
-fn wheat_interior_is_hollow_under_the_head() {
+fn wheat_interior_keeps_a_solid_stalk() {
     let map = landmarks_map();
     let stem = id("crop_gold");
     let head = id("crop_wheat_ripe");
@@ -288,10 +288,9 @@ fn wheat_interior_is_hollow_under_the_head() {
                     head_ys.push(y);
                 }
             }
-            if head_ys.is_empty() && stem_ys.len() < 8 {
-                continue;
-            }
-            if head_ys.is_empty() {
+            // A head cube can sit beside the stalk. Only a column that
+            // actually holds stem cubes is a stalk.
+            if stem_ys.is_empty() || head_ys.is_empty() {
                 continue;
             }
             let head_lo = *head_ys.iter().min().unwrap();
@@ -308,37 +307,61 @@ fn wheat_interior_is_hollow_under_the_head() {
             }
         }
     }
-    // Ripe wheat may be rare for a given seed; hay / cane / sunflower also
-    // hollow. Accept any tall hollow crop interior if wheat is absent.
-    if hollow < 20 {
-        let hay = id("crop_hay_ripe");
-        let cane = id("crop_cane_ripe");
+    // Ripe wheat may be rare for a given seed. Count solid hay, cane, and
+    // sunflower stalks too. Head-only columns are ignored: wide heads sit
+    // beside the stalk.
+    if full_edge < 8 {
+        let hay = id("crop_hay");
+        let hay_ripe = id("crop_hay_ripe");
+        let cane = id("crop_cane");
+        let cane_ripe = id("crop_cane_ripe");
+        let sunflower = id("crop_sunflower_stem");
         for z in (z0..z1).step_by(19) {
             for x in (x0..x1).step_by(19) {
                 let Some(top) = map.world.max_solid_y(x, z) else {
                     continue;
                 };
-                let mut tops = 0;
-                let mut gap = 0;
-                for y in (top + 1)..(top + 48) {
+                let mut stem_ys = Vec::new();
+                for y in (top + 1)..(top + 100) {
                     let b = map.world.get(VoxelPos::new(x, y, z));
-                    if b == hay || b == cane || b == stem || b == head {
-                        tops += 1;
-                    } else if tops > 0 {
-                        gap += 1;
+                    // Ripe cane keeps green joints, so both cane ids are stalk.
+                    if b == hay
+                        || b == hay_ripe
+                        || b == cane
+                        || b == cane_ripe
+                        || b == stem
+                        || b == sunflower
+                    {
+                        stem_ys.push(y);
                     }
                 }
-                if gap >= 8 && tops >= 2 {
+                if stem_ys.len() < 2 {
+                    continue;
+                }
+                // Sunflower leaves use the stem block, but they start well
+                // above the soil. Only a rooted column is a stalk.
+                if stem_ys[0] > top + 3 {
+                    continue;
+                }
+                let lo = stem_ys[0];
+                let hi = *stem_ys.last().unwrap();
+                let missing = (hi - lo + 1) as usize - stem_ys.len();
+                if missing >= 8 {
                     hollow += 1;
+                } else if stem_ys.len() >= 12 {
+                    full_edge += 1;
                 }
             }
         }
     }
     assert!(
-        hollow >= 8,
-        "expected hollow tall-crop interiors, found {hollow}"
+        hollow < 8,
+        "spaced fields should keep solid stalks, found {hollow} hollow interiors"
     );
-    let _ = full_edge;
+    assert!(
+        full_edge >= 8,
+        "expected solid tall-crop stalks, found {full_edge}"
+    );
 }
 
 #[test]

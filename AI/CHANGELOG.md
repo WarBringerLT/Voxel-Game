@@ -539,3 +539,9 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Field plants sit on scattered sites inside each plot. Each site is a local priority maximum, so plants are offset from one another instead of sharing one pitch grid. Exclusion radii keep about the same plant count and a similar gap as the previous spacing. Crop shapes, growth stages, and sunflower stalk height stay. Jump and the compass are unchanged. Generator version 22.
 - Branch: `cursor/scattered-crop-plants-dd9c`
+
+## 2026-12-13 — Bigger sunflower heads and solid stalks
+
+- Mature sunflower heads are radius 10 and ripe heads are radius 14, about four times the old disk width. The brown seed disk scales with the head. Grown stalks stay above the standing eye. Seedling and growing heads stay small.
+- Field plants keep their full stalks. The old interior skip left floating heads and seed disks, and spaced plants made that gap easy to see through. Jump and the compass are unchanged. Generator version 23.
+- Branch: `cursor/bigger-sunflower-heads-dd9c`

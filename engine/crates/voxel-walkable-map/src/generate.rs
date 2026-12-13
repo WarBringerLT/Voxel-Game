@@ -2163,20 +2163,15 @@ fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion
                 if !(recipe.density > 0.0 && recipe.density < 1.0) {
                     continue;
                 }
-                let hollow = recipe.hollow && edge > 48;
-                const COLLAR: i32 = 4;
+                // Keep the full stalk. Skipping the stem inside a spaced field
+                // leaves floating heads and lets the view see straight through.
+                let _ = edge;
                 for cube in &recipe.cubes[..recipe.len as usize] {
                     let dy = i32::from(cube.dy);
-                    // Deep inside a tall field, omit the buried stem so rays
-                    // skip empty mid bricks. The collar and head stay.
-                    if hollow
-                        && cube.dx == 0
-                        && cube.dz == 0
-                        && dy <= (recipe.stem_h - COLLAR).max(0)
-                    {
-                        continue;
-                    }
-                    if i32::from(cube.dx).abs().max(i32::from(cube.dz).abs()) > recipe.spacing {
+                    // Sunflower heads are wider than the old pitch. Keep the
+                    // guard above that head so petals are not clipped.
+                    let reach = recipe.spacing.max(16);
+                    if i32::from(cube.dx).abs().max(i32::from(cube.dz).abs()) > reach {
                         continue;
                     }
                     let px = x + i32::from(cube.dx);
