@@ -8,6 +8,9 @@ use voxel_bricks::{BRICK_VOXELS, BrickMap, VoxelPos};
 use crate::crop::{CropKind, CropPalette};
 use crate::stamp::stamp_column;
 
+/// Live residue bytes, one 16×16 tile of columns per entry.
+pub type ResidueTiles = std::sync::Arc<Vec<((i32, i32), [u8; TILE_COLS])>>;
+
 /// Field cover for one XZ column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -157,7 +160,6 @@ fn unpack(meta: u8, ground: i16) -> Option<FieldCell> {
 }
 
 /// Sparse overlay of field columns. Missing key = not a field / unworked stock look.
-#[derive(Clone)]
 pub struct FieldMap {
     pub(crate) tiles: HashMap<(i32, i32), Box<Tile>>,
     len: usize,
@@ -185,6 +187,10 @@ pub struct FieldMap {
     pub(crate) last_residue_ms: f32,
     /// Columns converted since the particle system last drained them.
     pub(crate) work_events: Vec<crate::residue::WorkEvent>,
+    /// Bumped whenever a residue byte changes. The render snapshot reuses
+    /// the cached tile list until this moves.
+    residue_gen: u64,
+    residue_tiles_cache: std::sync::Mutex<Option<(u64, ResidueTiles)>>,
 }
 
 impl std::fmt::Debug for FieldMap {
@@ -194,6 +200,34 @@ impl std::fmt::Debug for FieldMap {
             .field("tiles", &self.tiles.len())
             .field("dirty", &self.dirty.len())
             .finish()
+    }
+}
+
+impl Clone for FieldMap {
+    fn clone(&self) -> Self {
+        let cache = self
+            .residue_tiles_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        Self {
+            tiles: self.tiles.clone(),
+            len: self.len,
+            dirty: self.dirty.clone(),
+            fill_queue: self.fill_queue.clone(),
+            filled: self.filled.clone(),
+            last_fill_tile: self.last_fill_tile,
+            seed: self.seed,
+            palette: self.palette.clone(),
+            growth: self.growth.clone(),
+            residue_dirty: self.residue_dirty.clone(),
+            residue_bricks: self.residue_bricks.clone(),
+            residue_visible: self.residue_visible,
+            last_residue_ms: self.last_residue_ms,
+            work_events: self.work_events.clone(),
+            residue_gen: self.residue_gen,
+            residue_tiles_cache: std::sync::Mutex::new(cache),
+        }
     }
 }
 
@@ -214,6 +248,8 @@ impl FieldMap {
             residue_visible: true,
             last_residue_ms: 0.0,
             work_events: Vec::new(),
+            residue_gen: 0,
+            residue_tiles_cache: std::sync::Mutex::new(None),
         }
     }
 
@@ -750,13 +786,40 @@ impl FieldMap {
         bricks.len()
     }
 
-    /// Tiles that currently hold any residue byte. Cheap to share.
-    pub fn residue_tiles(&self) -> Vec<((i32, i32), [u8; TILE_COLS])> {
-        self.tiles
-            .iter()
-            .filter(|(_, t)| t.residue.iter().any(|&b| b != 0))
-            .map(|(&k, t)| (k, t.residue))
-            .collect()
+    /// Generation of the residue plane. Changes when any residue byte changes.
+    pub fn residue_generation(&self) -> u64 {
+        self.residue_gen
+    }
+
+    /// Tiles that currently hold any residue byte. Rebuilt only after a
+    /// residue edit, then shared with the renderer.
+    pub fn residue_tiles(&self) -> ResidueTiles {
+        let mut cache = self
+            .residue_tiles_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((generation, tiles)) = cache.as_ref()
+            && *generation == self.residue_gen
+        {
+            return std::sync::Arc::clone(tiles);
+        }
+        let tiles = std::sync::Arc::new(
+            self.tiles
+                .iter()
+                .filter(|(_, t)| t.residue.iter().any(|&b| b != 0))
+                .map(|(&k, t)| (k, t.residue))
+                .collect::<Vec<_>>(),
+        );
+        *cache = Some((self.residue_gen, std::sync::Arc::clone(&tiles)));
+        tiles
+    }
+
+    pub(crate) fn bump_residue_generation(&mut self) {
+        self.residue_gen = self.residue_gen.wrapping_add(1);
+        self.residue_tiles_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
     }
 
     /// Snapshot of residue bytes for the resident skip grid.
