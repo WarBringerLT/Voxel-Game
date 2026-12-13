@@ -4,7 +4,7 @@
 
 - **`main`** tip includes the 30% larger farm, roadside shop shells, and shop buy screens (#77). This branch spaces crop plants. Barn size, farm envelope, and shop buying stay as on `main`.
 - **Memory rule:** the full farm needs several GB of RAM. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`. The 2.6 M brick GPU window streams; the larger farm does not stay fully resident on the RTX 3060.
-- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **21** (mature and ripe sunflower stalks stand just above the 1.6 m standing eye).
+- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **22** (field plants are scattered, not placed on a pitch grid).
 
 ## Read first (new agents)
 

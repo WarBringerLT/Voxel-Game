@@ -2144,21 +2144,23 @@ fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion
         for z in (z0 - pad)..(z1 + pad) {
             for x in (x0 - pad)..(x1 + pad) {
                 let Surface::Plot {
-                    crop, stage, edge, ..
+                    crop,
+                    stage,
+                    edge,
+                    plot_id,
+                    ..
                 } = f.surface(x, z)
                 else {
                     continue;
                 };
-                let spacing = PlantRecipe::spacing(crop);
-                if !plant_site(x, z, spacing) {
+                if !scattered_site(f, x, z, crop, plot_id) {
                     continue;
                 }
                 let wobble = hash01(x, 4, z, 80);
                 let face = (hash01(x, 5, z, 81) * 4.0) as u32;
                 let recipe = PlantRecipe::build(crop, stage, blocks, wobble, face);
-                let cx = x.div_euclid(recipe.spacing.max(2));
-                let cz = z.div_euclid(recipe.spacing.max(2));
-                if hash01(cx, 2, cz, 73) >= recipe.density {
+                // Scatter radii are tuned to this crop's previous plant count.
+                if !(recipe.density > 0.0 && recipe.density < 1.0) {
                     continue;
                 }
                 let hollow = recipe.hollow && edge > 48;
@@ -2193,8 +2195,68 @@ fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion
     }
 }
 
-/// True when `(x, z)` is the jittered origin of a planted pitch cell.
-fn plant_site(x: i32, z: i32, spacing: i32) -> bool {
+/// Exclusion radius in cubes. Chosen so a scattered field keeps about the
+/// same plant count, and a similar gap, as the old pitch cells.
+fn scatter_radius(crop: CropKind) -> f32 {
+    match crop {
+        CropKind::Wheat => 2.3,
+        CropKind::Carrot => 3.1,
+        CropKind::HayGrass => 3.2,
+        CropKind::Sugarcane => 4.2,
+        CropKind::Potato => 4.5,
+        CropKind::Sunflower => 6.5,
+    }
+}
+
+fn plant_priority(seed: u64, plot_id: u32, x: i32, z: i32) -> u32 {
+    let salt = 91u32 ^ (seed as u32) ^ (seed >> 32) as u32 ^ plot_id.wrapping_mul(0x9E37_79B9);
+    (hash01(x, plot_id as i32, z, salt) * 65535.0) as u32
+}
+
+/// True when `(x, z)` is a scattered plant site.
+///
+/// A site wins when no other column of the same plot, closer than the crop's
+/// exclusion radius, has a higher priority. Priorities come from the world
+/// seed, so the scatter is stable and is not locked to a pitch grid.
+fn scattered_site(f: &Fields, x: i32, z: i32, crop: CropKind, plot_id: u32) -> bool {
+    let radius = scatter_radius(crop);
+    let radius_sq = radius * radius;
+    let reach = radius.ceil() as i32;
+    let mine = plant_priority(f.seed, plot_id, x, z);
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let dist_sq = (dx * dx + dz * dz) as f32;
+            if dist_sq >= radius_sq {
+                continue;
+            }
+            let nx = x + dx;
+            let nz = z + dz;
+            let Surface::Plot {
+                plot_id: other,
+                crop: other_crop,
+                ..
+            } = f.surface(nx, nz)
+            else {
+                continue;
+            };
+            if other != plot_id || other_crop != crop {
+                continue;
+            }
+            let theirs = plant_priority(f.seed, plot_id, nx, nz);
+            if theirs > mine || (theirs == mine && (nx, nz) < (x, z)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Old one-plant-per-cell rule, kept so tests can compare plant counts.
+#[cfg(test)]
+fn jittered_cell_site(x: i32, z: i32, spacing: i32) -> bool {
     let spacing = spacing.max(2);
     let cx = x.div_euclid(spacing);
     let cz = z.div_euclid(spacing);
@@ -2874,6 +2936,86 @@ mod tests {
         assert!(pairs > 10_000);
         // The stock layout does have line extensions across fields.
         assert!(joined > 0, "no split fields were joined");
+    }
+
+    #[test]
+    fn crop_sites_are_scattered_with_similar_gaps() {
+        let f = Fields::build(0);
+        let mut origin = None;
+        'find: for z in (Z0 + 200..Z0 + MAP_D - 200).step_by(16) {
+            for x in (X0 + 200..X0 + MAP_W - 200).step_by(16) {
+                if let Surface::Plot { edge, .. } = f.surface(x, z)
+                    && edge > 48
+                {
+                    origin = Some((x, z));
+                    break 'find;
+                }
+            }
+        }
+        let (x0, z0) = origin.expect("a field interior");
+        let Surface::Plot { crop, plot_id, .. } = f.surface(x0, z0) else {
+            panic!("interior left the plot");
+        };
+        let span = 72;
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        let spacing = PlantRecipe::spacing(crop);
+        let density = PlantRecipe::density(crop);
+        for z in z0..z0 + span {
+            for x in x0..x0 + span {
+                let Surface::Plot {
+                    plot_id: here,
+                    crop: here_crop,
+                    ..
+                } = f.surface(x, z)
+                else {
+                    continue;
+                };
+                if here != plot_id || here_crop != crop {
+                    continue;
+                }
+                if jittered_cell_site(x, z, spacing) {
+                    let cx = x.div_euclid(spacing.max(2));
+                    let cz = z.div_euclid(spacing.max(2));
+                    if hash01(cx, 2, cz, 73) < density {
+                        old.push((x, z));
+                    }
+                }
+                if scattered_site(&f, x, z, crop, plot_id) {
+                    new.push((x, z));
+                }
+            }
+        }
+        assert!(old.len() > 20, "old placement too sparse: {}", old.len());
+        let ratio = new.len() as f32 / old.len() as f32;
+        assert!(
+            (0.7..1.35).contains(&ratio),
+            "scatter count {} vs old {} ratio {ratio}",
+            new.len(),
+            old.len()
+        );
+        let mut doubled = 0;
+        let mut seen = std::collections::HashSet::new();
+        for &(x, z) in &new {
+            let cell = (x.div_euclid(spacing), z.div_euclid(spacing));
+            if !seen.insert(cell) {
+                doubled += 1;
+            }
+        }
+        assert!(doubled > 0, "scattered sites still sit one per pitch cell");
+        assert_eq!(new, {
+            let mut again = Vec::new();
+            for z in z0..z0 + span {
+                for x in x0..x0 + span {
+                    if matches!(f.surface(x, z), Surface::Plot { plot_id: here, .. } if here == plot_id)
+                        && scattered_site(&f, x, z, crop, plot_id)
+                    {
+                        again.push((x, z));
+                    }
+                }
+            }
+            again
+        });
     }
 
     #[test]

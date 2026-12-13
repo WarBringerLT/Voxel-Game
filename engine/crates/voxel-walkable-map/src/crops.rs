@@ -135,7 +135,7 @@ pub struct PlantCube {
 pub struct PlantRecipe {
     /// Candidate grid pitch in cubes. Plants do not fill every ground cube.
     pub spacing: i32,
-    /// Fraction of pitch cells that grow a plant.
+    /// Previous pitch-cell keep rate. Scatter radii keep about this plant count.
     pub density: f32,
     pub cubes: [PlantCube; MAX_PLANT_CUBES],
     pub len: u8,
