@@ -143,6 +143,7 @@ struct Palette {
     cane_ripe: u16,
     sunflower_stem: u16,
     sunflower_head: u16,
+    sunflower_center: u16,
     bush: u16,
     grate: u16,
     wheat_young: u16,
@@ -188,6 +189,7 @@ impl Palette {
             cane_ripe: id("crop_cane_ripe"),
             sunflower_stem: id("crop_sunflower_stem"),
             sunflower_head: id("crop_sunflower_head"),
+            sunflower_center: id("crop_sunflower_center"),
             bush: id("bush_leaf"),
             grate: id("silo_grate"),
             wheat_young: id("crop_wheat_young"),
@@ -209,13 +211,14 @@ impl Palette {
             cane_ripe: self.cane_ripe,
             sunflower_stem: self.sunflower_stem,
             sunflower_head: self.sunflower_head,
+            sunflower_center: self.sunflower_center,
             vine: self.vine,
         }
     }
 
     /// Plants the player walks through (movement ignores them; they still
     /// render and are cuttable).
-    fn flora(&self) -> [u16; 22] {
+    fn flora(&self) -> [u16; 23] {
         [
             self.scrub,
             self.vine,
@@ -237,6 +240,7 @@ impl Palette {
             self.cane_ripe,
             self.sunflower_stem,
             self.sunflower_head,
+            self.sunflower_center,
             self.bush,
             12,
         ]

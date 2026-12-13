@@ -391,6 +391,7 @@ fn scan_reads_every_crop_block() {
         ("crop_cane_ripe", CropKind::Sugarcane),
         ("crop_sunflower_stem", CropKind::Sunflower),
         ("crop_sunflower_head", CropKind::Sunflower),
+        ("crop_sunflower_center", CropKind::Sunflower),
     ];
     let mut world = BrickMap::new();
     for (i, (name, _)) in cases.iter().enumerate() {

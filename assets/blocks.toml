@@ -13,7 +13,7 @@
 #   - Keep docs/content/BLOCKS.md in step. This fails if the two differ:
 #       cargo test --manifest-path engine/crates/voxel-blocks/Cargo.toml
 
-content_version = 2
+content_version = 3
 
 blocks = [
   { id = 0,  name = "air",              flags = [], mass_g = 0, sell_price = 0 },
@@ -67,4 +67,5 @@ blocks = [
   { id = 48, name = "fertilizer_granule", base_color = "#E2DED0", flags = ["SOLID", "REPLACEABLE"], mass_g = 1000, sell_price = 0 },
   { id = 49, name = "flower_yellow",   base_color = "#E8C43A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
   { id = 50, name = "flower_white",    base_color = "#F4F0E4", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
+  { id = 51, name = "crop_sunflower_center", base_color = "#5A3418", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 50, sell_price = 4 },
 ]

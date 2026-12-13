@@ -118,7 +118,7 @@ pub struct CropLook {
 }
 
 /// Most cubes one plant recipe may hold (stem, leaves, head).
-pub const MAX_PLANT_CUBES: usize = 64;
+pub const MAX_PLANT_CUBES: usize = 128;
 
 /// One cube of a plant, offset from the plant's soil column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,7 +198,8 @@ impl PlantRecipe {
         let s = stage.index();
         let extra = |span: i32| (wobble.clamp(0.0, 0.999) * span as f32) as i32;
         match kind {
-            CropKind::Sunflower => recipe.sunflower(stage, b, extra, face),
+            // Heads all face east, toward the sunrise, so the field reads as one stand.
+            CropKind::Sunflower => recipe.sunflower(stage, b, extra, 0),
             CropKind::Potato => recipe.potato(stage, b, extra, face),
             CropKind::Wheat => recipe.wheat(stage, b, extra, face),
             CropKind::HayGrass => recipe.hay(stage, b, extra, face),
@@ -243,36 +244,89 @@ impl PlantRecipe {
         face: u32,
     ) {
         let s = stage.index();
-        let h = [5, 12, 22, 30][s as usize] + extra(if s >= 2 { 8 } else { 3 });
+        let h = [5, 12, 22, 30][s as usize] + extra(if s >= 2 { 6 } else { 3 });
         self.stem_column(h, b.sunflower_stem, face);
         self.hollow = s >= 2 && h >= 16;
-        // Leaves: a blade out from the stem, drooping at the tip.
+        // A slightly thicker foot, like the reference stalk.
         if s >= 1 {
-            let mid = (h / 2).max(4);
-            self.leaf_blade(1, mid, 0, b.sunflower_stem, face);
-            if s >= 2 {
-                self.leaf_blade(-1, mid + 4, 0, b.sunflower_stem, face);
+            self.push(0, 1, 1, b.sunflower_stem, face);
+            self.push(0, 2, 1, b.sunflower_stem, face);
+        }
+        // Broad leaves run north–south so the east-facing head stays clear.
+        let leaf = b.sunflower_stem;
+        match s {
+            0 => {
+                self.sun_leaf(1, 3, 2, leaf, face);
+                self.sun_leaf(-1, 4, 2, leaf, face);
             }
-            if s >= 3 {
-                self.leaf_blade(0, mid - 2, 1, b.sunflower_stem, face);
+            1 => {
+                self.sun_leaf(1, 5, 3, leaf, face);
+                self.sun_leaf(-1, 7, 3, leaf, face);
+                self.sun_leaf(1, 9, 2, leaf, face);
+            }
+            2 => {
+                self.sun_leaf(1, 6, 4, leaf, face);
+                self.sun_leaf(-1, 9, 4, leaf, face);
+                self.sun_leaf(1, 13, 3, leaf, face);
+                self.sun_leaf(-1, 16, 3, leaf, face);
+            }
+            _ => {
+                self.sun_leaf(1, 7, 4, leaf, face);
+                self.sun_leaf(-1, 11, 4, leaf, face);
+                self.sun_leaf(1, 16, 4, leaf, face);
+                self.sun_leaf(-1, 20, 3, leaf, face);
+                self.sun_leaf(1, 24, 3, leaf, face);
             }
         }
-        let head = if s >= 2 {
-            b.sunflower_head
-        } else {
-            b.sunflower_stem
-        };
-        let top = h + 1;
-        self.push(0, top, 0, head, face);
-        if s >= 2 {
-            // Flower disk: a plus of petals, wider when ripe, facing the sun.
-            self.push(1, top, 0, head, face);
-            self.push(-1, top, 0, head, face);
-            self.push(0, top, 1, head, face);
-            if s >= 3 {
-                self.push(0, top, -1, head, face);
-                self.push(1, top, 1, head, face);
-                self.push(0, top + 1, 0, head, face);
+        // Head sits on the east face of the stem. The disk is in the YZ
+        // plane, so every plant looks toward +X.
+        let cy = h + 1;
+        self.push(0, cy, 0, b.sunflower_stem, face);
+        match s {
+            0 => self.push(1, cy, 0, b.sunflower_stem, face),
+            1 => {
+                // Closed yellow bud, just starting to open.
+                self.push(1, cy, 0, b.sunflower_head, face);
+                self.push(1, cy + 1, 0, b.sunflower_head, face);
+                self.push(1, cy, 1, b.sunflower_head, face);
+                self.push(1, cy, -1, b.sunflower_stem, face);
+            }
+            2 => self.sun_head(cy, 2, b.sunflower_head, b.sunflower_center, face),
+            _ => self.sun_head(cy, 3, b.sunflower_head, b.sunflower_center, face),
+        }
+    }
+
+    /// One broad leaf out to `reach` cubes, drooping at the tip.
+    fn sun_leaf(&mut self, side: i8, y: i32, reach: i8, id: u16, face: u32) {
+        if y < 3 {
+            return;
+        }
+        for i in 1..=reach {
+            self.push(0, y, side * i, id, face);
+            if i >= 2 {
+                self.push(0, y - 1, side * i, id, face);
+            }
+            if i == reach {
+                self.push(1, y - 1, side * i, id, face);
+            }
+        }
+    }
+
+    /// Round head: brown seed disk inside a yellow petal ring, facing +X.
+    fn sun_head(&mut self, cy: i32, radius: i32, petal: u16, center: u16, face: u32) {
+        let center_r = (radius - 2).max(0);
+        for dy in -radius..=radius {
+            for dz in -radius..=radius {
+                let r2 = dy * dy + dz * dz;
+                if r2 > radius * radius {
+                    continue;
+                }
+                let id = if r2 <= center_r * center_r + i32::from(radius >= 3) {
+                    center
+                } else {
+                    petal
+                };
+                self.push(1, cy + dy, dz as i8, id, face);
             }
         }
     }
@@ -441,6 +495,7 @@ pub struct CropBlocks {
     pub cane_ripe: u16,
     pub sunflower_stem: u16,
     pub sunflower_head: u16,
+    pub sunflower_center: u16,
     pub vine: u16,
 }
 
@@ -554,6 +609,7 @@ mod tests {
             cane_ripe: 40,
             sunflower_stem: 41,
             sunflower_head: 42,
+            sunflower_center: 51,
             vine: 24,
         }
     }
@@ -596,10 +652,58 @@ mod tests {
             .iter()
             .filter(|c| c.id == 42)
             .count();
-        assert!(heads >= 5, "ripe head should read as a disk, got {heads}");
+        assert!(
+            heads >= 12,
+            "ripe head should read as a petal ring, got {heads}"
+        );
+        assert!(
+            has(&ripe, 51, |c| c.dx == 1),
+            "ripe head needs a brown center"
+        );
+        let turned = PlantRecipe::build(CropKind::Sunflower, GrowthStage::Ripe, blocks(), 0.3, 2);
+        assert!(
+            turned.cubes[..turned.len as usize]
+                .iter()
+                .filter(|c| c.id == 42 || c.id == 51)
+                .all(|c| c.dx >= 1),
+            "sunflower heads face east even when the plant roll asks to turn"
+        );
+        let head_z: Vec<i8> = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dz)
+            .collect();
+        assert!(
+            head_z.iter().max() > head_z.iter().min(),
+            "ripe head should spread across the face"
+        );
         let seedling = cubes(CropKind::Sunflower, GrowthStage::Seedling, 0.2);
         assert!(seedling.stem_h < ripe.stem_h);
         assert!(!has(&seedling, 42, |_| true));
+        assert!(!has(&seedling, 51, |_| true));
+        let growing = cubes(CropKind::Sunflower, GrowthStage::Growing, 0.2);
+        assert!(has(&growing, 42, |c| c.dx >= 1));
+        let mature = cubes(CropKind::Sunflower, GrowthStage::Mature, 0.2);
+        let mature_heads = mature.cubes[..mature.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .count();
+        assert!(mature_heads > 4 && mature_heads < heads);
+        assert!(
+            ripe.len as usize > 12 && ripe.len as usize <= MAX_PLANT_CUBES,
+            "ripe sunflower recipe length {}",
+            ripe.len
+        );
+        let top = ripe.cubes[..ripe.len as usize]
+            .iter()
+            .filter(|c| c.id == 42 || c.id == 51)
+            .map(|c| c.dy)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            top > ripe.stem_h as u8 + 2,
+            "ripe head was cut off before the top petals"
+        );
     }
 
     #[test]

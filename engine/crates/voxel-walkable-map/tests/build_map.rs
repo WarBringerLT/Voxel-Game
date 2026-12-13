@@ -137,6 +137,7 @@ fn flora_is_walk_through_but_ground_is_solid() {
         "crop_carrot",
         "crop_hay",
         "crop_sunflower_head",
+        "crop_sunflower_center",
         "bush_leaf",
         "flower_red",
         "flower_blue",
