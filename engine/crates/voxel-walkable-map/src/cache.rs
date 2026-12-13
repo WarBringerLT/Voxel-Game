@@ -130,22 +130,28 @@ pub fn save_world_cache(
         (chunk.len() as u32, lz4_flex::compress_prepend_size(&raw))
     });
     put_u32(&mut out, compressed.len() as u32);
-    for (count, block) in &compressed {
-        put_u32(&mut out, *count);
-        put_block(&mut out, block);
-    }
 
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    // The compressed chunks go straight to the file instead of being
+    // appended to `out` first: on the full farm that copy (plus the
+    // buffer's doubling growth) costs GBs at the generation peak.
     let tmp = path.with_extension("tmp");
+    let mut written = out.len() as u64;
     {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
         f.write_all(&out)?;
-        f.sync_all()?;
+        for (count, block) in &compressed {
+            f.write_all(&count.to_le_bytes())?;
+            f.write_all(&(block.len() as u64).to_le_bytes())?;
+            f.write_all(block)?;
+            written += 4 + 8 + block.len() as u64;
+        }
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     }
     std::fs::rename(&tmp, path)?;
-    Ok(out.len() as u64)
+    Ok(written)
 }
 
 /// Loads a cache written by [`save_world_cache`]. `progress(0..=1)` is
