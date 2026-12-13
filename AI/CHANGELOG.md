@@ -534,3 +534,8 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Standing eye height is 1.6 m, 62.99 inch-cubes. Mature sunflower stalks are 66 cubes and ripe stalks are 72 cubes, both just above that eye. Seedling and growing stalks stay shorter. Leaves, the east-facing head, and plant spacing stay as they were. The plant height cap rose so those heads are not clipped. Jump and the compass are unchanged. Generator version 21.
 - Branch: `cursor/tall-sunflower-stalks-dd9c`
+
+## 2026-12-13 — Scattered crop plants
+
+- Field plants sit on scattered sites inside each plot. Each site is a local priority maximum, so plants are offset from one another instead of sharing one pitch grid. Exclusion radii keep about the same plant count and a similar gap as the previous spacing. Crop shapes, growth stages, and sunflower stalk height stay. Jump and the compass are unchanged. Generator version 22.
+- Branch: `cursor/scattered-crop-plants-dd9c`
