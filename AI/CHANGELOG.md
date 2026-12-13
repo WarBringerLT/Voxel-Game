@@ -521,3 +521,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - HUD: time and `1 Jun 2026 · Summer` top right. Launch args `--time HH:MM`, `--date YYYY-MM-DD`, `--time-scale X` (never saved; shot tours freeze the clock unless `--time-scale` is given).
 - Checked on software Vulkan with `--test-map` captures at 05:30, 08:00, 12:00, 18:10, 19:30, 21:00, 21:40 and 02:00 (full farm cache was stale, and regenerating it ran out of memory on the shared runner). **Not yet seen on the 3060 PC.**
 - Branch: `claude/game-clock`
+
+## 2026-12-13 — Crop calendar, seasons and growth
+
+- `assets/crops.toml` (embedded in voxel-field, `calendar.rs`): per crop best / late sowing months, harvest months, growth per calendar month (winter dormant), growth needed, ripe and withering months, HUD stage count. Wheat Sep–Oct/Mar → Jul–Aug, carrots Apr–May → Aug–Oct, potatoes Apr → Aug–Oct, grass Mar–Apr/Aug, sugarcane Mar–Apr → Oct–Nov, sunflowers Apr–May → Sep–Oct. Table and rules: `docs/architecture/CROPS_AND_SEASONS.md`. D43.
+- Seed drill refuses out-of-window sowing with a HUD notice; late months give 80 % yield. Growth is a function of the sowing and the clock's elapsed game days (time skips grow crops, date jumps and pause don't). Stage changes re-stamp tiles through `stamp_budgeted` (2 tiles per tick, nearest the player first). Ripe crops wither to 0 yield; collected hay liters follow the yield.
+- Start state: generator clamps plot stages to plausible 1 Jun looks (generator version 18); stock fields get matching sowings so they look as generated and grow on.
+- Save: `fields.bin` beside `clock.json` (changed tiles: covers, crops, sowings), written with the clock.
+- Field HUD: stage n of m and %, "Ready in N days" / "Ready to harvest" / "Withered", yield %. Seed shop: 12-month sow / harvest strip with the current month and "Sow now".
+- `--skip-days N` launch arg (test only).
+- Branch: `claude/seasons-crops`

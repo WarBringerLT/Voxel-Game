@@ -8,14 +8,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod calendar;
 mod crop;
 mod drive;
+mod growth;
 mod map;
 mod stamp;
 mod work;
 
+pub use calendar::{CropCalendar, CropState, SowWindow, calendar, calendars};
 pub use crop::{CropKind, CropPalette, ResidueRecipe};
 pub use drive::{DirtKick, DriveDirt, TyreResponse, kick_drive_dirt, tyre_response_for};
+pub use growth::{CropStatus, FieldLoadStats, GrowthNow, SAME_SOWING_DAYS, Sowing};
 pub use map::{Cover, FieldCell, FieldMap, ScanStats, StampBudget, StampStats, surface_id};
 pub use stamp::{FURROW_WIDTH, SEED_ROW_SPACING, cover_surface, support_y};
 pub use work::{AttachmentKind, AttachmentSpec, DrivePose, WorkReport};

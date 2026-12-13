@@ -455,7 +455,7 @@ pub fn draw_compass(
 pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_hud::FieldHud) {
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
     let w = 250.0 * k;
-    let h = 108.0 * k;
+    let h = 130.0 * k;
     let x = 18.0 * k;
     let y = 142.0 * k;
     ui.rect(x, y, w, h, PANEL);
@@ -466,22 +466,19 @@ pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_
         "Not fertilized"
     };
     let rows = [
-        format!("Stage     {}", field.stage),
-        fert.to_string(),
-        format!("Grow      {}", field.eta),
+        (format!("Stage     {}", field.stage), INK),
+        (field.eta.clone(), if field.ready { GREEN } else { INK }),
+        (format!("Yield     {}", field.yield_text), INK),
+        (fert.to_string(), if field.fertilized { GREEN } else { INK }),
     ];
-    for (i, row) in rows.iter().enumerate() {
+    for (i, (row, color)) in rows.iter().enumerate() {
         ui.text(
             false,
             14.0 * k,
             x + 12.0 * k,
             y + 34.0 * k + i as f32 * 22.0 * k,
             row,
-            if i == 1 && field.fertilized {
-                GREEN
-            } else {
-                INK
-            },
+            *color,
         );
     }
 }

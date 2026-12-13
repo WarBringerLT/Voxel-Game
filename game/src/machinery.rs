@@ -358,7 +358,20 @@ impl Machinery {
                         let seeds = voxel_field::CropKind::SEEDS;
                         let at = seeds.iter().position(|&c| c == self.seed).unwrap_or(0);
                         self.seed = seeds[(at + 1) % seeds.len()];
-                        self.notice(format!("Seed drill: {}", self.seed.label()));
+                        let season = match fields.now() {
+                            Some(now)
+                                if voxel_field::calendar(self.seed)
+                                    .sow_factor(now.month())
+                                    .is_none() =>
+                            {
+                                format!(
+                                    " — out of season, {}",
+                                    crate::crop_growth::sowing_hint(self.seed)
+                                )
+                            }
+                            _ => String::new(),
+                        };
+                        self.notice(format!("Seed drill: {}{season}", self.seed.label()));
                     }
                     _ => self.notice("Attach the seed drill to choose seed"),
                 }
@@ -441,6 +454,7 @@ impl Machinery {
         }
         // Field work for every attached working tool.
         let moving_forward = self.tractor.state.speed > 0.05;
+        let mut refused = None;
         let workers: Vec<usize> = self
             .implements
             .iter()
@@ -480,6 +494,7 @@ impl Machinery {
                             fields.set_seed_crop(seed);
                             let report = fields.work_bar(last, bar, kind, i.state.yaw);
                             fields.set_seed_crop(None);
+                            refused = refused.or(fields.take_sow_refusal());
                             i.worked_ha +=
                                 report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
                         }
@@ -488,6 +503,14 @@ impl Machinery {
                 i.state.last_bar = Some(bar);
             } else {
                 i.state.last_bar = None;
+            }
+        }
+        if let Some((crop, month)) = refused {
+            // Out of the sowing window: the drill stays shut (FS style).
+            let text = crate::crop_growth::refusal_notice(crop, month);
+            match &mut self.notice {
+                Some((current, t)) if *current == text => *t = 3.0,
+                _ => self.notice(text),
             }
         }
         self.transfer_to_trailer(dt);

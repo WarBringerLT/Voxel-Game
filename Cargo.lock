@@ -1949,9 +1949,12 @@ dependencies = [
 name = "voxel-field"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "toml",
  "voxel-blocks",
  "voxel-bricks",
  "voxel-debris",
+ "voxel-time",
  "voxel-walkable-map",
 ]
 

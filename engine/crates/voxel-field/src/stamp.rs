@@ -115,7 +115,7 @@ fn stamp_fertilizer(
 /// Removes an earlier stamp's raised soil and restores the base cube, so
 /// restamping (plough → seed → fertilize) keeps the field at its level
 /// instead of sinking a cube per pass.
-fn strip_worked_raise(
+pub(crate) fn strip_worked_raise(
     world: &mut BrickMap,
     palette: &CropPalette,
     x: i32,
@@ -158,7 +158,7 @@ fn strip_worked_raise(
     world.max_solid_y(x, z).unwrap_or(top)
 }
 
-fn clear_flora(world: &mut BrickMap, palette: &CropPalette, x: i32, z: i32, top: i32) {
+pub(crate) fn clear_flora(world: &mut BrickMap, palette: &CropPalette, x: i32, z: i32, top: i32) {
     for y in (top + 1)..=(top + 48) {
         let id = world.get(VoxelPos::new(x, y, z));
         if id == AIR {

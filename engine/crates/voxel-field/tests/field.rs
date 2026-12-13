@@ -497,19 +497,40 @@ fn stalk_gap(map: &WalkableMap, fields: &FieldMap, x: i32, z: i32) -> Option<i32
 #[test]
 fn working_beside_a_hollow_crop_fills_its_stalks() {
     let (mut map, mut fields) = scanned_map();
-    // A hollow standing column deep in the sugarcane plot.
+    // A tall standing column deep in the sugarcane plot. The 1 Jun start
+    // shows young cane (not hollowed by the generator), so hollow the
+    // stalks around it here the way the generator does for tall crops.
     let mut found = None;
     'search: for z in (-500..240).step_by(7) {
         for x in (-4000..-3300).step_by(7) {
             if fields.cover(x, z) == Some(Cover::Growing)
-                && stalk_gap(&map, &fields, x, z).is_some_and(|g| g >= 8)
+                && stalk_gap(&map, &fields, x, z) == Some(0)
+                && map
+                    .world
+                    .max_solid_y(x, z)
+                    .is_some_and(|top| map.world.get(VoxelPos::new(x, top + 10, z)) != 0)
             {
                 found = Some((x, z));
                 break 'search;
             }
         }
     }
-    let (x, z) = found.expect("the stock plot has hollow interior stalks");
+    let (x, z) = found.expect("the stock plot has tall standing cane");
+    for dz in -16..=16 {
+        for dx in -16..3 {
+            let (cx, cz) = (x + dx, z + dz);
+            let Some(top) = map.world.max_solid_y(cx, cz) else {
+                continue;
+            };
+            let tall = map.world.get(VoxelPos::new(cx, top + 10, cz));
+            if fields.cover(cx, cz) == Some(Cover::Growing) && fields.palette().is_crop(tall) {
+                for y in 1..=8 {
+                    map.world.set(VoxelPos::new(cx, top + y, cz), 0);
+                }
+            }
+        }
+    }
+    assert!(stalk_gap(&map, &fields, x, z).is_some_and(|g| g >= 8));
     // Plough a strip right beside it: the interior now faces the open.
     for dz in -20..=20 {
         for dx in 3..8 {

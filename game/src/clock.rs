@@ -27,11 +27,17 @@ pub struct ClockArgs {
     pub date: Option<(i32, u8, u8)>,
     /// `--time-scale X`.
     pub scale: Option<f64>,
+    /// `--skip-days N`: skip forward N game days after loading (counts as
+    /// elapsed time, so crops grow; test only).
+    pub skip_days: Option<u32>,
 }
 
 impl ClockArgs {
     pub fn is_empty(&self) -> bool {
-        self.time.is_none() && self.date.is_none() && self.scale.is_none()
+        self.time.is_none()
+            && self.date.is_none()
+            && self.scale.is_none()
+            && self.skip_days.is_none()
     }
 
     /// Parses `--time-scale` (0 freezes; at most `voxel_time::MAX_TIME_SCALE`).
@@ -61,6 +67,9 @@ impl ClockArgs {
         {
             log::warn!("--time ignored: {error}");
         }
+        if let Some(days) = self.skip_days {
+            clock.add_days(days);
+        }
         if let Some(scale) = self.scale {
             clock.set_time_scale(scale);
         }
@@ -82,7 +91,7 @@ fn clock_path() -> PathBuf {
     crate::profile::save_dir().join("clock.json")
 }
 
-fn saving_disabled() -> bool {
+pub(crate) fn saving_disabled() -> bool {
     NO_SAVE.load(Ordering::Relaxed) || crate::settings::NO_SAVE.load(Ordering::Relaxed)
 }
 
@@ -170,6 +179,7 @@ mod tests {
             time: Some((19, 30)),
             date: Some((2027, 1, 2)),
             scale: Some(4.0),
+            skip_days: None,
         }
         .apply(&mut clock);
         let d = clock.date();
@@ -177,6 +187,14 @@ mod tests {
             (d.year, d.month, d.day, d.hour, d.minute),
             (2027, 1, 2, 19, 30)
         );
+        let mut skip = GameClock::default();
+        ClockArgs {
+            skip_days: Some(6),
+            ..ClockArgs::default()
+        }
+        .apply(&mut skip);
+        assert_eq!(skip.game_days_elapsed(), 6.0);
+        assert_eq!(skip.date().month, 8);
         assert_eq!(clock.time_scale(), 4.0);
         assert!(ClockArgs::parse_scale("-1").is_err());
         assert!(ClockArgs::parse_scale("x").is_err());

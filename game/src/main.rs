@@ -9,6 +9,7 @@
 //! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
 mod clock;
+mod crop_growth;
 mod daylight;
 mod drive;
 mod field_hud;
@@ -111,6 +112,8 @@ Options:
   --time <HH:MM>       Start the game clock at this time of day (05:00 sunrise,
                        21:00 sunset)
   --date <YYYY-MM-DD>  Start on this date (year 2026+, month 1-12, day 1-3)
+  --skip-days <N>      Skip N game days forward after loading (crops grow;
+                       test only, never saved)
   --time-scale <X>     Clock speed multiplier (0 freezes; test only). Shot
                        tours freeze the clock unless this is given.
                        Clock overrides are never saved (nor is settings.json).
@@ -342,6 +345,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 let v = args.next().ok_or("--date needs YYYY-MM-DD")?;
                 cli.clock.date =
                     Some(voxel_time::parse_date(&v).map_err(|e| format!("--date: {e}"))?);
+            }
+            "--skip-days" => {
+                let v = args.next().ok_or("--skip-days needs a number of days")?;
+                let days: u32 = v
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("--skip-days needs a whole number, got {v:?}"))?;
+                if days > 36 * 100 {
+                    return Err(format!("--skip-days must be at most 3600, got {days}"));
+                }
+                cli.clock.skip_days = Some(days);
             }
             "--time-scale" => {
                 let v = args.next().ok_or("--time-scale needs a number")?;
@@ -1159,10 +1173,14 @@ mod tests {
             "2027-03-2",
             "--time-scale",
             "60",
+            "--skip-days",
+            "9",
         ])
         .unwrap() else {
             panic!("expected Run");
         };
+        assert_eq!(cli.clock.skip_days, Some(9));
+        assert!(parse(&["--skip-days", "x"]).is_err());
         assert_eq!(cli.clock.time, Some((19, 30)));
         assert_eq!(cli.clock.date, Some((2027, 3, 2)));
         assert_eq!(cli.clock.scale, Some(60.0));

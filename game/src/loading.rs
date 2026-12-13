@@ -118,6 +118,8 @@ pub struct Loaded {
     pub implement_spawns: [SpawnPose; 3],
     /// Tutorial mower, collector, and trailer bays inside the open barn.
     pub tutorial_attachment_spawns: [SpawnPose; 3],
+    /// The save's game clock (crop growth was prepared against it).
+    pub clock: voxel_time::GameClock,
 }
 
 /// Loads the stored farm, or builds it (and stores it for next time).
@@ -237,7 +239,7 @@ impl Loading {
                 if action == MenuAction::Continue {
                     log::info!("Continue: no save system yet — loading the stored farm");
                 }
-                let (WalkableMap { world, meta }, overview) = load_or_build(action, &set);
+                let (WalkableMap { mut world, meta }, overview) = load_or_build(action, &set);
                 log::info!(
                     "map id={} bricks={} spawn feet={:?} plots={}",
                     meta.stock_map_id,
@@ -253,6 +255,17 @@ impl Loading {
                     "field overlay: {} columns in {:.1?} (stock look unchanged until harvest/tillage)",
                     scan.columns,
                     scan_start.elapsed()
+                );
+                // Crop calendar: stock fields, the save's fields, stages
+                // for the save's date (CROPS_AND_SEASONS.md).
+                let clock = crate::clock::load_for(action);
+                crate::crop_growth::prepare(
+                    &mut fields,
+                    &mut world,
+                    &meta.plots,
+                    &clock,
+                    action,
+                    meta.spawn.position_voxels,
                 );
                 let streamer =
                     BrickStreamer::new(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
@@ -314,6 +327,7 @@ impl Loading {
                     tractor_spawn: meta.tractor_spawn,
                     implement_spawns: meta.implement_spawns,
                     tutorial_attachment_spawns: meta.tutorial_attachment_spawns,
+                    clock,
                 });
             })
             .expect("spawn loader thread");
@@ -330,11 +344,6 @@ impl Loading {
 
     /// Advances one tick; returns the world once it is built **and** resident
     /// on the GPU.
-    /// New Game or Continue.
-    pub fn action(&self) -> MenuAction {
-        self.action
-    }
-
     pub fn poll(&mut self) -> Option<Loaded> {
         self.ticks += 1;
         if self.ready.is_none() {
