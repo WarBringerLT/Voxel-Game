@@ -521,3 +521,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - HUD: time and `1 Jun 2026 · Summer` top right. Launch args `--time HH:MM`, `--date YYYY-MM-DD`, `--time-scale X` (never saved; shot tours freeze the clock unless `--time-scale` is given).
 - Checked on software Vulkan with `--test-map` captures at 05:30, 08:00, 12:00, 18:10, 19:30, 21:00, 21:40 and 02:00 (full farm cache was stale, and regenerating it ran out of memory on the shared runner). **Not yet seen on the 3060 PC.**
 - Branch: `claude/game-clock`
+
+## 2026-12-13 — F8 developer menu
+
+- **F8** (new rebindable `BindAction::DevMenu`, Settings → Controls → Developer Menu) opens a notice-board overlay over play; F8 or Escape closes it. Mouse and keyboard (Up/Down, Left/Right, Enter, Tab / 1–5). Frees the mouse like the map; world and clock keep running. In all builds, nothing else opens it (D43).
+- Tabs: **Time & date** (skips via `add_*`, skip to preset hours, set time / date steppers + Apply, speed ×1/×10/×60/×600, pause time); **Vehicles** (spawn every tractor model and implement ahead of the player on searched ground, recover the farm tractor upright, bring any implement, despawn dev spawns); **Teleport** (spawn, shops, every plot from the map meta, the map's selected plot, X / Z stepper); **Money & misc** (+£1k/£10k/£100k via `profile::add_money`, F3 overlay, LOD tint; no fly mode exists, so none); **Weather** stub with `dev_weather_rows` / `dev_weather_actions` hooks for the weather branch.
+- Machinery: spawned tractors are parked models (`Machinery::dev_tractors`, only the farm tractor drives); spawned implements are full instances marked `dev_spawned`.
+- Launch args `--dev-menu`, `--dev-tab <tab>`, `--ui-screen dev-menu`. Contract: `docs/ux/DEV_MENU.md`. Captures of every tab at 800×600 and 1920×1080 checked on software Vulkan with `--test-map`.
+- Branch: `claude/dev-menu`

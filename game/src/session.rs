@@ -30,6 +30,10 @@ use crate::settings::BindAction;
 use crate::settings::GameSettings;
 use crate::ui_draw::UiDraw;
 
+/// F8 developer menu. A child module so it can reach `WalkablePlay`.
+#[path = "dev_menu.rs"]
+pub(crate) mod dev_menu;
+
 #[derive(Clone)]
 enum SessionSnapshot {
     Menu(Box<MenuSnapshot>),
@@ -65,6 +69,8 @@ struct PlaySnapshot {
     compass: Vec<crate::field_hud::CompassMark>,
     /// Game clock this tick (lighting + HUD date / time).
     clock: voxel_time::GameClock,
+    /// F8 developer menu (drawn when open).
+    dev: dev_menu::DevMenu,
 }
 
 impl MarchView for SessionSnapshot {
@@ -111,6 +117,8 @@ struct WalkablePlay {
     clock: voxel_time::GameClock,
     /// Real seconds since `clock.json` was last written.
     clock_save_timer: f32,
+    /// F8 developer menu (`docs/ux/DEV_MENU.md`).
+    dev: dev_menu::DevMenu,
 }
 
 impl Drop for WalkablePlay {
@@ -133,6 +141,7 @@ struct BootSim {
     pause_shot: bool,
     surface_size: Arc<Mutex<(u32, u32)>>,
     shop_capture_requested: bool,
+    dev_capture_requested: bool,
 }
 
 impl BootSim {
@@ -214,6 +223,7 @@ impl Simulation for BootSim {
                         shop: crate::shop::ShopUi::default(),
                         clock: crate::clock::load_for(action),
                         clock_save_timer: 0.0,
+                        dev: dev_menu::DevMenu::default(),
                     }));
                 }
             }
@@ -233,6 +243,15 @@ impl Simulation for BootSim {
                         step.app.request_focus();
                         step.app.set_cursor_captured(false);
                         log::info!("Shop capture: {} at {:?}", kind.title(), stand.feet);
+                    } else if let Some(tab) = dev_menu::DEV_MENU_START.get().copied() {
+                        play.dev.tab = tab;
+                        if let Ok(size) = self.surface_size.lock() {
+                            play.dev.surface = *size;
+                        }
+                        let feet = play.player.feet_position();
+                        play.dev.open_menu(&play.clock, feet);
+                        step.app.request_focus();
+                        step.app.set_cursor_captured(false);
                     } else if self.allow_mouse_lock && !play.pause.open {
                         step.app.request_focus();
                         step.app.set_cursor_captured(true);
@@ -251,16 +270,70 @@ impl Simulation for BootSim {
                         log::info!("Shop buy screen capture → {path}");
                     }
                 }
+                if play.dev.open
+                    && play.time >= 2.0
+                    && !step.app.capture_pending()
+                    && !self.dev_capture_requested
+                    && let Some(path) = dev_menu::DEV_MENU_CAPTURE.get()
+                {
+                    self.dev_capture_requested = true;
+                    step.app.capture_next_frame(path.clone());
+                    log::info!("Developer menu capture ({}) → {path}", play.dev.tab.id());
+                }
                 let (binds, sensitivity) = self
                     .settings
                     .lock()
                     .map(|s| (s.binds.clone(), s.mouse_sensitivity))
                     .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0));
                 play.time += step.dt;
+                // F8 developer menu (docs/ux/DEV_MENU.md): opens over play
+                // and frees the mouse; the world and the clock keep running.
+                let mut dev_consumed_esc = false;
+                if let Ok(size) = self.surface_size.lock() {
+                    play.dev.surface = *size;
+                }
+                if !play.pause.open && play.shop.open.is_none() {
+                    let env = dev_menu::DevEnv {
+                        overlay: &self.overlay_enabled,
+                        settings: &self.settings,
+                        sensitivity,
+                    };
+                    if step.input.key_pressed(binds.key(BindAction::DevMenu)) {
+                        if play.dev.open {
+                            play.dev.close();
+                            if self.allow_mouse_lock {
+                                step.app.set_cursor_captured(true);
+                            }
+                        } else {
+                            play.map_view.open = false;
+                            let feet = play.player.feet_position();
+                            play.dev.open_menu(&play.clock, feet);
+                            step.app.set_cursor_captured(false);
+                        }
+                    } else if play.dev.open {
+                        dev_menu::refresh(play, &env);
+                        match play.dev.tick_input(step, &binds) {
+                            dev_menu::DevInput::Close => {
+                                dev_consumed_esc = true;
+                                play.dev.close();
+                                if self.allow_mouse_lock {
+                                    step.app.set_cursor_captured(true);
+                                }
+                            }
+                            dev_menu::DevInput::Action(action) => {
+                                play.dev.status = dev_menu::apply(play, action, &env);
+                            }
+                            dev_menu::DevInput::None => {}
+                        }
+                    }
+                    if play.dev.open {
+                        dev_menu::refresh(play, &env);
+                    }
+                }
                 // Full map (M): opens over play, frees the mouse; M or Esc
                 // closes it (Esc does not also open pause).
                 let mut map_consumed_esc = false;
-                if !play.pause.open && play.shop.open.is_none() {
+                if !play.pause.open && play.shop.open.is_none() && !play.dev.open {
                     let toggle = step.input.key_pressed(binds.key(BindAction::Map));
                     let esc = step.input.key_pressed(binds.key(BindAction::Pause));
                     if toggle || (esc && play.map_view.open) {
@@ -297,7 +370,10 @@ impl Simulation for BootSim {
                     &self.overlay_enabled,
                     &self.heatmap_enabled,
                     &self.shadow_technique,
-                    play.pause.open || play.map_view.open || play.shop.open.is_some(),
+                    play.pause.open
+                        || play.map_view.open
+                        || play.shop.open.is_some()
+                        || play.dev.open,
                     &binds,
                 );
                 play.player.set_mouse_sensitivity_scale(sensitivity);
@@ -307,7 +383,11 @@ impl Simulation for BootSim {
                     if settings.show_overlay != before {
                         settings.save();
                     }
-                    if !map_consumed_esc && play.shop.open.is_none() {
+                    if !map_consumed_esc
+                        && !dev_consumed_esc
+                        && !play.dev.open
+                        && play.shop.open.is_none()
+                    {
                         match play.pause.tick(step, &mut settings, self.allow_mouse_lock) {
                             PauseOutcome::MainMenu => leave_to_menu = true,
                             PauseOutcome::Quit => step.app.request_exit(),
@@ -344,11 +424,12 @@ impl Simulation for BootSim {
                         }
                     }
                     let mut input = player_input_from_step(step, &binds);
-                    if play.map_view.open || play.shop.open.is_some() {
+                    if play.map_view.open || play.shop.open.is_some() || play.dev.open {
                         input = voxel_player::PlayerInput::default();
                     }
                     let interact = !play.map_view.open
                         && play.shop.open.is_none()
+                        && !play.dev.open
                         && step.input.key_pressed(binds.key(BindAction::Interact));
                     play.prompt = None;
                     crate::lod_shots::tick(step, &self.settings);
@@ -366,7 +447,11 @@ impl Simulation for BootSim {
                     if scripted {
                         // The tour drives the machinery itself this tick.
                     } else if play.machinery.tractor.occupied {
-                        let controls = (!play.map_view.open).then_some((step, &binds, sensitivity));
+                        let controls = (!play.map_view.open && !play.dev.open).then_some((
+                            step,
+                            &binds,
+                            sensitivity,
+                        ));
                         play.prompt =
                             play.machinery
                                 .tick(controls, &play.world, &mut play.fields, step.dt);
@@ -521,7 +606,7 @@ impl Simulation for BootSim {
                         driving: play.machinery.tractor.occupied,
                     },
                     tractor: play.machinery.tractor.state.clone(),
-                    extra_tractors: play.machinery.bought_tractors.clone(),
+                    extra_tractors: play.machinery.parked_tractors(),
                     implements: play
                         .machinery
                         .implements
@@ -579,6 +664,7 @@ impl Simulation for BootSim {
                         )
                     },
                     clock: play.clock,
+                    dev: play.dev.clone(),
                 }))
             }
         }
@@ -716,6 +802,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 if play.shop.open.is_some() {
                     crate::shop::draw_shop(&mut self.ui, screen, &play.shop, play.money_pence);
                 }
+                dev_menu::draw_dev_menu(&mut self.ui, screen, &play.dev);
             }
             if play.pause.open {
                 let settings_snap = play.pause.settings_open.then(|| {
@@ -818,6 +905,7 @@ pub fn run_boot(
             pause_shot,
             surface_size,
             shop_capture_requested: false,
+            dev_capture_requested: false,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(
@@ -920,6 +1008,7 @@ mod tests {
             field: None,
             compass: Vec::new(),
             clock: voxel_time::GameClock::default(),
+            dev: dev_menu::DevMenu::default(),
         }));
         assert_eq!(snap.march_camera(), CameraSnapshot::TEST_OVER_SLAB);
     }

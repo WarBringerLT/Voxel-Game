@@ -39,7 +39,9 @@ voxel_game [OPTIONS]
 | `--capture <PATH>` | Write one presented frame as PPM (needs `--frames` or `--seconds`) |
 | `--capture-frame <N>` | Presented frame to capture (default: 5 before `--frames`, else 60). Walkable captures after map load need a later frame. |
 | `--demo-input` | Script look-down + short WASD / jump / F3 (stays on walkable pad) |
-| `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, `settings-rebind`, `pause`, `shop-seeds`, `shop-tractors`, or `shop-attachments` for captures |
+| `--ui-screen` | `menu`, `settings-video`, `settings-audio`, `settings-controls`, `settings-rebind`, `pause`, `shop-seeds`, `shop-tractors`, `shop-attachments`, or `dev-menu` for captures |
+| `--dev-menu` | Open the F8 developer menu as soon as play starts (implies `--walkable`) |
+| `--dev-tab <TAB>` | Developer menu tab for `--dev-menu` / `--ui-screen dev-menu`: `time` (default), `vehicles`, `teleport`, `misc`, `weather` |
 | `--regen-map` | Regenerate the farm instead of loading the stored one (it also rebuilds by itself when the generator or block table changed) |
 | `--test-map` | Build only the small landmarks region (spawn yard, tractor, silo, garage, a road) in seconds; never stored. For quick visual checks |
 | `--play-shots <DIR>` | After loading, a scripted tour writes PPM shots to DIR (spawn, each implement folded / unfolded, hitching and unfolding the plough, ploughing, sowing and fertilizing a strip, the worked strip) and exits. Works on software Vulkan |
@@ -61,7 +63,7 @@ Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` f
 
 Play HUD: nickname and money at the top left; game date and time at the top right (`08:00` over `1 Jun 2026 · Summer`); a compass at the top (Settings → Video can turn it off) with marks for the tractor and implements; field crop, stage `n of m`, fertilized state and grow estimate when you look at or stand on a field.
 
-After the map loads, the window focuses and the mouse locks for interactive play. Unattended `--frames`, `--seconds`, `--capture`, and `--demo-input` runs do not lock the real mouse. **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel (on by default); **F4** ray-step heatmap; **F5** cycles shadow technique. **Escape** opens pause and frees the mouse; **Escape** again resumes. A second Escape does not quit.
+After the map loads, the window focuses and the mouse locks for interactive play. Unattended `--frames`, `--seconds`, `--capture`, and `--demo-input` runs do not lock the real mouse. **WASD** move, **Shift** sprint, **Space** jump, mouse look. **F3** toggles the perf panel (on by default); **F4** ray-step heatmap; **F5** cycles shadow technique. **F8** opens the developer menu (below). **Escape** opens pause and frees the mouse; **Escape** again resumes. A second Escape does not quit.
 
 **Map.** A minimap (bottom right) turns with you and shows the tractor and the plot you stand on. **M** opens the full top-down map: every field is numbered with its size (ha, then a and m² when zoomed in); mouse wheel zooms about the cursor, drag pans, click selects a plot (side panel: crop, stage, ha / a / m²). **M** or **Escape** closes it.
 
@@ -70,6 +72,8 @@ After the map loads, the window focuses and the mouse locks for interactive play
 **Implements.** The machinery park east of the barn holds a 6-furrow semi-mounted **plough** (4.0 m), a trailed **seed drill** (4.0 m, wings fold to 3.0 m) and a trailed **fertilizer sprayer** (8.0 m boom). Reverse the tractor's drawbar up to an implement's drawbar eye (the HUD counts down the distance from ~6 m) and press **H** to attach; **H** again detaches when stopped. **X** folds / unfolds (plough 4 s, drill 3.5 s, sprayer 5 s, animated). Implements trail on their own wheels and swing in behind on turns. Weight slows the tractor: folded caps are 25 / 25 / 30 km/h, unfolded working caps 12 / 15 / 18 km/h, and the plough's draft drags hardest. Only an unfolded implement pulled forward works the ground under it: plough → furrowed soil with clods (any field, standing crops too), seed drill → seedbed with drill rows (ploughed or cultivated soil only), sprayer → fertilized soil (dark, with granules). The bottom-right panel shows the hitched implement, its state, width, speed limit and the area worked. With the seed drill attached, **G** picks the seed (wheat, carrots, potatoes, grass, sugarcane, sunflowers); each sown column takes that crop, so one field can carry several crops side by side. Stock fields start with a single crop each. **H**, **X** and **G** are rebindable.
 
 **Game time.** A game day lasts 40 real minutes: 05:00–21:00 (sunrise, day, sunset) takes 25 minutes, the night 15. Months have 3 days (36-day year). New Game starts on 1 Jun 2026 at 08:00; Continue picks up the saved date (`clock.json` beside the wallet, written every minute and when you leave play). The pause menu stops the clock. The sun, sky and light follow the clock: warm sunrise and sunset, the golden-hour look at about 18:10, a dark-blue moonlit night. See `docs/architecture/GAME_TIME.md`.
+
+**Developer menu (F8).** In every build, opened only by **F8** (rebindable: Settings → Controls → Developer Menu). Tabs: **Time & date** (skip +1 h / +6 h / +1 day / +1 month / next morning, skip to 06/08/12/18/21/00, set time and date, speed ×1 / ×10 / ×60 / ×600, pause time), **Vehicles** (spawn any tractor or implement in front of you, recover the farm tractor, bring an implement to you, despawn spawned machines), **Teleport** (spawn, shops, every field plot, the plot selected on the map, an X / Z stepper), **Money & misc** (+£1k / £10k / £100k, perf overlay, LOD tint) and a **Weather** placeholder. Mouse or Up/Down, Left/Right, Enter; Tab or 1–5 switch tabs; F8 or Escape closes. The world and the clock keep running while it is open. Details: `docs/ux/DEV_MENU.md`.
 
 **World cache.** The first New Game generates the farm (multithreaded) and stores it in `saves/cache/walkable_test_01.vxw` (git-ignored; set `VOXEL_WORLD_CACHE` to move it). Later starts load it in seconds. Delete the file or pass `--regen-map` for a fresh farm.
 
@@ -96,6 +100,7 @@ logged once as `settings not saved`). The game clock follows the same rule:
 | Look at a time of day | `voxel_game --test-map --no-vsync --width 960 --height 540 --time 21:00 --lod-shots out/ --lod-views eye_north --lod-configs both` (shot tours freeze the clock unless `--time-scale` is given) |
 | Watch a day pass fast | `voxel_game --walkable --test-map --time 04:30 --time-scale 60` (one game day ≈ 40 s) |
 | Settings tab screenshot | `voxel_game --frames 60 --width 1280 --height 720 --ui-screen settings-lod --capture lod.ppm` |
+| Developer menu screenshot | `voxel_game --test-map --width 800 --height 600 --ui-screen dev-menu --dev-tab vehicles --seconds 80 --capture dev.ppm` |
 
 Tour views (offsets from spawn): `eye_north`, `eye_west` (standing), `rise_25m`
 (25 m up, NW), `aerial_70m` (70 m up, 20 m south). Configs: `off`, `boxes`,

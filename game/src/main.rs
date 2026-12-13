@@ -114,7 +114,11 @@ Options:
   --time-scale <X>     Clock speed multiplier (0 freezes; test only). Shot
                        tours freeze the clock unless this is given.
                        Clock overrides are never saved (nor is settings.json).
-  --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments for captures
+  --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu for captures
+  --dev-menu           Open the F8 developer menu as soon as play starts.
+                       Implies --walkable
+  --dev-tab <TAB>      Developer menu tab for --dev-menu / --ui-screen dev-menu:
+                       time (default) | vehicles | teleport | misc | weather
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
@@ -125,7 +129,8 @@ Settings: Video, LOD, Audio, and Controls. Sliders apply on release. Keys rebind
 Walkable controls: after the map loads the window focuses and the mouse locks.
 WASD move, Shift sprint, Space jump, mouse look, M full map (wheel zoom,
 drag pan, click a plot), F3 toggles the perf overlay (on by default), F4
-toggles the ray-step heatmap, F5 cycles shadows.
+toggles the ray-step heatmap, F5 cycles shadows. F8 opens the developer menu
+(time skips, spawn vehicles, teleport, money; see docs/ux/DEV_MENU.md).
 Tractor: look at it up close and press F. W/S throttle / brake then reverse,
 A/D steer, Space hard brake, E engine on/off, V cab / chase camera, F exit.
 Escape opens pause and frees the mouse; Escape again resumes and re-locks.
@@ -164,6 +169,10 @@ struct Cli {
     overrides: crate::settings::SettingsOverrides,
     /// `--time` / `--date` / `--time-scale` (never saved).
     clock: crate::clock::ClockArgs,
+    /// `--dev-menu`: open the developer menu when play starts.
+    dev_menu: bool,
+    /// `--dev-tab`: its starting tab.
+    dev_tab: crate::session::dev_menu::DevTab,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -179,6 +188,7 @@ enum UiScreen {
     ShopSeeds,
     ShopTractors,
     ShopAttachments,
+    DevMenu,
 }
 
 impl Default for Cli {
@@ -201,6 +211,8 @@ impl Default for Cli {
             ui_screen: UiScreen::Default,
             overrides: crate::settings::SettingsOverrides::default(),
             clock: crate::clock::ClockArgs::default(),
+            dev_menu: false,
+            dev_tab: crate::session::dev_menu::DevTab::Time,
         }
     }
 }
@@ -362,12 +374,25 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "shop-seeds" => UiScreen::ShopSeeds,
                     "shop-tractors" => UiScreen::ShopTractors,
                     "shop-attachments" => UiScreen::ShopAttachments,
+                    "dev-menu" => UiScreen::DevMenu,
                     other => {
                         return Err(format!(
-                            "--ui-screen expected menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments, got {other:?}"
+                            "--ui-screen expected menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
                         ));
                     }
                 };
+            }
+            "--dev-menu" => {
+                cli.dev_menu = true;
+                cli.walkable = true;
+            }
+            "--dev-tab" => {
+                let v = args
+                    .next()
+                    .ok_or("--dev-tab needs time|vehicles|teleport|misc|weather")?;
+                cli.dev_tab = crate::session::dev_menu::DevTab::parse(&v).ok_or_else(|| {
+                    format!("--dev-tab expected time|vehicles|teleport|misc|weather, got {v:?}")
+                })?;
             }
             "--adapter" => {
                 cli.policy.name_filter = Some(args.next().ok_or("--adapter needs a value")?);
@@ -486,9 +511,12 @@ fn capture_frame_index(cli: &Cli) -> Option<(u64, String)> {
 fn app_config_from_cli(cli: &Cli, title: &str) -> AppConfig {
     let shop_shot = matches!(
         cli.ui_screen,
-        UiScreen::ShopSeeds | UiScreen::ShopTractors | UiScreen::ShopAttachments
+        UiScreen::ShopSeeds
+            | UiScreen::ShopTractors
+            | UiScreen::ShopAttachments
+            | UiScreen::DevMenu
     );
-    // Shop shots capture from play after the map has loaded. A fixed frame
+    // Shop and developer-menu shots capture from play after the map has loaded. A fixed frame
     // index fires during the loading screen on a slow software adapter.
     let capture_frame = if shop_shot {
         None
@@ -580,9 +608,16 @@ fn run(cli: Cli) -> ExitCode {
             let _ = crate::shop::SHOP_CAPTURE.set(path);
         }
     }
+    let dev_shot = cli.ui_screen == UiScreen::DevMenu;
+    if cli.dev_menu || dev_shot {
+        let _ = crate::session::dev_menu::DEV_MENU_START.set(cli.dev_tab);
+    }
+    if dev_shot && let Some(path) = cli.capture.clone() {
+        let _ = crate::session::dev_menu::DEV_MENU_CAPTURE.set(path);
+    }
     let allow_mouse_lock =
         cli.frames.is_none() && cli.seconds.is_none() && !cli.demo_input && cli.capture.is_none();
-    let direct_play = cli.walkable || pause_shot || shop_shot.is_some();
+    let direct_play = cli.walkable || pause_shot || shop_shot.is_some() || dev_shot;
     session::run_boot(
         menu_config,
         cli.shadow,
@@ -1248,6 +1283,22 @@ mod tests {
         assert_eq!(cli.ui_screen, UiScreen::ShopSeeds);
         assert!(parse(&["--ui-screen", "shop-tractors"]).is_ok());
         assert!(parse(&["--ui-screen", "shop-attachments"]).is_ok());
+    }
+
+    #[test]
+    fn dev_menu_arguments_parse() {
+        use crate::session::dev_menu::DevTab;
+        let Command::Run(cli) = parse(&["--dev-menu", "--dev-tab", "teleport"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert!(cli.dev_menu && cli.walkable);
+        assert_eq!(cli.dev_tab, DevTab::Teleport);
+        let Command::Run(cli) = parse(&["--ui-screen", "dev-menu"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(cli.ui_screen, UiScreen::DevMenu);
+        assert_eq!(cli.dev_tab, DevTab::Time);
+        assert!(parse(&["--dev-tab", "nope"]).is_err());
     }
 
     #[test]
