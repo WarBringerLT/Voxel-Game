@@ -176,6 +176,7 @@ impl FieldMap {
         }
         tile.residue[i] = next;
         tile.touched = true;
+        self.bump_residue_generation();
         self.note_residue_edit(x, z);
         true
     }
@@ -191,6 +192,7 @@ impl FieldMap {
         }
         tile.residue[i] = byte;
         tile.touched = true;
+        self.bump_residue_generation();
         self.note_residue_edit(x, z);
         true
     }

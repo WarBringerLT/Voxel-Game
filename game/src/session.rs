@@ -34,7 +34,7 @@ use crate::ui_draw::UiDraw;
 /// (seconds at its current speed), so bricks in front stream in first.
 const STREAM_LEAD_SECONDS: f32 = 1.5;
 
-type ResidueTiles = std::sync::Arc<Vec<((i32, i32), [u8; 256])>>;
+type ResidueTiles = voxel_field::ResidueTiles;
 
 /// F8 developer menu. A child module so it can reach `WalkablePlay`.
 #[path = "dev_menu.rs"]
@@ -82,6 +82,7 @@ struct PlaySnapshot {
     /// F8 developer menu (drawn when open).
     dev: dev_menu::DevMenu,
     residue_tiles: ResidueTiles,
+    residue_gen: u64,
     residue_visible: bool,
     work_particles: Vec<voxel_march::WorkParticle>,
 }
@@ -767,7 +768,8 @@ impl Simulation for BootSim {
                     clock: play.clock,
                     weather: play.weather.sample(&play.clock),
                     dev: play.dev.clone(),
-                    residue_tiles: std::sync::Arc::new(play.fields.residue_tiles()),
+                    residue_tiles: play.fields.residue_tiles(),
+                    residue_gen: play.fields.residue_generation(),
                     residue_visible: play.residue_visible && play.fields.residue_visible(),
                     work_particles: play
                         .particles
@@ -791,6 +793,8 @@ struct BootRenderer {
     ui: UiDraw,
     gpu_resident: Arc<AtomicU32>,
     settings: Arc<Mutex<GameSettings>>,
+    /// Last residue plane uploaded: generation, grid origin and size, visibility.
+    residue_upload: Option<(u64, i32, i32, u32, u32, bool)>,
 }
 
 impl Renderer<SessionSnapshot> for BootRenderer {
@@ -864,9 +868,16 @@ impl Renderer<SessionSnapshot> for BootRenderer {
             let resident = self.walkable.poll_uploads(&frame.target);
             self.gpu_resident.store(resident, Ordering::Relaxed);
             let (ox, oz, sx, sz) = self.walkable.column_grid_dims();
-            let plane =
-                residue_plane_for(&play.residue_tiles, ox, oz, sx, sz, play.residue_visible);
-            self.walkable.set_residue_plane(plane, play.residue_visible);
+            // The resident column grid is the whole map extent. On the test
+            // farm that plane is about 105 MiB, so rebuild it only when the
+            // residue generation, grid, or visibility changes.
+            let show_residue = play.residue_visible && !play.residue_tiles.is_empty();
+            let key = (play.residue_gen, ox, oz, sx, sz, show_residue);
+            if self.residue_upload != Some(key) {
+                let plane = residue_plane_for(&play.residue_tiles, ox, oz, sx, sz, show_residue);
+                self.walkable.set_residue_plane(plane, show_residue);
+                self.residue_upload = Some(key);
+            }
             self.walkable
                 .set_work_particles(play.work_particles.clone());
             self.walkable.render(frame);
@@ -1075,6 +1086,7 @@ pub fn run_boot(
                 map: MapRenderer::new(surface.device, surface.format),
                 gpu_resident: Arc::clone(&gpu_resident_render),
                 settings: settings_for_render,
+                residue_upload: None,
             }
         },
     );
@@ -1223,6 +1235,7 @@ mod tests {
             weather: voxel_weather::WeatherSample::default(),
             dev: dev_menu::DevMenu::default(),
             residue_tiles: std::sync::Arc::new(Vec::new()),
+            residue_gen: 0,
             residue_visible: true,
             work_particles: Vec::new(),
         }));

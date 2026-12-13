@@ -61,7 +61,7 @@ impl Material {
 pub type Mat = u8;
 
 /// Dense grid of palette indices.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct VoxelModel {
     pub size: [i32; 3],
     cells: Vec<Mat>,
@@ -72,6 +72,29 @@ pub struct VoxelModel {
     /// Authoring frame offset: `set(x, y, z)` writes cell `(x, y, z) − origin`.
     /// Parts are authored in their vehicle's frame and stored in a tight grid.
     origin: [i32; 3],
+    /// Filled-cell bounds. Collision boxes ask for this every sim tick, and
+    /// scanning every cell of every implement part was about 25 ms.
+    bounds: std::sync::Mutex<CachedBounds>,
+}
+
+/// `None` until the first scan. The inner option is `None` for an empty model.
+type CachedBounds = Option<Option<([i32; 3], [i32; 3])>>;
+
+impl Clone for VoxelModel {
+    fn clone(&self) -> Self {
+        let bounds = *self
+            .bounds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self {
+            size: self.size,
+            cells: self.cells.clone(),
+            palette: self.palette.clone(),
+            pivot: self.pivot,
+            origin: self.origin,
+            bounds: std::sync::Mutex::new(bounds),
+        }
+    }
 }
 
 impl VoxelModel {
@@ -83,6 +106,7 @@ impl VoxelModel {
             palette: vec![Material::opaque([255, 0, 255])],
             pivot,
             origin: [0; 3],
+            bounds: std::sync::Mutex::new(None),
         }
     }
 
@@ -105,6 +129,19 @@ impl VoxelModel {
     /// Tight bounds of the filled cells in the authoring frame: `(min,
     /// max)` with `max` exclusive. `None` for an empty model.
     pub fn frame_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
+        let mut slot = self
+            .bounds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = *slot {
+            return cached;
+        }
+        let computed = self.scan_frame_bounds();
+        *slot = Some(computed);
+        computed
+    }
+
+    fn scan_frame_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
         let mut lo = [i32::MAX; 3];
         let mut hi = [i32::MIN; 3];
         for z in 0..self.size[2] {
@@ -171,6 +208,10 @@ impl VoxelModel {
         let o = self.origin;
         if let Some(i) = self.index(x - o[0], y - o[1], z - o[2]) {
             self.cells[i] = m;
+            *self
+                .bounds
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         }
     }
 
@@ -260,6 +301,10 @@ impl VoxelModel {
                     if m != 0 {
                         let i = self.index(w - 1 - x, y, z).expect("in grid");
                         self.cells[i] = m;
+                        *self
+                            .bounds
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                     }
                 }
             }
@@ -313,5 +358,21 @@ impl VoxelModel {
 
     pub fn material_of(&self, m: Mat) -> &Material {
         &self.palette[m as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_bounds_cache_follows_edits() {
+        let mut model = VoxelModel::framed([0, 0, 0], [4, 2, 3], [0.0; 3]);
+        assert_eq!(model.frame_bounds(), None);
+        model.set(1, 0, 2, 1);
+        assert_eq!(model.frame_bounds(), Some(([1, 0, 2], [2, 1, 3])));
+        assert_eq!(model.frame_bounds(), Some(([1, 0, 2], [2, 1, 3])));
+        model.set(3, 1, 0, 1);
+        assert_eq!(model.frame_bounds(), Some(([1, 0, 0], [4, 2, 3])));
     }
 }
