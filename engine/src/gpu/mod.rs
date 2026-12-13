@@ -191,6 +191,10 @@ impl GpuContext {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("voxel_engine device"),
             required_limits,
+            // Per-pass GPU times for the F3 table, where the adapter has them.
+            required_features: adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
             ..Default::default()
         }))
         .map_err(|source| GpuError::RequestDevice {

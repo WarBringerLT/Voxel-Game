@@ -3,7 +3,8 @@
 use crate::font::{self, ATLAS_H, ATLAS_W, CELL_H, CELL_W};
 use crate::panel::PanelModel;
 
-const MAX_GLYPHS: u64 = 2048;
+// Room for the F3 timing table (about 90 columns by 70 rows).
+const MAX_GLYPHS: u64 = 8192;
 const MAX_VERTS: u64 = MAX_GLYPHS * 6;
 
 #[repr(C)]
@@ -263,6 +264,17 @@ impl PanelRenderer {
 
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
+    }
+
+    /// Lowest pixel row [`Self::encode`] covers for `model`.
+    pub fn panel_bottom(model: &PanelModel) -> u32 {
+        let lines = model.lines().len() as u32;
+        if lines == 0 {
+            return 0;
+        }
+        // Origin 14, padding 12, scale 2 at 0.8, 2 px border.
+        let line_h = (CELL_H as f32 * 2.0 * 0.8 + 2.0).round() as u32;
+        14 + 2 * 12 + lines * line_h + 2
     }
 
     /// Records the overlay into `view` with `LoadOp::Load` (composites on top).

@@ -17,6 +17,7 @@ Leaf crates on the engine side of the workspace (for example the block table and
 | `voxel-time` | game time | Game clock: 36-day calendar, 40-minute days, seasons, sun position ([GAME_TIME.md](../../docs/architecture/GAME_TIME.md)) |
 | `voxel-weather` | weather | Seeded weather chain, temperature, wetness, snow depth, forecast, dev API ([WEATHER.md](../../docs/architecture/WEATHER.md)) |
 | `voxel-vehicle` | vehicles | Meshed voxel vehicles (tractor), drive physics on the brick world, raster pass over the march depth |
+| `voxel-prof` | profiling | F3 timing table: CPU / GPU / sim timers, lag-spike capture |
 
 Rules:
 

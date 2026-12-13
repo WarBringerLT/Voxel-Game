@@ -13,6 +13,7 @@ mod crop_growth;
 mod daylight;
 mod drive;
 mod field_hud;
+mod gpu_timer;
 mod hud;
 mod loading;
 mod lod_shots;

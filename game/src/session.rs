@@ -13,6 +13,7 @@ use voxel_engine::app::{
 use voxel_field::{FieldMap, StampBudget};
 use voxel_march::{CameraSnapshot, MarchView, ShadowTechnique, UploadQueue, upload_channel};
 use voxel_player::PlayerController;
+use voxel_prof::{Gauge, Probe, gauge, scope};
 use voxel_walkable_map::{apply_garage_door, spring_step};
 
 use crate::drive::{VehicleHud, lerp_state};
@@ -199,6 +200,7 @@ impl Simulation for BootSim {
     type Snapshot = SessionSnapshot;
 
     fn fixed_update(&mut self, step: &StepContext<'_>) {
+        let _tick = matches!(self.mode, SessionMode::Walkable(_)).then(|| scope(Probe::SimTick));
         self.apply_live_settings(step);
         let mut enter_play = None;
         let mut leave_to_menu = false;
@@ -331,6 +333,7 @@ impl Simulation for BootSim {
                     .map(|s| (s.binds.clone(), s.mouse_sensitivity))
                     .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0));
                 play.time += step.dt;
+                let menus = scope(Probe::Menus);
                 // F8 developer menu (docs/ux/DEV_MENU.md): opens over play
                 // and frees the mouse; the world and the clock keep running.
                 let mut dev_consumed_esc = false;
@@ -440,10 +443,12 @@ impl Simulation for BootSim {
                         }
                     }
                 }
+                drop(menus);
                 if !play.pause.open {
                     // Game time runs with the world (not under the pause
                     // menu). It only moves the calendar and the sun; no
                     // speed below depends on it.
+                    let timer = scope(Probe::Clock);
                     play.clock.advance(step.dt as f64);
                     // Crops grow on elapsed game time (CROPS_AND_SEASONS.md).
                     let growth_focus = if play.machinery.tractor.occupied {
@@ -451,13 +456,17 @@ impl Simulation for BootSim {
                     } else {
                         play.player.feet_position()
                     };
+                    drop(timer);
+                    let timer = scope(Probe::CropGrowth);
                     crate::crop_growth::tick(&mut play.fields, &play.clock, growth_focus);
+                    drop(timer);
                     // Weather follows the clock's elapsed game time (time
                     // skips included); it changes no mechanics.
                     play.weather.update(&play.clock);
                     play.clock_save_timer += step.dt;
                     if play.clock_save_timer >= crate::clock::AUTOSAVE_REAL_SECONDS {
                         play.clock_save_timer = 0.0;
+                        let _t = scope(Probe::Autosave);
                         crate::clock::save(&play.clock);
                         crate::crop_growth::save(&play.fields);
                         crate::weather::save(&play.weather);
@@ -520,12 +529,16 @@ impl Simulation for BootSim {
                     } else {
                         play.machinery
                             .tick(None, &play.world, &mut play.fields, step.dt);
+                        let timer = scope(Probe::VehicleBoxes);
                         let boxes = play.machinery.boxes();
+                        drop(timer);
+                        let timer = scope(Probe::Player);
                         let solid = voxel_vehicle::WithVehicles {
                             world: &play.world,
                             boxes: &boxes,
                         };
                         play.player.fixed_update(step.dt, &input, &solid);
+                        drop(timer);
                         let pose = play.player.camera_pose();
                         let cam = CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch);
                         let f = cam.forward();
@@ -591,6 +604,7 @@ impl Simulation for BootSim {
                     let next_open = spring_step(play.garage_open, target, step.dt);
                     if (next_open - play.garage_open).abs() > 0.002 {
                         play.garage_open = next_open;
+                        let _t = scope(Probe::Garage);
                         apply_garage_door(&mut play.world, play.garage_door, play.garage_open);
                     }
                     // Stream the GPU window with the player (removals and adds
@@ -604,18 +618,25 @@ impl Simulation for BootSim {
                     } else {
                         feet
                     };
+                    let timer = scope(Probe::StreamWindow);
                     play.streamer.update(&play.world, stream_focus);
+                    drop(timer);
+                    let timer = scope(Probe::StreamBatch);
                     if let Some(batch) = play
                         .streamer
                         .take_batch(&play.world, crate::loading::STREAM_BRICKS_PER_TICK)
                     {
                         let _ = self.upload_tx.send(batch);
                     }
+                    drop(timer);
+                    let (adds, removes) = play.streamer.pending();
+                    gauge(Gauge::StreamPending, (adds + removes) as u64);
                     // Idle fields stamp nothing. Harvest / driven tools only
                     // dirty columns; this budget keeps large fields cheap.
-                    let _ = play
+                    let stamped = play
                         .fields
                         .stamp_budgeted(&mut play.world, StampBudget::default());
+                    gauge(Gauge::FieldPending, stamped.remaining as u64);
                     let events = play.fields.take_work_events();
                     // Cull against the camera on screen. The on-foot eye stays
                     // where the player got in, often more than 64 m from the tool.
@@ -633,6 +654,7 @@ impl Simulation for BootSim {
                         view.yaw
                     };
                     let wet = play.weather.sample(&play.clock).wetness;
+                    let timer = scope(Probe::WorkParticles);
                     play.particles.emit(
                         &events,
                         eye,
@@ -642,6 +664,8 @@ impl Simulation for BootSim {
                         |x, z| play.world.max_solid_y(x, z),
                     );
                     play.particles.step(step.dt);
+                    drop(timer);
+                    let _t = scope(Probe::DirtyUpload);
                     play.upload_queue.enqueue_dirty(&mut play.world);
                     // Edits outside the window stay off the GPU (the window
                     // uploads them fresh when it reaches them).
@@ -683,6 +707,7 @@ impl Simulation for BootSim {
             SessionMode::Menu(menu) => SessionSnapshot::Menu(Box::new(menu.snapshot())),
             SessionMode::Loading(loading) => SessionSnapshot::Loading(loading.snapshot()),
             SessionMode::Walkable(play) => {
+                let _t = scope(Probe::Snapshot);
                 let pose = play.player.camera_pose();
                 let settings = self.settings.lock().map(|s| s.clone()).unwrap_or_default();
                 let camera = if let Some(cam) = crate::tractor_shots::camera_override() {
@@ -807,6 +832,9 @@ impl Renderer<SessionSnapshot> for BootRenderer {
     }
 
     fn render(&mut self, frame: &mut Frame<'_, SessionSnapshot>) {
+        let in_play = matches!(frame.sim.current.as_ref(), SessionSnapshot::Walkable(_));
+        self.walkable
+            .begin_profile_frame(&mut frame.target, frame.dt, in_play);
         if let Ok(settings) = self.settings.lock() {
             self.walkable.apply_settings(&settings);
         }
@@ -824,6 +852,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
         if let Some(snap) = menu_snap {
             self.menu.draw_on_frame(frame, &snap);
         } else {
+            let timer = scope(Probe::StateCopy);
             let play = match frame.sim.current.as_ref() {
                 SessionSnapshot::Walkable(play) => play.clone(),
                 _ => return,
@@ -834,6 +863,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 _ => None,
             };
             let alpha = frame.sim.alpha;
+            drop(timer);
+            let timer = scope(Probe::VehicleAnim);
             // No sweep across the farm on the tick the active tractor swaps.
             let tractor = match &prev {
                 Some(p) if p.tractor_kind == play.tractor_kind => {
@@ -861,25 +892,36 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 play.tractor_lamps,
                 play.beacon_phase,
             );
+            gauge(
+                Gauge::Vehicles,
+                (1 + play.extra_tractors.len() + implements.len()) as u64,
+            );
             self.walkable.set_vehicles(instances);
+            drop(timer);
+            let timer = scope(Probe::Lighting);
             self.walkable.set_lighting(crate::weather::lighting(
                 crate::daylight::lighting_for(&play.clock),
                 &play.weather,
             ));
             self.walkable
                 .set_weather(crate::weather::scene(&play.weather));
+            drop(timer);
             let resident = self.walkable.poll_uploads(&frame.target);
             self.gpu_resident.store(resident, Ordering::Relaxed);
             // Mowing changes residue every tick. Patch the columns that
             // changed. A full rebuild of the ~105 MiB plane, and a repack of
             // every column, happens only when the grid or visibility changes.
             let show_residue = play.residue_visible && !play.residue_tiles.is_empty();
+            let timer = scope(Probe::ResidueSync);
             self.walkable
                 .sync_residue_tiles(&play.residue_tiles, play.residue_gen, show_residue);
+            drop(timer);
+            gauge(Gauge::Particles, play.work_particles.len() as u64);
             self.walkable
                 .set_work_particles(play.work_particles.clone());
             self.walkable.render(frame);
 
+            let timer = scope(Probe::Hud);
             let screen = (frame.target.width, frame.target.height);
             self.map
                 .ensure_uploaded(frame.target.device, frame.target.queue, &play.map_data);
@@ -981,6 +1023,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     (frame.target.width, frame.target.height),
                 );
             }
+            drop(timer);
+            self.walkable.end_profile_frame(&mut frame.target);
         }
     }
 }
@@ -1044,6 +1088,11 @@ pub fn run_boot(
         )))
     };
 
+    let spike_log = crate::loading::world_cache_path()
+        .parent()
+        .and_then(|cache| cache.parent())
+        .map(|saves| saves.join("perf_spikes.log"));
+
     let result = app::run(
         config,
         BootSim {
@@ -1069,7 +1118,7 @@ pub fn run_boot(
                 surface.format,
                 surface.gpu.adapter_summary().name
             );
-            BootRenderer {
+            let mut boot = BootRenderer {
                 menu: MenuRenderer::new(surface, size_for_render),
                 walkable: MarchOverlayRenderer::new(
                     surface,
@@ -1084,7 +1133,11 @@ pub fn run_boot(
                 map: MapRenderer::new(surface.device, surface.format),
                 gpu_resident: Arc::clone(&gpu_resident_render),
                 settings: settings_for_render,
+            };
+            if let Some(path) = spike_log {
+                boot.walkable.set_spike_log(path);
             }
+            boot
         },
     );
 

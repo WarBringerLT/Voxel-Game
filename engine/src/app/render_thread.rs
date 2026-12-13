@@ -12,6 +12,7 @@ use super::thread_guard::ThreadGuard;
 use super::{AppError, ExitReason};
 use crate::gpu::{GpuContext, choose_present_mode, choose_surface_format};
 use crate::threads::Workers;
+use voxel_prof::{Probe, record};
 
 pub(crate) const THREAD_NAME: &str = "vx-render";
 
@@ -108,7 +109,10 @@ impl<S: Send + Sync + 'static, R: Renderer<S>> RenderThread<S, R> {
                 continue;
             }
 
-            let surface_texture = match surface.get_current_texture() {
+            let acquire_started = Instant::now();
+            let acquired = surface.get_current_texture();
+            record(Probe::Acquire, acquire_started.elapsed());
+            let surface_texture = match acquired {
                 wgpu::CurrentSurfaceTexture::Success(tex)
                 | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
                 wgpu::CurrentSurfaceTexture::Timeout => {
@@ -204,8 +208,13 @@ impl<S: Send + Sync + 'static, R: Renderer<S>> RenderThread<S, R> {
             };
             let render_ms = render_started.elapsed();
 
-            queue.submit([encoder.finish()]);
-            queue.present(surface_texture);
+            {
+                let timer = voxel_prof::scope(Probe::Submit);
+                queue.submit([encoder.finish()]);
+                drop(timer);
+                let _t = voxel_prof::scope(Probe::Present);
+                queue.present(surface_texture);
+            }
             if let Some(grab) = grab {
                 if let Err(error) = grab.finish(device) {
                     log::error!("frame capture failed: {error}");
@@ -217,6 +226,7 @@ impl<S: Send + Sync + 'static, R: Renderer<S>> RenderThread<S, R> {
                 let budget = Duration::from_secs_f64(1.0 / f64::from(max_fps));
                 let spent = last_frame.elapsed();
                 if spent < budget {
+                    let _t = voxel_prof::scope(Probe::FrameCap);
                     thread::sleep(budget - spent);
                 }
             }

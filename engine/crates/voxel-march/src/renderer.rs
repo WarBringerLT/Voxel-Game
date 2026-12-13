@@ -928,6 +928,7 @@ impl MarchRenderer {
         // Cap the CPU work one frame may spend on uploads; the rest waits in
         // the channel for the next frame (streaming never stalls a frame).
         let started = std::time::Instant::now();
+        let apply = voxel_prof::scope(voxel_prof::Probe::UploadApply);
         while let Ok(batch) = self.upload_rx.try_recv() {
             bytes += batch.upload_bytes;
             changed |= !batch.updates.is_empty();
@@ -936,13 +937,21 @@ impl MarchRenderer {
                 break;
             }
         }
+        drop(apply);
+        voxel_prof::count(voxel_prof::Counter::UploadBricks, u64::from(uploads));
+        voxel_prof::count(voxel_prof::Counter::UploadBytes, bytes);
         self.hud.uploads_last_frame = uploads;
         self.hud.upload_bytes_last_frame = bytes;
         self.hud.resident_bricks = self.resident.brick_count;
+        voxel_prof::gauge(
+            voxel_prof::Gauge::ResidentBricks,
+            u64::from(self.resident.brick_count),
+        );
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
         // Only when something changed: writes are incremental, but the column
         // grid upload is whole-grid.
         if changed || self.residue_plane_dirty {
+            let _t = voxel_prof::scope(voxel_prof::Probe::UploadWrite);
             self.write_brick_buffers(device, queue);
         }
     }
