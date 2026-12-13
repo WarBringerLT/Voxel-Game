@@ -65,6 +65,8 @@ struct PlaySnapshot {
     compass: Vec<crate::field_hud::CompassMark>,
     /// Game clock this tick (lighting + HUD date / time).
     clock: voxel_time::GameClock,
+    /// Weather this tick (light rig, sky, surfaces, precipitation, HUD).
+    weather: voxel_weather::WeatherSample,
 }
 
 impl MarchView for SessionSnapshot {
@@ -111,12 +113,17 @@ struct WalkablePlay {
     clock: voxel_time::GameClock,
     /// Real seconds since `clock.json` was last written.
     clock_save_timer: f32,
+    /// The save's weather (`docs/architecture/WEATHER.md`), advanced right
+    /// after the clock from its elapsed game time; saved with it. The F8
+    /// dev menu drives it through `voxel_weather::Weather`'s dev API.
+    weather: voxel_weather::Weather,
 }
 
 impl Drop for WalkablePlay {
-    /// Leaving play (Main Menu, quit) writes the clock.
+    /// Leaving play (Main Menu, quit) writes the clock and the weather.
     fn drop(&mut self) {
         crate::clock::save(&self.clock);
+        crate::weather::save(&self.weather);
     }
 }
 
@@ -187,6 +194,8 @@ impl Simulation for BootSim {
                     if let Ok(size) = self.surface_size.lock() {
                         pause.surface = *size;
                     }
+                    let clock = crate::clock::load_for(action);
+                    let weather = crate::weather::load_for(action, &clock);
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
                         world: loaded.world,
                         fields: loaded.fields,
@@ -212,8 +221,9 @@ impl Simulation for BootSim {
                         nickname: crate::profile::nickname(),
                         money_pence: crate::profile::money_pence(),
                         shop: crate::shop::ShopUi::default(),
-                        clock: crate::clock::load_for(action),
+                        clock,
                         clock_save_timer: 0.0,
+                        weather,
                     }));
                 }
             }
@@ -320,10 +330,14 @@ impl Simulation for BootSim {
                     // menu). It only moves the calendar and the sun; no
                     // speed below depends on it.
                     play.clock.advance(step.dt as f64);
+                    // Weather follows the clock's elapsed game time (time
+                    // skips included); it changes no mechanics.
+                    play.weather.update(&play.clock);
                     play.clock_save_timer += step.dt;
                     if play.clock_save_timer >= crate::clock::AUTOSAVE_REAL_SECONDS {
                         play.clock_save_timer = 0.0;
                         crate::clock::save(&play.clock);
+                        crate::weather::save(&play.weather);
                     }
                     if let Ok(size) = self.surface_size.lock() {
                         play.shop.surface = *size;
@@ -579,6 +593,7 @@ impl Simulation for BootSim {
                         )
                     },
                     clock: play.clock,
+                    weather: play.weather.sample(&play.clock),
                 }))
             }
         }
@@ -652,8 +667,12 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 play.beacon_phase,
             );
             self.walkable.set_vehicles(instances);
+            self.walkable.set_lighting(crate::weather::lighting(
+                crate::daylight::lighting_for(&play.clock),
+                &play.weather,
+            ));
             self.walkable
-                .set_lighting(crate::daylight::lighting_for(&play.clock));
+                .set_weather(crate::weather::scene(&play.weather));
             self.walkable.render(frame);
 
             let screen = (frame.target.width, frame.target.height);
@@ -697,11 +716,21 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 }
                 crate::hud::draw_identity(&mut self.ui, screen, &play.nickname, &play.money);
                 let (time, date) = crate::clock::hud_lines(play.clock.date());
-                crate::hud::draw_clock(
+                let clock_x = crate::hud::draw_clock(
                     &mut self.ui,
                     screen,
                     &time,
                     &date,
+                    !play.clock.is_daylight(),
+                );
+                let (kind, temp) = crate::weather::hud_lines(&play.weather);
+                crate::hud::draw_weather(
+                    &mut self.ui,
+                    screen,
+                    clock_x,
+                    play.weather.kind,
+                    &kind,
+                    &temp,
                     !play.clock.is_daylight(),
                 );
                 if play.settings.show_compass {
@@ -920,6 +949,7 @@ mod tests {
             field: None,
             compass: Vec::new(),
             clock: voxel_time::GameClock::default(),
+            weather: voxel_weather::WeatherSample::default(),
         }));
         assert_eq!(snap.march_camera(), CameraSnapshot::TEST_OVER_SLAB);
     }

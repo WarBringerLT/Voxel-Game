@@ -54,6 +54,9 @@ voxel_game [OPTIONS]
 | `--time HH:MM` | Start the game clock at this time of day (sunrise 05:00, sunset 21:00) |
 | `--date YYYY-MM-DD` | Start on this date (year 2026+, month 1–12, **day 1–3**) |
 | `--time-scale <X>` | Clock speed multiplier, test only (0 freezes; 1 = 40 real min per game day) |
+| `--weather clear\|cloudy\|rain\|storm\|snow` | Force and hold this weather for the run (test only, never saved) |
+| `--snow-depth <CM>` | Snow lying on the ground, 0–60 cm (test only, never saved) |
+| `--wetness <X>` | Ground wetness 0–1 (test only, never saved) |
 
 Exit codes: 0 OK, 1 GPU/runtime failure, 2 bad arguments. Set `RUST_LOG=debug` for more log detail.
 
@@ -83,7 +86,9 @@ Settings overrides apply to **this run only** and are never written to
 `settings.json` (any override, `--camera` or `--lod-shots` turns saving off,
 logged once as `settings not saved`). The game clock follows the same rule:
 `--time`, `--date` and `--time-scale` (and every override, shot tour or
-`--frames` / `--seconds` run) never write `clock.json`. All runs below end on their own.
+`--frames` / `--seconds` run) never write `clock.json`, and the weather
+arguments (`--weather`, `--snow-depth`, `--wetness`) turn off writing
+`weather.json`, `clock.json` and `settings.json`. All runs below end on their own.
 
 | Goal | Command |
 |---|---|
@@ -94,6 +99,7 @@ logged once as `settings not saved`). The game clock follows the same rule:
 | Full A/B tour with shots + timings | `voxel_game --test-map --no-vsync --width 640 --height 360 --lod-shots out/` → `out/<view>_<config>.ppm`, `out/lod_report.txt` |
 | Shorter tour | add `--lod-views rise_25m,aerial_70m --lod-configs off,both,tint` |
 | Look at a time of day | `voxel_game --test-map --no-vsync --width 960 --height 540 --time 21:00 --lod-shots out/ --lod-views eye_north --lod-configs both` (shot tours freeze the clock unless `--time-scale` is given) |
+| Look at weather | `voxel_game --test-map --no-vsync --width 960 --height 540 --date 2027-01-2 --time 11:00 --weather snow --snow-depth 15 --lod-shots out/ --lod-views eye_north --lod-configs both` |
 | Watch a day pass fast | `voxel_game --walkable --test-map --time 04:30 --time-scale 60` (one game day ≈ 40 s) |
 | Settings tab screenshot | `voxel_game --frames 60 --width 1280 --height 720 --ui-screen settings-lod --capture lod.ppm` |
 

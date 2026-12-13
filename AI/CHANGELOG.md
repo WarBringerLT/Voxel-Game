@@ -521,3 +521,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - HUD: time and `1 Jun 2026 · Summer` top right. Launch args `--time HH:MM`, `--date YYYY-MM-DD`, `--time-scale X` (never saved; shot tours freeze the clock unless `--time-scale` is given).
 - Checked on software Vulkan with `--test-map` captures at 05:30, 08:00, 12:00, 18:10, 19:30, 21:00, 21:40 and 02:00 (full farm cache was stale, and regenerating it ran out of memory on the shared runner). **Not yet seen on the 3060 PC.**
 - Branch: `claude/game-clock`
+
+## 2026-12-13 — Weather: rain, storm, snow, wet ground, snow cover
+
+- New crate `engine/crates/voxel-weather` (pure Rust, serde, seeded): event chain Clear / Cloudy / Rain / Storm / Snow lasting game hours with monthly odds (rain likelier in spring / autumn, snow only Nov–Mar when cold), 45-minute ramps between events, temperature model (season + day / night + per-day anomaly), ground wetness and snow depth, hourly / daily forecast. Driven only by `elapsed_game_seconds`, so time skips give the same weather. Dev API: `set_weather`, `clear`, `set_snow_depth_cm`, `set_wetness`, `set_locked`. Contract: `docs/architecture/WEATHER.md`. D43.
+- Rendering: overcast dims the key light, greys sky and fill, thickens haze (`game/src/weather.rs` on top of the daylight rig); cloud layer in the sky; snow on sky-exposed up faces (top of their brick column) with noise patches; wet surfaces darker with a Fresnel sky sheen and sun glint. `FrameUniforms` 304 → 336 bytes (`weather`, `weather_anim`). New instanced rain-streak / snow-flake pass (`voxel-march/src/precip.rs`, `shaders/precip.wgsl`) after vehicles, depth-tested against the march depth, hidden under roofs / trees by the column grid. Shader naga-validated in unit tests.
+- Game: `WalkablePlay::weather` beside the clock, saved as `weather.json` with `clock.json`; HUD weather icon + kind + °C left of the clock. Launch args `--weather`, `--snow-depth`, `--wetness` (never saved). No vehicle speed or mechanic reads the weather.
+- Checked on software Vulkan with `--test-map` captures (clear, rain, rain at night, snow, snow-covered ground). **Not yet seen on the 3060 PC.**
+- Branch: `claude/weather`

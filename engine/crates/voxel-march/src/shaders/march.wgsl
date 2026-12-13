@@ -7,7 +7,7 @@ const TILE_BRICKS: u32 = 8u;
 const CELLS_WORDS_PER_BRICK: u32 = 128u;
 const ATLAS_PART_SHIFT: u32 = 18u;
 
-// Layout must match Rust `FrameUniforms` (vec4-backed fields, 288 bytes).
+// Layout must match Rust `FrameUniforms` (vec4-backed fields, 336 bytes).
 // Colours are **linear** RGB (the swapchain is sRGB; `grade.z` asks the shader
 // to encode itself when the target is a plain UNORM format).
 // Primary rays use camera basis (not inv_view_proj) so NDC Y maps to look
@@ -69,6 +69,12 @@ struct FrameUniforms {
     /// Far LOD: x = brick-box ring (8×) enter, y = field proxy start (both
     /// cube units, 0 = off), z = proxy start dither (fraction), w = reserved.
     far_lod: vec4<f32>,
+    /// Weather (`voxel_march::SceneWeather`): x = snow cover on sky-exposed
+    /// up faces 0..1, y = ground wetness 0..1, z = cloud cover 0..1,
+    /// w = falling rain 0..1.
+    weather: vec4<f32>,
+    /// xy = cloud layer drift (sky units), z = seconds (wraps), w = reserved.
+    weather_anim: vec4<f32>,
 }
 
 /// Must match `voxel_march::PROXY_SAFE_BIAS`: heightfield-safe columns store
@@ -1364,7 +1370,8 @@ fn sun_dir() -> vec3<f32> {
     return normalize(frame.sun_dir.xyz);
 }
 
-/// Sky radiance (linear): horizon haze → zenith, plus sun glow + disk.
+/// Sky radiance (linear): horizon haze → zenith, plus sun glow + disk and,
+/// for the camera's own sky (`with_disk`), the cloud layer.
 fn sky_color(dir: vec3<f32>, with_disk: bool) -> vec3<f32> {
     let sun = sun_dir();
     let h = clamp(dir.y, 0.0, 1.0);
@@ -1376,9 +1383,50 @@ fn sky_color(dir: vec3<f32>, with_disk: bool) -> vec3<f32> {
     let glow = 0.10 * pow(mu, 6.0) + 0.35 * pow(mu, 64.0);
     col += frame.sun_color.xyz * glow * (1.0 - 0.6 * below);
     if (with_disk) {
-        col += frame.sun_color.xyz * 6.0 * smoothstep(0.99955, 0.99975, mu);
+        let cloud = cloud_layer(dir);
+        col += frame.sun_color.xyz * 6.0 * smoothstep(0.99955, 0.99975, mu) * (1.0 - cloud.x);
+        col = mix(col, cloud_color(dir, cloud.y), cloud.x);
     }
     return col;
+}
+
+/// Smooth 2D value noise in 0..1.
+fn value_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u2 = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u2.x), mix(c, d, u2.x), u2.y);
+}
+
+/// Cloud layer toward `dir`: x = opacity 0..1, y = thickness 0..1. Cover
+/// comes from `weather.z`; a clear sky keeps a few wisps, overcast closes
+/// the whole dome. Sky pixels only (3 noise octaves).
+fn cloud_layer(dir: vec3<f32>) -> vec2<f32> {
+    let cover = frame.weather.z;
+    if (cover < 0.01 || dir.y <= 0.0) {
+        return vec2<f32>(0.0);
+    }
+    // Project onto a flat layer; the horizon squeezes the pattern.
+    let uv = dir.xz / max(dir.y, 0.06) * 0.9 + frame.weather_anim.xy;
+    let n = value_noise2(uv) * 0.55 + value_noise2(uv * 2.3 + 17.0) * 0.30
+        + value_noise2(uv * 5.1 - 9.0) * 0.15;
+    let thr = 1.0 - cover * 1.15;
+    let opacity = smoothstep(thr - 0.12, thr + 0.22, n) * smoothstep(0.0, 0.10, dir.y);
+    let thick = clamp((n - thr) * 1.6 + cover * 0.5, 0.0, 1.0);
+    return vec2<f32>(opacity * min(cover * 4.0, 1.0), thick);
+}
+
+/// Cloud colour: lit by the sky fill and a little sun, darker underneath
+/// when thick (rain clouds).
+fn cloud_color(dir: vec3<f32>, thick: f32) -> vec3<f32> {
+    let mu = max(dot(dir, sun_dir()), 0.0);
+    let lit = frame.ambient_sky.xyz * 1.05 + frame.sky_horizon.xyz * 0.25
+        + frame.sun_color.xyz * (0.10 + 0.25 * pow(mu, 8.0));
+    return lit * mix(1.0, 0.55, thick);
 }
 
 /// Aerial-perspective haze toward `dir`: horizon tint + sun forward scatter.
@@ -1471,6 +1519,25 @@ struct Surface {
     ao: f32,
 }
 
+/// Snow lying on up faces: sky-exposed tops of their brick column only
+/// (nothing under roofs or tree crowns), patchy while the cover is thin.
+fn snow_amount(pos: vec3<f32>, n_shade: vec3<f32>, dist: f32) -> f32 {
+    let cover = frame.weather.x;
+    if (cover < 0.002 || n_shade.y < 0.5) {
+        return 0.0;
+    }
+    let exposed = 1.0 - smoothstep(4.0, 14.0, column_top(pos) - pos.y);
+    if (exposed <= 0.0) {
+        return 0.0;
+    }
+    // Fine patches fade out with distance so far snow does not shimmer.
+    let fine = 1.0 - smoothstep(600.0, 2400.0, dist);
+    let nz = value_noise2(pos.xz / 40.0) * (1.0 - 0.35 * fine)
+        + value_noise2(pos.xz / 7.0) * 0.35 * fine;
+    let thr = 1.0 - cover;
+    return smoothstep(thr - 0.10, thr + 0.12, nz) * exposed * smoothstep(0.5, 0.8, n_shade.y);
+}
+
 fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let far = tr.cell.w == 0 || tr.cell.w >= 8;
     var surf = Surface(vec3<f32>(0.0), tr.hit.xyz, 1.0);
@@ -1486,15 +1553,45 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let sun = sun_dir();
     let ndl = max(dot(surf.n_shade, sun), 0.0);
     // Key light at or below the horizon (the game clock keeps it above, as
-    // sun or moon): no direct light and no grazing shadow rays.
+    // sun or moon): no direct light and no grazing shadow rays. Under a
+    // heavy overcast the key is so dim that shadows would not show: skip.
     let above = smoothstep(0.0, 0.03, sun.y);
+    let key = dot(frame.sun_color.xyz, vec3<f32>(1.0));
     var vis = 0.0;
-    if (ndl > 0.0 && above > 0.0) {
+    if (ndl > 0.0 && above > 0.0 && key > 0.12) {
         vis = sun_visibility(pos, n, sun, tr.t, shadow_scale);
+    } else if (ndl > 0.0) {
+        vis = 1.0;
+    }
+    // Weather on the surface: wet darkening, then snow on exposed tops.
+    var albedo = surf.albedo;
+    let wet = frame.weather.y;
+    let up = max(surf.n_shade.y, 0.0);
+    var sheen = 0.0;
+    if (wet > 0.002) {
+        albedo = albedo * mix(1.0, 0.6, wet * mix(0.55, 1.0, up));
+        if (up > 0.5) {
+            // Puddles grow out of the low-frequency noise as it gets wetter.
+            let puddle = smoothstep(0.78 - 0.38 * wet, 0.90 - 0.38 * wet, value_noise2(pos.xz / 55.0));
+            sheen = wet * mix(0.35, 1.0, puddle);
+        }
+    }
+    let snow = snow_amount(pos, surf.n_shade, tr.t);
+    if (snow > 0.0) {
+        albedo = mix(albedo, vec3<f32>(0.80, 0.83, 0.88), snow);
+        sheen = sheen * (1.0 - snow);
     }
     let direct = frame.sun_color.xyz * ndl * vis * above;
     let amb = ambient(surf.n_shade) * surf.ao;
-    return surf.albedo * (direct * mix(0.85, 1.0, surf.ao) + amb);
+    var col = albedo * (direct * mix(0.85, 1.0, surf.ao) + amb);
+    if (sheen > 0.0) {
+        // Wet sheen: Fresnel sky reflection + a tight sun glint.
+        let r = reflect(dir, surf.n_shade);
+        let fres = 0.03 + 0.97 * pow(1.0 - clamp(-dot(dir, surf.n_shade), 0.0, 1.0), 5.0);
+        let glint = pow(max(dot(r, sun), 0.0), 90.0) * vis * above;
+        col += sheen * (fres * 0.7 * sky_color(r, false) * surf.ao + frame.sun_color.xyz * glint * 0.8);
+    }
+    return col;
 }
 
 /// Albedo, shading normal and AO of a fine / 2× / 4× hit.

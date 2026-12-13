@@ -28,6 +28,7 @@ mod shop;
 mod shots;
 mod tractor_shots;
 mod ui_draw;
+mod weather;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -114,6 +115,10 @@ Options:
   --time-scale <X>     Clock speed multiplier (0 freezes; test only). Shot
                        tours freeze the clock unless this is given.
                        Clock overrides are never saved (nor is settings.json).
+  --weather <KIND>     Force and hold the weather: clear|cloudy|rain|storm|snow
+  --snow-depth <CM>    Snow lying on the ground, 0-60 cm
+  --wetness <X>        Ground wetness, 0-1
+                       Weather overrides are never saved (nor is the clock).
   --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments for captures
   -h, --help           Print this help
 
@@ -164,6 +169,8 @@ struct Cli {
     overrides: crate::settings::SettingsOverrides,
     /// `--time` / `--date` / `--time-scale` (never saved).
     clock: crate::clock::ClockArgs,
+    /// `--weather` / `--snow-depth` / `--wetness` (never saved).
+    weather: crate::weather::WeatherArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -201,6 +208,7 @@ impl Default for Cli {
             ui_screen: UiScreen::Default,
             overrides: crate::settings::SettingsOverrides::default(),
             clock: crate::clock::ClockArgs::default(),
+            weather: crate::weather::WeatherArgs::default(),
         }
     }
 }
@@ -346,6 +354,21 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--time-scale" => {
                 let v = args.next().ok_or("--time-scale needs a number")?;
                 cli.clock.scale = Some(crate::clock::ClockArgs::parse_scale(&v)?);
+            }
+            "--weather" => {
+                let v = args
+                    .next()
+                    .ok_or("--weather needs clear|cloudy|rain|storm|snow")?;
+                cli.weather.kind = Some(crate::weather::WeatherArgs::parse_kind(&v)?);
+            }
+            "--snow-depth" => {
+                let v = args.next().ok_or("--snow-depth needs centimetres")?;
+                cli.weather.snow_depth_cm =
+                    Some(crate::weather::WeatherArgs::parse_snow_depth(&v)?);
+            }
+            "--wetness" => {
+                let v = args.next().ok_or("--wetness needs a number 0-1")?;
+                cli.weather.wetness = Some(crate::weather::WeatherArgs::parse_wetness(&v)?);
             }
             "--ui-screen" => {
                 let value = args.next().ok_or(
@@ -527,7 +550,7 @@ fn run(cli: Cli) -> ExitCode {
     let testing = crate::lod_shots::LOD_SHOTS.get().is_some()
         || crate::lod_shots::camera_override().is_some()
         || crate::tractor_shots::TRACTOR_SHOTS.get().is_some();
-    if !cli.overrides.is_empty() || !cli.clock.is_empty() || testing {
+    if !cli.overrides.is_empty() || !cli.clock.is_empty() || !cli.weather.is_empty() || testing {
         crate::settings::NO_SAVE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // The game clock follows the same rule, and unattended runs never
@@ -537,6 +560,7 @@ fn run(cli: Cli) -> ExitCode {
         || crate::shots::PLAY_SHOTS.get().is_some()
         || !matches!(cli.ui_screen, UiScreen::Default);
     if !cli.clock.is_empty()
+        || !cli.weather.is_empty()
         || testing
         || shot_tour
         || cli.frames.is_some()
@@ -548,6 +572,7 @@ fn run(cli: Cli) -> ExitCode {
         crate::clock::FREEZE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let _ = crate::clock::ARGS.set(cli.clock);
+    let _ = crate::weather::ARGS.set(cli.weather);
     if !cli.overrides.is_empty() {
         let _ = crate::settings::OVERRIDES.set(cli.overrides.clone());
     }
@@ -1170,6 +1195,22 @@ mod tests {
         assert!(parse(&["--date", "2026-06-04"]).is_err());
         assert!(parse(&["--time-scale", "-2"]).is_err());
         assert!(parse(&["--time"]).is_err());
+    }
+
+    #[test]
+    fn weather_args_parse() {
+        let Command::Run(cli) =
+            parse(&["--weather", "snow", "--snow-depth", "8", "--wetness", "0.4"]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(cli.weather.kind, Some(voxel_weather::WeatherKind::Snow));
+        assert_eq!(cli.weather.snow_depth_cm, Some(8.0));
+        assert_eq!(cli.weather.wetness, Some(0.4));
+        assert!(parse(&["--weather", "hail"]).is_err());
+        assert!(parse(&["--snow-depth", "-3"]).is_err());
+        assert!(parse(&["--wetness", "2"]).is_err());
+        assert!(parse(&["--weather"]).is_err());
     }
 
     #[test]

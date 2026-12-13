@@ -42,6 +42,7 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D39 | Map screen shows plot numbers with sizes (ha / a / m²) — owner request overrides MAP_UI "no ha labels" | MAP_UI.md |
 | D41 | Far LOD: ring 3 brick boxes past ~4 cubes/px and a heightfield field proxy past ~5 cubes/px, both default **on**, toggles on Settings → LOD; launch-arg overrides never saved | `docs/research/FAR_LOD.md`, game README |
 | D42 | Game clock: 12 months × **3 days**, one game day = **40 real min** (05:00–21:00 in 25 min, night in 15 min), new saves start **1 Jun 2026 08:00**; day / night light keyed on sun elevation, the 24° row is the D19 golden-hour rig (≈ 18:10) | `docs/architecture/GAME_TIME.md` |
+| D43 | Weather: event chain (clear / cloudy / rain / storm / snow) rolled from a per-save seed with monthly odds, driven only by the clock's elapsed game time; snow only Nov–Mar and when cold; ground wetness + snow depth; `weather.json` per save; visuals only (no mechanics change) | `docs/architecture/WEATHER.md` |
 | D40 | Vehicles are raster meshes over the march (shared reverse-Z depth), not baked bricks; tractor keys F / E / WASD / Space / V | voxel-vehicle README |
 
 **D27, owner's words (2026-12-11):** "Usernames if they collide on the server reject the join and prompt the client to rename as that name in this server is already taken and "Disconnect" or "Change & Connect" will be the only available buttons that will attempt reconnect with the new username".

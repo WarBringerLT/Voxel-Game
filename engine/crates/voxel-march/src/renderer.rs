@@ -25,7 +25,7 @@ pub const MARCH_DEPTH_NEAR: f32 = 1.0;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 304;
+const UNIFORM_SIZE: u64 = 336;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -81,6 +81,11 @@ struct FrameUniforms {
     /// y = field proxy start (cubes, 0 = off), z = per-column dither of the
     /// proxy start (fraction), w = reserved.
     far_lod: [f32; 4],
+    /// Weather on surfaces (see [`SceneWeather`]): x snow cover, y wetness,
+    /// z cloud cover, w falling rain.
+    weather: [f32; 4],
+    /// xy cloud-layer drift (sky units), z seconds (wraps hourly), w reserved.
+    weather_anim: [f32; 4],
 }
 
 /// Pixel footprint (cubes per pixel) where whole bricks become one box.
@@ -191,6 +196,26 @@ impl Default for SceneLighting {
     }
 }
 
+/// Weather the marcher and the precipitation pass draw. The game fills it
+/// from `voxel-weather` every frame (`game/src/weather.rs`); the light rig
+/// ([`SceneLighting`]) carries the overcast dimming and thicker haze
+/// separately. Default: dry, clear, nothing falling.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SceneWeather {
+    /// Snow lying on up-facing, sky-exposed surfaces (0..1 coverage).
+    pub snow_cover: f32,
+    /// Ground wetness 0..1: darker albedo and a sky / sun sheen.
+    pub wetness: f32,
+    /// Cloud cover 0..1 (cloud layer in the sky).
+    pub cloud: f32,
+    /// Falling rain 0..1 (streak count).
+    pub rain: f32,
+    /// Falling snow 0..1 (flake count).
+    pub snow: f32,
+    /// Wind (m/s) toward +X east, +Z north: slants rain, drifts snow and clouds.
+    pub wind: [f32; 2],
+}
+
 /// Last-frame counters for E12 / acceptance HUD (WP-E05 + E06).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MarchHudCounters {
@@ -259,6 +284,10 @@ pub struct MarchRenderer {
     scene: Option<SceneTarget>,
     upscale: Upscaler,
     format: wgpu::TextureFormat,
+    weather: SceneWeather,
+    precip: crate::precip::PrecipPass,
+    /// Animation clock for clouds and falling particles.
+    started: std::time::Instant,
 }
 
 /// Offscreen colour target for reduced-resolution marching.
@@ -530,6 +559,8 @@ impl MarchRenderer {
             cache: None,
         });
 
+        let precip = crate::precip::PrecipPass::new(device, surface.format, &column_buf);
+
         Self {
             pipeline,
             bind_group,
@@ -571,6 +602,9 @@ impl MarchRenderer {
             scene: None,
             upscale: Upscaler::new(device, surface.format),
             format: surface.format,
+            weather: SceneWeather::default(),
+            precip,
+            started: std::time::Instant::now(),
         }
     }
 
@@ -732,6 +766,15 @@ impl MarchRenderer {
 
     pub fn lighting(&self) -> SceneLighting {
         self.lighting
+    }
+
+    pub fn weather(&self) -> SceneWeather {
+        self.weather
+    }
+
+    /// Weather for the next frames (surfaces, sky clouds, precipitation).
+    pub fn set_weather(&mut self, weather: SceneWeather) {
+        self.weather = weather;
     }
 
     pub fn set_lighting(&mut self, lighting: SceneLighting) {
@@ -1042,6 +1085,7 @@ impl MarchRenderer {
             }
         }
         if rebind {
+            self.precip.rebind(device, &self.column_buf);
             self.bind_group = make_bind_group(
                 device,
                 &self.bind_layout,
@@ -1135,6 +1179,23 @@ impl MarchRenderer {
                 FIELD_PROXY_DITHER,
                 0.0,
             ],
+            weather: [
+                self.weather.snow_cover.clamp(0.0, 1.0),
+                self.weather.wetness.clamp(0.0, 1.0),
+                self.weather.cloud.clamp(0.0, 1.0),
+                self.weather.rain.clamp(0.0, 1.0),
+            ],
+            weather_anim: {
+                // Clouds drift with the wind (slowly; the layer is far).
+                let t = self.started.elapsed().as_secs_f64();
+                let drift = |w: f32| ((w as f64 * 0.004 * t).rem_euclid(1000.0)) as f32;
+                [
+                    drift(self.weather.wind[0]),
+                    drift(self.weather.wind[1]),
+                    (t % 3600.0) as f32,
+                    0.0,
+                ]
+            },
             world_max_y: self.world_max_y,
             page_mask: (self.page_len - 1) as u32,
             tiles_x: grid.tiles_x,
@@ -1177,6 +1238,46 @@ impl MarchRenderer {
         pass.draw(0..3, 0..1);
     }
 
+    /// Falling rain / snow into this frame's march target, depth-tested
+    /// against the march depth. Call after [`Self::draw`] and any other
+    /// raster pass (vehicles), before [`Self::present`]. Nothing is drawn
+    /// while nothing falls.
+    pub fn draw_precipitation(&self, target: &mut RenderTarget<'_>, camera: CameraSnapshot) {
+        let (rain, snow) = crate::precip::particle_counts(&self.weather);
+        if rain + snow == 0 {
+            return;
+        }
+        let Some(depth) = self.depth_view() else {
+            return;
+        };
+        let size = self.scene_size(target.width, target.height);
+        let grid = self.resident.column_grid();
+        let color: &wgpu::TextureView = match &self.scene {
+            Some(scene) => &scene.view,
+            None => target.view,
+        };
+        self.precip.draw(
+            target,
+            camera,
+            crate::precip::PrecipFrame {
+                color,
+                depth,
+                size,
+                fov_y: self.fov_y,
+                lighting: &self.lighting,
+                weather: &self.weather,
+                grid: [
+                    grid.origin_bx,
+                    grid.origin_bz,
+                    grid.size_x as i32,
+                    grid.size_z as i32,
+                ],
+                seconds: self.started.elapsed().as_secs_f64(),
+                encode_srgb: self.encode_srgb,
+            },
+        );
+    }
+
     pub fn resident(&self) -> &ResidentBricks {
         &self.resident
     }
@@ -1191,6 +1292,7 @@ where
         let camera = interpolated_camera(&frame.sim);
         let aspect = frame.target.width as f32 / frame.target.height.max(1) as f32;
         self.draw(&mut frame.target, camera, aspect);
+        self.draw_precipitation(&mut frame.target, camera);
         self.present(&mut frame.target);
     }
 }

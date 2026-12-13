@@ -1971,6 +1971,7 @@ dependencies = [
  "env_logger",
  "glam",
  "log",
+ "naga",
  "png",
  "pollster",
  "voxel-blocks",
@@ -2064,6 +2065,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-weather"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "voxel-time",
+]
+
+[[package]]
 name = "voxel_engine"
 version = "0.1.0"
 dependencies = [
@@ -2098,6 +2108,7 @@ dependencies = [
  "voxel-time",
  "voxel-vehicle",
  "voxel-walkable-map",
+ "voxel-weather",
  "voxel_engine",
  "wgpu",
 ]
