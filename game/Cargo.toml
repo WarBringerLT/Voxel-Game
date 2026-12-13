@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# F3 timing table.
+voxel-prof = { path = "../engine/crates/voxel-prof" }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 log = "0.4"
 voxel_engine = { path = "../engine" }

@@ -1,0 +1,10 @@
+[package]
+name = "voxel-prof"
+description = "Frame profiler: named timers, spike capture and the F3 timing table"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = "0.4"

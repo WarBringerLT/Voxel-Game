@@ -101,6 +101,11 @@ impl PerfOverlay {
         self.enabled
     }
 
+    /// Lowest pixel row the panel covers (0 while hidden).
+    pub fn panel_bottom(&self) -> u32 {
+        PanelRenderer::panel_bottom(&self.model())
+    }
+
     pub fn set_display_info(&mut self, info: DisplayInfo) {
         self.display = info;
     }

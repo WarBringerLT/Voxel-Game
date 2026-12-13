@@ -10,6 +10,7 @@
 use voxel_bricks::{BrickMap, VOXEL_SIZE_M};
 use voxel_engine::app::StepContext;
 use voxel_field::{AttachmentKind, FieldMap};
+use voxel_prof::{Gauge, Probe, gauge, scope};
 use voxel_vehicle::implements::HitchMount;
 use voxel_vehicle::{
     Articulated, ImplementKind, ImplementSpec, ImplementState, ToolEffect, TowLoad, YawBox,
@@ -593,8 +594,11 @@ impl Machinery {
             }
         }
         let tractor_before = self.tractor.state.clone();
+        let timer = scope(Probe::Drive);
         self.tractor
             .tick(controls.filter(|_| driving), world, dt, &load);
+        drop(timer);
+        let timer = (!load_free(&self.implements)).then(|| scope(Probe::Towing));
         let attached: Vec<usize> = self
             .implements
             .iter()
@@ -631,7 +635,9 @@ impl Machinery {
             self.tractor.state.speed = 0.0;
             self.tractor.state.bumped = true;
         }
+        drop(timer);
         // Fold animations and parked implements on their stands.
+        let timer = scope(Probe::ImplementAnim);
         for (k, i) in self.implements.iter_mut().enumerate() {
             i.state.animate(&i.spec, dt);
             if !i.state.attached {
@@ -639,6 +645,7 @@ impl Machinery {
             }
             let _ = k;
         }
+        drop(timer);
         // Field work for every attached working tool.
         let moving_forward = self.tractor.state.speed > 0.05;
         let mut refused = None;
@@ -649,10 +656,20 @@ impl Machinery {
             .filter(|(_, i)| i.state.attached)
             .map(|(k, _)| k)
             .collect();
+        let mut working = 0;
         for k in workers {
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
             if i.state.working_pose() && moving_forward {
+                working += 1;
+                let _t = match i.spec.kind.effect() {
+                    ToolEffect::Mow => Some(scope(Probe::Mowing)),
+                    ToolEffect::Collect => Some(scope(Probe::Collecting)),
+                    ToolEffect::Plough => Some(scope(Probe::Ploughing)),
+                    ToolEffect::Seed => Some(scope(Probe::Seeding)),
+                    ToolEffect::Fertilize => Some(scope(Probe::Fertilizing)),
+                    ToolEffect::Carry => None,
+                };
                 let bar = i.state.bar_world(&i.spec, parts);
                 if let Some(last) = i.state.last_bar {
                     match i.spec.kind.effect() {
@@ -700,6 +717,7 @@ impl Machinery {
                 _ => self.notice(text),
             }
         }
+        gauge(Gauge::ActiveImplements, working);
         self.transfer_to_trailer(dt);
         prompt
     }
@@ -777,6 +795,11 @@ impl Machinery {
             fill_l: (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l)),
         })
     }
+}
+
+/// True when nothing is on either hitch.
+fn load_free(implements: &[Implement]) -> bool {
+    !implements.iter().any(|i| i.state.attached)
 }
 
 #[cfg(test)]

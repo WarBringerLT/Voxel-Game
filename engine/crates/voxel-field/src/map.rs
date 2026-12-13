@@ -650,13 +650,17 @@ impl FieldMap {
     /// bigger budgets), so a freshly worked edge never shows the empty
     /// interior of the crop beside it.
     pub fn stamp_budgeted(&mut self, world: &mut BrickMap, budget: StampBudget) -> StampStats {
+        use voxel_prof::{Probe, scope};
         let fill_tiles = (budget.max_columns / 64).max(1);
+        let timer = (!self.fill_queue.is_empty()).then(|| scope(Probe::FieldLoad));
         for _ in 0..fill_tiles {
             let Some(key) = self.fill_queue.pop_front() else {
                 break;
             };
             self.fill_tile(world, key);
         }
+        drop(timer);
+        let timer = (!self.dirty.is_empty()).then(|| scope(Probe::FieldStamp));
         let mut stamped = 0;
         while stamped < budget.max_columns {
             let Some((x, z)) = self.dirty.pop_front() else {
@@ -683,7 +687,10 @@ impl FieldMap {
         // Growth stages: whole tiles, at least one per call so a big stage
         // change (a time skip) keeps moving without hitching a frame.
         let growth_tiles = (budget.max_columns / 512).max(1);
+        drop(timer);
+        let timer = (self.growth_pending() > 0).then(|| scope(Probe::FieldGrowth));
         stamped += self.stamp_growth_tiles(world, growth_tiles);
+        drop(timer);
         // Play restamps a few residue bricks per tick. A full drain (load,
         // capture) passes a large column budget and clears the queue.
         let residue_bricks = if budget.max_columns >= 4096 {
@@ -691,6 +698,7 @@ impl FieldMap {
         } else {
             4
         };
+        let _timer = scope(Probe::FieldResidue);
         let _ = self.stamp_residue_budget(world, residue_bricks);
         StampStats {
             stamped,

@@ -7,8 +7,11 @@ use std::sync::mpsc::Receiver;
 use voxel_blocks::BlockTable;
 use voxel_engine::app::{Frame, Renderer, StepContext, SurfaceInfo};
 use voxel_march::{MarchRenderer, MarchView, ShadowTechnique};
-use voxel_perf_hud::{DisplayInfo, PerfOverlay};
+use voxel_perf_hud::{DisplayInfo, PanelRenderer, PerfOverlay, TextBlock, TextLine};
 use voxel_player::PlayerInput;
+use voxel_prof::{Probe, Profiler, Severity, scope};
+
+use crate::gpu_timer::GpuTimer;
 
 use crate::settings::{BindAction, ControlBinds};
 
@@ -97,6 +100,13 @@ pub struct MarchOverlayRenderer {
     shadow_technique: Arc<AtomicU32>,
     adapter_name: String,
     log_overlay_once: bool,
+    profiler: Profiler,
+    gpu_timer: Option<GpuTimer>,
+    /// The F3 timing table (its own vertex buffer, so it cannot overwrite
+    /// the panel above it).
+    table: PanelRenderer,
+    table_lines: Vec<TextLine>,
+    table_refreshed: std::time::Instant,
 }
 
 impl MarchOverlayRenderer {
@@ -154,11 +164,73 @@ impl MarchOverlayRenderer {
             shadow_technique,
             adapter_name: surface.gpu.adapter_summary().name.clone(),
             log_overlay_once: true,
+            profiler: Profiler::new(),
+            gpu_timer: GpuTimer::new(surface.device, surface.queue),
+            table: PanelRenderer::new(surface.device, surface.queue, surface.format),
+            table_lines: Vec::new(),
+            table_refreshed: std::time::Instant::now(),
         }
     }
 }
 
 impl MarchOverlayRenderer {
+    /// Writes lag spikes to `path` as well as the F3 table.
+    pub fn set_spike_log(&mut self, path: std::path::PathBuf) {
+        self.profiler.set_spike_log(path);
+    }
+
+    /// Call first in every frame: closes the previous frame's timings and
+    /// starts this frame's GPU timestamps.
+    pub fn begin_profile_frame(
+        &mut self,
+        target: &mut voxel_engine::app::RenderTarget<'_>,
+        dt: std::time::Duration,
+        in_play: bool,
+    ) {
+        self.profiler.end_frame(dt, in_play);
+        if let Some(timer) = &mut self.gpu_timer {
+            timer.begin(target.device, target.encoder, in_play);
+        }
+    }
+
+    fn gpu_mark(&mut self, encoder: &mut wgpu::CommandEncoder, probe: Probe) {
+        if let Some(timer) = &mut self.gpu_timer {
+            timer.mark(encoder, probe);
+        }
+    }
+
+    /// Call after the HUD: finishes the GPU timestamps and draws the timing
+    /// table under the F3 panel, on top of everything else.
+    pub fn end_profile_frame(&mut self, target: &mut voxel_engine::app::RenderTarget<'_>) {
+        self.gpu_mark(target.encoder, Probe::GpuUi);
+        if let Some(timer) = &mut self.gpu_timer {
+            timer.end(target.encoder);
+        }
+        if !self.overlay_enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        let _t = scope(Probe::Overlay);
+        // Four updates a second: readable, and cheap.
+        if self.table_lines.is_empty() || self.table_refreshed.elapsed().as_millis() >= 250 {
+            self.table_refreshed = std::time::Instant::now();
+            self.table_lines = self
+                .profiler
+                .lines()
+                .into_iter()
+                .map(|l| TextLine::new(l.text, severity_color(l.severity)))
+                .collect();
+        }
+        let top = self.overlay.panel_bottom() + 8;
+        let block = table_block(self.table_lines.clone(), top, target.height);
+        self.table.encode_text_block(
+            target.queue,
+            target.encoder,
+            target.view,
+            (target.width, target.height),
+            &block,
+        );
+    }
+
     /// Ingests pending brick uploads without drawing (loading screen).
     /// Returns the resident brick count.
     pub fn poll_uploads(&mut self, target: &voxel_engine::app::RenderTarget<'_>) -> u32 {
@@ -314,7 +386,12 @@ where
         let b = frame.sim.current.march_camera();
         let camera = a.lerp(b, frame.sim.alpha);
         let aspect = frame.target.width as f32 / frame.target.height.max(1) as f32;
-        self.march.draw(&mut frame.target, camera, aspect);
+        {
+            let _t = scope(Probe::MarchEncode);
+            self.march.draw(&mut frame.target, camera, aspect);
+        }
+        self.gpu_mark(frame.target.encoder, Probe::GpuWorld);
+        let timer = scope(Probe::VehicleDraw);
         if !self.pending_vehicles.is_empty()
             && let Some(depth) = self.march.depth_view()
         {
@@ -333,16 +410,23 @@ where
                 &self.pending_vehicles,
             );
         }
+        drop(timer);
+        self.gpu_mark(frame.target.encoder, Probe::GpuVehicles);
+        let timer = scope(Probe::Particles);
         self.march
             .draw_work_particles(&mut frame.target, camera, &self.pending_work);
         self.march.draw_precipitation(&mut frame.target, camera);
+        drop(timer);
+        self.gpu_mark(frame.target.encoder, Probe::GpuParticles);
         self.march.present(&mut frame.target);
+        self.gpu_mark(frame.target.encoder, Probe::GpuUpscale);
 
         let enabled = self.overlay_enabled.load(Ordering::Relaxed);
         self.overlay.set_enabled(enabled);
         if !enabled {
             return;
         }
+        let _t = scope(Probe::Overlay);
         self.overlay.set_display_info(DisplayInfo {
             adapter_name: self.adapter_name.clone(),
             width: frame.target.width,
@@ -365,6 +449,33 @@ where
                 self.adapter_name
             );
         }
+    }
+}
+
+fn severity_color(severity: Severity) -> [f32; 4] {
+    match severity {
+        Severity::Title => [1.0, 0.86, 0.45, 1.0],
+        Severity::Idle => [0.55, 0.57, 0.55, 1.0],
+        Severity::Ok => [0.45, 0.92, 0.45, 1.0],
+        Severity::Warn => [1.0, 0.82, 0.20, 1.0],
+        Severity::Bad => [1.0, 0.30, 0.24, 1.0],
+    }
+}
+
+/// The table at the panel's text size, or small text when it would not fit.
+fn table_block(lines: Vec<TextLine>, top: u32, height: u32) -> TextBlock {
+    // Matches the text drawer: glyph height at scale 2 × 0.8, plus 2 px.
+    let line_h = (voxel_perf_hud::font::CELL_H as f32 * 1.6).round() as u32 + 2;
+    let normal = lines.len() as u32 * line_h + 24;
+    TextBlock {
+        lines,
+        scale: 2,
+        pad: 10,
+        origin: (14, top),
+        centered: false,
+        panel_bg: Some([0.04, 0.04, 0.04, 0.82]),
+        glyph_mul: if top + normal <= height { 0.8 } else { 0.5 },
+        panel_border: Some([0.78, 0.58, 0.28, 0.92]),
     }
 }
 

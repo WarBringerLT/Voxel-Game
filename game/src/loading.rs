@@ -214,8 +214,12 @@ pub struct Loading {
     gpu_resident: Arc<AtomicU32>,
     /// Bricks the loader sent for the initial window (`u32::MAX` until known).
     expected: Arc<AtomicU32>,
+    /// Start of the current step and the finished ones (name, seconds).
+    step_times: StepTimes,
     ticks: u64,
 }
+
+type StepTimes = Arc<Mutex<(std::time::Instant, Vec<(String, f32)>)>>;
 
 impl Loading {
     /// Starts the worker. The initial brick batch goes straight to the
@@ -232,8 +236,16 @@ impl Loading {
         let resident_for_loader = Arc::clone(&gpu_resident);
         let expected = Arc::new(AtomicU32::new(u32::MAX));
         let expected_for_poll = Arc::clone(&expected);
+        let step_times = Arc::new(Mutex::new((std::time::Instant::now(), Vec::new())));
+        let times_for_poll = Arc::clone(&step_times);
         let set = move |step: usize, fraction: f32| {
             if let Ok(mut p) = shared.lock() {
+                if p.step != step {
+                    let mut times = step_times.lock().unwrap_or_else(|e| e.into_inner());
+                    let took = times.0.elapsed().as_secs_f32();
+                    times.1.push((STEPS[p.step].to_string(), took));
+                    times.0 = std::time::Instant::now();
+                }
                 *p = Progress { step, fraction };
             }
         };
@@ -345,6 +357,7 @@ impl Loading {
             ready: None,
             gpu_resident,
             expected: expected_for_poll,
+            step_times: times_for_poll,
             ticks: 0,
         }
     }
@@ -361,6 +374,12 @@ impl Loading {
         let expected = self.expected.load(Ordering::Relaxed);
         let resident = self.gpu_resident.load(Ordering::Relaxed);
         if self.ready.is_some() && resident > 0 && resident >= expected.min(u32::MAX - 1) {
+            if let Ok(times) = self.step_times.lock() {
+                let mut steps = times.1.clone();
+                steps.push(("GPU upload + spawn".into(), times.0.elapsed().as_secs_f32()));
+                log::info!("level load steps: {steps:?}");
+                voxel_prof::set_load_times(steps);
+            }
             return self.ready.take();
         }
         None

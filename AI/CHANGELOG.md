@@ -608,3 +608,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - The plough's depth / transport wheel was one part, so the castor fork, crown and king-pin post spun with the tyre. The fork is now a child of the beam (castor + lift unchanged) and only the tyre, rim and hub roll.
 - Crop looks, jump and the compass are unchanged.
+
+## 2026-12-13 — F3 timing table (`voxel-prof`)
+
+- New crate `engine/crates/voxel-prof`: named timers for the render thread, GPU passes (timestamps) and the sim thread, a bottleneck line, level-load step times and streaming counters. F3 draws them under the perf panel in green / yellow / red.
+- Frames over 33 ms are recorded with their biggest timers and written to `saves/perf_spikes.log`.
+- Add a timer: one line in the `probes!` list plus `voxel_prof::scope(..)`. New heavy systems should get one.
+- Verified on lavapipe; **not yet on the 3060 PC**.
