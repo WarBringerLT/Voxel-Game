@@ -421,38 +421,38 @@ fn plough() -> (Articulated, ImplementSpec) {
                 1.0,
             ),
     );
-    // Depth / transport wheel on a castor fork behind the beam. It castors
-    // straight while the beam swings out (counter-turn) and stays on the
-    // ground while the beam lifts (its post slides up the sleeve), so it
-    // carries the plough's tail in transport and sets depth at work.
+    // Castor fork behind the beam. It castors straight while the beam
+    // swings out (counter-turn) and stays on the ground while the beam
+    // lifts (its post slides up the sleeve), so it carries the plough's
+    // tail in transport and sets depth at work. The fork itself is locked
+    // to the beam: rolling does not spin the legs, crown or post.
     let (wx, wy, wz) = (PLOUGH_WHEEL[0], PLOUGH_WHEEL[1], PLOUGH_WHEEL[2]);
     let r = PLOUGH_WHEEL_R;
-    let mut w = part_grid(
+    let mut fork = part_grid(
         [wx as i32 - 12, -1, wz as i32 - r as i32 - 2],
         [wx as i32 + 13, 76, wz as i32 + r as i32 + 3],
         PLOUGH_WHEEL,
         &pal,
     );
-    wheel(&mut w, &p, wx as i32 - 5, wx as i32 + 5, wy, wz, r, true);
     // Fork legs, crown and the post up into the sleeve.
     for side in [-1.0f32, 1.0] {
         let lx = wx + side * 8.0;
-        w.line(
+        fork.line(
             [lx, wy, wz],
             [lx, wy + r + 3.0, wz + 4.0],
             1.4,
             p.frame_dark,
         );
-        w.cylinder_x(lx as i32 - 1, lx as i32 + 2, wy, wz, 2.6, p.steel);
+        fork.cylinder_x(lx as i32 - 1, lx as i32 + 2, wy, wz, 2.6, p.steel);
     }
-    w.block(
+    fork.block(
         [wx as i32 - 9, wy as i32 + r as i32 + 2, wz as i32 + 1],
         [wx as i32 + 10, wy as i32 + r as i32 + 5, wz as i32 + 7],
         p.frame_dark,
     );
-    w.cylinder_y(wy as i32 + r as i32 + 4, 74, wx, wz, 2.8, p.polished);
-    a.push(
-        Part::new("wheel", w, PLOUGH_WHEEL)
+    fork.cylinder_y(wy as i32 + r as i32 + 4, 74, wx, wz, 2.8, p.polished);
+    let mount = a.push(
+        Part::new("wheel_fork", fork, PLOUGH_WHEEL)
             .child_of(b)
             .stage(
                 Motion::RotY {
@@ -469,9 +469,25 @@ fn plough() -> (Articulated, ImplementSpec) {
                 },
                 0.6,
                 1.0,
-            )
-            .wheel(r),
+            ),
     );
+    // Depth / transport tyre on the fork hub. Only this part rolls.
+    let mut w = part_grid(
+        [
+            wx as i32 - 6,
+            wy as i32 - r as i32 - 1,
+            wz as i32 - r as i32 - 2,
+        ],
+        [
+            wx as i32 + 6,
+            wy as i32 + r as i32 + 2,
+            wz as i32 + r as i32 + 3,
+        ],
+        PLOUGH_WHEEL,
+        &pal,
+    );
+    wheel(&mut w, &p, wx as i32 - 5, wx as i32 + 5, wy, wz, r, true);
+    a.push(Part::new("wheel", w, PLOUGH_WHEEL).child_of(mount).wheel(r));
 
     let spec = ImplementSpec {
         kind: ImplementKind::Plough,
@@ -1683,6 +1699,53 @@ mod tests {
                 "hub {hub:?} at fold {fold}"
             );
         }
+    }
+
+    /// The rear tyre rolls; the castor fork that holds it stays with the beam.
+    #[test]
+    fn plough_rear_tyre_spins_without_the_fork() {
+        let (parts, _) = implement(ImplementKind::Plough);
+        let fork = parts
+            .parts
+            .iter()
+            .position(|p| p.name == "wheel_fork")
+            .unwrap();
+        let wheel = parts.parts.iter().position(|p| p.name == "wheel").unwrap();
+        assert_eq!(parts.parts[wheel].parent, Some(fork));
+        assert!(parts.parts[fork].joint.wheel_radius.is_none());
+        assert_eq!(parts.parts[wheel].joint.wheel_radius, Some(PLOUGH_WHEEL_R));
+
+        let rest = PoseInput::default();
+        let rolled = PoseInput {
+            rolled: PLOUGH_WHEEL_R * std::f32::consts::FRAC_PI_2,
+            ..PoseInput::default()
+        };
+        // A cube on the post of the fork.
+        let post = [PLOUGH_WHEEL[0], 70.0, PLOUGH_WHEEL[2]];
+        let post0 = parts.posed_point(fork, post, rest);
+        let post1 = parts.posed_point(fork, post, rolled);
+        assert!(
+            (post0[0] - post1[0]).abs() < 0.05
+                && (post0[1] - post1[1]).abs() < 0.05
+                && (post0[2] - post1[2]).abs() < 0.05,
+            "fork moved while the tyre rolled: {post0:?} -> {post1:?}"
+        );
+        // Top of the tyre moves forward (a quarter turn).
+        let crown = [
+            PLOUGH_WHEEL[0],
+            PLOUGH_WHEEL[1] + PLOUGH_WHEEL_R - 1.0,
+            PLOUGH_WHEEL[2],
+        ];
+        let crown0 = parts.posed_point(wheel, crown, rest);
+        let crown1 = parts.posed_point(wheel, crown, rolled);
+        assert!(
+            crown1[2] > crown0[2] + 8.0,
+            "tyre crown should roll forward: {crown0:?} -> {crown1:?}"
+        );
+        // Hub stays on the fork.
+        let hub0 = parts.posed_point(wheel, PLOUGH_WHEEL, rest);
+        let hub1 = parts.posed_point(wheel, PLOUGH_WHEEL, rolled);
+        assert!((hub0[0] - hub1[0]).abs() < 0.05 && (hub0[1] - hub1[1]).abs() < 0.05);
     }
 
     use super::*;
