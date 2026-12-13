@@ -34,6 +34,8 @@ pub struct Implement {
     pub worked_ha: f32,
     /// Grass liters in the hopper or trailer.
     pub hopper_l: f32,
+    /// Spawned from the F8 developer menu (removed by "Despawn spawned").
+    pub dev_spawned: bool,
 }
 
 /// Everything with wheels on the farm.
@@ -50,6 +52,10 @@ pub struct Machinery {
     pub seed: voxel_field::CropKind,
     /// Tractors bought at the roadside shop, parked on that apron.
     pub bought_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
+    /// Parked tractors spawned from the F8 developer menu. Like bought
+    /// tractors they are drawn and solid but not drivable (only
+    /// [`Self::tractor`] is).
+    pub dev_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
 }
 
 /// Implement status for the HUD.
@@ -87,6 +93,7 @@ impl Machinery {
                 state,
                 worked_ha: 0.0,
                 hopper_l: 0.0,
+                dev_spawned: false,
             });
             parts.push(a);
         }
@@ -98,7 +105,100 @@ impl Machinery {
             parks,
             seed: voxel_field::CropKind::Wheat,
             bought_tractors: Vec::new(),
+            dev_tractors: Vec::new(),
         }
+    }
+
+    /// Every parked (not drivable) tractor: shop purchases, then developer
+    /// menu spawns. The renderer draws these beside the farm tractor.
+    pub fn parked_tractors(
+        &self,
+    ) -> Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)> {
+        self.bought_tractors
+            .iter()
+            .chain(&self.dev_tractors)
+            .cloned()
+            .collect()
+    }
+
+    /// Developer menu: parks a tractor of `kind` at `pos` (ground already
+    /// resolved by the caller).
+    pub fn spawn_dev_tractor(&mut self, kind: voxel_vehicle::TractorKind, pos: [f32; 3], yaw: f32) {
+        let spec = voxel_vehicle::spec_of(kind);
+        self.dev_tractors
+            .push((kind, voxel_vehicle::VehicleState::parked(&spec, pos, yaw)));
+        self.notice(format!(
+            "{} spawned (parked, not drivable)",
+            voxel_vehicle::tractor_def(kind).name
+        ));
+    }
+
+    /// Developer menu: a new unhitched implement of `kind` at `pos`. Its
+    /// park spot is where it was spawned.
+    pub fn spawn_dev_implement(&mut self, kind: ImplementKind, pos: [f32; 3], yaw: f32) {
+        let (parts, spec) = implement(kind);
+        self.implements.push(Implement {
+            spec,
+            state: ImplementState::parked(kind, pos, yaw),
+            worked_ha: 0.0,
+            hopper_l: 0.0,
+            dev_spawned: true,
+        });
+        self.parts.push(parts);
+        self.parks.push(SpawnPose {
+            position_voxels: pos,
+            yaw_radians: yaw,
+        });
+        self.notice(format!("{} spawned", kind.name()));
+    }
+
+    /// Developer menu: removes every developer-spawned tractor and
+    /// implement (farm and shop machines stay). Returns how many went.
+    pub fn despawn_dev(&mut self) -> usize {
+        let mut removed = self.dev_tractors.len();
+        self.dev_tractors.clear();
+        for k in (0..self.implements.len()).rev() {
+            if self.implements[k].dev_spawned {
+                self.implements.remove(k);
+                self.parts.remove(k);
+                self.parks.remove(k);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Number of developer-spawned machines in the world.
+    pub fn dev_spawned_count(&self) -> usize {
+        self.dev_tractors.len() + self.implements.iter().filter(|i| i.dev_spawned).count()
+    }
+
+    /// Developer menu: puts the farm tractor upright and stopped at `pos`
+    /// facing `yaw`, engine and fuel kept. Hitched implements are
+    /// unhitched where they stand first, so nothing is dragged across the
+    /// map.
+    pub fn recover_tractor(&mut self, pos: [f32; 3], yaw: f32) {
+        for i in &mut self.implements {
+            i.state.attached = false;
+            i.state.last_bar = None;
+        }
+        let old = self.tractor.state.clone();
+        let mut state = voxel_vehicle::VehicleState::parked(&self.tractor.spec, pos, yaw);
+        state.engine_on = old.engine_on;
+        state.fuel_l = old.fuel_l;
+        state.odometer_m = old.odometer_m;
+        self.tractor.state = state;
+        self.notice("Tractor recovered");
+    }
+
+    /// Developer menu: moves implement `k` (unhitched, folded) to `pos`.
+    pub fn bring_implement(&mut self, k: usize, pos: [f32; 3], yaw: f32) {
+        let Some(i) = self.implements.get_mut(k) else {
+            return;
+        };
+        i.state = ImplementState::parked(i.spec.kind, pos, yaw);
+        let name = i.spec.kind.name();
+        self.notice(format!("{name} moved to you"));
     }
 
     /// Parks a purchased tractor on the tractor-shop apron, same look as
@@ -147,6 +247,7 @@ impl Machinery {
             state: ImplementState::parked(kind, pos, yaw),
             worked_ha: 0.0,
             hopper_l: 0.0,
+            dev_spawned: false,
         });
         self.parts.push(parts);
         self.parks.push(SpawnPose {
@@ -267,7 +368,7 @@ impl Machinery {
     /// Collision boxes for the player (tractor + implements).
     pub fn boxes(&self) -> Vec<YawBox> {
         let mut out: Vec<YawBox> = self.tractor.boxes().to_vec();
-        for (kind, state) in &self.bought_tractors {
+        for (kind, state) in self.bought_tractors.iter().chain(&self.dev_tractors) {
             out.extend(voxel_vehicle::vehicle_boxes(
                 &voxel_vehicle::spec_of(*kind),
                 state,
@@ -589,5 +690,69 @@ impl Machinery {
             },
             fill_l: (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pose(x: f32) -> SpawnPose {
+        SpawnPose {
+            position_voxels: [x, 10.0, 0.0],
+            yaw_radians: 0.0,
+        }
+    }
+
+    fn farm() -> Machinery {
+        Machinery::new(
+            pose(0.0),
+            &[pose(100.0), pose(200.0), pose(300.0)],
+            &[pose(400.0), pose(500.0), pose(600.0)],
+        )
+    }
+
+    #[test]
+    fn dev_spawns_add_instances_and_despawn_keeps_the_farm_fleet() {
+        let mut m = farm();
+        let base = m.implements.len();
+        m.park_bought_implement(ImplementKind::Plough);
+        m.spawn_dev_implement(ImplementKind::Seeder, [1.0, 2.0, 3.0], 0.5);
+        m.spawn_dev_tractor(voxel_vehicle::TractorKind::Field, [4.0, 5.0, 6.0], 1.0);
+        m.spawn_dev_implement(ImplementKind::GrassTrailer, [7.0, 8.0, 9.0], 0.0);
+        assert_eq!(m.implements.len(), base + 3);
+        assert_eq!(m.parked_tractors().len(), 1);
+        assert_eq!(m.dev_spawned_count(), 3);
+        assert_eq!(m.implements[base + 1].state.pos, [1.0, 2.0, 3.0]);
+        // Collision boxes include the spawned tractor.
+        let without = farm().boxes().len();
+        assert!(m.boxes().len() > without);
+        assert_eq!(m.despawn_dev(), 3);
+        assert_eq!(m.dev_spawned_count(), 0);
+        assert_eq!(m.implements.len(), base + 1, "the shop plough stays");
+        assert_eq!(m.parts.len(), m.implements.len());
+        assert_eq!(m.parks.len(), m.implements.len());
+        assert!(m.parked_tractors().is_empty());
+    }
+
+    #[test]
+    fn recover_puts_the_tractor_upright_and_unhitches() {
+        let mut m = farm();
+        m.tractor.state.roll = 2.5;
+        m.tractor.state.pitch = 0.4;
+        m.tractor.state.speed = 9.0;
+        m.tractor.state.engine_on = true;
+        m.implements[0].state.attached = true;
+        m.recover_tractor([50.0, 20.0, 60.0], 1.0);
+        let s = &m.tractor.state;
+        assert_eq!(
+            (s.pos, s.yaw, s.roll, s.pitch, s.speed),
+            ([50.0, 20.0, 60.0], 1.0, 0.0, 0.0, 0.0)
+        );
+        assert!(s.engine_on, "engine state kept");
+        assert!(m.implements.iter().all(|i| !i.state.attached));
+        m.bring_implement(2, [70.0, 20.0, 80.0], 0.25);
+        assert_eq!(m.implements[2].state.pos, [70.0, 20.0, 80.0]);
+        m.bring_implement(99, [0.0; 3], 0.0);
     }
 }

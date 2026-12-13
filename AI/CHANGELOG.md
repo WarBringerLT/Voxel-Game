@@ -546,3 +546,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Game: `WalkablePlay::weather` beside the clock, saved as `weather.json` with `clock.json`; HUD weather icon + kind + °C left of the clock. Launch args `--weather`, `--snow-depth`, `--wetness` (never saved). No vehicle speed or mechanic reads the weather.
 - Checked on software Vulkan with `--test-map` captures (clear, rain, rain at night, snow, snow-covered ground). **Not yet seen on the 3060 PC.**
 - Branch: `claude/weather`
+
+## 2026-12-13 — F8 developer menu
+
+- **F8** (new rebindable `BindAction::DevMenu`, Settings → Controls → Developer Menu) opens a notice-board overlay over play; F8 or Escape closes it. Mouse and keyboard (Up/Down, Left/Right, Enter, Tab / 1–5). Frees the mouse like the map; world and clock keep running. In all builds, nothing else opens it (D45; numbered D43 on the dev-menu branch, renumbered when merged with crops and weather).
+- Tabs: **Time & date** (skips via `add_*`, skip to preset hours, set time / date steppers + Apply, speed ×1/×10/×60/×600, pause time); **Vehicles** (spawn every tractor model and implement ahead of the player on searched ground, recover the farm tractor upright, bring any implement, despawn dev spawns); **Teleport** (spawn, shops, every plot from the map meta, the map's selected plot, X / Z stepper); **Money & misc** (+£1k/£10k/£100k via `profile::add_money`, F3 overlay, LOD tint; no fly mode exists, so none); **Weather** stub with `dev_weather_rows` / `dev_weather_actions` hooks for the weather branch.
+- Machinery: spawned tractors are parked models (`Machinery::dev_tractors`, only the farm tractor drives); spawned implements are full instances marked `dev_spawned`.
+- Launch args `--dev-menu`, `--dev-tab <tab>`, `--ui-screen dev-menu`. Contract: `docs/ux/DEV_MENU.md`. Captures of every tab at 800×600 and 1920×1080 checked on software Vulkan with `--test-map`.
+- Branch: `claude/dev-menu`

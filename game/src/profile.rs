@@ -139,6 +139,14 @@ pub fn try_spend(amount: i64) -> Option<i64> {
     Some(next)
 }
 
+/// Credits `amount` pence to the saved wallet (F8 developer menu). Returns
+/// the new balance; saturates instead of overflowing.
+pub fn add_money(amount: i64) -> i64 {
+    let next = money_pence().saturating_add(amount.max(0));
+    save_money_pence(next);
+    next
+}
+
 pub fn format_money(pence: i64) -> String {
     let sign = if pence < 0 { "-" } else { "" };
     let abs = pence.unsigned_abs();
@@ -166,6 +174,16 @@ mod tests {
             assert_eq!(format_money(money_pence()), "£75.00");
             assert!(try_spend(8_000).is_none());
             assert_eq!(money_pence(), 7_500);
+        });
+    }
+
+    #[test]
+    fn add_money_credits_the_saved_wallet() {
+        with_temp_saves(|| {
+            save_money_pence(500);
+            assert_eq!(add_money(100_000), 100_500);
+            assert_eq!(money_pence(), 100_500);
+            assert_eq!(add_money(-5), 100_500);
         });
     }
 }
