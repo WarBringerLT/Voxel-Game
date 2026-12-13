@@ -15,6 +15,9 @@
 
 ## Next
 
+1. **WP-CH player characters:** plan in `docs/gameplay/CHARACTERS.md` awaits
+   owner approval; then P0 = claim WP-CH lane + `voxel-character` crate
+   skeleton.
 1. FPS drops: streaming hitches optimised 2026-12-13; owner to re-check the F3 table. Known next: column-grid re-lay when driving into new ground (re-sends the whole grid + residue, `ColumnSkipGrid::ensure_contains`); world pass 23 ms at 2560×1369.
 1. On the owner PC: first New Game (generate + store) and second (cache load) times; FPS while running / driving (no restream hitch expected); try Render Scale 75 %; drive the tractor round the farm (collisions, slopes, fuel); `voxel_game --play-shots shots/` for a quick visual check.
 1. Re-verify 3060 farm FPS after #60/#61.  
@@ -25,6 +28,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| OpenCode session `qwen4` | WP-CH plan | **Planning only** — `docs/gameplay/CHARACTERS.md` (first-person body, 8 farmers, select UI, accessory sockets). No code yet; owner approval pending. |
 | Cloud agent `0723` | VG-67 shop buying screens | branch `cursor/shop-buy-screens-0723` — buy catalogs at the three roadside shops; confirm spends the wallet |
 | Cloud agent `5287` | VG-63 more tractor models | branch `cursor/more-tractor-models-5287` — utility, mower and field tractors in the current look; front and rear hitch points; map, barn and shops untouched |
 | Cloud agent `0eaa` | VG-50 marcher skip wins | **Merged** #60 (`97eff82`) — up-facing heightfield early, off-map jump, far macro-AO skip |

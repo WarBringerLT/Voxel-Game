@@ -624,3 +624,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Per tick: 6000 → 4000 adds, removals 4× → 2× adds.
 - A column-grid re-lay no longer uploads the residue plane twice; residue packing is a block copy.
 - Upload timing on lavapipe (900 k brick window) was mixed: fewer ticks over 30 ms, median slightly higher, and re-lay ticks still 50–80 ms. **Not measured on the 3060.**
+
+## 2026-12-13 - Player characters plan (WP-CH, planning only)
+
+- New doc `docs/gameplay/CHARACTERS.md`: contract + phased task list for the player-character harness - first-person voxel body, 4 male + 4 female farmer designs (default char 1), character-select screen at New World, accessory sockets for hats/shoes.
+- Approach: new `voxel-character` crate reusing `voxel-vehicle`'s VoxelModel/build_mesh as a dependency; own rig/pose/instanced drawer (VehicleDrawer pattern) because Articulated is fold-state driven. Character persisted in profile.json + save meta.json (SAVES.md contract change flagged).
+- No code yet; awaiting owner approval. Linked from docs/gameplay/README.md.
+
