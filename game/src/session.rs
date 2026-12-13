@@ -617,15 +617,20 @@ impl Simulation for BootSim {
                         .fields
                         .stamp_budgeted(&mut play.world, StampBudget::default());
                     let events = play.fields.take_work_events();
-                    let eye = play.player.camera_pose().eye;
-                    let fwd = play.player.camera_pose();
-                    let forward =
-                        voxel_march::CameraSnapshot::from_pose(fwd.eye, fwd.yaw, fwd.pitch)
-                            .forward();
+                    // Cull against the camera on screen. The on-foot eye stays
+                    // where the player got in, often more than 64 m from the tool.
+                    let view = if play.machinery.tractor.occupied {
+                        play.machinery.tractor.camera(&play.world)
+                    } else {
+                        let pose = play.player.camera_pose();
+                        voxel_march::CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch)
+                    };
+                    let eye = view.eye;
+                    let forward = view.forward();
                     let heading = if play.machinery.tractor.occupied {
                         play.machinery.tractor.state.yaw
                     } else {
-                        fwd.yaw
+                        view.yaw
                     };
                     let wet = play.weather.sample(&play.clock).wetness;
                     play.particles.emit(
@@ -793,8 +798,6 @@ struct BootRenderer {
     ui: UiDraw,
     gpu_resident: Arc<AtomicU32>,
     settings: Arc<Mutex<GameSettings>>,
-    /// Last residue plane uploaded: generation, grid origin and size, visibility.
-    residue_upload: Option<(u64, i32, i32, u32, u32, bool)>,
 }
 
 impl Renderer<SessionSnapshot> for BootRenderer {
@@ -867,17 +870,12 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 .set_weather(crate::weather::scene(&play.weather));
             let resident = self.walkable.poll_uploads(&frame.target);
             self.gpu_resident.store(resident, Ordering::Relaxed);
-            let (ox, oz, sx, sz) = self.walkable.column_grid_dims();
-            // The resident column grid is the whole map extent. On the test
-            // farm that plane is about 105 MiB, so rebuild it only when the
-            // residue generation, grid, or visibility changes.
+            // Mowing changes residue every tick. Patch the columns that
+            // changed. A full rebuild of the ~105 MiB plane, and a repack of
+            // every column, happens only when the grid or visibility changes.
             let show_residue = play.residue_visible && !play.residue_tiles.is_empty();
-            let key = (play.residue_gen, ox, oz, sx, sz, show_residue);
-            if self.residue_upload != Some(key) {
-                let plane = residue_plane_for(&play.residue_tiles, ox, oz, sx, sz, show_residue);
-                self.walkable.set_residue_plane(plane, show_residue);
-                self.residue_upload = Some(key);
-            }
+            self.walkable
+                .sync_residue_tiles(&play.residue_tiles, play.residue_gen, show_residue);
             self.walkable
                 .set_work_particles(play.work_particles.clone());
             self.walkable.render(frame);
@@ -1086,7 +1084,6 @@ pub fn run_boot(
                 map: MapRenderer::new(surface.device, surface.format),
                 gpu_resident: Arc::clone(&gpu_resident_render),
                 settings: settings_for_render,
-                residue_upload: None,
             }
         },
     );
@@ -1104,42 +1101,6 @@ pub fn run_boot(
             ExitCode::from(1)
         }
     }
-}
-
-fn residue_plane_for(
-    tiles: &[((i32, i32), [u8; 256])],
-    origin_bx: i32,
-    origin_bz: i32,
-    size_x: u32,
-    size_z: u32,
-    visible: bool,
-) -> Vec<u8> {
-    let cols_x = size_x as usize * 8;
-    let cols_z = size_z as usize * 8;
-    let mut out = vec![0u8; cols_x.saturating_mul(cols_z)];
-    if !visible || cols_x == 0 {
-        return out;
-    }
-    let x0 = origin_bx * 8;
-    let z0 = origin_bz * 8;
-    for &((tx, tz), ref bytes) in tiles {
-        let bx = tx * 16;
-        let bz = tz * 16;
-        for (i, &byte) in bytes.iter().enumerate() {
-            if byte == 0 {
-                continue;
-            }
-            let x = bx + (i as i32 % 16);
-            let z = bz + (i as i32 / 16);
-            let cx = x - x0;
-            let cz = z - z0;
-            if cx < 0 || cz < 0 || cx >= cols_x as i32 || cz >= cols_z as i32 {
-                continue;
-            }
-            out[cx as usize + cz as usize * cols_x] = byte;
-        }
-    }
-    out
 }
 
 /// Mow every growing hay column, stamp the field, and stand at the south

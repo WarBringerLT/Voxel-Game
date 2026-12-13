@@ -290,7 +290,16 @@ pub struct MarchRenderer {
     started: std::time::Instant,
     /// Residue bytes for the current skip grid (one per cube column).
     residue_plane: Vec<u8>,
+    /// Packed residue words last written, four columns per word.
+    residue_words: Vec<i32>,
     residue_plane_dirty: bool,
+    /// Rewrite every residue word (grid change, visibility, or a full plane).
+    residue_upload_all: bool,
+    /// Word spans inside the residue section that changed since the last write.
+    residue_word_spans: Vec<(usize, usize)>,
+    residue_sync_gen: Option<u64>,
+    residue_sync_grid: Option<(i32, i32, u32, u32)>,
+    residue_sync_tiles: Vec<((i32, i32), [u8; 256])>,
     /// F8: draw residue slabs. Off uploads zeros.
     residue_visible: bool,
     work: crate::work::WorkPass,
@@ -612,7 +621,13 @@ impl MarchRenderer {
             precip,
             started: std::time::Instant::now(),
             residue_plane: Vec::new(),
+            residue_words: Vec::new(),
             residue_plane_dirty: true,
+            residue_upload_all: true,
+            residue_word_spans: Vec::new(),
+            residue_sync_gen: None,
+            residue_sync_grid: None,
+            residue_sync_tiles: Vec::new(),
             residue_visible: true,
             work: crate::work::WorkPass::new(device, surface.format),
         }
@@ -927,7 +942,7 @@ impl MarchRenderer {
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
         // Only when something changed: writes are incremental, but the column
         // grid upload is whole-grid.
-        if changed {
+        if changed || self.residue_plane_dirty {
             self.write_brick_buffers(device, queue);
         }
     }
@@ -1096,17 +1111,40 @@ impl MarchRenderer {
             }
         }
         if whole || self.residue_plane_dirty || rebind {
-            let words = pack_residue_words(
-                &self.residue_plane,
-                grid.size_x,
-                grid.size_z,
-                self.residue_visible,
-            );
+            let expect = residue_word_count(grid.size_x, grid.size_z);
+            if self.residue_words.len() != expect {
+                self.residue_words = pack_residue_words(
+                    &self.residue_plane,
+                    grid.size_x,
+                    grid.size_z,
+                    self.residue_visible,
+                );
+                self.residue_upload_all = true;
+            }
             let offset = grid.gpu_word_count() as u64 * 4;
-            if !words.is_empty() {
-                queue.write_buffer(&self.column_buf, offset, bytemuck::cast_slice(&words));
+            if self.residue_upload_all || whole || rebind {
+                if !self.residue_words.is_empty() {
+                    queue.write_buffer(
+                        &self.column_buf,
+                        offset,
+                        bytemuck::cast_slice(&self.residue_words),
+                    );
+                }
+            } else {
+                for &(start, end) in &self.residue_word_spans {
+                    if start >= end || end > self.residue_words.len() {
+                        continue;
+                    }
+                    queue.write_buffer(
+                        &self.column_buf,
+                        offset + start as u64 * 4,
+                        bytemuck::cast_slice(&self.residue_words[start..end]),
+                    );
+                }
             }
             self.residue_plane_dirty = false;
+            self.residue_upload_all = false;
+            self.residue_word_spans.clear();
         }
         if rebind {
             self.precip.rebind(device, &self.column_buf);
@@ -1317,11 +1355,72 @@ impl MarchRenderer {
         if self.residue_visible != visible {
             self.residue_visible = visible;
             self.residue_plane_dirty = true;
+            self.residue_upload_all = true;
         }
         if self.residue_plane != plane {
             self.residue_plane = plane;
             self.residue_plane_dirty = true;
+            self.residue_upload_all = true;
         }
+        if self.residue_plane_dirty {
+            let (_, _, sx, sz) = self.column_grid_dims();
+            self.residue_words =
+                pack_residue_words(&self.residue_plane, sx, sz, self.residue_visible);
+        }
+    }
+
+    /// Keep the residue plane in step with the field snapshot.
+    ///
+    /// A mowing pass changes a handful of 16×16 tiles. Those columns are
+    /// patched in the plane and in the packed words. The full plane is
+    /// rebuilt only when the column grid or visibility changes.
+    pub fn sync_residue_tiles(
+        &mut self,
+        tiles: &[((i32, i32), [u8; 256])],
+        generation: u64,
+        visible: bool,
+    ) {
+        let grid = self.column_grid_dims();
+        let grid_changed = self.residue_sync_grid != Some(grid);
+        let vis_changed = self.residue_visible != visible;
+        if !grid_changed
+            && !vis_changed
+            && self.residue_sync_gen == Some(generation)
+            && !self.residue_words.is_empty()
+        {
+            return;
+        }
+        let cols = grid.2 as usize * 8 * grid.3 as usize * 8;
+        if grid_changed || self.residue_plane.len() != cols || vis_changed {
+            self.residue_visible = visible;
+            self.residue_plane = residue_plane_from_tiles(tiles, grid.0, grid.1, grid.2, grid.3);
+            self.residue_words = pack_residue_words(&self.residue_plane, grid.2, grid.3, visible);
+            self.residue_upload_all = true;
+            self.residue_word_spans.clear();
+            self.residue_plane_dirty = true;
+        } else {
+            let mut dirty = Vec::new();
+            patch_residue_tiles(
+                &mut self.residue_plane,
+                &mut self.residue_words,
+                grid.0,
+                grid.1,
+                grid.2,
+                grid.3,
+                &self.residue_sync_tiles,
+                tiles,
+                visible,
+                &mut dirty,
+            );
+            if !dirty.is_empty() {
+                self.residue_word_spans = coalesce_words(dirty);
+                self.residue_plane_dirty = true;
+                self.residue_upload_all = false;
+            }
+        }
+        self.residue_sync_gen = Some(generation);
+        self.residue_sync_grid = Some(grid);
+        self.residue_sync_tiles = tiles.to_vec();
     }
 
     /// Draw field-work particles against the march depth.
@@ -1350,6 +1449,153 @@ impl MarchRenderer {
 fn residue_word_count(size_x: u32, size_z: u32) -> usize {
     let cols = size_x as usize * 8 * size_z as usize * 8;
     cols.div_ceil(4)
+}
+
+fn residue_plane_from_tiles(
+    tiles: &[((i32, i32), [u8; 256])],
+    origin_bx: i32,
+    origin_bz: i32,
+    size_x: u32,
+    size_z: u32,
+) -> Vec<u8> {
+    let cols_x = size_x as usize * 8;
+    let cols_z = size_z as usize * 8;
+    let mut out = vec![0u8; cols_x.saturating_mul(cols_z)];
+    if cols_x == 0 {
+        return out;
+    }
+    let x0 = origin_bx * 8;
+    let z0 = origin_bz * 8;
+    for &((tx, tz), ref bytes) in tiles {
+        let bx = tx * 16;
+        let bz = tz * 16;
+        for (i, &byte) in bytes.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            let x = bx + (i as i32 % 16);
+            let z = bz + (i as i32 / 16);
+            let cx = x - x0;
+            let cz = z - z0;
+            if cx < 0 || cz < 0 || cx >= cols_x as i32 || cz >= cols_z as i32 {
+                continue;
+            }
+            out[cx as usize + cz as usize * cols_x] = byte;
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_residue_tiles(
+    plane: &mut [u8],
+    words: &mut [i32],
+    origin_bx: i32,
+    origin_bz: i32,
+    size_x: u32,
+    size_z: u32,
+    previous: &[((i32, i32), [u8; 256])],
+    next: &[((i32, i32), [u8; 256])],
+    visible: bool,
+    dirty: &mut Vec<usize>,
+) {
+    let mut old = std::collections::HashMap::with_capacity(previous.len());
+    for &(key, bytes) in previous {
+        old.insert(key, bytes);
+    }
+    for &(key, bytes) in next {
+        match old.remove(&key) {
+            Some(prev) if prev == bytes => {}
+            Some(prev) => patch_tile(
+                plane, words, origin_bx, origin_bz, size_x, size_z, key, &prev, &bytes, visible,
+                dirty,
+            ),
+            None => patch_tile(
+                plane, words, origin_bx, origin_bz, size_x, size_z, key, &[0; 256], &bytes,
+                visible, dirty,
+            ),
+        }
+    }
+    for (key, prev) in old {
+        patch_tile(
+            plane, words, origin_bx, origin_bz, size_x, size_z, key, &prev, &[0; 256], visible,
+            dirty,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_tile(
+    plane: &mut [u8],
+    words: &mut [i32],
+    origin_bx: i32,
+    origin_bz: i32,
+    size_x: u32,
+    size_z: u32,
+    key: (i32, i32),
+    previous: &[u8; 256],
+    next: &[u8; 256],
+    visible: bool,
+    dirty: &mut Vec<usize>,
+) {
+    let cols_x = size_x as i32 * 8;
+    let cols_z = size_z as i32 * 8;
+    let x0 = origin_bx * 8;
+    let z0 = origin_bz * 8;
+    for i in 0..256 {
+        if previous[i] == next[i] {
+            continue;
+        }
+        let x = key.0 * 16 + (i as i32 % 16);
+        let z = key.1 * 16 + (i as i32 / 16);
+        let cx = x - x0;
+        let cz = z - z0;
+        if cx < 0 || cz < 0 || cx >= cols_x || cz >= cols_z {
+            continue;
+        }
+        let index = cx as usize + cz as usize * cols_x as usize;
+        if index >= plane.len() {
+            continue;
+        }
+        plane[index] = next[i];
+        if !visible {
+            continue;
+        }
+        let word = index / 4;
+        if word >= words.len() {
+            continue;
+        }
+        let shift = (index & 3) * 8;
+        let mask = !(0xffi32 << shift);
+        words[word] = (words[word] & mask) | ((next[i] as i32) << shift);
+        dirty.push(word);
+    }
+}
+
+fn coalesce_words(mut words: Vec<usize>) -> Vec<(usize, usize)> {
+    words.sort_unstable();
+    words.dedup();
+    let mut spans = Vec::new();
+    let mut start = None;
+    let mut end = 0usize;
+    for word in words {
+        match start {
+            None => {
+                start = Some(word);
+                end = word + 1;
+            }
+            Some(_) if word == end => end = word + 1,
+            Some(s) => {
+                spans.push((s, end));
+                start = Some(word);
+                end = word + 1;
+            }
+        }
+    }
+    if let Some(s) = start {
+        spans.push((s, end));
+    }
+    spans
 }
 
 fn pack_residue_words(plane: &[u8], size_x: u32, size_z: u32, visible: bool) -> Vec<i32> {

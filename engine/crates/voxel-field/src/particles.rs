@@ -36,14 +36,15 @@ pub fn plough_spec(wet: f32) -> ParticleSpec {
     ParticleSpec {
         color: [0.23 * dark, 0.14 * dark, 0.09 * dark],
         color_b: [0.32 * dark, 0.20 * dark, 0.12 * dark],
-        speed: 18.0,
+        speed: 42.0,
         cone: 0.55,
         side: 1.0,
         rate: 2,
-        life_min: 0.45,
-        life_max: 1.1,
-        size: 0.10,
-        up: 14.0,
+        life_min: 0.70,
+        life_max: 1.20,
+        // About 10 cm, so a clod reads as a dirt block from the cab and the chase camera.
+        size: 4.0,
+        up: 28.0,
     }
 }
 
@@ -123,6 +124,8 @@ pub struct ParticlePool {
     pub color: Vec<[f32; 3]>,
     /// Ground Y of the column, cubes. Killed when the particle falls through it.
     pub ground: Vec<f32>,
+    /// Plough clods break into smaller dirt bits when they land.
+    clod: Vec<bool>,
     pub spawned_frame: u32,
     enabled: bool,
 }
@@ -169,6 +172,7 @@ impl ParticlePool {
         self.size.clear();
         self.color.clear();
         self.ground.clear();
+        self.clod.clear();
     }
 
     /// Spawn from this frame's column conversions. `heading` is yaw.
@@ -267,7 +271,29 @@ impl ParticlePool {
             self.size.push(spec.size);
             self.color.push(color);
             self.ground.push(y - 1.0);
+            self.clod.push(spec.size >= 2.0);
             self.spawned_frame += 1;
+        }
+    }
+
+    fn spawn_settled_bits(&mut self, x: f32, y: f32, z: f32, color: [f32; 3]) {
+        for k in 0..2u32 {
+            if self.live() >= LIVE_CAP {
+                return;
+            }
+            let h = hash(x as i32, z as i32, k + 17);
+            self.x.push(x + (h - 0.5) * 1.5);
+            self.y.push(y + 0.4);
+            self.z
+                .push(z + (hash(z as i32, x as i32, k + 4) - 0.5) * 1.5);
+            self.vx.push((h - 0.5) * 8.0);
+            self.vy.push(6.0 + 4.0 * h);
+            self.vz.push((hash(x as i32 + 2, z as i32, k) - 0.5) * 8.0);
+            self.life.push(0.28 + 0.18 * h);
+            self.size.push(0.9);
+            self.color.push(color);
+            self.ground.push(y);
+            self.clod.push(false);
         }
     }
 
@@ -286,7 +312,13 @@ impl ParticlePool {
             self.y[i] += self.vy[i] * dt;
             self.z[i] += self.vz[i] * dt;
             if self.life[i] <= 0.0 || self.y[i] <= self.ground[i] {
+                let landed =
+                    self.clod.get(i).copied().unwrap_or(false) && self.y[i] <= self.ground[i];
+                let (x, y, z, color) = (self.x[i], self.ground[i], self.z[i], self.color[i]);
                 self.swap_remove(i);
+                if landed {
+                    self.spawn_settled_bits(x, y, z, color);
+                }
             } else {
                 i += 1;
             }
@@ -304,6 +336,7 @@ impl ParticlePool {
         self.size.swap_remove(i);
         self.color.swap_remove(i);
         self.ground.swap_remove(i);
+        self.clod.swap_remove(i);
     }
 
     pub fn draws(&self) -> Vec<ParticleDraw> {
@@ -369,6 +402,36 @@ mod tests {
             0.0,
             |_, _| Some(2),
         );
+        assert_eq!(pool.live(), 0);
+    }
+
+    #[test]
+    fn plough_clods_break_up_when_they_land() {
+        let mut pool = ParticlePool::new();
+        let events = [WorkEvent {
+            x: 0,
+            z: 0,
+            kind: AttachmentKind::Plough,
+            had_residue: false,
+        }];
+        pool.emit(
+            &events,
+            [0.0, 8.0, 0.0],
+            [0.0, 0.0, 1.0],
+            0.0,
+            0.0,
+            |_, _| Some(4),
+        );
+        assert!(pool.live() > 0);
+        assert!(pool.size.iter().all(|&s| s >= 2.0));
+        let mut saw_bits = false;
+        for _ in 0..90 {
+            pool.step(0.05);
+            if pool.size.iter().any(|&s| s < 2.0) {
+                saw_bits = true;
+            }
+        }
+        assert!(saw_bits, "landed clods should leave smaller dirt bits");
         assert_eq!(pool.live(), 0);
     }
 }
