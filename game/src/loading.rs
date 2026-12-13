@@ -26,10 +26,11 @@ use crate::menu::MenuAction;
 /// whole map.
 pub const GPU_BRICK_WINDOW: usize = 2_600_000;
 
-/// Bricks streamed in per simulation tick after the window moves (~6 MB).
-/// Kept small so the render thread applies each tick's batch inside its
-/// per-frame upload budget.
-pub const STREAM_BRICKS_PER_TICK: usize = 10_000;
+/// Bricks streamed in per simulation tick after the window moves (~3.6 MB,
+/// ~360 k bricks/s at 60 Hz, ahead of a 50 km/h tractor's ~170 k/s).
+/// Kept small so the render thread applies each tick's batch well inside its
+/// per-frame upload budget (10 k per tick dropped driving to 10–20 FPS).
+pub const STREAM_BRICKS_PER_TICK: usize = 6_000;
 
 /// Bricks per batch while loading (~20 MB of records).
 const LOAD_CHUNK_BRICKS: usize = 32_768;

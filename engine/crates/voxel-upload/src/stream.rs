@@ -6,9 +6,12 @@
 //! `max_bricks`. A dense per-column table (brick Y range and count) makes the
 //! choice cheap: picking the radius and diffing two windows touch brick
 //! columns, not every brick of the map, so a restream costs a few
-//! milliseconds on the simulation thread. Removals go out at once (they carry
-//! no payload); adds are drained nearest-first under a per-tick budget so the
-//! render thread never receives a whole restream in one frame.
+//! milliseconds on the simulation thread. Removals and adds are both drained
+//! under a per-tick budget (removals first, a few times the add budget, so the
+//! resident set never overshoots the cap) and adds go nearest-first, so the
+//! render thread never receives a whole restream in one frame: driving fast
+//! used to send ~100 k removals in one batch every window step. Brick records
+//! for a batch are built on several threads.
 
 use std::collections::VecDeque;
 
@@ -18,6 +21,14 @@ use crate::batch::{BrickGpuUpdate, BrickUploadBatch, GpuBrickRecord};
 
 /// Cubes the focus must move before the window is recomputed (~10 m).
 pub const STREAM_STEP_CUBES: f32 = 400.0;
+
+/// Removals per batch, as a multiple of the add budget (they carry no
+/// payload, but each still costs the render thread a page-table delete and a
+/// column refresh).
+const REMOVE_BUDGET_FACTOR: usize = 4;
+
+/// Below this many bricks a batch is built on the calling thread.
+const PARALLEL_MIN_BRICKS: usize = 512;
 
 /// Ring width (cubes) used when choosing the window radius.
 const RING: i64 = BRICK_SIZE as i64;
@@ -177,46 +188,57 @@ impl BrickStreamer {
         true
     }
 
-    /// Next batch to send: every pending removal, then pending adds up to
-    /// `budget_bricks`. `None` when nothing is pending.
+    /// Next batch to send: up to `budget_bricks × 4` pending removals, then
+    /// (once no removal is left) pending adds up to `budget_bricks`. `None`
+    /// when nothing is pending.
     pub fn take_batch(&mut self, map: &BrickMap, budget_bricks: usize) -> Option<BrickUploadBatch> {
         if self.pending_remove.is_empty() && self.pending_add.is_empty() {
             return None;
         }
+        let budget_bricks = budget_bricks.max(1);
+        let n_remove = self
+            .pending_remove
+            .len()
+            .min(budget_bricks * REMOVE_BUDGET_FACTOR);
+        let start = self.pending_remove.len() - n_remove;
+        let focus = self.focus;
+        let rings = self.rings;
         let mut updates: Vec<BrickGpuUpdate> = self
             .pending_remove
-            .drain(..)
+            .drain(start..)
+            // Back inside the window (the focus came back): keep it.
+            .filter(|pos| ring(column_d2(pos.x, pos.z, focus)) >= rings)
             .map(|pos| BrickGpuUpdate {
                 pos,
                 removed: true,
                 record: None,
             })
             .collect();
-        let mut upload_bytes = 0u64;
-        let mut added = 0usize;
-        let mut bricks = Vec::new();
-        while added < budget_bricks {
-            let Some((bx, bz)) = self.pending_add.pop_front() else {
-                break;
-            };
-            if ring(column_d2(bx, bz, self.focus)) >= self.rings {
-                continue;
-            }
-            bricks.clear();
-            self.column_bricks(map, bx, bz, &mut bricks);
-            for &pos in &bricks {
-                let Some(brick) = map.brick(pos) else {
-                    continue;
+        let mut adds: Vec<BrickPos> = Vec::new();
+        // Adds wait for the removals so the resident set stays under the cap.
+        if self.pending_remove.is_empty() {
+            let mut column = Vec::new();
+            while adds.len() < budget_bricks {
+                let Some((bx, bz)) = self.pending_add.pop_front() else {
+                    break;
                 };
-                let record = GpuBrickRecord::from_brick(pos, brick);
-                upload_bytes += record.payload_bytes();
-                updates.push(BrickGpuUpdate {
-                    pos,
-                    removed: false,
-                    record: Some(record),
-                });
-                added += 1;
+                if ring(column_d2(bx, bz, focus)) >= rings {
+                    continue;
+                }
+                column.clear();
+                self.column_bricks(map, bx, bz, &mut column);
+                adds.extend_from_slice(&column);
             }
+        }
+        let records = build_records(map, &adds);
+        let mut upload_bytes = 0u64;
+        for record in records {
+            upload_bytes += record.payload_bytes();
+            updates.push(BrickGpuUpdate {
+                pos: record.pos,
+                removed: false,
+                record: Some(record),
+            });
         }
         Some(BrickUploadBatch {
             updates,
@@ -330,6 +352,36 @@ impl BrickStreamer {
     }
 }
 
+/// GPU records for `positions` (missing bricks skipped), in order. Large
+/// batches are split across the available cores: building a record copies
+/// and summarises 512 cells, which made each streaming tick cost several
+/// milliseconds on one thread while driving.
+fn build_records(map: &BrickMap, positions: &[BrickPos]) -> Vec<GpuBrickRecord> {
+    let build = |chunk: &[BrickPos]| -> Vec<GpuBrickRecord> {
+        chunk
+            .iter()
+            .filter_map(|&pos| map.brick(pos).map(|b| GpuBrickRecord::from_brick(pos, b)))
+            .collect()
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 8);
+    if positions.len() < PARALLEL_MIN_BRICKS || threads == 1 {
+        return build(positions);
+    }
+    let chunk = positions.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = positions
+            .chunks(chunk)
+            .map(|part| scope.spawn(move || build(part)))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    })
+}
+
 fn clamp_y(by: i32) -> i16 {
     by.clamp(i16::MIN as i32 + 1, i16::MAX as i32 - 1) as i16
 }
@@ -423,8 +475,17 @@ mod tests {
         assert!(s.update(&map, [600.0, 20.0, 0.0]));
         let first = s.take_batch(&map, 100).unwrap();
         let removals = first.updates.iter().filter(|u| u.removed).count();
-        let adds = first.updates.len() - removals;
         assert!(removals > 0);
+        assert!(
+            removals <= 100 * REMOVE_BUDGET_FACTOR,
+            "removals {removals}"
+        );
+        // Removals drain first; then adds come under the budget.
+        let mut batch = first;
+        while s.pending().1 > 0 || batch.updates.iter().all(|u| u.removed) {
+            batch = s.take_batch(&map, 100).unwrap();
+        }
+        let adds = batch.updates.iter().filter(|u| !u.removed).count();
         // Whole columns go together, so a batch may overshoot by one column.
         assert!((100..100 + 16).contains(&adds), "adds {adds}");
         assert!(s.pending().0 > 0, "more adds should wait for later ticks");
