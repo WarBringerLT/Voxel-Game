@@ -286,6 +286,11 @@ impl Simulation for BootSim {
                         step.app.set_cursor_captured(false);
                     } else if crate::loading::MOW_FIELD.load(std::sync::atomic::Ordering::Relaxed) {
                         mow_tutorial_field(play);
+                        if std::env::var_os("VOXEL_HIDE_RESIDUE").is_some() {
+                            play.residue_visible = false;
+                            play.fields.set_residue_visible(false);
+                            play.fields.stamp_all(&mut play.world);
+                        }
                         if self.allow_mouse_lock && !play.pause.open {
                             step.app.request_focus();
                             step.app.set_cursor_captured(true);
