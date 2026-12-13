@@ -3,6 +3,16 @@
 
 use voxel_bricks::meters_to_voxels;
 
+/// Standing capsule height. Jump apex is half of this, authored once.
+pub const PLAYER_HEIGHT_M: f32 = 1.7;
+/// Jump apex from flat ground: half the standing height (0.85 m).
+pub const JUMP_HEIGHT_M: f32 = 0.85;
+/// [`JUMP_HEIGHT_M`] in voxel units (1 cube = 0.0254 m).
+pub const JUMP_HEIGHT_VOXELS: f32 = 33.464_567;
+/// Launch speed for [`JUMP_HEIGHT_M`] under 9.81 m/s², in voxels/s.
+/// Computed once: `sqrt(2 * 9.81 * 0.85) / 0.0254`. Not derived at runtime.
+pub const JUMP_VELOCITY: f32 = 160.777_5;
+
 /// Default player dimensions and movement tuning ([PHYSICS.md] realistic scale).
 ///
 /// [PHYSICS.md]: https://github.com/WarBringerLT/Voxel-Game/blob/main/docs/architecture/PHYSICS.md
@@ -17,8 +27,11 @@ pub struct PlayerConfig {
     /// Maximum auto-step (and downhill ground-follow) in voxel units (~25 cm:
     /// a stair riser / kerb; voxel slopes and terraces walk smoothly).
     pub step_height: f32,
-    /// Apex height of a jump from flat ground (~1.2 m).
+    /// Apex height of a jump from flat ground (half the standing height).
     pub jump_height: f32,
+    /// Vertical launch speed for [`jump_height`](Self::jump_height). Hard-coded
+    /// on the realistic default; tests may override it with a custom jump.
+    pub jump_speed: f32,
     /// Walk speed along the ground (m/s → voxels/s).
     pub walk_speed: f32,
     /// Sprint speed along the ground (m/s → voxels/s).
@@ -44,16 +57,16 @@ impl PlayerConfig {
     /// Sizes and speeds from [PHYSICS.md](docs/architecture/PHYSICS.md) defaults.
     pub fn realistic_scale() -> Self {
         let capsule_radius = meters_to_voxels(0.35);
-        let capsule_height = meters_to_voxels(1.7);
+        let capsule_height = meters_to_voxels(PLAYER_HEIGHT_M);
         let eye_height = meters_to_voxels(1.6);
-        let jump_height = meters_to_voxels(1.2);
         let gravity = meters_to_voxels(9.81);
         Self {
             capsule_radius,
             capsule_height,
             eye_height,
             step_height: meters_to_voxels(0.25).round(),
-            jump_height,
+            jump_height: JUMP_HEIGHT_VOXELS,
+            jump_speed: JUMP_VELOCITY,
             walk_speed: meters_to_voxels(4.5),
             sprint_speed: meters_to_voxels(7.0),
             gravity,
@@ -64,9 +77,10 @@ impl PlayerConfig {
         }
     }
 
-    /// Vertical launch speed that reaches [`jump_height`](Self::jump_height) under [`gravity`](Self::gravity).
+    /// Vertical launch speed stored on this config. The realistic default is
+    /// [`JUMP_VELOCITY`], authored once from half the standing height.
     pub fn jump_velocity(&self) -> f32 {
-        (2.0 * self.gravity * self.jump_height).sqrt()
+        self.jump_speed
     }
 
     /// Half-extents of the upright collision box that encloses the capsule.

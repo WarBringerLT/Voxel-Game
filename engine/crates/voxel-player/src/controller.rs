@@ -17,6 +17,8 @@ pub struct PlayerController {
     yaw: f32,
     pitch: f32,
     grounded: bool,
+    /// Jump stays consumed until the jump control is released.
+    jump_held: bool,
     config: PlayerConfig,
     /// Camera lag after an auto-step / ground-follow (voxels, decays to 0) so
     /// climbing a 25 cm step doesn't pop the view.
@@ -31,6 +33,7 @@ impl PlayerController {
             yaw,
             pitch: 0.0,
             grounded: false,
+            jump_held: false,
             config,
             eye_smooth: 0.0,
         }
@@ -120,10 +123,9 @@ impl PlayerController {
             horizontal[2],
         );
 
-        // Keep each tick's vertical travel under ~1 cube so thin floors cannot
-        // be tunnelled; [`move_and_collide`] also segments large deltas.
-        let max_step = 1.0;
-        let vertical = (self.velocity[1] * dt).clamp(-max_step, max_step);
+        // Apply the full gravity step. [`move_and_collide`] segments the sweep
+        // so thin floors are not tunnelled; a 1-cube cap made falling a glide.
+        let vertical = self.velocity[1] * dt;
         let result = move_and_collide(&mut self.feet, &self.config, world, [0.0, vertical, 0.0]);
         self.apply_vertical_velocity_result(result);
         if self.velocity[1] <= 0.0 {
@@ -183,7 +185,9 @@ impl PlayerController {
     }
 
     fn apply_jump(&mut self, input: &PlayerInput) {
-        if input.jump && self.grounded {
+        let pressed = input.jump && !self.jump_held;
+        self.jump_held = input.jump;
+        if pressed && self.grounded {
             self.velocity[1] = self.config.jump_velocity();
             self.grounded = false;
         }

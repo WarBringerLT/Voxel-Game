@@ -523,3 +523,9 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Sunflowers now follow the owner's look ref: a stalk, broad drooping leaves, and a yellow petal ring around a brown seed disk. Every head faces east, toward the sunrise. Seedling and growing plants stay smaller, with a green bud and then a small yellow bud before the open head. Block `crop_sunflower_center` (id 51) is the seed disk. Generator version 20.
 - Branch: `cursor/realistic-crop-fields-dd9c`
+
+## 2026-12-13 — Jump feel and compass ticks
+
+- Jump apex is half the 1.7 m standing height (0.85 m). Launch speed is the hard-coded 160.7775 voxels/s from that height and 9.81 m/s². One press jumps once, only while grounded; holding Space does not retrigger on landing. Vertical motion uses the full gravity step; the old 1-cube tick cap made falling look like a glide. Thin floors still use the segmented sweep.
+- The top compass panel has rounded corners and small heading ticks. Sunflower height is unchanged.
+- Branch: `cursor/jump-compass-ticks-ba48`
