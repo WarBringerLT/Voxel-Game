@@ -120,6 +120,8 @@ pub struct Loaded {
     pub tutorial_attachment_spawns: [SpawnPose; 3],
     /// The save's game clock (crop growth was prepared against it).
     pub clock: voxel_time::GameClock,
+    /// The save's weather, brought up to the clock (WEATHER.md).
+    pub weather: voxel_weather::Weather,
 }
 
 /// Loads the stored farm, or builds it (and stores it for next time).
@@ -267,6 +269,7 @@ impl Loading {
                     action,
                     meta.spawn.position_voxels,
                 );
+                let weather = crate::weather::load_for(action, &clock);
                 let streamer =
                     BrickStreamer::new(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
                 let gpu_bricks = streamer.window_positions(&world);
@@ -328,6 +331,7 @@ impl Loading {
                     implement_spawns: meta.implement_spawns,
                     tutorial_attachment_spawns: meta.tutorial_attachment_spawns,
                     clock,
+                    weather,
                 });
             })
             .expect("spawn loader thread");

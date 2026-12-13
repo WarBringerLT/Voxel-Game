@@ -538,3 +538,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Field HUD: stage n of m and %, "Ready in N days" / "Ready to harvest" / "Withered", yield %. Seed shop: 12-month sow / harvest strip with the current month and "Sow now".
 - `--skip-days N` launch arg (test only).
 - Branch: `claude/seasons-crops`
+
+## 2026-12-13 — Weather: rain, storm, snow, wet ground, snow cover
+
+- New crate `engine/crates/voxel-weather` (pure Rust, serde, seeded): event chain Clear / Cloudy / Rain / Storm / Snow lasting game hours with monthly odds (rain likelier in spring / autumn, snow only Nov–Mar when cold), 45-minute ramps between events, temperature model (season + day / night + per-day anomaly), ground wetness and snow depth, hourly / daily forecast. Driven only by `elapsed_game_seconds`, so time skips give the same weather. Dev API: `set_weather`, `clear`, `set_snow_depth_cm`, `set_wetness`, `set_locked`. Contract: `docs/architecture/WEATHER.md`. D44 (numbered D43 on the weather branch; renumbered when merged with the crop calendar).
+- Rendering: overcast dims the key light, greys sky and fill, thickens haze (`game/src/weather.rs` on top of the daylight rig); cloud layer in the sky; snow on sky-exposed up faces (top of their brick column) with noise patches; wet surfaces darker with a Fresnel sky sheen and sun glint. `FrameUniforms` 304 → 336 bytes (`weather`, `weather_anim`). New instanced rain-streak / snow-flake pass (`voxel-march/src/precip.rs`, `shaders/precip.wgsl`) after vehicles, depth-tested against the march depth, hidden under roofs / trees by the column grid. Shader naga-validated in unit tests.
+- Game: `WalkablePlay::weather` beside the clock, saved as `weather.json` with `clock.json`; HUD weather icon + kind + °C left of the clock. Launch args `--weather`, `--snow-depth`, `--wetness` (never saved). No vehicle speed or mechanic reads the weather.
+- Checked on software Vulkan with `--test-map` captures (clear, rain, rain at night, snow, snow-covered ground). **Not yet seen on the 3060 PC.**
+- Branch: `claude/weather`

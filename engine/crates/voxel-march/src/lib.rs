@@ -26,6 +26,7 @@ mod camera;
 mod cpu_trace;
 mod fly;
 mod lod;
+mod precip;
 mod renderer;
 mod shadow;
 mod skip;
@@ -38,10 +39,11 @@ pub use cpu_trace::{
 };
 pub use fly::FlyCamera;
 pub use lod::{LodConfig, LodConfigError, LodScale, select_lod, snap_voxel};
+pub use precip::{MAX_RAIN_PARTICLES, MAX_SNOW_PARTICLES, PRECIP_BOX, particle_counts};
 pub use renderer::{
     BRICK_BOX_FOOTPRINT, DEFAULT_SHADOW_DISTANCE, FIELD_PROXY_DITHER, FIELD_PROXY_FOOTPRINT,
     FarLod, HQ_SHADOW_STEP, MARCH_DEPTH_FORMAT, MARCH_DEPTH_NEAR, MarchHudCounters, MarchRenderer,
-    SceneLighting,
+    SceneLighting, SceneWeather,
 };
 pub use shadow::{CascadeSplits, ShadowQuality, ShadowTechnique, heightfield_cascade_lit};
 pub use skip::{

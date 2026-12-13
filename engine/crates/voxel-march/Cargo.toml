@@ -18,6 +18,8 @@ wgpu = { version = "31", default-features = false, features = ["std", "vulkan", 
 voxel_engine = { path = "../.." }
 
 [dev-dependencies]
+# Parse + validate the WGSL in unit tests (no GPU needed).
+naga = { version = "31", features = ["wgsl-in"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 png = "0.18"
 pollster = "1"
