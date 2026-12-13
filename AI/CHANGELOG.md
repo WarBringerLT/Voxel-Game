@@ -512,3 +512,14 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Prices (placeholders): seed bags £40–£60, fertilizer bag £35, utility / mower / mid / field tractors £8,500 / £9,200 / £12,000 / £22,000, attachments £1,600–£2,400. The top-left money HUD follows the wallet. Bought tractors keep the current tractor look and park on the shop apron with the attachments.
 - `--ui-screen shop-seeds|shop-tractors|shop-attachments` opens that shop after the map loads, for captures. Barn size and farm envelope are unchanged.
 - Branch: `cursor/shop-buy-screens-0723`
+
+## 2026-12-12 — Spaced crop plants
+
+- Field crops are stamped as individual plants from `PlantRecipe`, with soil gaps between them. Sunflowers have a stem, leaves and a flower head. Potatoes have bent haulms and a brown tuber at the soil. Wheat and hay vary in stalk height. Carrots show feathery tops and an orange crown; sugarcane has jointed stalks and side leaves. Growth stages stay shorter and greener before the ripe look.
+- Tall interior stalks stay hollow under the collar. A leaf hanging over bare soil is left alone when a worked edge refills stalks. Hay clumps sit farther apart so a close hay field shows soil between plants. Generator version 19.
+- Branch: `cursor/realistic-crop-fields-dd9c`
+
+## 2026-12-13 — Sunflower heads face east
+
+- Sunflowers now follow the owner's look ref: a stalk, broad drooping leaves, and a yellow petal ring around a brown seed disk. Every head faces east, toward the sunrise. Seedling and growing plants stay smaller, with a green bud and then a small yellow bud before the open head. Block `crop_sunflower_center` (id 51) is the seed disk. Generator version 20.
+- Branch: `cursor/realistic-crop-fields-dd9c`

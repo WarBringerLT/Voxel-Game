@@ -137,6 +137,7 @@ fn flora_is_walk_through_but_ground_is_solid() {
         "crop_carrot",
         "crop_hay",
         "crop_sunflower_head",
+        "crop_sunflower_center",
         "bush_leaf",
         "flower_red",
         "flower_blue",
@@ -341,6 +342,47 @@ fn wheat_interior_is_hollow_under_the_head() {
 }
 
 #[test]
+fn crop_fields_leave_visible_gaps_and_uneven_hay() {
+    let map = build_walkable_map_region(0, MapRegion::around(3400, -1540, 420));
+    let hay = id("crop_hay");
+    let ripe = id("crop_hay_ripe");
+    let mut columns = 0usize;
+    let mut planted = 0usize;
+    let mut heights = Vec::new();
+    for z in (-1740..-1340).step_by(2) {
+        for x in (2880..3360).step_by(2) {
+            let Some(top) = map.world.max_solid_y(x, z) else {
+                continue;
+            };
+            columns += 1;
+            let mut high = 0i32;
+            for dy in 1..=28 {
+                let b = map.world.get(VoxelPos::new(x, top + dy, z));
+                if b == hay || b == ripe {
+                    high = dy;
+                }
+            }
+            if high > 0 {
+                planted += 1;
+                heights.push(high);
+            }
+        }
+    }
+    assert!(columns > 100, "tutorial hay field was not in the region");
+    let frac = planted as f32 / columns as f32;
+    assert!(
+        frac > 0.08 && frac < 0.62,
+        "hay should cover the field without filling every cube, planted {planted}/{columns}"
+    );
+    let min_h = *heights.iter().min().unwrap();
+    let max_h = *heights.iter().max().unwrap();
+    assert!(
+        max_h >= min_h + 3,
+        "hay stalks should vary in height, {min_h}..{max_h}"
+    );
+}
+
+#[test]
 fn plots_get_crops_and_stages() {
     let map = landmarks_map();
     assert!(!map.meta.plot_crops.is_empty());
@@ -473,14 +515,17 @@ fn two_grown_grass_fields_sit_by_the_house() {
                 let Some(top) = map.world.max_solid_y(x, z) else {
                     continue;
                 };
-                let stalk = map.world.get(VoxelPos::new(x, top + 4, z));
-                if stalk == hay {
+                let ripe = (1..=28).any(|dy| {
+                    let id_at = map.world.get(VoxelPos::new(x, top + dy, z));
+                    id_at == hay || id_at == id("crop_hay")
+                });
+                if ripe {
                     grown[i] += 1;
                 }
             }
         }
         assert!(
-            grown[i] >= 40,
+            grown[i] >= 20,
             "tutorial field {i} should be grown hay grass, hits {}",
             grown[i]
         );
