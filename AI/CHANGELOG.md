@@ -550,3 +550,44 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Grown sunflower heads tilt 45 degrees toward the sunrise, so the seed face looks east and up. The brown center is three cubes thick and the petal ring is two. Mature heads are radius 9 and ripe heads are radius 12, a little smaller than the previous pass so neighbouring heads overlap less. Seedling and growing heads stay small. Stalk height, scatter spacing, jump, and the compass are unchanged. Generator version 24.
 - Branch: `cursor/angled-sunflower-heads-dd9c`
+## 2026-12-13 — Game clock and day / night light
+
+- New crate `engine/crates/voxel-time`: `GameClock` with a 36-day calendar (12 months × 3 days, years from 2026), one game day = 40 real minutes (05:00–21:00 over 25 min, night over 15 min, split exactly at the boundaries), seasons, monotonic `game_days_elapsed`, set / add helpers, `time_scale` / `paused` (not saved), serde. `sun_position` puts the sun on a fixed summer arc at 52° N, on the horizon at 05:00 / 21:00, peak 61° at 13:00. Contract for later work (growth, weather, F8 dev menu): `docs/architecture/GAME_TIME.md`. D42.
+- Game: the clock lives in the play session, advances each sim step with real dt (not under the pause menu; no speeds depend on it), and is saved per save as `clock.json` beside the wallet (every 60 s and when play ends). New Game starts on 1 Jun 2026 08:00; Continue loads the save.
+- Day / night: `game/src/daylight.rs` keys the marcher light rig on sun elevation. The 24° row is the old golden-hour rig (about 18:10). Warm sunrise and sunset, a dark-blue moonlit night with a dim moon key. The shader fades direct light and shadow rays at the horizon.
+- HUD: time and `1 Jun 2026 · Summer` top right. Launch args `--time HH:MM`, `--date YYYY-MM-DD`, `--time-scale X` (never saved; shot tours freeze the clock unless `--time-scale` is given).
+- Checked on software Vulkan with `--test-map` captures at 05:30, 08:00, 12:00, 18:10, 19:30, 21:00, 21:40 and 02:00 (full farm cache was stale, and regenerating it ran out of memory on the shared runner). **Not yet seen on the 3060 PC.**
+- Branch: `claude/game-clock`
+
+## 2026-12-13 — Field edges no longer show the crop's hollow inside
+
+- Owner report: a field by a road looked like a cut-open cross-section from 10–40 m, "sometimes". Cause 1: the tutorial fields measured their hollow-interior rim to their rectangles, but the driveway crosses both, so the road-side edge was hollow and you saw under the canopy (the reddish "strip"). Tutorial `edge` now also measures to roads / tracks / yards like other plots; generator version 18 (19 after the combined merge with the crop calendar). Cause 2: swapped `select()` arguments in the shader's `select_lod_near` made rings go 1× → 4× → 1× at 10–20 m instead of 2×. Details: `docs/research/FAR_LOD.md` "Field edges".
+- Tests: `hollow_crop_interior_is_never_near_open_ground` (generator), `voxel-march/tests/shader_lod_rings.rs` (WGSL rings vs CPU rings in a compute pass).
+- `--lod-shots` views `field_edge_side`, `field_edge_face`, `field_edge_road`, `field_edge_rise` (game README).
+- Branch: `claude/field-edge-fix`
+
+## 2026-12-13 — Crop calendar, seasons and growth
+
+- `assets/crops.toml` (embedded in voxel-field, `calendar.rs`): per crop best / late sowing months, harvest months, growth per calendar month (winter dormant), growth needed, ripe and withering months, HUD stage count. Wheat Sep–Oct/Mar → Jul–Aug, carrots Apr–May → Aug–Oct, potatoes Apr → Aug–Oct, grass Mar–Apr/Aug, sugarcane Mar–Apr → Oct–Nov, sunflowers Apr–May → Sep–Oct. Table and rules: `docs/architecture/CROPS_AND_SEASONS.md`. D43.
+- Seed drill refuses out-of-window sowing with a HUD notice; late months give 80 % yield. Growth is a function of the sowing and the clock's elapsed game days (time skips grow crops, date jumps and pause don't). Stage changes re-stamp tiles through `stamp_budgeted` (2 tiles per tick, nearest the player first). Ripe crops wither to 0 yield; collected hay liters follow the yield.
+- Start state: generator clamps plot stages to plausible 1 Jun looks (generator version 18, 19 after the combined merge with the field-edge fix); stock fields get matching sowings so they look as generated and grow on.
+- Save: `fields.bin` beside `clock.json` (changed tiles: covers, crops, sowings), written with the clock.
+- Field HUD: stage n of m and %, "Ready in N days" / "Ready to harvest" / "Withered", yield %. Seed shop: 12-month sow / harvest strip with the current month and "Sow now".
+- `--skip-days N` launch arg (test only).
+- Branch: `claude/seasons-crops`
+
+## 2026-12-13 — Weather: rain, storm, snow, wet ground, snow cover
+
+- New crate `engine/crates/voxel-weather` (pure Rust, serde, seeded): event chain Clear / Cloudy / Rain / Storm / Snow lasting game hours with monthly odds (rain likelier in spring / autumn, snow only Nov–Mar when cold), 45-minute ramps between events, temperature model (season + day / night + per-day anomaly), ground wetness and snow depth, hourly / daily forecast. Driven only by `elapsed_game_seconds`, so time skips give the same weather. Dev API: `set_weather`, `clear`, `set_snow_depth_cm`, `set_wetness`, `set_locked`. Contract: `docs/architecture/WEATHER.md`. D44 (numbered D43 on the weather branch; renumbered when merged with the crop calendar).
+- Rendering: overcast dims the key light, greys sky and fill, thickens haze (`game/src/weather.rs` on top of the daylight rig); cloud layer in the sky; snow on sky-exposed up faces (top of their brick column) with noise patches; wet surfaces darker with a Fresnel sky sheen and sun glint. `FrameUniforms` 304 → 336 bytes (`weather`, `weather_anim`). New instanced rain-streak / snow-flake pass (`voxel-march/src/precip.rs`, `shaders/precip.wgsl`) after vehicles, depth-tested against the march depth, hidden under roofs / trees by the column grid. Shader naga-validated in unit tests.
+- Game: `WalkablePlay::weather` beside the clock, saved as `weather.json` with `clock.json`; HUD weather icon + kind + °C left of the clock. Launch args `--weather`, `--snow-depth`, `--wetness` (never saved). No vehicle speed or mechanic reads the weather.
+- Checked on software Vulkan with `--test-map` captures (clear, rain, rain at night, snow, snow-covered ground). **Not yet seen on the 3060 PC.**
+- Branch: `claude/weather`
+
+## 2026-12-13 — F8 developer menu
+
+- **F8** (new rebindable `BindAction::DevMenu`, Settings → Controls → Developer Menu) opens a notice-board overlay over play; F8 or Escape closes it. Mouse and keyboard (Up/Down, Left/Right, Enter, Tab / 1–5). Frees the mouse like the map; world and clock keep running. In all builds, nothing else opens it (D45; numbered D43 on the dev-menu branch, renumbered when merged with crops and weather).
+- Tabs: **Time & date** (skips via `add_*`, skip to preset hours, set time / date steppers + Apply, speed ×1/×10/×60/×600, pause time); **Vehicles** (spawn every tractor model and implement ahead of the player on searched ground, recover the farm tractor upright, bring any implement, despawn dev spawns); **Teleport** (spawn, shops, every plot from the map meta, the map's selected plot, X / Z stepper); **Money & misc** (+£1k/£10k/£100k via `profile::add_money`, F3 overlay, LOD tint; no fly mode exists, so none); **Weather** stub with `dev_weather_rows` / `dev_weather_actions` hooks for the weather branch.
+- Machinery: spawned tractors are parked models (`Machinery::dev_tractors`, only the farm tractor drives); spawned implements are full instances marked `dev_spawned`.
+- Launch args `--dev-menu`, `--dev-tab <tab>`, `--ui-screen dev-menu`. Contract: `docs/ux/DEV_MENU.md`. Captures of every tab at 800×600 and 1920×1080 checked on software Vulkan with `--test-map`.
+- Branch: `claude/dev-menu`

@@ -1,0 +1,90 @@
+# Crop calendar (Farming Simulator style). Read by voxel-field
+# (`engine/crates/voxel-field/src/calendar.rs`) and documented in
+# `docs/architecture/CROPS_AND_SEASONS.md`.
+#
+# The calendar has 12 months of 3 game days (one game day = 40 real minutes),
+# so one month is 2 real hours. Months are numbered 1 = Jan … 12 = Dec.
+#
+# Fields per crop:
+#   id            CropKind name in voxel-field (wheat, carrot, potato, hay,
+#                 sugarcane, sunflower)
+#   sow           best sowing months: 100 % yield
+#   late_sow      allowed but penalised months: yield 100 % − 20 % per month
+#                 away from the nearest best month (floor 40 %)
+#                 Every other month is refused (the seed drill will not sow)
+#   harvest       months a crop sown in a best month becomes ready (shop strip)
+#   growth        growth gained per calendar month spent in the ground, Jan … Dec
+#                 (1 = a full month of growth, 0 = dormant, e.g. winter)
+#   growth_months growth needed from sowing to ripe
+#   ripe_months   months a ripe crop stays at full yield
+#   wither_months months after that over which yield falls to 0 (withered)
+#   stages        growth stages shown on the field HUD ("stage n of m")
+
+[[crop]]
+id = "wheat"
+# Winter wheat Sep–Oct, spring wheat Mar. Autumn establishment counts half,
+# Nov–Feb is dormant, so Sep sowing is ready 1 Jul, Mar sowing 1 Aug.
+sow = [9, 10, 3]
+late_sow = [11, 4]
+harvest = [7, 8]
+growth = [0, 0, 1, 1, 1, 1, 1, 1, 0.5, 0.5, 0, 0]
+growth_months = 5.0
+ripe_months = 1.0
+wither_months = 1.0
+stages = 4
+
+[[crop]]
+id = "carrot"
+sow = [4, 5]
+late_sow = [3, 6]
+harvest = [8, 9, 10]
+growth = [0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0, 0]
+growth_months = 4.0
+ripe_months = 2.0
+wither_months = 1.0
+stages = 5
+
+[[crop]]
+id = "potato"
+sow = [4]
+late_sow = [3, 5]
+harvest = [8, 9, 10]
+growth = [0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0, 0]
+growth_months = 4.0
+ripe_months = 2.0
+wither_months = 1.0
+stages = 4
+
+[[crop]]
+id = "hay"
+# Grass ley: sown in spring or late summer, first cut two months later.
+sow = [3, 4, 8]
+late_sow = [5, 9]
+harvest = [5, 6, 7, 10]
+growth = [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+growth_months = 2.0
+ripe_months = 2.0
+wither_months = 2.0
+stages = 3
+
+[[crop]]
+id = "sugarcane"
+sow = [3, 4]
+late_sow = [5]
+harvest = [10, 11]
+growth = [0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+growth_months = 7.0
+ripe_months = 1.0
+wither_months = 1.0
+stages = 6
+
+[[crop]]
+id = "sunflower"
+sow = [4, 5]
+late_sow = [6]
+harvest = [9, 10]
+growth = [0, 0, 0.5, 1, 1, 1, 1, 1, 1, 1, 0, 0]
+growth_months = 5.0
+ripe_months = 1.0
+wither_months = 1.0
+stages = 5

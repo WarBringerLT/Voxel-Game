@@ -368,6 +368,165 @@ pub fn draw_identity(ui: &mut UiDraw, screen: (u32, u32), name: &str, money: &st
     ui.text(false, 15.0 * k, x + 12.0 * k, y + 28.0 * k, money, AMBER);
 }
 
+/// Top-right game clock: big time over "1 Jun 2026 · Summer". `night`
+/// tints the time cool so dusk reads at a glance. Returns the panel's left
+/// edge (the weather panel sits beside it).
+pub fn draw_clock(ui: &mut UiDraw, screen: (u32, u32), time: &str, date: &str, night: bool) -> f32 {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let pad = 12.0 * k;
+    let date_size = 14.0 * k;
+    let time_size = 22.0 * k;
+    let w = (ui.text_width(false, date_size, date))
+        .max(ui.text_width(true, time_size, time))
+        .max(150.0 * k)
+        + pad * 2.0;
+    let h = 58.0 * k;
+    let x = screen.0 as f32 - 18.0 * k - w;
+    let y = 14.0 * k;
+    ui.rect(x, y, w, h, PANEL);
+    let ink = if night { [0.72, 0.80, 1.0, 1.0] } else { AMBER };
+    ui.text(true, time_size, x + pad, y + 4.0 * k, time, ink);
+    ui.text(false, date_size, x + pad, y + 34.0 * k, date, INK);
+    x
+}
+
+/// Weather panel left of the clock (right edge at `right`): a small icon,
+/// the kind and the temperature.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_weather(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    right: f32,
+    kind: voxel_weather::WeatherKind,
+    label: &str,
+    temp: &str,
+    night: bool,
+) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let pad = 10.0 * k;
+    let icon = 34.0 * k;
+    let label_size = 14.0 * k;
+    let temp_size = 20.0 * k;
+    let text_w = ui
+        .text_width(false, label_size, label)
+        .max(ui.text_width(true, temp_size, temp));
+    let w = pad * 3.0 + icon + text_w;
+    let h = 58.0 * k;
+    let x = right - 8.0 * k - w;
+    let y = 14.0 * k;
+    ui.rect(x, y, w, h, PANEL);
+    draw_weather_icon(ui, [x + pad + icon * 0.5, y + h * 0.5], icon, kind, night);
+    let tx = x + pad * 2.0 + icon;
+    ui.text(true, temp_size, tx, y + 4.0 * k, temp, INK);
+    ui.text(false, label_size, tx, y + 34.0 * k, label, DIM);
+}
+
+/// Sun / moon, cloud, rain lines, snow dots, lightning: plain shapes.
+fn draw_weather_icon(
+    ui: &mut UiDraw,
+    c: [f32; 2],
+    size: f32,
+    kind: voxel_weather::WeatherKind,
+    night: bool,
+) {
+    use voxel_weather::WeatherKind as K;
+    let s = size / 34.0;
+    let tau = std::f32::consts::TAU;
+    let sun = [1.0, 0.78, 0.22, 1.0];
+    let moon = [0.80, 0.86, 1.0, 1.0];
+    let cloud_light = [0.86, 0.88, 0.92, 1.0];
+    let cloud_dark = [0.58, 0.62, 0.68, 1.0];
+    let blue = [0.45, 0.70, 1.0, 1.0];
+    let disc = |ui: &mut UiDraw, p: [f32; 2], r: f32, col: [f32; 4]| {
+        ui.arc(p, 0.0, r, 0.0, tau, 18, col);
+    };
+    let cloud = |ui: &mut UiDraw, p: [f32; 2], col: [f32; 4]| {
+        disc(ui, [p[0] - 6.0 * s, p[1] + 1.0 * s], 6.0 * s, col);
+        disc(ui, [p[0] + 1.0 * s, p[1] - 3.0 * s], 8.0 * s, col);
+        disc(ui, [p[0] + 8.0 * s, p[1] + 2.0 * s], 5.5 * s, col);
+        ui.rect(p[0] - 6.0 * s, p[1] + 1.0 * s, 14.0 * s, 6.5 * s, col);
+    };
+    match kind {
+        K::Clear => {
+            if night {
+                ui.arc(c, 7.0 * s, 11.0 * s, -2.2, 1.6, 14, moon);
+            } else {
+                disc(ui, c, 7.5 * s, sun);
+                for i in 0..8 {
+                    let a = i as f32 / 8.0 * tau;
+                    let (sa, ca) = a.sin_cos();
+                    ui.line(
+                        [c[0] + ca * 10.5 * s, c[1] + sa * 10.5 * s],
+                        [c[0] + ca * 14.5 * s, c[1] + sa * 14.5 * s],
+                        2.0 * s,
+                        sun,
+                    );
+                }
+            }
+        }
+        K::Cloudy => {
+            if night {
+                ui.arc(
+                    [c[0] - 5.0 * s, c[1] - 6.0 * s],
+                    5.0 * s,
+                    8.0 * s,
+                    -2.2,
+                    1.6,
+                    12,
+                    moon,
+                );
+            } else {
+                disc(ui, [c[0] - 5.0 * s, c[1] - 6.0 * s], 7.0 * s, sun);
+            }
+            cloud(ui, [c[0] + 1.0 * s, c[1] + 2.0 * s], cloud_light);
+        }
+        K::Rain | K::Storm => {
+            let col = if kind == K::Storm {
+                cloud_dark
+            } else {
+                cloud_light
+            };
+            cloud(ui, [c[0], c[1] - 5.0 * s], col);
+            for i in 0..3 {
+                let x = c[0] - 7.0 * s + i as f32 * 7.0 * s;
+                ui.line(
+                    [x, c[1] + 6.0 * s],
+                    [x - 3.0 * s, c[1] + 13.0 * s],
+                    2.0 * s,
+                    blue,
+                );
+            }
+            if kind == K::Storm {
+                let y = c[1] + 3.0 * s;
+                ui.tri(
+                    [c[0] + 2.0 * s, y],
+                    [c[0] - 3.0 * s, y + 8.0 * s],
+                    [c[0] + 1.0 * s, y + 8.0 * s],
+                    sun,
+                );
+                ui.tri(
+                    [c[0] + 1.0 * s, y + 6.0 * s],
+                    [c[0] + 4.0 * s, y + 6.0 * s],
+                    [c[0] - 2.0 * s, y + 15.0 * s],
+                    sun,
+                );
+            }
+        }
+        K::Snow => {
+            cloud(ui, [c[0], c[1] - 5.0 * s], cloud_light);
+            for (dx, dy) in [
+                (-8.0, 8.0),
+                (0.0, 10.0),
+                (8.0, 8.0),
+                (-4.0, 14.0),
+                (4.0, 14.0),
+            ] {
+                disc(ui, [c[0] + dx * s, c[1] + dy * s], 1.8 * s, [1.0; 4]);
+            }
+        }
+    }
+}
+
 /// Top-of-screen compass. Marks are gear the farm already has.
 pub fn draw_compass(
     ui: &mut UiDraw,
@@ -464,7 +623,7 @@ pub fn draw_compass(
 pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_hud::FieldHud) {
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
     let w = 250.0 * k;
-    let h = 108.0 * k;
+    let h = 130.0 * k;
     let x = 18.0 * k;
     let y = 142.0 * k;
     ui.rect(x, y, w, h, PANEL);
@@ -475,22 +634,19 @@ pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_
         "Not fertilized"
     };
     let rows = [
-        format!("Stage     {}", field.stage),
-        fert.to_string(),
-        format!("Grow      {}", field.eta),
+        (format!("Stage     {}", field.stage), INK),
+        (field.eta.clone(), if field.ready { GREEN } else { INK }),
+        (format!("Yield     {}", field.yield_text), INK),
+        (fert.to_string(), if field.fertilized { GREEN } else { INK }),
     ];
-    for (i, row) in rows.iter().enumerate() {
+    for (i, (row, color)) in rows.iter().enumerate() {
         ui.text(
             false,
             14.0 * k,
             x + 12.0 * k,
             y + 34.0 * k + i as f32 * 22.0 * k,
             row,
-            if i == 1 && field.fertilized {
-                GREEN
-            } else {
-                INK
-            },
+            *color,
         );
     }
 }

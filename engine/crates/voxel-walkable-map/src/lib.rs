@@ -38,7 +38,7 @@ pub use cache::{
     CacheError, GENERATOR_VERSION, OverviewImage, cache_fingerprint, load_world_cache,
     save_world_cache,
 };
-pub use crops::{CropKind, CropLook, GrowthStage, PlotCrop, assign_plot};
+pub use crops::{CropBlocks, CropKind, CropLook, GrowthStage, PlotCrop, assign_plot, start_stage};
 pub use garage::{GarageDoorSpec, apply_garage_door, spring_step};
 pub use generate::{
     BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, ShopStand, SpawnPose, WalkableMap,

@@ -1,9 +1,11 @@
 //! Field readout for the play HUD.
 //!
-//! Looks along the camera, then at the column under the player. Stage counts
-//! differ by crop so the HUD can say "n of m".
+//! Looks along the camera, then at the column under the player. Sown and
+//! growing columns read their crop calendar sowing (`voxel_field::CropStatus`):
+//! stage "n of m" and growth %, days until ready (game days), and the yield
+//! % from the sowing window and withering (CROPS_AND_SEASONS.md).
 
-use voxel_field::{Cover, CropKind, FieldMap};
+use voxel_field::{Cover, CropKind, CropStatus, FieldMap};
 use voxel_walkable_map::{CropKind as MapCrop, GrowthStage, PlotInfo};
 
 use crate::map_ui::{MapData, world_to_map};
@@ -48,16 +50,18 @@ fn crop_name(crop: MapCrop) -> &'static str {
     }
 }
 
-/// Seconds of growth left for one remaining stage. Fertilizer shortens it.
-const STAGE_SECS: f32 = 90.0;
-const FERTILIZED_STAGE_SECS: f32 = 55.0;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldHud {
     pub crop: String,
+    /// "2 of 4 · 45%", "Sown", "Harvested".
     pub stage: String,
     pub fertilized: bool,
+    /// "Ready in 3 days", "Ready to harvest", "Withered", "—".
     pub eta: String,
+    /// "Yield 100%" (sowing window × withering), or "—".
+    pub yield_text: String,
+    /// The crop is ready (draw the ETA row highlighted).
+    pub ready: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +81,54 @@ fn sample_field(fields: &FieldMap, x: i32, z: i32) -> Option<(CropKind, Cover, b
     Some((cell.crop, cell.cover, cell.fertilized))
 }
 
+/// "3 days", "1 day", "14 h".
+pub fn format_days(days: f32) -> String {
+    if days >= 1.0 {
+        let n = days.ceil() as u32;
+        if n == 1 {
+            "1 day".into()
+        } else {
+            format!("{n} days")
+        }
+    } else {
+        format!("{} h", (days * 24.0).ceil().max(1.0) as u32)
+    }
+}
+
+/// HUD card for one sown / growing column with a calendar sowing.
+pub fn status_card(status: &CropStatus, fertilized: bool) -> FieldHud {
+    let st = status.state;
+    let stage = if status.sown_only {
+        "Sown".to_string()
+    } else {
+        format!(
+            "{} of {} · {:.0}%",
+            st.hud_stage(status.stages),
+            status.stages,
+            (st.progress * 100.0).floor()
+        )
+    };
+    let eta = if st.withered {
+        "Withered".to_string()
+    } else if st.ripe {
+        "Ready to harvest".to_string()
+    } else {
+        let mut t = format!("Ready in {}", format_days(st.days_to_ripe));
+        if st.dormant {
+            t.push_str(" (dormant)");
+        }
+        t
+    };
+    FieldHud {
+        crop: crop_name(map_crop(status.crop)).into(),
+        stage,
+        fertilized,
+        eta,
+        yield_text: format!("{:.0}%", (st.yield_factor * 100.0).round()),
+        ready: st.ripe && !st.withered,
+    }
+}
+
 /// First field column along the look ray, else the column under the feet.
 pub fn look_or_stand(
     fields: &FieldMap,
@@ -84,7 +136,6 @@ pub fn look_or_stand(
     eye: [f32; 3],
     forward: [f32; 3],
     feet: [f32; 3],
-    play_secs: f32,
 ) -> Option<FieldHud> {
     let mut hit = None;
     for step in 1..=48 {
@@ -100,42 +151,24 @@ pub fn look_or_stand(
         sample_field(fields, feet[0].floor() as i32, feet[2].floor() as i32)
             .map(|cell| (feet[0], feet[2], cell))
     })?;
+    if let Some(status) = fields.crop_status(x.floor() as i32, z.floor() as i32) {
+        return Some(status_card(&status, cell.2));
+    }
+    // No calendar sowing here (worked ground, or outside a numbered plot).
     let plot = plot_at(map, x, z);
     let crop = plot.map(|p| p.crop).unwrap_or_else(|| map_crop(cell.0));
     let generated = plot.map(|p| p.stage).unwrap_or(GrowthStage::Growing);
-    let (n, m, grown) = match cell.1 {
-        Cover::Harvested | Cover::Collected | Cover::Ploughed | Cover::Harrowed | Cover::Mud => {
-            (0, stage_count(crop), false)
-        }
-        Cover::Sown => (1, stage_count(crop), false),
+    let (stage, eta) = match cell.1 {
+        Cover::Harvested | Cover::Collected => ("Harvested".to_string(), "—".to_string()),
+        Cover::Ploughed => ("Ploughed".to_string(), "—".to_string()),
+        Cover::Harrowed => ("Cultivated".to_string(), "—".to_string()),
+        Cover::Mud => ("Mud".to_string(), "—".to_string()),
+        Cover::Sown => ("Sown".to_string(), "—".to_string()),
         Cover::Growing => {
             let m = stage_count(crop);
             let n = stage_index(crop, generated);
-            (n, m, n >= m)
-        }
-    };
-    let stage = if n == 0 {
-        "Harvested".into()
-    } else {
-        format!("{n} of {m}")
-    };
-    let eta = if grown || n == 0 {
-        if grown { "Grown".into() } else { "—".into() }
-    } else {
-        let left = (m - n) as f32;
-        let per = if cell.2 {
-            FERTILIZED_STAGE_SECS
-        } else {
-            STAGE_SECS
-        };
-        // Estimate counts down within the current stage, then holds at the
-        // next stage's full wait. Crop meshes stay at the generated stage.
-        let into = play_secs % per;
-        let secs = (left * per - into).max(0.0);
-        if secs < 60.0 {
-            format!("{:.0} s", secs.ceil())
-        } else {
-            format!("{:.0} min", (secs / 60.0).ceil())
+            let eta = if n >= m { "Grown" } else { "—" };
+            (format!("{n} of {m}"), eta.to_string())
         }
     };
     Some(FieldHud {
@@ -143,6 +176,8 @@ pub fn look_or_stand(
         stage,
         fertilized: cell.2,
         eta,
+        yield_text: "—".into(),
+        ready: false,
     })
 }
 
@@ -198,5 +233,37 @@ mod tests {
         assert_eq!(stage_index(MapCrop::Wheat, GrowthStage::Ripe), 4);
         assert_eq!(stage_index(MapCrop::Sugarcane, GrowthStage::Ripe), 6);
         assert_eq!(stage_index(MapCrop::HayGrass, GrowthStage::Ripe), 3);
+    }
+
+    #[test]
+    fn calendar_card_reads_days_and_yield() {
+        let mut clock = voxel_time::GameClock::default();
+        clock.set_date(2026, 4, 1).unwrap();
+        let mut f = FieldMap::from_builtin();
+        for z in 0..16 {
+            for x in 0..16 {
+                f.register_column(x, z, CropKind::Potato, Cover::Harrowed);
+            }
+        }
+        f.set_clock(&clock);
+        f.set_seed_crop(Some(CropKind::Potato));
+        assert!(f.apply_tool(3, 3, voxel_field::AttachmentKind::Seeder, 0.0));
+        let card = status_card(&f.crop_status(3, 3).unwrap(), false);
+        assert_eq!(card.crop, "Potatoes");
+        assert_eq!(card.stage, "Sown");
+        assert_eq!(card.eta, "Ready in 12 days");
+        assert_eq!(card.yield_text, "100%");
+        clock.add_months(2);
+        f.set_clock(&clock);
+        let card = status_card(&f.crop_status(3, 3).unwrap(), true);
+        assert_eq!(card.stage, "3 of 4 · 50%");
+        assert_eq!(card.eta, "Ready in 6 days");
+        clock.add_days(6);
+        f.set_clock(&clock);
+        let card = status_card(&f.crop_status(3, 3).unwrap(), true);
+        assert!(card.ready);
+        assert_eq!(card.eta, "Ready to harvest");
+        assert_eq!(format_days(0.25), "6 h");
+        assert_eq!(format_days(1.0), "1 day");
     }
 }

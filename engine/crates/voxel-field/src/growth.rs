@@ -1,0 +1,1016 @@
+//! Crop growth on the game calendar: sowings, stage stamps, save format.
+//!
+//! Contract: `docs/architecture/CROPS_AND_SEASONS.md`.
+//!
+//! * Each 16 × 16-column tile that holds sown or growing columns points at
+//!   one [`Sowing`] (crop, sowing moment, sowing-window yield factor).
+//!   Tiles sown in the same game hour share a sowing, so the per-tick
+//!   update walks a few hundred sowings, not every tile.
+//! * Growth is a pure function of the sowing and the clock's **elapsed**
+//!   game days (`GameClock::game_days_elapsed`): time skips grow crops,
+//!   calendar jumps and backwards date sets do not un-grow them, and a
+//!   paused clock grows nothing.
+//! * When a sowing reaches a new visual stage its tiles queue for a
+//!   re-stamp, nearest the player first; [`FieldMap::stamp_budgeted`]
+//!   stamps a couple of tiles per tick.
+//! * Without a clock ([`FieldMap::set_clock`] never called) sowing is not
+//!   checked and nothing grows: the old stock behaviour.
+
+use std::collections::{HashMap, VecDeque};
+
+use voxel_blocks::AIR;
+use voxel_bricks::{BrickMap, VoxelPos};
+use voxel_time::GameClock;
+use voxel_walkable_map::{CropLook, GrowthStage};
+
+use crate::calendar::{CropState, calendar, month_of_day, stock_progress};
+use crate::crop::{CropKind, CropPalette};
+use crate::map::{
+    Cover, FERTILIZED, FieldMap, NO_GROUND, ROWS_ALONG_X, TILE, TILE_COLS, hash01, pack, tile_key,
+};
+use crate::stamp::{SEED_ROW_SPACING, clear_flora, strip_worked_raise};
+
+/// `Tile::shown` when the voxels may match no stage (forces a re-stamp).
+pub const SHOWN_UNKNOWN: u8 = 0xFF;
+/// Columns sown within this many game days share one sowing (1 game hour).
+pub const SAME_SOWING_DAYS: f64 = 1.0 / 24.0;
+/// Sowings are re-checked after this many elapsed game days (15 game min).
+const UPDATE_EVERY_DAYS: f64 = 1.0 / 96.0;
+/// Hollow tall-crop interiors only this far (cubes) inside a field.
+const INTERIOR_REACH: i32 = 56;
+/// Cubes of stalk kept under the head of a hollow interior column.
+const STEM_COLLAR: i32 = 4;
+
+/// The clock as growth sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GrowthNow {
+    /// Monotonic game days (`GameClock::game_days_elapsed`).
+    pub elapsed_days: f64,
+    /// Calendar days since 1 Jan of the epoch year.
+    pub calendar_day: f64,
+}
+
+impl GrowthNow {
+    pub fn from_clock(clock: &GameClock) -> Self {
+        Self {
+            elapsed_days: clock.game_days_elapsed(),
+            calendar_day: clock.seconds_since_epoch() / voxel_time::SECONDS_PER_DAY,
+        }
+    }
+
+    /// Calendar month 1–12.
+    pub fn month(&self) -> u8 {
+        month_of_day(self.calendar_day)
+    }
+}
+
+/// One sowing: everything growth needs to know about a sown area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sowing {
+    pub crop: CropKind,
+    /// `GrowthNow::elapsed_days` when sown (negative for the stock farm).
+    pub sown_elapsed: f64,
+    /// Calendar day when sown.
+    pub sown_day: f64,
+    /// Sowing-window yield factor (1.0 best month).
+    pub factor: f32,
+    /// Created for the stock map's pre-grown fields (keeps their plants).
+    pub stock: bool,
+    /// Visual stage last computed (0 seed rows … 4 ripe).
+    pub(crate) stage: u8,
+}
+
+impl Sowing {
+    /// Crop state at `now`.
+    pub fn state(&self, now: GrowthNow) -> CropState {
+        calendar(self.crop).state(
+            self.sown_day,
+            now.elapsed_days - self.sown_elapsed,
+            self.factor,
+        )
+    }
+}
+
+/// What the field HUD shows for one column.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CropStatus {
+    pub crop: CropKind,
+    pub state: CropState,
+    /// HUD stage count for this crop.
+    pub stages: u8,
+    /// Sowing-window factor alone.
+    pub sow_factor: f32,
+    /// Still drilled seed rows (not emerged).
+    pub sown_only: bool,
+}
+
+/// Growth bookkeeping held by [`FieldMap`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Growth {
+    now: Option<GrowthNow>,
+    sowings: Vec<Sowing>,
+    /// Tiles that were given each sowing (may hold stale keys; filtered on use).
+    tiles_of: Vec<Vec<(i32, i32)>>,
+    queue: VecDeque<(i32, i32)>,
+    last_update: Option<f64>,
+    force: bool,
+    focus: [f32; 2],
+    refused: Option<(CropKind, u8)>,
+    last_new: Option<usize>,
+}
+
+/// Counts from [`FieldMap::load_growth_bytes`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FieldLoadStats {
+    pub tiles: usize,
+    pub columns: usize,
+    pub sowings: usize,
+}
+
+impl FieldMap {
+    /// Feeds the game clock. Turns on sowing windows and growth.
+    pub fn set_clock(&mut self, clock: &GameClock) {
+        self.set_now(GrowthNow::from_clock(clock));
+    }
+
+    pub fn set_now(&mut self, now: GrowthNow) {
+        self.growth.now = Some(now);
+    }
+
+    pub fn now(&self) -> Option<GrowthNow> {
+        self.growth.now
+    }
+
+    /// Where the player is (cubes): stage re-stamps start nearest it.
+    pub fn set_growth_focus(&mut self, x: f32, z: f32) {
+        self.growth.focus = [x, z];
+    }
+
+    pub fn sowings(&self) -> &[Sowing] {
+        &self.growth.sowings
+    }
+
+    /// Tiles waiting for a growth re-stamp.
+    pub fn growth_pending(&self) -> usize {
+        self.growth.queue.len()
+    }
+
+    /// The last refused sowing (crop, month), cleared by reading it.
+    pub fn take_sow_refusal(&mut self) -> Option<(CropKind, u8)> {
+        self.growth.refused.take()
+    }
+
+    /// Whether `crop` may be sown this month. Refusals are remembered for
+    /// [`take_sow_refusal`](Self::take_sow_refusal). Always true without a clock.
+    pub(crate) fn sowing_allowed(&mut self, crop: CropKind) -> bool {
+        let Some(now) = self.growth.now else {
+            return true;
+        };
+        let month = now.month();
+        let ok = calendar(crop).sow_factor(month).is_some();
+        if !ok {
+            self.growth.refused = Some((crop, month));
+        }
+        ok
+    }
+
+    /// Records that column `(x, z)` was just sown.
+    pub(crate) fn note_sowing(&mut self, x: i32, z: i32) {
+        let Some(now) = self.growth.now else {
+            return;
+        };
+        let Some(cell) = self.cell(x, z) else {
+            return;
+        };
+        let crop = cell.crop;
+        let cal = calendar(crop);
+        let factor = cal
+            .sow_factor(now.month())
+            .unwrap_or(crate::calendar::LATE_SOW_FLOOR);
+        let (key, _) = tile_key(x, z);
+        let g = &mut self.growth;
+        let Some(tile) = self.tiles.get_mut(&key) else {
+            return;
+        };
+        if tile.sowing != 0 {
+            let s = &g.sowings[tile.sowing as usize - 1];
+            if !s.stock
+                && s.crop == crop
+                && (now.elapsed_days - s.sown_elapsed).abs() <= SAME_SOWING_DAYS
+            {
+                return;
+            }
+        }
+        let reuse = g.last_new.filter(|&i| {
+            let s = &g.sowings[i];
+            s.crop == crop
+                && s.factor == factor
+                && (now.elapsed_days - s.sown_elapsed).abs() <= SAME_SOWING_DAYS
+        });
+        let idx = reuse.unwrap_or_else(|| {
+            g.sowings.push(Sowing {
+                crop,
+                sown_elapsed: now.elapsed_days,
+                sown_day: now.calendar_day,
+                factor,
+                stock: false,
+                stage: 0,
+            });
+            g.tiles_of.push(Vec::new());
+            g.sowings.len() - 1
+        });
+        g.last_new = Some(idx);
+        tile.sowing = idx as u32 + 1;
+        tile.shown = 0;
+        tile.touched = true;
+        g.tiles_of[idx].push(key);
+    }
+
+    /// Gives the stock map's growing tiles a sowing that matches their
+    /// generated stage at `start` (the new-game moment, 1 Jun). `stage_at(x,
+    /// z, crop)` returns the generated stage index (0 seedling … 3 ripe) at
+    /// a tile centre, or `None` to leave the tile static. Tiles keep their
+    /// voxels until their stage changes. Returns the tiles given a sowing.
+    pub fn seed_stock_growth(
+        &mut self,
+        start: GrowthNow,
+        stage_at: impl Fn(i32, i32, CropKind) -> Option<u32>,
+    ) -> usize {
+        let mut made: HashMap<(CropKind, u32), usize> = HashMap::new();
+        let g = &mut self.growth;
+        let mut n = 0;
+        let mut keys: Vec<(i32, i32)> = self.tiles.keys().copied().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let Some(tile) = self.tiles.get_mut(&key) else {
+                continue;
+            };
+            if tile.sowing != 0 {
+                continue;
+            }
+            let mut votes = [0u32; 8];
+            for &m in &tile.meta {
+                if m != 0 && (m >> 3) & 7 == Cover::Growing as u8 {
+                    votes[(m & 7) as usize] += 1;
+                }
+            }
+            let Some(crop) = (1..8)
+                .max_by_key(|&k| votes[k])
+                .filter(|&k| votes[k] > 0)
+                .and_then(|k| CropKind::from_u8(k as u8))
+            else {
+                continue;
+            };
+            let (cx, cz) = (key.0 * TILE + TILE / 2, key.1 * TILE + TILE / 2);
+            let Some(stage) = stage_at(cx, cz, crop) else {
+                continue;
+            };
+            let stage = stage.min(3);
+            let idx = *made.entry((crop, stage)).or_insert_with(|| {
+                g.sowings.push(stock_sowing(crop, stage, start));
+                g.tiles_of.push(Vec::new());
+                g.sowings.len() - 1
+            });
+            tile.sowing = idx as u32 + 1;
+            tile.shown = stage as u8 + 1;
+            g.tiles_of[idx].push(key);
+            n += 1;
+        }
+        n
+    }
+
+    /// Re-evaluates sowings against the clock (cheap: at most every 15
+    /// game minutes, and only sowings whose visual stage changed queue
+    /// their tiles). Returns the tiles queued.
+    pub fn update_growth(&mut self) -> usize {
+        let Some(now) = self.growth.now else {
+            return 0;
+        };
+        let g = &mut self.growth;
+        let due = g.force
+            || g.last_update
+                .is_none_or(|t| (now.elapsed_days - t).abs() >= UPDATE_EVERY_DAYS);
+        if !due {
+            return 0;
+        }
+        let force = std::mem::take(&mut g.force);
+        g.last_update = Some(now.elapsed_days);
+        let focus = g.focus;
+        let mut queued = 0;
+        for idx in 0..g.sowings.len() {
+            let stage = g.sowings[idx].state(now).visual_stage();
+            if stage == g.sowings[idx].stage && !force {
+                continue;
+            }
+            g.sowings[idx].stage = stage;
+            let mut list = std::mem::take(&mut g.tiles_of[idx]);
+            list.sort_unstable();
+            list.dedup();
+            list.retain(|k| {
+                self.tiles
+                    .get(k)
+                    .is_some_and(|t| t.sowing == idx as u32 + 1)
+            });
+            let mut todo: Vec<(i32, i32)> = list
+                .iter()
+                .copied()
+                .filter(|k| {
+                    let t = &self.tiles[k];
+                    t.shown != stage && !t.queued
+                })
+                .collect();
+            let d2 = |k: &(i32, i32)| {
+                let dx = (k.0 * TILE + TILE / 2) as f32 - focus[0];
+                let dz = (k.1 * TILE + TILE / 2) as f32 - focus[1];
+                dx * dx + dz * dz
+            };
+            todo.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+            for k in todo {
+                if let Some(t) = self.tiles.get_mut(&k) {
+                    t.queued = true;
+                }
+                g.queue.push_back(k);
+                queued += 1;
+            }
+            g.tiles_of[idx] = list;
+        }
+        queued
+    }
+
+    /// Stamps up to `max_tiles` queued growth tiles. Returns columns written.
+    pub fn stamp_growth_tiles(&mut self, world: &mut BrickMap, max_tiles: usize) -> usize {
+        let mut cols = 0;
+        for _ in 0..max_tiles {
+            let Some(key) = self.growth.queue.pop_front() else {
+                break;
+            };
+            cols += self.stamp_growth_tile(world, key);
+        }
+        cols
+    }
+
+    fn tile_interior(&self, key: (i32, i32)) -> bool {
+        let (cx, cz) = (key.0 * TILE + TILE / 2, key.1 * TILE + TILE / 2);
+        [
+            (INTERIOR_REACH, 0),
+            (-INTERIOR_REACH, 0),
+            (0, INTERIOR_REACH),
+            (0, -INTERIOR_REACH),
+        ]
+        .into_iter()
+        .all(|(dx, dz)| {
+            matches!(
+                self.cover(cx + dx, cz + dz),
+                Some(Cover::Growing | Cover::Sown)
+            )
+        })
+    }
+
+    fn stamp_growth_tile(&mut self, world: &mut BrickMap, key: (i32, i32)) -> usize {
+        let Some(tile) = self.tiles.get(&key) else {
+            return 0;
+        };
+        let sowing = tile.sowing;
+        let mut meta = tile.meta;
+        let mut ground = tile.ground;
+        if sowing == 0 {
+            if let Some(t) = self.tiles.get_mut(&key) {
+                t.queued = false;
+            }
+            return 0;
+        }
+        let s = self.growth.sowings[sowing as usize - 1];
+        let stage = s.stage;
+        let hollow_ok = self.tile_interior(key) && !self.filled.contains(&key);
+        let mut cols = 0;
+        let mut changed = false;
+        for i in 0..TILE_COLS {
+            let m = meta[i];
+            if m == 0 || stage == 0 {
+                continue;
+            }
+            let cover = (m >> 3) & 7;
+            let x = key.0 * TILE + i as i32 % TILE;
+            let z = key.1 * TILE + i as i32 / TILE;
+            let rows_x = m & ROWS_ALONG_X != 0;
+            if cover == Cover::Sown as u8 {
+                // Emergence: the seedbed becomes a standing crop.
+                meta[i] = (m & (FERTILIZED | ROWS_ALONG_X)) | pack(s.crop, Cover::Growing);
+                changed = true;
+                if let Some(top) = stamp_drilled_plant(
+                    world,
+                    &self.palette,
+                    x,
+                    z,
+                    s.crop,
+                    stage,
+                    rows_x,
+                    hollow_ok,
+                ) {
+                    ground[i] = top.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16;
+                }
+                cols += 1;
+            } else if cover == Cover::Growing as u8 {
+                let crop = CropKind::from_u8(m & 7).unwrap_or(s.crop);
+                let done = if s.stock {
+                    restamp_plant(world, &self.palette, x, z, crop, stage, hollow_ok)
+                } else {
+                    stamp_drilled_plant(world, &self.palette, x, z, crop, stage, rows_x, hollow_ok)
+                        .is_some()
+                };
+                cols += usize::from(done);
+            }
+        }
+        if let Some(t) = self.tiles.get_mut(&key) {
+            t.meta = meta;
+            t.ground = ground;
+            t.shown = stage;
+            t.queued = false;
+            t.touched |= changed;
+        }
+        cols
+    }
+
+    /// Crop status of column `(x, z)` for the HUD (`None` without a clock,
+    /// a sowing, or a sown / growing cover).
+    pub fn crop_status(&self, x: i32, z: i32) -> Option<CropStatus> {
+        let now = self.growth.now?;
+        let cell = self.cell(x, z)?;
+        if !matches!(cell.cover, Cover::Growing | Cover::Sown) {
+            return None;
+        }
+        let (key, _) = tile_key(x, z);
+        let tile = self.tiles.get(&key)?;
+        if tile.sowing == 0 {
+            return None;
+        }
+        let s = self.growth.sowings[tile.sowing as usize - 1];
+        let state = s.state(now);
+        Some(CropStatus {
+            crop: s.crop,
+            state,
+            stages: calendar(s.crop).stages,
+            sow_factor: s.factor,
+            // Emergence follows the clock even before its stamp runs.
+            sown_only: state.visual_stage() == 0,
+        })
+    }
+
+    /// Multiplier on what harvesting `(x, z)` gives now (1 without a sowing).
+    pub fn harvest_factor_at(&self, x: i32, z: i32) -> f32 {
+        let Some(now) = self.growth.now else {
+            return 1.0;
+        };
+        let (key, _) = tile_key(x, z);
+        match self.tiles.get(&key) {
+            Some(t) if t.sowing != 0 => self.growth.sowings[t.sowing as usize - 1]
+                .state(now)
+                .harvest_factor(),
+            _ => 1.0,
+        }
+    }
+
+    /// Encodes every tile changed since the scan (covers, crops, sowings)
+    /// for the save (`fields.bin`, format in CROPS_AND_SEASONS.md).
+    pub fn save_growth_bytes(&self) -> Vec<u8> {
+        let mut keys: Vec<(i32, i32)> = self
+            .tiles
+            .iter()
+            .filter(|(_, t)| t.touched)
+            .map(|(k, _)| *k)
+            .collect();
+        keys.sort_unstable();
+        let mut remap: HashMap<u32, u32> = HashMap::new();
+        let mut sowings: Vec<Sowing> = Vec::new();
+        for k in &keys {
+            let s = self.tiles[k].sowing;
+            if s != 0 && !remap.contains_key(&s) {
+                sowings.push(self.growth.sowings[s as usize - 1]);
+                remap.insert(s, sowings.len() as u32);
+            }
+        }
+        let mut out = Vec::with_capacity(16 + keys.len() * 24);
+        out.extend_from_slice(SAVE_MAGIC);
+        out.extend_from_slice(&SAVE_VERSION.to_le_bytes());
+        out.extend_from_slice(&(sowings.len() as u32).to_le_bytes());
+        for s in &sowings {
+            out.push(s.crop as u8);
+            out.push(u8::from(s.stock));
+            out.extend_from_slice(&s.factor.to_le_bytes());
+            out.extend_from_slice(&s.sown_elapsed.to_le_bytes());
+            out.extend_from_slice(&s.sown_day.to_le_bytes());
+        }
+        out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        for k in &keys {
+            let t = &self.tiles[k];
+            out.extend_from_slice(&k.0.to_le_bytes());
+            out.extend_from_slice(&k.1.to_le_bytes());
+            let s = if t.sowing == 0 { 0 } else { remap[&t.sowing] };
+            out.extend_from_slice(&s.to_le_bytes());
+            let rle = rle_encode(&t.meta);
+            out.extend_from_slice(&(rle.len() as u16).to_le_bytes());
+            out.extend_from_slice(&rle);
+        }
+        out
+    }
+
+    /// Applies a save from [`save_growth_bytes`](Self::save_growth_bytes) on
+    /// top of a freshly scanned map: covers come back (and are queued for
+    /// stamping), sowings are restored. Columns the scan did not find (a
+    /// different map) are skipped.
+    pub fn load_growth_bytes(&mut self, bytes: &[u8]) -> Result<FieldLoadStats, String> {
+        let mut r = Reader { bytes, at: 0 };
+        if r.take(4)? != SAVE_MAGIC {
+            return Err("not a field save".into());
+        }
+        let version = u16::from_le_bytes(r.array()?);
+        if version != SAVE_VERSION {
+            return Err(format!(
+                "field save version {version} (expected {SAVE_VERSION})"
+            ));
+        }
+        let n_sow = r.u32()? as usize;
+        let base = self.growth.sowings.len();
+        let mut loaded = Vec::with_capacity(n_sow.min(1 << 20));
+        for _ in 0..n_sow {
+            let crop = CropKind::from_u8(r.u8()?).ok_or("bad crop id")?;
+            let stock = r.u8()? != 0;
+            let factor = f32::from_le_bytes(r.array()?);
+            let sown_elapsed = f64::from_le_bytes(r.array()?);
+            let sown_day = f64::from_le_bytes(r.array()?);
+            if !(factor.is_finite() && sown_elapsed.is_finite() && sown_day.is_finite()) {
+                return Err("bad sowing numbers".into());
+            }
+            loaded.push(Sowing {
+                crop,
+                sown_elapsed,
+                sown_day,
+                factor: factor.clamp(0.0, 1.0),
+                stock,
+                stage: SHOWN_UNKNOWN,
+            });
+        }
+        let n_tiles = r.u32()? as usize;
+        let mut decoded = Vec::with_capacity(n_tiles.min(1 << 20));
+        for _ in 0..n_tiles {
+            let tx = r.i32()?;
+            let tz = r.i32()?;
+            let s = r.u32()?;
+            if s as usize > n_sow {
+                return Err("tile points past the sowings".into());
+            }
+            let len = u16::from_le_bytes(r.array()?) as usize;
+            let meta = rle_decode(r.take(len)?)?;
+            decoded.push(((tx, tz), s, meta));
+        }
+        // Fully parsed: apply.
+        self.growth.sowings.extend(loaded);
+        self.growth
+            .tiles_of
+            .extend(std::iter::repeat_with(Vec::new).take(n_sow));
+        let mut stats = FieldLoadStats {
+            sowings: n_sow,
+            ..FieldLoadStats::default()
+        };
+        for (key, s, saved) in decoded {
+            let Some(tile) = self.tiles.get_mut(&key) else {
+                continue;
+            };
+            let mut worked = false;
+            for i in 0..TILE_COLS {
+                let m = saved[i];
+                if m == 0 || tile.meta[i] == 0 || Cover::from_u8((m >> 3) & 7).is_none() {
+                    continue;
+                }
+                if CropKind::from_u8(m & 7).is_none() {
+                    continue;
+                }
+                tile.meta[i] = m;
+                tile.ground[i] = NO_GROUND;
+                stats.columns += 1;
+                if (m >> 3) & 7 != Cover::Growing as u8 {
+                    let x = key.0 * TILE + i as i32 % TILE;
+                    let z = key.1 * TILE + i as i32 / TILE;
+                    self.dirty.push_back((x, z));
+                    worked = true;
+                }
+            }
+            tile.touched = true;
+            tile.shown = SHOWN_UNKNOWN;
+            if s != 0 {
+                let idx = base + s as usize - 1;
+                tile.sowing = idx as u32 + 1;
+                self.growth.tiles_of[idx].push(key);
+            }
+            stats.tiles += 1;
+            if worked {
+                self.queue_fill_around(key);
+            }
+        }
+        self.growth.force = true;
+        Ok(stats)
+    }
+}
+
+const SAVE_MAGIC: &[u8; 4] = b"VXFS";
+const SAVE_VERSION: u16 = 1;
+
+fn stock_sowing(crop: CropKind, stage: u32, start: GrowthNow) -> Sowing {
+    let cal = calendar(crop);
+    let mut growth = f64::from(stock_progress(stage)) * f64::from(cal.growth_months);
+    if stage >= 3 {
+        // Just ripe, not a hair short of it.
+        growth += 1e-3;
+    }
+    let span = cal.span_for_growth(start.calendar_day, growth);
+    Sowing {
+        crop,
+        sown_elapsed: start.elapsed_days - span,
+        sown_day: start.calendar_day - span,
+        factor: 1.0,
+        stock: true,
+        stage: stage as u8 + 1,
+    }
+}
+
+/// Writes the stage look of `crop` on top of soil `top`.
+#[allow(clippy::too_many_arguments)]
+fn plant(
+    world: &mut BrickMap,
+    palette: &CropPalette,
+    x: i32,
+    z: i32,
+    top: i32,
+    crop: CropKind,
+    stage: u8,
+    hollow_ok: bool,
+) {
+    let gs = GrowthStage::from_index(u32::from(stage.clamp(1, 4) - 1));
+    let look = CropLook::for_stage(crop.map_crop(), gs, palette.stage_blocks, hash01(x, z, 20));
+    if look.stem == AIR || look.head == AIR {
+        return;
+    }
+    let stem_h = look.stem_h.max(1);
+    let head_h = look.head_h.max(1);
+    let hollow_below = if look.hollow && hollow_ok {
+        (stem_h - STEM_COLLAR).max(0)
+    } else {
+        0
+    };
+    for y in (hollow_below + 1)..=stem_h {
+        world.set(VoxelPos::new(x, top + y, z), look.stem);
+    }
+    for y in 1..=head_h {
+        world.set(VoxelPos::new(x, top + stem_h + y, z), look.head);
+    }
+}
+
+/// A drilled crop column: back to level soil, a plant on the seed rows
+/// (the row slot and its two neighbours, ~70 % of them). Returns the soil top.
+#[allow(clippy::too_many_arguments)]
+fn stamp_drilled_plant(
+    world: &mut BrickMap,
+    palette: &CropPalette,
+    x: i32,
+    z: i32,
+    crop: CropKind,
+    stage: u8,
+    rows_along_x: bool,
+    hollow_ok: bool,
+) -> Option<i32> {
+    let top = world.max_solid_y(x, z)?;
+    let top = strip_worked_raise(world, palette, x, z, top);
+    clear_flora(world, palette, x, z, top);
+    let across = if rows_along_x { z } else { x };
+    let slot = across.rem_euclid(SEED_ROW_SPACING);
+    if matches!(slot, 0 | 1 | 4) && hash01(x, z, 41) < 0.72 {
+        plant(world, palette, x, z, top, crop, stage, hollow_ok);
+    }
+    Some(top)
+}
+
+/// Replaces the stock plant of a column (if it has one) with `stage`'s
+/// look, keeping the stock map's planting pattern. Returns true if stamped.
+fn restamp_plant(
+    world: &mut BrickMap,
+    palette: &CropPalette,
+    x: i32,
+    z: i32,
+    crop: CropKind,
+    stage: u8,
+    hollow_ok: bool,
+) -> bool {
+    let Some(top) = world.max_solid_y(x, z) else {
+        return false;
+    };
+    let mut has_plant = false;
+    for y in (top + 1)..=(top + 48) {
+        let id = world.get(VoxelPos::new(x, y, z));
+        if id != AIR {
+            has_plant = palette.is_crop(id);
+            break;
+        }
+    }
+    if !has_plant {
+        return false;
+    }
+    clear_flora(world, palette, x, z, top);
+    plant(world, palette, x, z, top, crop, stage, hollow_ok);
+    true
+}
+
+/// Run-length pairs (count 1–255, value).
+fn rle_encode(meta: &[u8; TILE_COLS]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < meta.len() {
+        let v = meta[i];
+        let mut n = 1;
+        while i + n < meta.len() && meta[i + n] == v && n < 255 {
+            n += 1;
+        }
+        out.push(n as u8);
+        out.push(v);
+        i += n;
+    }
+    out
+}
+
+fn rle_decode(bytes: &[u8]) -> Result<Box<[u8; TILE_COLS]>, String> {
+    let mut meta = Box::new([0u8; TILE_COLS]);
+    let mut at = 0;
+    for pair in bytes.chunks(2) {
+        let [n, v] = pair else {
+            return Err("odd run-length data".into());
+        };
+        let n = *n as usize;
+        if n == 0 || at + n > TILE_COLS {
+            return Err("bad run length".into());
+        }
+        meta[at..at + n].fill(*v);
+        at += n;
+    }
+    if at != TILE_COLS {
+        return Err("short tile".into());
+    }
+    Ok(meta)
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self.at.checked_add(n).ok_or("overflow")?;
+        let out = self
+            .bytes
+            .get(self.at..end)
+            .ok_or("field save is truncated")?;
+        self.at = end;
+        Ok(out)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
+        let mut a = [0u8; N];
+        a.copy_from_slice(self.take(N)?);
+        Ok(a)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    fn i32(&mut self) -> Result<i32, String> {
+        Ok(i32::from_le_bytes(self.array()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::work::AttachmentKind;
+
+    fn day_of(month: u8) -> f64 {
+        (month as f64 - 1.0) * 3.0
+    }
+
+    fn clock_at(month: u8) -> GameClock {
+        let mut c = GameClock::default();
+        c.set_date(2026, month, 1).unwrap();
+        c
+    }
+
+    /// 64 × 64 ploughed field of wheat.
+    fn ploughed(n: i32) -> FieldMap {
+        let mut f = FieldMap::from_builtin();
+        for z in 0..n {
+            for x in 0..n {
+                f.register_column(x, z, CropKind::Wheat, Cover::Ploughed);
+            }
+        }
+        f
+    }
+
+    fn sow(f: &mut FieldMap, n: i32, crop: CropKind) -> usize {
+        f.set_seed_crop(Some(crop));
+        let mut sown = 0;
+        for z in 0..n {
+            for x in 0..n {
+                sown += usize::from(f.apply_tool(x, z, AttachmentKind::Seeder, 0.0));
+            }
+        }
+        f.set_seed_crop(None);
+        sown
+    }
+
+    #[test]
+    fn out_of_window_sowing_is_refused() {
+        let mut f = ploughed(16);
+        f.set_clock(&clock_at(6)); // June
+        assert_eq!(sow(&mut f, 16, CropKind::Wheat), 0);
+        assert_eq!(f.take_sow_refusal(), Some((CropKind::Wheat, 6)));
+        assert_eq!(f.take_sow_refusal(), None);
+        assert_eq!(f.cover(0, 0), Some(Cover::Ploughed));
+        // Sunflowers may still go in late (June), at a penalty.
+        assert_eq!(sow(&mut f, 16, CropKind::Sunflower), 256);
+        let st = f.crop_status(3, 3).unwrap();
+        assert!((st.sow_factor - 0.8).abs() < 1e-6);
+        assert!(st.sown_only);
+        // Without a clock nothing is checked (old behaviour).
+        let mut legacy = ploughed(4);
+        assert_eq!(sow(&mut legacy, 4, CropKind::Wheat), 16);
+        assert!(legacy.crop_status(0, 0).is_none());
+    }
+
+    #[test]
+    fn growth_follows_elapsed_time_and_skips() {
+        let mut f = ploughed(32);
+        let mut clock = clock_at(4); // April: potatoes, best month
+        f.set_clock(&clock);
+        assert_eq!(sow(&mut f, 32, CropKind::Potato), 32 * 32);
+        assert_eq!(f.sowings().len(), 1, "one pass, one sowing");
+        assert_eq!(f.crop_status(5, 5).unwrap().state.visual_stage(), 0);
+        // Two months later (time skip): growing.
+        clock.add_months(2);
+        f.set_clock(&clock);
+        assert!(f.update_growth() > 0);
+        let st = f.crop_status(5, 5).unwrap().state;
+        assert_eq!(st.visual_stage(), 2);
+        assert!((st.days_to_ripe - 6.0).abs() < 1e-3, "{}", st.days_to_ripe);
+        // A backwards calendar jump does not un-grow it.
+        clock.set_date(2026, 1, 1).unwrap();
+        f.set_clock(&clock);
+        assert_eq!(f.crop_status(5, 5).unwrap().state.visual_stage(), 2);
+        // Paused / no elapsed time: nothing changes.
+        let before = f.crop_status(5, 5).unwrap().state;
+        clock.set_paused(true);
+        clock.advance(600.0);
+        f.set_clock(&clock);
+        assert_eq!(f.crop_status(5, 5).unwrap().state, before);
+        // Two more months: ripe (sown 1 Apr, ripe 1 Aug).
+        clock.add_months(2);
+        f.set_clock(&clock);
+        let st = f.crop_status(5, 5).unwrap().state;
+        assert!(st.ripe && st.yield_factor == 1.0);
+        // Way too late: withered.
+        clock.add_months(4);
+        f.set_clock(&clock);
+        let st = f.crop_status(5, 5).unwrap().state;
+        assert!(st.withered);
+        assert_eq!(f.harvest_factor_at(5, 5), 0.0);
+    }
+
+    #[test]
+    fn emergence_stamps_plants_into_the_world() {
+        let map = voxel_walkable_map::build_walkable_map_region(
+            0,
+            voxel_walkable_map::MapRegion::around(0, 0, 40),
+        );
+        let mut world = map.world;
+        let mut f = FieldMap::from_builtin();
+        // Register a patch on whatever solid ground is there.
+        for z in -16..16 {
+            for x in -16..16 {
+                if world.max_solid_y(x, z).is_some() {
+                    f.register_column(x, z, CropKind::Wheat, Cover::Ploughed);
+                }
+            }
+        }
+        if f.is_empty() {
+            return;
+        }
+        let mut clock = clock_at(3);
+        f.set_clock(&clock);
+        f.set_seed_crop(Some(CropKind::Wheat));
+        for z in -16..16 {
+            for x in -16..16 {
+                f.apply_tool(x, z, AttachmentKind::Seeder, 0.0);
+            }
+        }
+        f.stamp_all(&mut world);
+        let wheat_young = f.palette().stage_blocks.wheat_young;
+        let count = |world: &BrickMap| {
+            let mut n = 0;
+            for z in -16..16 {
+                for x in -16..16 {
+                    let Some(top) = world.max_solid_y(x, z) else {
+                        continue;
+                    };
+                    n += usize::from(world.get(VoxelPos::new(x, top + 1, z)) == wheat_young);
+                }
+            }
+            n
+        };
+        assert_eq!(count(&world), 0, "seed rows only");
+        clock.add_days(2);
+        f.set_clock(&clock);
+        f.update_growth();
+        f.stamp_all(&mut world);
+        assert!(
+            count(&world) > 50,
+            "seedlings on the rows: {}",
+            count(&world)
+        );
+        assert_eq!(f.cover(0, 0), Some(Cover::Growing));
+        assert_eq!(f.growth_pending(), 0);
+    }
+
+    #[test]
+    fn stock_fields_keep_their_stage_on_the_start_date() {
+        let start = GrowthNow::from_clock(&GameClock::default());
+        for crop in CropKind::SEEDS {
+            for stage in 0..4 {
+                let s = stock_sowing(crop, stage, start);
+                assert_eq!(
+                    s.state(start).visual_stage(),
+                    stage as u8 + 1,
+                    "{crop:?} {stage}"
+                );
+            }
+        }
+        let mut f = FieldMap::from_builtin();
+        for z in 0..32 {
+            for x in 0..32 {
+                f.register_column(x, z, CropKind::Wheat, Cover::Growing);
+            }
+        }
+        f.set_now(start);
+        assert_eq!(f.seed_stock_growth(start, |_, _, _| Some(2)), 4);
+        assert_eq!(f.sowings().len(), 1);
+        // Same stage as stamped: nothing to re-stamp at the start.
+        assert_eq!(f.update_growth(), 0);
+        assert_eq!(f.growth_pending(), 0);
+        // Mature winter wheat on 1 Jun is ripe in mid July.
+        let st = f.crop_status(1, 1).unwrap().state;
+        assert!(
+            st.days_to_ripe > 3.0 && st.days_to_ripe < 6.0,
+            "{}",
+            st.days_to_ripe
+        );
+        let mut later = start;
+        later.elapsed_days += 6.0;
+        later.calendar_day += 6.0;
+        f.set_now(later);
+        assert_eq!(f.update_growth(), 4);
+        assert!(f.crop_status(1, 1).unwrap().state.ripe);
+    }
+
+    #[test]
+    fn save_round_trip_restores_covers_and_sowings() {
+        let mut f = ploughed(40);
+        let clock = clock_at(4);
+        f.set_clock(&clock);
+        sow(&mut f, 20, CropKind::Carrot);
+        f.apply_tool(30, 30, AttachmentKind::Fertilizer, 0.0);
+        let bytes = f.save_growth_bytes();
+
+        // A fresh map scanned from the stock world: everything ploughed
+        // there is just registered (untouched) here.
+        let mut g = ploughed(40);
+        g.set_clock(&clock);
+        let stats = g.load_growth_bytes(&bytes).unwrap();
+        assert!(stats.tiles >= 4 && stats.sowings == 1);
+        assert_eq!(g.cover(5, 5), Some(Cover::Sown));
+        assert_eq!(g.cell(5, 5).unwrap().crop, CropKind::Carrot);
+        assert!(g.cell(30, 30).unwrap().fertilized);
+        let (a, b) = (f.crop_status(5, 5).unwrap(), g.crop_status(5, 5).unwrap());
+        assert_eq!(a.state, b.state);
+        assert_eq!(a.sow_factor, b.sow_factor);
+        // Saving the loaded map gives the same bytes.
+        assert_eq!(g.save_growth_bytes(), bytes);
+        // Corrupt input is rejected without touching the map.
+        assert!(g.load_growth_bytes(&bytes[..bytes.len() - 3]).is_err());
+        assert!(g.load_growth_bytes(b"nope").is_err());
+    }
+
+    #[test]
+    fn day_helper_matches_calendar() {
+        assert_eq!(month_of_day(day_of(6)), 6);
+    }
+}

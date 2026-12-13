@@ -118,6 +118,10 @@ pub struct Loaded {
     pub implement_spawns: [SpawnPose; 3],
     /// Tutorial mower, collector, and trailer bays inside the open barn.
     pub tutorial_attachment_spawns: [SpawnPose; 3],
+    /// The save's game clock (crop growth was prepared against it).
+    pub clock: voxel_time::GameClock,
+    /// The save's weather, brought up to the clock (WEATHER.md).
+    pub weather: voxel_weather::Weather,
 }
 
 /// Loads the stored farm, or builds it (and stores it for next time).
@@ -237,7 +241,7 @@ impl Loading {
                 if action == MenuAction::Continue {
                     log::info!("Continue: no save system yet — loading the stored farm");
                 }
-                let (WalkableMap { world, meta }, overview) = load_or_build(action, &set);
+                let (WalkableMap { mut world, meta }, overview) = load_or_build(action, &set);
                 log::info!(
                     "map id={} bricks={} spawn feet={:?} plots={}",
                     meta.stock_map_id,
@@ -254,6 +258,18 @@ impl Loading {
                     scan.columns,
                     scan_start.elapsed()
                 );
+                // Crop calendar: stock fields, the save's fields, stages
+                // for the save's date (CROPS_AND_SEASONS.md).
+                let clock = crate::clock::load_for(action);
+                crate::crop_growth::prepare(
+                    &mut fields,
+                    &mut world,
+                    &meta.plots,
+                    &clock,
+                    action,
+                    meta.spawn.position_voxels,
+                );
+                let weather = crate::weather::load_for(action, &clock);
                 let streamer =
                     BrickStreamer::new(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
                 let gpu_bricks = streamer.window_positions(&world);
@@ -314,6 +330,8 @@ impl Loading {
                     tractor_spawn: meta.tractor_spawn,
                     implement_spawns: meta.implement_spawns,
                     tutorial_attachment_spawns: meta.tutorial_attachment_spawns,
+                    clock,
+                    weather,
                 });
             })
             .expect("spawn loader thread");

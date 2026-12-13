@@ -53,10 +53,12 @@ pub enum BindAction {
     Confirm,
     ConfirmAlt,
     SettingsTab,
+    /// F8 developer menu (`docs/ux/DEV_MENU.md`).
+    DevMenu,
 }
 
 impl BindAction {
-    pub const ALL: [BindAction; 24] = [
+    pub const ALL: [BindAction; 25] = [
         BindAction::MoveForward,
         BindAction::MoveBack,
         BindAction::MoveLeft,
@@ -81,6 +83,7 @@ impl BindAction {
         BindAction::Confirm,
         BindAction::ConfirmAlt,
         BindAction::SettingsTab,
+        BindAction::DevMenu,
     ];
 
     pub fn label(self) -> &'static str {
@@ -109,6 +112,7 @@ impl BindAction {
             BindAction::Confirm => "Confirm",
             BindAction::ConfirmAlt => "Confirm (alternate)",
             BindAction::SettingsTab => "Next Settings Tab",
+            BindAction::DevMenu => "Developer Menu",
         }
     }
 }
@@ -147,6 +151,8 @@ pub struct ControlBinds {
     pub confirm: String,
     pub confirm_alt: String,
     pub settings_tab: String,
+    #[serde(default = "default_dev_menu_key")]
+    pub dev_menu: String,
 }
 
 impl Default for ControlBinds {
@@ -176,6 +182,7 @@ impl Default for ControlBinds {
             confirm: key_id(KeyCode::Enter),
             confirm_alt: key_id(KeyCode::Space),
             settings_tab: key_id(KeyCode::Tab),
+            dev_menu: default_dev_menu_key(),
         }
     }
 }
@@ -211,6 +218,7 @@ impl ControlBinds {
             BindAction::Confirm => KeyCode::Enter,
             BindAction::ConfirmAlt => KeyCode::Space,
             BindAction::SettingsTab => KeyCode::Tab,
+            BindAction::DevMenu => KeyCode::F8,
         }
     }
 
@@ -240,6 +248,7 @@ impl ControlBinds {
             BindAction::Confirm => &self.confirm,
             BindAction::ConfirmAlt => &self.confirm_alt,
             BindAction::SettingsTab => &self.settings_tab,
+            BindAction::DevMenu => &self.dev_menu,
         }
     }
 
@@ -269,6 +278,7 @@ impl ControlBinds {
             BindAction::Confirm => &mut self.confirm,
             BindAction::ConfirmAlt => &mut self.confirm_alt,
             BindAction::SettingsTab => &mut self.settings_tab,
+            BindAction::DevMenu => &mut self.dev_menu,
         }
     }
 
@@ -315,6 +325,9 @@ fn default_fold_key() -> String {
 }
 fn default_seed_key() -> String {
     key_id(KeyCode::KeyG)
+}
+fn default_dev_menu_key() -> String {
+    key_id(KeyCode::F8)
 }
 
 pub fn key_id(key: KeyCode) -> String {
@@ -855,6 +868,19 @@ mod tests {
         assert_eq!(snap_step(1.14, -3.0, 3.0, 0.2), 1.2);
         assert_eq!(snap_step(-3.4, -3.0, 3.0, 0.2), -3.0);
         assert_eq!(snap_step(4.0, -3.0, 3.0, 0.2), 3.0);
+    }
+
+    #[test]
+    fn dev_menu_defaults_to_f8_and_old_files_get_it() {
+        assert_eq!(
+            ControlBinds::default().key(BindAction::DevMenu),
+            KeyCode::F8
+        );
+        assert!(BindAction::ALL.contains(&BindAction::DevMenu));
+        let mut v = serde_json::to_value(ControlBinds::default()).unwrap();
+        v.as_object_mut().unwrap().remove("dev_menu");
+        let binds: ControlBinds = serde_json::from_value(v).unwrap();
+        assert_eq!(binds.key(BindAction::DevMenu), KeyCode::F8);
     }
 
     #[test]

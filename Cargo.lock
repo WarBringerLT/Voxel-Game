@@ -1949,9 +1949,12 @@ dependencies = [
 name = "voxel-field"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "toml",
  "voxel-blocks",
  "voxel-bricks",
  "voxel-debris",
+ "voxel-time",
  "voxel-walkable-map",
 ]
 
@@ -1971,6 +1974,7 @@ dependencies = [
  "env_logger",
  "glam",
  "log",
+ "naga",
  "png",
  "pollster",
  "voxel-blocks",
@@ -2021,6 +2025,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-time"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "voxel-upload"
 version = "0.1.0"
 dependencies = [
@@ -2056,6 +2068,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-weather"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "voxel-time",
+]
+
+[[package]]
 name = "voxel_engine"
 version = "0.1.0"
 dependencies = [
@@ -2087,8 +2108,10 @@ dependencies = [
  "voxel-march",
  "voxel-perf-hud",
  "voxel-player",
+ "voxel-time",
  "voxel-vehicle",
  "voxel-walkable-map",
+ "voxel-weather",
  "voxel_engine",
  "wgpu",
 ]

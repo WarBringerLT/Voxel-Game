@@ -538,7 +538,52 @@ fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
     }
 }
 
-pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence: i64) {
+/// Seed calendar strip colours (FS-style "calendar" row per seed).
+const STRIP_SOW: [f32; 4] = [0.36, 0.74, 0.30, 1.0];
+const STRIP_LATE: [f32; 4] = [0.62, 0.80, 0.46, 0.85];
+const STRIP_HARVEST: [f32; 4] = [0.95, 0.72, 0.20, 1.0];
+const STRIP_EMPTY: [f32; 4] = [0.30, 0.20, 0.12, 0.55];
+const STRIP_NOW: [f32; 4] = [0.99, 0.95, 0.80, 1.0];
+
+/// One month cell of the strip: (sow colour, harvest colour).
+pub fn strip_cell(crop: CropKind, month: u8) -> ([f32; 4], [f32; 4]) {
+    let cal = voxel_field::calendar(crop);
+    let sow = if cal.is_best_sow(month) {
+        STRIP_SOW
+    } else if cal.is_late_sow(month) {
+        STRIP_LATE
+    } else {
+        STRIP_EMPTY
+    };
+    let harvest = if cal.is_harvest(month) {
+        STRIP_HARVEST
+    } else {
+        STRIP_EMPTY
+    };
+    (sow, harvest)
+}
+
+/// Whether `crop` may be sown in `month` (best or late window).
+pub fn can_sow(crop: CropKind, month: u8) -> bool {
+    voxel_field::calendar(crop).sow_factor(month).is_some()
+}
+
+/// 12-month strip: top half sowing (green, pale = late with lower yield),
+/// bottom half harvest (gold); the current month is framed.
+#[allow(clippy::too_many_arguments)]
+fn draw_strip(ui: &mut UiDraw, x: f32, y: f32, cell: f32, h: f32, crop: CropKind, now: u8) {
+    for m in 1..=12u8 {
+        let cx = x + (m - 1) as f32 * cell;
+        let (sow, harvest) = strip_cell(crop, m);
+        if m == now {
+            ui.rect(cx - 1.0, y - 2.0, cell, h + 4.0, STRIP_NOW);
+        }
+        ui.rect(cx, y, cell - 2.0, h * 0.5 - 1.0, sow);
+        ui.rect(cx, y + h * 0.5, cell - 2.0, h * 0.5, harvest);
+    }
+}
+
+pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence: i64, month: u8) {
     let Some(kind) = shop.open else {
         return;
     };
@@ -588,6 +633,39 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
             [0.99, 0.78, 0.28, 1.0],
         );
         let owned = shop.inventory.owned_count(item);
+        if let Grant::Seed(crop) = item.grant {
+            // Month strip + "sow now" between the name and the price.
+            let left = x + 196.0;
+            let room = (w - 196.0 - 36.0 - pw - 86.0).max(96.0);
+            let cell = (room / 12.0).clamp(8.0, 16.0);
+            draw_strip(ui, left, iy + 2.0, cell, 16.0, crop, month);
+            let (tag, tag_color) = if can_sow(crop, month) {
+                ("Sow now", STRIP_SOW)
+            } else {
+                ("Not now", [0.70, 0.60, 0.48, 1.0])
+            };
+            ui.text(
+                false,
+                13.0,
+                left + cell * 12.0 + 8.0,
+                iy + 3.0,
+                tag,
+                tag_color,
+            );
+            if owned > 0 {
+                let tag = format!("x{owned}");
+                let tw = ui.text_width(false, 13.0, &tag);
+                ui.text(
+                    false,
+                    13.0,
+                    x + 188.0 - tw,
+                    iy + 3.0,
+                    &tag,
+                    [0.86, 0.74, 0.52, 1.0],
+                );
+            }
+            continue;
+        }
         if owned > 0 {
             let tag = format!("Owned {owned}");
             ui.text(
@@ -599,6 +677,14 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
                 [0.86, 0.74, 0.52, 1.0],
             );
         }
+    }
+    if kind == ShopKind::Seeds {
+        let ly = item_row_y(y, items.len()) + 2.0;
+        let legend = format!(
+            "Calendar Jan–Dec: green = sow (pale: late, lower yield), gold = harvest. Now: {}",
+            voxel_time::month_short_name(month)
+        );
+        ui.text(false, 13.0, x + 36.0, ly, &legend, [0.86, 0.74, 0.52, 1.0]);
     }
     let status = if shop.status.is_empty() {
         "Enter or click to buy · Escape closes"
@@ -702,6 +788,26 @@ mod tests {
             assert_eq!(profile::money_pence(), 100);
             assert!(shop.status.contains("Not enough money"));
         });
+    }
+
+    #[test]
+    fn seed_strip_marks_sowing_and_harvest_months() {
+        // Wheat: sow Sep/Oct/Mar, late Nov/Apr, harvest Jul/Aug.
+        assert_eq!(strip_cell(CropKind::Wheat, 9).0, STRIP_SOW);
+        assert_eq!(strip_cell(CropKind::Wheat, 11).0, STRIP_LATE);
+        assert_eq!(strip_cell(CropKind::Wheat, 6).0, STRIP_EMPTY);
+        assert_eq!(strip_cell(CropKind::Wheat, 7).1, STRIP_HARVEST);
+        assert!(!can_sow(CropKind::Wheat, 6), "no wheat on the 1 Jun start");
+        assert!(
+            can_sow(CropKind::Sunflower, 6),
+            "late sunflowers are allowed"
+        );
+        // Every seed in the catalog can be sown in some month.
+        for item in SEED_ITEMS {
+            if let Grant::Seed(crop) = item.grant {
+                assert!((1..=12).any(|m| can_sow(crop, m)), "{}", item.name);
+            }
+        }
     }
 
     #[test]

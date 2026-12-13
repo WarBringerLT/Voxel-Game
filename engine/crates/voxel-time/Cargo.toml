@@ -1,0 +1,13 @@
+[package]
+name = "voxel-time"
+description = "Game clock: 36-day calendar, 40-minute days (25 min daylight / 15 min night), seasons, sun position"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

@@ -442,13 +442,16 @@ fn tutorial_margin(x: i32, z: i32) -> bool {
     })
 }
 
+/// Cubes outside the nearest tutorial rectangle, measured the same way as
+/// [`tutorial_margin`] (square corners), so a plot's `edge` reaches 0 just
+/// where that margin starts.
 fn tutorial_outside(x: i32, z: i32) -> f32 {
     TUTORIAL_FIELDS
         .iter()
         .map(|&(x0, x1, z0, z1, _)| {
-            let dx = (x0 - x).max(x - x1 + 1).max(0) as f32;
-            let dz = (z0 - z).max(z - z1 + 1).max(0) as f32;
-            (dx * dx + dz * dz).sqrt()
+            let dx = (x0 - x).max(x - x1 + 1).max(0);
+            let dz = (z0 - z).max(z - z1 + 1).max(0);
+            dx.max(dz) as f32
         })
         .fold(f32::MAX, f32::min)
 }
@@ -902,8 +905,29 @@ impl Fields {
         if SILO_PAD.contains(x, z) || INTAKE_PAD.contains(x, z) || on_shop_pad(x, z) {
             return Surface::Hub;
         }
+        // Cubes to the nearest road verge, track, yard, pad or woodland: the
+        // ground that wins over a plot in the checks above.
+        let open = (ew.min(ns) as i32 - (ROAD_HALF + VERGE) as i32)
+            .min(drive as i32 - (DRIVE_HALF + VERGE) as i32)
+            .min(track as i32 - TRACK_HALF as i32)
+            .min(Self::border(x, z))
+            .min(FARMYARD.outside(x, z) as i32)
+            .min(MACHINERY_PARK.outside(x, z) as i32)
+            .min(COMMERCIAL.outside(x, z) as i32)
+            .min(SILO_PAD.outside(x, z) as i32)
+            .min(INTAKE_PAD.outside(x, z) as i32)
+            .min(shop_outside(x, z) as i32);
         if let Some((x0, x1, z0, z1, plot_id)) = tutorial_field_at(x, z) {
-            let edge = (x - x0).min(x1 - 1 - x).min(z - z0).min(z1 - 1 - z);
+            // The driveway runs over both tutorial rectangles, so their
+            // visible edge is the verge, not the rectangle: measure to
+            // whichever is nearer. (Measuring to the rectangle alone left
+            // the hollow crop interior open to the road; see FAR_LOD.md
+            // "Field edges".)
+            let edge = (x - x0)
+                .min(x1 - 1 - x)
+                .min(z - z0)
+                .min(z1 - 1 - z)
+                .min(open);
             return Surface::Plot {
                 crop: CropKind::HayGrass,
                 stage: GrowthStage::Ripe,
@@ -915,18 +939,7 @@ impl Fields {
         if tutorial_margin(x, z) {
             return Surface::Margin;
         }
-        let edge = (ew.min(ns) as i32 - (ROAD_HALF + VERGE) as i32)
-            .min(drive as i32 - (DRIVE_HALF + VERGE) as i32)
-            .min(track as i32 - TRACK_HALF as i32)
-            .min(Self::border(x, z))
-            .min(FARMYARD.outside(x, z) as i32)
-            .min(MACHINERY_PARK.outside(x, z) as i32)
-            .min(COMMERCIAL.outside(x, z) as i32)
-            .min(SILO_PAD.outside(x, z) as i32)
-            .min(INTAKE_PAD.outside(x, z) as i32)
-            .min(tutorial_outside(x, z) as i32)
-            .min(shop_outside(x, z) as i32)
-            - MARGIN;
+        let edge = open.min(tutorial_outside(x, z) as i32) - MARGIN;
         if edge < 0 {
             return Surface::Margin;
         }

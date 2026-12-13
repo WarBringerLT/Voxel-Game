@@ -13,7 +13,9 @@ Leaf crates on the engine side of the workspace (for example the block table and
 | `voxel-march` | WP-E06 | Primary ray marcher (consumes `voxel-upload`) |
 | `voxel-stream` | WP-S01 | Chunk residency rings + load/unload hysteresis |
 | `voxel-debris` | WP-E09 | Leave-world debris entities + instance draw (no per-frame brick dirty) |
-| `voxel-field` | field dirt | Harvest stubs, tillage stamps, tyre sink / drive dirt (map generator untouched) |
+| `voxel-field` | field dirt | Harvest stubs, tillage stamps, tyre sink / drive dirt, crop calendar and growth ([CROPS_AND_SEASONS.md](../../docs/architecture/CROPS_AND_SEASONS.md)) |
+| `voxel-time` | game time | Game clock: 36-day calendar, 40-minute days, seasons, sun position ([GAME_TIME.md](../../docs/architecture/GAME_TIME.md)) |
+| `voxel-weather` | weather | Seeded weather chain, temperature, wetness, snow depth, forecast, dev API ([WEATHER.md](../../docs/architecture/WEATHER.md)) |
 | `voxel-vehicle` | vehicles | Meshed voxel vehicles (tractor), drive physics on the brick world, raster pass over the march depth |
 
 Rules:

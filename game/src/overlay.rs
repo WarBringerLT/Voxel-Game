@@ -254,6 +254,18 @@ impl MarchOverlayRenderer {
     /// Catalog tractor meshes are uploaded with the starter tractor.
     pub fn ensure_shot_tractors(&mut self, _device: &wgpu::Device) {}
 
+    /// Day / night light rig for the marcher and the vehicle pass (see
+    /// `daylight`).
+    pub fn set_lighting(&mut self, lighting: voxel_march::SceneLighting) {
+        self.march.set_lighting(lighting);
+    }
+
+    /// Weather for the marcher (snow / wet surfaces, clouds) and the
+    /// rain / snow particles (see `weather`).
+    pub fn set_weather(&mut self, weather: voxel_march::SceneWeather) {
+        self.march.set_weather(weather);
+    }
+
     /// Live graphics knobs from the settings menu. Defaults keep the shipped look.
     pub fn apply_settings(&mut self, settings: &crate::settings::GameSettings) {
         self.march.set_fov_degrees(settings.fov);
@@ -287,7 +299,8 @@ where
             self.march.set_shadow_technique(tech);
         }
         // March (possibly at reduced resolution), vehicles into the same
-        // scene target against the march depth, then upscale to the frame.
+        // scene target against the march depth, falling rain / snow over
+        // both, then upscale to the frame.
         self.march
             .poll_uploads(frame.target.device, frame.target.queue);
         let a = frame.sim.previous.march_camera();
@@ -313,6 +326,7 @@ where
                 &self.pending_vehicles,
             );
         }
+        self.march.draw_precipitation(&mut frame.target, camera);
         self.march.present(&mut frame.target);
 
         let enabled = self.overlay_enabled.load(Ordering::Relaxed);

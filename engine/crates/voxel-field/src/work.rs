@@ -164,20 +164,29 @@ impl FieldMap {
                 _ => return false,
             },
             AttachmentKind::Seeder => match cover {
-                Cover::Ploughed | Cover::Harrowed => Cover::Sown,
+                Cover::Ploughed | Cover::Harrowed => {
+                    // Out-of-season seed is refused (the HUD says why).
+                    let crop = self
+                        .seed_crop()
+                        .unwrap_or(self.cell(x, z).map_or(crate::CropKind::Wheat, |c| c.crop));
+                    if !self.sowing_allowed(crop) {
+                        return false;
+                    }
+                    Cover::Sown
+                }
                 _ => return false,
             },
             AttachmentKind::Mower => return self.mow_column(x, z),
             AttachmentKind::Collector => return self.collect_column(x, z),
         };
         let changed = self.set_worked(x, z, next, along_x);
-        if changed
-            && kind == AttachmentKind::Seeder
-            && let Some(crop) = self.seed_crop()
-        {
-            // The column now holds what was sown, whatever grew there
-            // before: one field can carry several crops side by side.
-            self.assign_crop(x, z, crop);
+        if changed && kind == AttachmentKind::Seeder {
+            if let Some(crop) = self.seed_crop() {
+                // The column now holds what was sown, whatever grew there
+                // before: one field can carry several crops side by side.
+                self.assign_crop(x, z, crop);
+            }
+            self.note_sowing(x, z);
         }
         changed
     }
@@ -293,9 +302,12 @@ impl FieldMap {
                     continue;
                 }
                 report.touched += 1;
+                // Yield follows the crop calendar (sowing month, ripeness,
+                // withering); columns without a sowing give full liters.
+                let factor = self.harvest_factor_at(ix, iz);
                 if self.apply_tool(ix, iz, AttachmentKind::Collector, heading) {
                     report.converted += 1;
-                    taken += crate::HAY_LITERS_PER_COLUMN;
+                    taken += crate::HAY_LITERS_PER_COLUMN * factor;
                 }
             }
         }

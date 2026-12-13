@@ -23,6 +23,10 @@ voxel-debris = { path = "../engine/crates/voxel-debris" }
 voxel-field = { path = "../engine/crates/voxel-field" }
 # Drivable tractor (model, physics, raster pass after the marcher).
 voxel-vehicle = { path = "../engine/crates/voxel-vehicle" }
+# Game clock: calendar, day / night rate, seasons, sun position.
+voxel-time = { path = "../engine/crates/voxel-time" }
+# Weather: seasonal events, temperature, wetness, snow cover, forecast.
+voxel-weather = { path = "../engine/crates/voxel-weather" }
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }
