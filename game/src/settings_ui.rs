@@ -268,7 +268,7 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
-        SettingsCategory::Video => 14,
+        SettingsCategory::Video => 17,
         // Brick boxes, field proxy, far LOD distance, debug tint, Back.
         SettingsCategory::Lod => 5,
         SettingsCategory::Audio => 5,
@@ -654,6 +654,9 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
             }
             10 => settings.show_overlay = !settings.show_overlay,
             12 => settings.show_compass = !settings.show_compass,
+            13 => settings.lens_fx = !settings.lens_fx,
+            14 => settings.vignette = !settings.vignette,
+            15 => settings.god_rays = !settings.god_rays,
             _ => {}
         },
         SettingsCategory::Lod => match row {

@@ -12,3 +12,5 @@ Thumbs.db
 # Local generated-world caches (also under saves/, which is ignored)
 /cache/
 *.vxw
+
+PROGRESS.md
