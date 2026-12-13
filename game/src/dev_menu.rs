@@ -1300,7 +1300,7 @@ fn teleport(play: &mut WalkablePlay, label: &str, x: f32, z: f32, env: &DevEnv<'
     player.set_look(yaw, pitch);
     play.player = player;
     let feet = play.player.feet_position();
-    play.streamer.update(&play.world, feet);
+    play.streamer.update(feet);
     log::info!("dev teleport → {label} at {feet:?}");
     format!(
         "Teleported to {label} ({:.0} m, {:.0} m)",

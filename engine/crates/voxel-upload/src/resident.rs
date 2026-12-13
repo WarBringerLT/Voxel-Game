@@ -304,6 +304,12 @@ impl ResidentBricks {
     }
 
     /// One past the highest slot ever handed out: GPU buffers must hold this many.
+    /// Whether `slot` holds a brick. A freed slot is unreachable from the
+    /// page table, so the GPU copy of it never needs rewriting.
+    pub fn is_occupied(&self, slot: u32) -> bool {
+        matches!(self.slots.get(slot as usize), Some(Some(_)))
+    }
+
     pub fn slot_high_water(&self) -> usize {
         self.slots.len()
     }

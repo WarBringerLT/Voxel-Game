@@ -12,7 +12,8 @@ use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
 use voxel_engine::app::{RenderTarget, SurfaceInfo};
 use voxel_engine::gpu::{AdapterSelectError, GpuConfig, GpuContext, GpuError};
 use voxel_march::{
-    CameraSnapshot, MarchRenderer, batch_all_bricks, trace_camera_center, upload_channel,
+    BrickGpuUpdate, BrickUploadBatch, CameraSnapshot, MarchRenderer, batch_all_bricks,
+    trace_camera_center, upload_channel,
 };
 
 const WIDTH: u32 = 320;
@@ -424,4 +425,137 @@ fn save_full_frame(ctx: &GpuContext, queue: &wgpu::Queue, texture: &wgpu::Textur
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().unwrap();
     writer.write_image_data(&data).unwrap();
+}
+
+fn full_frame(ctx: &GpuContext, renderer: &mut MarchRenderer) -> Vec<u8> {
+    let device = ctx.device();
+    let queue = ctx.queue();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("march_stream_target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("march_stream_encoder"),
+    });
+    renderer.draw(
+        &mut RenderTarget {
+            device,
+            queue,
+            encoder: &mut encoder,
+            view: &view,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            width: WIDTH,
+            height: HEIGHT,
+        },
+        CameraSnapshot::TEST_OVER_SLAB,
+        WIDTH as f32 / HEIGHT as f32,
+    );
+    // WIDTH × 4 is already a multiple of the 256-byte row alignment.
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("march_stream_readback"),
+        size: u64::from(WIDTH * HEIGHT * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(WIDTH * 4),
+                rows_per_image: Some(HEIGHT),
+            },
+        },
+        texture.size(),
+    );
+    queue.submit(Some(encoder.finish()));
+    let (done_tx, done_rx) = mpsc::channel();
+    readback.map_async(wgpu::MapMode::Read, .., move |r| {
+        done_tx.send(r).ok();
+    });
+    wait_for_readback(device, &done_rx);
+    let data = readback.get_mapped_range(..).expect("mapped range");
+    data.to_vec()
+}
+
+/// Streaming changes reach the GPU: bricks removed and added through the
+/// upload channel draw the same picture as uploading the result from scratch.
+#[test]
+fn gpu_incremental_uploads_match_a_fresh_upload() {
+    let _gpu = gpu_test_lock();
+    let Some(ctx) = shared_context() else {
+        return;
+    };
+    let device = ctx.device();
+    let queue = ctx.queue();
+    let surface = SurfaceInfo {
+        gpu: ctx,
+        device,
+        queue,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+
+    // Start without the pillar and with a wall that will be streamed out.
+    let mut start = BrickMap::new();
+    start
+        .fill(
+            VoxelBox::from_min_size(VoxelPos::new(0, 0, 0), [64, 6, 64]),
+            2,
+        )
+        .expect("fill");
+    let wall = VoxelBox::from_min_size(VoxelPos::new(0, 8, 24), [64, 16, 8]);
+    start.fill(wall, 5).expect("wall");
+
+    let (tx, rx) = upload_channel();
+    let mut streamed = MarchRenderer::new(&surface, rx, BlockTable::builtin());
+    streamed.set_retain_cpu_cells(false);
+    streamed.upload_initial(device, queue, batch_all_bricks(&start));
+    let before = full_frame(ctx, &mut streamed);
+
+    let end = test_map();
+    let gone = batch_all_bricks(&start)
+        .updates
+        .into_iter()
+        .filter(|u| end.brick(u.pos).is_none())
+        .map(|u| BrickGpuUpdate {
+            pos: u.pos,
+            removed: true,
+            record: None,
+        })
+        .collect();
+    tx.send(BrickUploadBatch {
+        updates: gone,
+        upload_bytes: 0,
+    })
+    .expect("send removals");
+    tx.send(batch_all_bricks(&end)).expect("send adds");
+    // The frame budget may leave the second batch for the next poll.
+    streamed.poll_uploads(device, queue);
+    streamed.poll_uploads(device, queue);
+    let after = full_frame(ctx, &mut streamed);
+
+    let (_tx, rx) = upload_channel();
+    let mut fresh = MarchRenderer::new(&surface, rx, BlockTable::builtin());
+    fresh.set_retain_cpu_cells(false);
+    fresh.upload_initial(device, queue, batch_all_bricks(&end));
+    let want = full_frame(ctx, &mut fresh);
+
+    assert_ne!(before, want, "the two maps must look different");
+    let differing = after.iter().zip(&want).filter(|(a, b)| a != b).count();
+    assert_eq!(differing, 0, "streamed frame differs from a fresh upload");
 }

@@ -615,3 +615,12 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Frames over 33 ms are recorded with their biggest timers and written to `saves/perf_spikes.log`.
 - Add a timer: one line in the `probes!` list plus `voxel_prof::scope(..)`. New heavy systems should get one.
 - Verified on lavapipe; **not yet on the 3060 PC**.
+
+## 2026-12-13 — Brick streaming hitches (from the owner PC's F3 table)
+
+- F3 showed bricks-to-GPU peaking near 200 ms and LOD area picking at 40 ms on the 3060.
+- GPU writes now share staging buffers (`voxel-march/src/staging.rs`); freed slots are no longer zeroed on the GPU (unreachable from the page table).
+- `BrickStreamer::update` works row by row (running counts + disk spans): 42 ms → 3 ms in a 2.6 M brick CPU test. Removals are listed as they are sent.
+- Per tick: 6000 → 4000 adds, removals 4× → 2× adds.
+- A column-grid re-lay no longer uploads the residue plane twice; residue packing is a block copy.
+- Upload timing on lavapipe (900 k brick window) was mixed: fewer ticks over 30 ms, median slightly higher, and re-lay ticks still 50–80 ms. **Not measured on the 3060.**

@@ -272,8 +272,7 @@ impl Simulation for BootSim {
                         let stand = kind.stand();
                         play.player = PlayerController::with_default_config(stand.feet, stand.yaw);
                         play.player.snap_to_world(&play.world);
-                        play.streamer
-                            .update(&play.world, play.player.feet_position());
+                        play.streamer.update(play.player.feet_position());
                         play.shop.open_shop(kind);
                         step.app.request_focus();
                         step.app.set_cursor_captured(false);
@@ -619,7 +618,7 @@ impl Simulation for BootSim {
                         feet
                     };
                     let timer = scope(Probe::StreamWindow);
-                    play.streamer.update(&play.world, stream_focus);
+                    play.streamer.update(stream_focus);
                     drop(timer);
                     let timer = scope(Probe::StreamBatch);
                     if let Some(batch) = play
@@ -1181,8 +1180,7 @@ fn mow_tutorial_field(play: &mut WalkablePlay) {
         .unwrap_or(80.0);
     play.player = PlayerController::with_default_config([x, y, z], 0.0);
     play.player.snap_to_world(&play.world);
-    play.streamer
-        .update(&play.world, play.player.feet_position());
+    play.streamer.update(play.player.feet_position());
     log::info!("mow-field: {} residue columns", play.fields.count_residue());
 }
 
