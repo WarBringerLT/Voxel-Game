@@ -264,8 +264,7 @@ impl MarchOverlayRenderer {
         self.march.set_fov_degrees(settings.fov);
         self.march
             .set_render_distance_scale(settings.render_distance);
-        self.march
-            .set_lod_distance_scale(settings.render_distance * settings.lod_distance);
+        self.march.set_lod_distance_scale(settings.lod_distance);
         self.march.set_shadow_technique(settings.shadow_technique());
         self.march.set_shadow_quality(settings.shadow_quality());
         self.march.set_render_scale(settings.render_scale);

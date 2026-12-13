@@ -18,7 +18,7 @@ trees). Code: `engine/crates/voxel-march` (`shaders/march.wgsl`, `skip.rs`,
 Both start distances follow the pixel footprint (`grade.w`, radians per
 pixel of the traced image), so a lower Render Scale or a smaller window
 moves them closer, and never start inside ring 2 (`≥ 1.25 × ring-2 enter`).
-They scale with **LOD Distance** and **Far LOD Distance**.
+They scale with **LOD Distance** and **Far LOD Distance** (Render Distance only moves the far clip).
 
 ### Heightfield-safe columns
 

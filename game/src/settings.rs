@@ -509,9 +509,10 @@ pub struct GameSettings {
     pub fullscreen: bool,
     /// Vertical FOV in degrees. Clamped to [`DEFAULT_FOV`]..=[`MAX_FOV`].
     pub fov: f32,
-    /// 0.50–2.00. `1.0` keeps the current march far clip and LOD rings.
+    /// 0.50–2.00. Far clip only (how far you can see); `1.0` = 8192 cubes.
     pub render_distance: f32,
-    /// 0.50–2.00. Extra LOD ring scale on top of render distance.
+    /// 0.50–2.00. Detail ring radii (fine / 2× / 4× and far LOD), independent
+    /// of render distance.
     pub lod_distance: f32,
     /// `0` = unlimited.
     pub max_fps: u32,
