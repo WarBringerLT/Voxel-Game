@@ -118,7 +118,7 @@ pub struct CropLook {
 }
 
 /// Most cubes one plant recipe may hold (stem, leaves, head).
-pub const MAX_PLANT_CUBES: usize = 128;
+pub const MAX_PLANT_CUBES: usize = 192;
 
 /// One cube of a plant, offset from the plant's soil column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +211,9 @@ impl PlantRecipe {
     }
 
     fn push(&mut self, dx: i8, dy: i32, dz: i8, id: u16, face: u32) {
-        if self.len as usize >= MAX_PLANT_CUBES || !(1..=60).contains(&dy) || id == 0 {
+        // Tall sunflower stalks rise past the standing eye. The old cap of 60
+        // cubes would clip those heads. `dy` is stored as `u8`.
+        if self.len as usize >= MAX_PLANT_CUBES || !(1..=120).contains(&dy) || id == 0 {
             return;
         }
         let (dx, dz) = rotate(dx, dz, face);
@@ -244,7 +246,9 @@ impl PlantRecipe {
         face: u32,
     ) {
         let s = stage.index();
-        let h = [5, 12, 22, 30][s as usize] + extra(if s >= 2 { 6 } else { 3 });
+        // Standing eye is 1.6 m, 62.99 inch-cubes. Mature and ripe stalks
+        // start just above that eye and stay taller when the height wobbles.
+        let h = [8, 20, 66, 72][s as usize] + extra(if s >= 2 { 4 } else { 3 });
         self.stem_column(h, b.sunflower_stem, face);
         self.hollow = s >= 2 && h >= 16;
         // A slightly thicker foot, like the reference stalk.
@@ -265,17 +269,17 @@ impl PlantRecipe {
                 self.sun_leaf(1, 9, 2, leaf, face);
             }
             2 => {
-                self.sun_leaf(1, 6, 4, leaf, face);
-                self.sun_leaf(-1, 9, 4, leaf, face);
-                self.sun_leaf(1, 13, 3, leaf, face);
-                self.sun_leaf(-1, 16, 3, leaf, face);
+                self.sun_leaf(1, 16, 4, leaf, face);
+                self.sun_leaf(-1, 26, 4, leaf, face);
+                self.sun_leaf(1, 38, 3, leaf, face);
+                self.sun_leaf(-1, 48, 3, leaf, face);
             }
             _ => {
-                self.sun_leaf(1, 7, 4, leaf, face);
-                self.sun_leaf(-1, 11, 4, leaf, face);
                 self.sun_leaf(1, 16, 4, leaf, face);
-                self.sun_leaf(-1, 20, 3, leaf, face);
-                self.sun_leaf(1, 24, 3, leaf, face);
+                self.sun_leaf(-1, 28, 4, leaf, face);
+                self.sun_leaf(1, 40, 4, leaf, face);
+                self.sun_leaf(-1, 50, 3, leaf, face);
+                self.sun_leaf(1, 58, 3, leaf, face);
             }
         }
         // Head sits on the east face of the stem. The disk is in the YZ
@@ -557,7 +561,7 @@ impl CropLook {
                 }
             }
             CropKind::Sunflower => {
-                let h = [5, 14, 24, 32][s as usize] + w;
+                let h = [8, 20, 66, 72][s as usize] + w;
                 Self {
                     stem: b.sunflower_stem,
                     stem_h: h,
@@ -677,11 +681,27 @@ mod tests {
             head_z.iter().max() > head_z.iter().min(),
             "ripe head should spread across the face"
         );
+        let eye = voxel_bricks::meters_to_voxels(1.6);
+        let mature = cubes(CropKind::Sunflower, GrowthStage::Mature, 0.0);
+        assert!(
+            mature.stem_h as f32 > eye,
+            "mature stalk {} should stand just above the {eye} cube eye",
+            mature.stem_h
+        );
+        assert!(
+            ripe.stem_h as f32 > eye,
+            "ripe stalk {} should stand just above the {eye} cube eye",
+            ripe.stem_h
+        );
         let seedling = cubes(CropKind::Sunflower, GrowthStage::Seedling, 0.2);
+        let growing = cubes(CropKind::Sunflower, GrowthStage::Growing, 0.2);
+        assert!(seedling.stem_h < mature.stem_h);
+        assert!(growing.stem_h < mature.stem_h);
+        assert!((seedling.stem_h as f32) < eye);
+        assert!((growing.stem_h as f32) < eye);
         assert!(seedling.stem_h < ripe.stem_h);
         assert!(!has(&seedling, 42, |_| true));
         assert!(!has(&seedling, 51, |_| true));
-        let growing = cubes(CropKind::Sunflower, GrowthStage::Growing, 0.2);
         assert!(has(&growing, 42, |c| c.dx >= 1));
         let mature = cubes(CropKind::Sunflower, GrowthStage::Mature, 0.2);
         let mature_heads = mature.cubes[..mature.len as usize]

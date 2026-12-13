@@ -529,3 +529,8 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Jump apex is half the 1.7 m standing height (0.85 m). Launch speed is the hard-coded 160.7775 voxels/s from that height and 9.81 m/s². One press jumps once, only while grounded; holding Space does not retrigger on landing. Vertical motion uses the full gravity step; the old 1-cube tick cap made falling look like a glide. Thin floors still use the segmented sweep.
 - The top compass panel has rounded corners and small heading ticks. Sunflower height is unchanged.
 - Branch: `cursor/jump-compass-ticks-ba48`
+
+## 2026-12-13 — Tall mature sunflowers
+
+- Standing eye height is 1.6 m, 62.99 inch-cubes. Mature sunflower stalks are 66 cubes and ripe stalks are 72 cubes, both just above that eye. Seedling and growing stalks stay shorter. Leaves, the east-facing head, and plant spacing stay as they were. The plant height cap rose so those heads are not clipped. Jump and the compass are unchanged. Generator version 21.
+- Branch: `cursor/tall-sunflower-stalks-dd9c`
