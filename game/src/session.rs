@@ -117,6 +117,7 @@ impl Drop for WalkablePlay {
     /// Leaving play (Main Menu, quit) writes the clock.
     fn drop(&mut self) {
         crate::clock::save(&self.clock);
+        crate::crop_growth::save(&self.fields);
     }
 }
 
@@ -177,7 +178,6 @@ impl Simulation for BootSim {
                     .filter(|action| action.enters_play());
             }
             SessionMode::Loading(loading) => {
-                let action = loading.action();
                 if let Some(loaded) = loading.poll() {
                     log::info!("Loading done → play");
                     let mut pause = PauseState::default();
@@ -212,7 +212,7 @@ impl Simulation for BootSim {
                         nickname: crate::profile::nickname(),
                         money_pence: crate::profile::money_pence(),
                         shop: crate::shop::ShopUi::default(),
-                        clock: crate::clock::load_for(action),
+                        clock: loaded.clock,
                         clock_save_timer: 0.0,
                     }));
                 }
@@ -320,10 +320,18 @@ impl Simulation for BootSim {
                     // menu). It only moves the calendar and the sun; no
                     // speed below depends on it.
                     play.clock.advance(step.dt as f64);
+                    // Crops grow on elapsed game time (CROPS_AND_SEASONS.md).
+                    let growth_focus = if play.machinery.tractor.occupied {
+                        play.machinery.tractor.state.pos
+                    } else {
+                        play.player.feet_position()
+                    };
+                    crate::crop_growth::tick(&mut play.fields, &play.clock, growth_focus);
                     play.clock_save_timer += step.dt;
                     if play.clock_save_timer >= crate::clock::AUTOSAVE_REAL_SECONDS {
                         play.clock_save_timer = 0.0;
                         crate::clock::save(&play.clock);
+                        crate::crop_growth::save(&play.fields);
                     }
                     if let Ok(size) = self.surface_size.lock() {
                         play.shop.surface = *size;
@@ -556,7 +564,6 @@ impl Simulation for BootSim {
                             camera.eye,
                             [fwd.x, fwd.y, fwd.z],
                             from,
-                            play.time,
                         )
                     },
                     compass: {
@@ -714,7 +721,13 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     crate::hud::draw_prompt(&mut self.ui, screen, &text);
                 }
                 if play.shop.open.is_some() {
-                    crate::shop::draw_shop(&mut self.ui, screen, &play.shop, play.money_pence);
+                    crate::shop::draw_shop(
+                        &mut self.ui,
+                        screen,
+                        &play.shop,
+                        play.money_pence,
+                        play.clock.date().month,
+                    );
                 }
             }
             if play.pause.open {

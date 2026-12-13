@@ -39,6 +39,45 @@ impl CropKind {
         }
     }
 
+    /// Stable id used by `assets/crops.toml` and saves.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Wheat => "wheat",
+            Self::Carrot => "carrot",
+            Self::Potato => "potato",
+            Self::Hay => "hay",
+            Self::Sugarcane => "sugarcane",
+            Self::Sunflower => "sunflower",
+            Self::Other => "other",
+        }
+    }
+
+    /// The map generator's crop for this kind (its growth-stage looks).
+    pub const fn map_crop(self) -> voxel_walkable_map::CropKind {
+        use voxel_walkable_map::CropKind as M;
+        match self {
+            Self::Wheat | Self::Other => M::Wheat,
+            Self::Carrot => M::Carrot,
+            Self::Potato => M::Potato,
+            Self::Hay => M::HayGrass,
+            Self::Sugarcane => M::Sugarcane,
+            Self::Sunflower => M::Sunflower,
+        }
+    }
+
+    /// Field crop for a map generator crop.
+    pub const fn from_map_crop(crop: voxel_walkable_map::CropKind) -> Self {
+        use voxel_walkable_map::CropKind as M;
+        match crop {
+            M::Wheat => Self::Wheat,
+            M::Carrot => Self::Carrot,
+            M::Potato => Self::Potato,
+            M::HayGrass => Self::Hay,
+            M::Sugarcane => Self::Sugarcane,
+            M::Sunflower => Self::Sunflower,
+        }
+    }
+
     pub const fn from_u8(v: u8) -> Option<Self> {
         match v {
             1 => Some(Self::Wheat),
@@ -145,6 +184,8 @@ pub struct CropPalette {
     pub fertilizer_granule: BlockId,
     /// Stem / head ids per crop, resolved once so stamps do not re-lookup the table.
     residue: [(BlockId, BlockId); 8],
+    /// Growth-stage block ids (the map generator's crop looks).
+    pub stage_blocks: voxel_walkable_map::CropBlocks,
 }
 
 impl CropPalette {
@@ -232,6 +273,7 @@ impl CropPalette {
             soil_fertilized: named("soil_fertilized", id("soil_mud")),
             fertilizer_granule: named("fertilizer_granule", id("sand")),
             residue,
+            stage_blocks: voxel_walkable_map::CropBlocks::from_table(table),
         }
     }
 

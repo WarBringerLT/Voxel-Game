@@ -53,9 +53,9 @@ pub struct FieldCell {
 }
 
 /// Meta bit: fertilized.
-const FERTILIZED: u8 = 0x40;
+pub(crate) const FERTILIZED: u8 = 0x40;
 /// Meta bit: furrows / rows along X.
-const ROWS_ALONG_X: u8 = 0x80;
+pub(crate) const ROWS_ALONG_X: u8 = 0x80;
 
 /// Result of a load-time field scan.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -86,40 +86,54 @@ pub struct StampStats {
 }
 
 /// Columns per tile side. A tile is 2 × 2 brick columns.
-const TILE: i32 = 16;
-const TILE_COLS: usize = (TILE * TILE) as usize;
+pub(crate) const TILE: i32 = 16;
+pub(crate) const TILE_COLS: usize = (TILE * TILE) as usize;
 /// `ground` value for "never stamped".
-const NO_GROUND: i16 = i16::MIN;
+pub(crate) const NO_GROUND: i16 = i16::MIN;
 /// Scan-only flag in `meta`: a field-soil cube was seen in this column.
 const SEEN_SOIL: u8 = crate::crop::SCAN_SOIL;
 
 /// 16 × 16 columns of field state: 3 bytes per column, so a farm with
 /// ~160 M field columns needs ~0.5 GB instead of several GB of hash entries.
 #[derive(Clone)]
-struct Tile {
+pub(crate) struct Tile {
     /// 0 = not a field. Else crop (bits 0–2) | cover (bits 3–5).
-    meta: [u8; TILE_COLS],
+    pub(crate) meta: [u8; TILE_COLS],
     /// Last stamped ground Y ([`NO_GROUND`] if never). During a scan, the
     /// highest field-soil cube seen.
-    ground: [i16; TILE_COLS],
+    pub(crate) ground: [i16; TILE_COLS],
+    /// Sowing this tile's sown / growing columns belong to
+    /// (index + 1 into the growth sowings; 0 = none, stock look stays).
+    pub(crate) sowing: u32,
+    /// Visual growth stage last stamped ([`crate::growth::SHOWN_UNKNOWN`]
+    /// when the voxels may not match any stage).
+    pub(crate) shown: u8,
+    /// Waiting in the growth stamp queue.
+    pub(crate) queued: bool,
+    /// Changed by a tool or by growth since the map was scanned (saved).
+    pub(crate) touched: bool,
 }
 
 impl Tile {
-    fn new() -> Box<Self> {
+    pub(crate) fn new() -> Box<Self> {
         Box::new(Self {
             meta: [0; TILE_COLS],
             ground: [NO_GROUND; TILE_COLS],
+            sowing: 0,
+            shown: crate::growth::SHOWN_UNKNOWN,
+            queued: false,
+            touched: false,
         })
     }
 }
 
-fn tile_key(x: i32, z: i32) -> ((i32, i32), usize) {
+pub(crate) fn tile_key(x: i32, z: i32) -> ((i32, i32), usize) {
     let key = (x.div_euclid(TILE), z.div_euclid(TILE));
     let local = (x.rem_euclid(TILE) + TILE * z.rem_euclid(TILE)) as usize;
     (key, local)
 }
 
-fn pack(crop: CropKind, cover: Cover) -> u8 {
+pub(crate) fn pack(crop: CropKind, cover: Cover) -> u8 {
     (crop as u8 & 7) | ((cover as u8 & 7) << 3)
 }
 
@@ -142,20 +156,22 @@ fn unpack(meta: u8, ground: i16) -> Option<FieldCell> {
 /// Sparse overlay of field columns. Missing key = not a field / unworked stock look.
 #[derive(Clone)]
 pub struct FieldMap {
-    tiles: HashMap<(i32, i32), Box<Tile>>,
+    pub(crate) tiles: HashMap<(i32, i32), Box<Tile>>,
     len: usize,
-    dirty: VecDeque<(i32, i32)>,
+    pub(crate) dirty: VecDeque<(i32, i32)>,
     /// Tiles whose standing crop gets its hollow interior filled before
     /// the next stamps (see [`FieldMap::stamp_budgeted`]).
     fill_queue: VecDeque<(i32, i32)>,
     /// Tiles already queued or filled (fill is permanent, so once is enough).
-    filled: std::collections::HashSet<(i32, i32)>,
+    pub(crate) filled: std::collections::HashSet<(i32, i32)>,
     /// Last tile that queued its neighbourhood (skips repeat lookups while a
     /// tool works one tile).
     last_fill_tile: Option<(i32, i32)>,
     /// What the seed drill sows (`None`: keep each column's crop).
     seed: Option<CropKind>,
-    palette: CropPalette,
+    pub(crate) palette: CropPalette,
+    /// Crop calendar state: sowings, the clock, the growth stamp queue.
+    pub(crate) growth: crate::growth::Growth,
 }
 
 impl std::fmt::Debug for FieldMap {
@@ -179,6 +195,7 @@ impl FieldMap {
             last_fill_tile: None,
             seed: None,
             palette,
+            growth: crate::growth::Growth::default(),
         }
     }
 
@@ -230,6 +247,7 @@ impl FieldMap {
             && tile.meta[i] != 0
         {
             tile.meta[i] = (tile.meta[i] & !7) | (crop as u8 & 7);
+            tile.touched = true;
             return;
         }
         self.register_column(x, z, crop, Cover::Growing);
@@ -437,6 +455,7 @@ impl FieldMap {
             return false;
         }
         tile.meta[i] = (m & (7 | FERTILIZED | ROWS_ALONG_X)) | ((cover as u8) << 3);
+        tile.touched = true;
         self.dirty.push_back((x, z));
         self.queue_fill_around(key);
         true
@@ -455,6 +474,7 @@ impl FieldMap {
         }
         let dir = if rows_along_x { ROWS_ALONG_X } else { 0 };
         tile.meta[i] = (m & (7 | FERTILIZED)) | dir | ((cover as u8) << 3);
+        tile.touched = true;
         self.dirty.push_back((x, z));
         self.queue_fill_around(key);
         true
@@ -471,6 +491,7 @@ impl FieldMap {
             return false;
         }
         tile.meta[i] = m | FERTILIZED;
+        tile.touched = true;
         self.dirty.push_back((x, z));
         true
     }
@@ -483,7 +504,7 @@ impl FieldMap {
             .sum()
     }
 
-    fn set_ground(&mut self, x: i32, z: i32, y: i32) {
+    pub(crate) fn set_ground(&mut self, x: i32, z: i32, y: i32) {
         let (key, i) = tile_key(x, z);
         if let Some(tile) = self.tiles.get_mut(&key) {
             tile.ground[i] = if y == i32::MIN {
@@ -500,7 +521,7 @@ impl FieldMap {
     /// a field (rays skip the empty bricks). Once a column nearby is worked
     /// or harvested that interior faces the open, so every standing-crop
     /// column within one tile (16–32 cubes) gets its full stalk back first.
-    fn queue_fill_around(&mut self, key: (i32, i32)) {
+    pub(crate) fn queue_fill_around(&mut self, key: (i32, i32)) {
         if self.last_fill_tile == Some(key) {
             return;
         }
@@ -576,9 +597,13 @@ impl FieldMap {
             self.set_ground(x, z, ground);
             stamped += 1;
         }
+        // Growth stages: whole tiles, at least one per call so a big stage
+        // change (a time skip) keeps moving without hitching a frame.
+        let growth_tiles = (budget.max_columns / 512).max(1);
+        stamped += self.stamp_growth_tiles(world, growth_tiles);
         StampStats {
             stamped,
-            remaining: self.dirty.len(),
+            remaining: self.dirty.len() + self.growth_pending(),
         }
     }
 
@@ -589,7 +614,8 @@ impl FieldMap {
             let stats = self.stamp_budgeted(world, StampBudget { max_columns: 4096 });
             total += stats.stamped;
             let fills = !self.fill_queue.is_empty();
-            if (stats.remaining == 0 || stats.stamped == 0) && !fills {
+            if (stats.remaining == 0 || stats.stamped == 0) && !fills && self.growth_pending() == 0
+            {
                 return StampStats {
                     stamped: total,
                     remaining: stats.remaining,

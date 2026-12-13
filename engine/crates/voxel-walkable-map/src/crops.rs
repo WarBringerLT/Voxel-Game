@@ -85,14 +85,36 @@ pub struct PlotCrop {
     pub stage: GrowthStage,
 }
 
-/// Deterministic crop + stage for a plot on a new world.
+/// Deterministic crop + stage for a plot on a new world. The rolled stage
+/// is kept plausible for the 1 Jun start ([`start_stage`]).
 pub fn assign_plot(plot_id: u32, seed: u64) -> PlotCrop {
     let crop_roll = mix(plot_id, seed, 0xC20F_51A1);
     let stage_roll = mix(plot_id, seed, 0x51A6_E001);
+    let crop = CropKind::from_index(crop_roll);
     PlotCrop {
         plot_id,
-        crop: CropKind::from_index(crop_roll),
-        stage: GrowthStage::from_index(stage_roll),
+        crop,
+        stage: start_stage(crop, GrowthStage::from_index(stage_roll)),
+    }
+}
+
+/// Clamps a rolled stage into what the crop looks like on 1 June, when a
+/// new game starts (`docs/architecture/CROPS_AND_SEASONS.md`): winter
+/// wheat is growing or mature (harvest Jul–Aug), spring-sown roots,
+/// sugarcane and sunflowers are still young, grass can be at first cut.
+pub fn start_stage(crop: CropKind, stage: GrowthStage) -> GrowthStage {
+    use GrowthStage::*;
+    match (crop, stage) {
+        (CropKind::Wheat, Seedling) => Growing,
+        (CropKind::Wheat, Ripe) => Mature,
+        (
+            CropKind::Carrot | CropKind::Potato | CropKind::Sugarcane | CropKind::Sunflower,
+            Mature,
+        )
+        | (CropKind::Carrot | CropKind::Potato | CropKind::Sugarcane | CropKind::Sunflower, Ripe) => {
+            Growing
+        }
+        (_, s) => s,
     }
 }
 
@@ -132,6 +154,29 @@ pub struct CropBlocks {
     pub sunflower_stem: u16,
     pub sunflower_head: u16,
     pub vine: u16,
+}
+
+impl CropBlocks {
+    /// Resolves the crop blocks by name (missing names give air, 0).
+    pub fn from_table(table: &voxel_blocks::BlockTable) -> Self {
+        let id = |name: &str| table.by_name(name).map(|b| b.id).unwrap_or(0);
+        Self {
+            wheat_young: id("crop_wheat_young"),
+            wheat_ripe: id("crop_wheat_ripe"),
+            wheat_stem: id("crop_gold"),
+            carrot_leaf: id("crop_carrot_leaf"),
+            carrot: id("crop_carrot"),
+            potato_leaf: id("crop_potato_leaf"),
+            potato: id("crop_potato"),
+            hay: id("crop_hay"),
+            hay_ripe: id("crop_hay_ripe"),
+            cane: id("crop_cane"),
+            cane_ripe: id("crop_cane_ripe"),
+            sunflower_stem: id("crop_sunflower_stem"),
+            sunflower_head: id("crop_sunflower_head"),
+            vine: id("vine_green"),
+        }
+    }
 }
 
 impl CropLook {
@@ -227,5 +272,12 @@ mod tests {
         }
         assert!(kinds.iter().all(|&k| k), "seed 1 should roll every crop");
         assert!(stages.iter().all(|&k| k), "seed 1 should roll every stage");
+        for id in 0..64 {
+            let p = assign_plot(id, 1);
+            assert_eq!(start_stage(p.crop, p.stage), p.stage, "plausible on 1 Jun");
+            if p.stage == GrowthStage::Ripe {
+                assert_eq!(p.crop, CropKind::HayGrass, "only grass is ripe in June");
+            }
+        }
     }
 }

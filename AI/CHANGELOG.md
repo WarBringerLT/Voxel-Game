@@ -524,7 +524,17 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 ## 2026-12-13 — Field edges no longer show the crop's hollow inside
 
-- Owner report: a field by a road looked like a cut-open cross-section from 10–40 m, "sometimes". Cause 1: the tutorial fields measured their hollow-interior rim to their rectangles, but the driveway crosses both, so the road-side edge was hollow and you saw under the canopy (the reddish "strip"). Tutorial `edge` now also measures to roads / tracks / yards like other plots; generator version 18. Cause 2: swapped `select()` arguments in the shader's `select_lod_near` made rings go 1× → 4× → 1× at 10–20 m instead of 2×. Details: `docs/research/FAR_LOD.md` "Field edges".
+- Owner report: a field by a road looked like a cut-open cross-section from 10–40 m, "sometimes". Cause 1: the tutorial fields measured their hollow-interior rim to their rectangles, but the driveway crosses both, so the road-side edge was hollow and you saw under the canopy (the reddish "strip"). Tutorial `edge` now also measures to roads / tracks / yards like other plots; generator version 18 (19 after the combined merge with the crop calendar). Cause 2: swapped `select()` arguments in the shader's `select_lod_near` made rings go 1× → 4× → 1× at 10–20 m instead of 2×. Details: `docs/research/FAR_LOD.md` "Field edges".
 - Tests: `hollow_crop_interior_is_never_near_open_ground` (generator), `voxel-march/tests/shader_lod_rings.rs` (WGSL rings vs CPU rings in a compute pass).
 - `--lod-shots` views `field_edge_side`, `field_edge_face`, `field_edge_road`, `field_edge_rise` (game README).
 - Branch: `claude/field-edge-fix`
+
+## 2026-12-13 — Crop calendar, seasons and growth
+
+- `assets/crops.toml` (embedded in voxel-field, `calendar.rs`): per crop best / late sowing months, harvest months, growth per calendar month (winter dormant), growth needed, ripe and withering months, HUD stage count. Wheat Sep–Oct/Mar → Jul–Aug, carrots Apr–May → Aug–Oct, potatoes Apr → Aug–Oct, grass Mar–Apr/Aug, sugarcane Mar–Apr → Oct–Nov, sunflowers Apr–May → Sep–Oct. Table and rules: `docs/architecture/CROPS_AND_SEASONS.md`. D43.
+- Seed drill refuses out-of-window sowing with a HUD notice; late months give 80 % yield. Growth is a function of the sowing and the clock's elapsed game days (time skips grow crops, date jumps and pause don't). Stage changes re-stamp tiles through `stamp_budgeted` (2 tiles per tick, nearest the player first). Ripe crops wither to 0 yield; collected hay liters follow the yield.
+- Start state: generator clamps plot stages to plausible 1 Jun looks (generator version 18, 19 after the combined merge with the field-edge fix); stock fields get matching sowings so they look as generated and grow on.
+- Save: `fields.bin` beside `clock.json` (changed tiles: covers, crops, sowings), written with the clock.
+- Field HUD: stage n of m and %, "Ready in N days" / "Ready to harvest" / "Withered", yield %. Seed shop: 12-month sow / harvest strip with the current month and "Sow now".
+- `--skip-days N` launch arg (test only).
+- Branch: `claude/seasons-crops`

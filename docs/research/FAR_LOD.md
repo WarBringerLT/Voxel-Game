@@ -110,7 +110,7 @@ cross-section) instead of its real edge. View `field_edge_side` in
    (voxel-walkable-map) measures tutorial edges to the nearer of the
    rectangle and the same open ground ordinary plots use; the tutorial
    margin distance is square-cornered like the margin itself. Generator
-   version 18. Test `hollow_crop_interior_is_never_near_open_ground` checks
+   version 18 (19 once merged with the crop calendar start stages). Test `hollow_crop_interior_is_never_near_open_ground` checks
    every hollow plot column has field all round it within the full rim.
 2. **LOD rings 1×/4× flicker (all fields at 10–20 m).** `select_lod_near`
    in `march.wgsl` had both `select()` calls with their arguments swapped
