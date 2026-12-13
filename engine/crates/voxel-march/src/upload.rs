@@ -121,6 +121,11 @@ impl ResidentBricks {
         self.inner.cells_flat()
     }
 
+    /// See [`voxel_upload::ResidentBricks::is_occupied`].
+    pub fn is_occupied(&self, slot: u32) -> bool {
+        self.inner.is_occupied(slot)
+    }
+
     /// One past the highest occupied atlas slot.
     pub fn slot_high_water(&self) -> usize {
         self.inner.slot_high_water()

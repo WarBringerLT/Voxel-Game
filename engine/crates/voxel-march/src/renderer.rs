@@ -11,6 +11,7 @@ use crate::cpu_trace::MAX_TRACE_STEPS;
 use crate::lod::LodConfig;
 use crate::shadow::{ShadowQuality, ShadowTechnique};
 use crate::skip::SkipFlags;
+use crate::staging::StagedWrites;
 use crate::upload::{
     ATLAS_PART_BRICKS, BrickUploadBatch, CELL_WORDS_PER_BRICK, GpuBrickHeader, PAGE_TABLE_SIZE,
     ResidentBricks,
@@ -974,37 +975,6 @@ impl MarchRenderer {
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
     }
 
-    /// Writes headers and cells for slots `start..end`, split at part edges.
-    fn write_slot_range(&self, queue: &wgpu::Queue, start: usize, end: usize) {
-        let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
-        let mut s = start;
-        while s < end {
-            let part = s / HEADER_PART_BRICKS;
-            let e = end.min((part + 1) * HEADER_PART_BRICKS);
-            let headers = self.resident.headers_range(s, e);
-            let local = (s % HEADER_PART_BRICKS) as u64;
-            queue.write_buffer(
-                &self.headers_bufs[part],
-                local * header_size,
-                bytemuck::cast_slice(&headers),
-            );
-            s = e;
-        }
-        let mut s = start;
-        while s < end {
-            let part = s / ATLAS_PART_BRICKS;
-            let e = end.min((part + 1) * ATLAS_PART_BRICKS);
-            let cells = self.resident.cells_flat_range(s, e);
-            let local = (s % ATLAS_PART_BRICKS) as u64;
-            queue.write_buffer(
-                &self.cells_bufs[part],
-                local * cell_bytes(1),
-                bytemuck::cast_slice(&cells),
-            );
-            s = e;
-        }
-    }
-
     fn write_brick_buffers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let dirty = self.resident.take_dirty();
         let high_water = self.resident.slot_high_water();
@@ -1059,12 +1029,17 @@ impl MarchRenderer {
             rebind = true;
         }
         self.page_len = page.len();
+        // Every write below goes through one staging buffer: a streaming
+        // batch is thousands of small runs, and `Queue::write_buffer`
+        // allocates GPU memory for each call.
+        let mut staged = StagedWrites::new(device, queue);
         if dirty.page_table || rebind {
-            queue.write_buffer(&self.page_table_buf, 0, bytemuck::cast_slice(page));
+            staged.write(&self.page_table_buf, 0, bytemuck::cast_slice(page));
         } else {
-            // Only the entries that changed, merged into short runs.
-            for (start, end) in slot_runs(&dirty.page_entries, 8) {
-                queue.write_buffer(
+            // Only the entries that changed. The CPU table is exact, so
+            // rewriting a few unchanged entries costs less than another copy.
+            for (start, end) in slot_runs(&dirty.page_entries, PAGE_RUN_GAP) {
+                staged.write(
                     &self.page_table_buf,
                     start as u64 * 4,
                     bytemuck::cast_slice(&page[start..end]),
@@ -1072,15 +1047,27 @@ impl MarchRenderer {
             }
         }
 
-        // Write the dirty slots as contiguous runs, merging runs separated
-        // by a few clean slots (rewriting those is cheaper than another
-        // write call). Streaming a new window fills freed slots
-        // lowest-first, so a batch is a few hundred runs.
-        // Without CPU cell copies a merged run would zero the clean slots
-        // between dirty ones, so runs are exact then.
+        // Write the dirty slots as contiguous runs. Freed slots are skipped:
+        // nothing on the GPU can reach them once their page entry is gone,
+        // and zeroing them was most of a streaming batch's upload.
+        // With CPU cell copies a run may cross a few clean slots. Without
+        // them that would zero live bricks, so runs are exact then.
         let gap = if self.resident.retain_cells() { 16 } else { 0 };
-        for (start, end) in slot_runs(&dirty.slots, gap) {
-            self.write_slot_range(queue, start, end);
+        let live: Vec<u32> = dirty
+            .slots
+            .iter()
+            .copied()
+            .filter(|&slot| self.resident.is_occupied(slot))
+            .collect();
+        for (start, end) in slot_runs(&live, gap) {
+            stage_slot_range(
+                &mut staged,
+                &self.resident,
+                &self.headers_bufs,
+                &self.cells_bufs,
+                start,
+                end,
+            );
         }
         self.resident.release_cells(&dirty.slots);
 
@@ -1106,13 +1093,13 @@ impl MarchRenderer {
         }
         if whole {
             let words = grid.gpu_words();
-            queue.write_buffer(&self.column_buf, 0, bytemuck::cast_slice(&words));
+            staged.write(&self.column_buf, 0, bytemuck::cast_slice(&words));
         } else if let Some(ranges) = ranges {
             let mut scratch = Vec::new();
             for r in ranges {
                 scratch.clear();
                 grid.gpu_words_range(r.start, r.end, &mut scratch);
-                queue.write_buffer(
+                staged.write(
                     &self.column_buf,
                     r.start as u64 * 4,
                     bytemuck::cast_slice(&scratch),
@@ -1122,6 +1109,19 @@ impl MarchRenderer {
         if whole || self.residue_plane_dirty || rebind {
             let expect = residue_word_count(grid.size_x, grid.size_z);
             if self.residue_words.len() != expect {
+                // The grid was re-laid. Rebuild the plane for the new grid
+                // here, so `sync_residue_tiles` does not send it all again.
+                let dims = (grid.origin_bx, grid.origin_bz, grid.size_x, grid.size_z);
+                if self.residue_sync_grid.is_some() {
+                    self.residue_plane = residue_plane_from_tiles(
+                        &self.residue_sync_tiles,
+                        dims.0,
+                        dims.1,
+                        dims.2,
+                        dims.3,
+                    );
+                    self.residue_sync_grid = Some(dims);
+                }
                 self.residue_words = pack_residue_words(
                     &self.residue_plane,
                     grid.size_x,
@@ -1133,7 +1133,7 @@ impl MarchRenderer {
             let offset = grid.gpu_word_count() as u64 * 4;
             if self.residue_upload_all || whole || rebind {
                 if !self.residue_words.is_empty() {
-                    queue.write_buffer(
+                    staged.write(
                         &self.column_buf,
                         offset,
                         bytemuck::cast_slice(&self.residue_words),
@@ -1144,7 +1144,7 @@ impl MarchRenderer {
                     if start >= end || end > self.residue_words.len() {
                         continue;
                     }
-                    queue.write_buffer(
+                    staged.write(
                         &self.column_buf,
                         offset + start as u64 * 4,
                         bytemuck::cast_slice(&self.residue_words[start..end]),
@@ -1155,6 +1155,7 @@ impl MarchRenderer {
             self.residue_upload_all = false;
             self.residue_word_spans.clear();
         }
+        staged.flush();
         if rebind {
             self.precip.rebind(device, &self.column_buf);
             self.bind_group = make_bind_group(
@@ -1613,13 +1614,14 @@ fn pack_residue_words(plane: &[u8], size_x: u32, size_z: u32, visible: bool) -> 
     if !visible {
         return words;
     }
-    let cols = size_x as usize * 8 * size_z as usize * 8;
-    for (i, &byte) in plane.iter().enumerate().take(cols) {
-        let b = byte as u32;
-        let w = i / 4;
-        let shift = (i & 3) * 8;
-        words[w] |= (b << shift) as i32;
-    }
+    // Four bytes a word, first column in the low byte. A grid holds hundreds
+    // of millions of columns, so this is a block copy, not a byte loop.
+    let out: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
+    let len = plane
+        .len()
+        .min(size_x as usize * 8 * size_z as usize * 8)
+        .min(out.len());
+    out[..len].copy_from_slice(&plane[..len]);
     words
 }
 
@@ -1874,6 +1876,47 @@ mod size_checks {
         assert!((srgb_to_linear(255) - 1.0).abs() < 1e-6);
         // sRGB 50% grey is ~21.4% linear.
         assert!((srgb_to_linear(128) - 0.2158).abs() < 1e-3);
+    }
+}
+
+/// Clean page-table entries a run may cross (256 bytes).
+const PAGE_RUN_GAP: u32 = 64;
+
+/// Stages headers and cells for slots `start..end`, split at part edges.
+fn stage_slot_range<'a>(
+    staged: &mut StagedWrites<'a>,
+    resident: &ResidentBricks,
+    headers_bufs: &'a [wgpu::Buffer],
+    cells_bufs: &'a [wgpu::Buffer],
+    start: usize,
+    end: usize,
+) {
+    let header_size = std::mem::size_of::<GpuBrickHeader>() as u64;
+    let mut s = start;
+    while s < end {
+        let part = s / HEADER_PART_BRICKS;
+        let e = end.min((part + 1) * HEADER_PART_BRICKS);
+        let headers = resident.headers_range(s, e);
+        let local = (s % HEADER_PART_BRICKS) as u64;
+        staged.write(
+            &headers_bufs[part],
+            local * header_size,
+            bytemuck::cast_slice(&headers),
+        );
+        s = e;
+    }
+    let mut s = start;
+    while s < end {
+        let part = s / ATLAS_PART_BRICKS;
+        let e = end.min((part + 1) * ATLAS_PART_BRICKS);
+        let cells = resident.cells_flat_range(s, e);
+        let local = (s % ATLAS_PART_BRICKS) as u64;
+        staged.write(
+            &cells_bufs[part],
+            local * cell_bytes(1),
+            bytemuck::cast_slice(&cells),
+        );
+        s = e;
     }
 }
 

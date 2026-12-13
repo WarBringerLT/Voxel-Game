@@ -15,7 +15,7 @@
 
 ## Next
 
-1. FPS drops (1 % lows 6–10): get `saves/perf_spikes.log` from the owner PC (F3 timing table, `voxel-prof`), then optimise the top culprit.
+1. FPS drops: streaming hitches optimised 2026-12-13; owner to re-check the F3 table. Known next: column-grid re-lay when driving into new ground (re-sends the whole grid + residue, `ColumnSkipGrid::ensure_contains`); world pass 23 ms at 2560×1369.
 1. On the owner PC: first New Game (generate + store) and second (cache load) times; FPS while running / driving (no restream hitch expected); try Render Scale 75 %; drive the tractor round the farm (collisions, slopes, fuel); `voxel_game --play-shots shots/` for a quick visual check.
 1. Re-verify 3060 farm FPS after #60/#61.  
 2. **E11** 3060 acceptance.  

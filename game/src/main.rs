@@ -758,7 +758,7 @@ fn run_walkable(cli: Cli) -> ExitCode {
                     self.garage_open,
                 );
             }
-            self.streamer.update(&self.world, feet);
+            self.streamer.update(feet);
             if let Some(batch) = self
                 .streamer
                 .take_batch(&self.world, crate::loading::STREAM_BRICKS_PER_TICK)

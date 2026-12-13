@@ -30,6 +30,7 @@ mod precip;
 mod renderer;
 mod shadow;
 mod skip;
+mod staging;
 mod upload;
 mod work;
 
