@@ -1,0 +1,15 @@
+[package]
+name = "voxel-character"
+description = "Player characters: parametric voxel bodies, walk-cycle rig + pose, instanced raster pass after the marcher, 8-farmer catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+voxel-march = { path = "../voxel-march" }
+voxel-vehicle = { path = "../voxel-vehicle" }
+voxel_engine = { path = "../.." }
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }

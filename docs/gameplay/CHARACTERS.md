@@ -89,44 +89,47 @@ and ships an empty list; the straw hat validates the system first.
 ## Task list
 
 ### P0 — contract + scaffolding
-- [ ] Claim a new **WP-CH** lane in [../WORK_PACKAGES.md](../WORK_PACKAGES.md)
+- [x] Claim a new **WP-CH** lane in [../WORK_PACKAGES.md](../WORK_PACKAGES.md)
       (paths: `engine/crates/voxel-character`, `game/src/character*.rs`,
       `game/src/profile.rs`, `game/src/overlay.rs`; must not touch:
       `server/`, voxel-vehicle internals).
-- [ ] Crate skeleton `engine/crates/voxel-character` (workspace member; deps:
+- [x] Crate skeleton `engine/crates/voxel-character` (workspace member; deps:
       voxel-vehicle, voxel-bricks, voxel-march, voxel-engine, glam, wgpu,
       bytemuck).
-- [ ] Link this doc from [README.md](README.md) (gameplay index).
+- [x] Link this doc from [README.md](README.md) (gameplay index).
 
 ### P1 — model + rig + mesh (crate)
-- [ ] `CharacterDef` + `BodyParams` + `CharacterPalette` + `Sex` types.
-- [ ] `humanoid.rs`: parametric body builder (head/torso/arms/legs from
+- [x] `CharacterDef` + `BodyParams` + `CharacterPalette` + `Sex` types.
+- [x] `humanoid.rs`: parametric body builder (head/torso/arms/legs from
       box/fill/mirror helpers); pivot at feet; per-part authoring frame.
-- [ ] `CharacterRig`: part list + hinge/anchor points (neck, shoulders,
+- [x] `CharacterRig`: part list + hinge/anchor points (neck, shoulders,
       hips) in character space.
-- [ ] `CharacterPose`: walk phase, swing amplitude, speed, pitch lean, idle
+- [x] `CharacterPose`: walk phase, swing amplitude, speed, pitch lean, idle
       sway → per-part `Mat4`.
-- [ ] Mesh cache: `build_mesh` per part at start-up (like tractors),
+- [x] Mesh cache: `build_mesh` per part at start-up (like tractors),
       `MeshId` per part.
-- [ ] `CharacterDrawer`: instanced pass mirroring `VehicleDrawer` (frame
+- [x] `CharacterDrawer`: instanced pass mirroring `VehicleDrawer` (frame
       uniforms + per-part instance uniforms; depth test vs march depth;
       `SceneLighting`).
-- [ ] Unit tests: pose math (symmetric swing, zero at idle), mesh build
+- [x] Unit tests: pose math (symmetric swing, zero at idle), mesh build
       (vertices > 0, normals), rig anchors inside part bounds.
 - [ ] `cargo fmt` / `clippy -D warnings` / `test` green for the crate.
 
 ### P2 — 8 character designs
-- [ ] Palette contract: 4 male + 4 female skin/hair/clothing sets (diverse
+- [x] Palette contract: 4 male + 4 female skin/hair/clothing sets (diverse
       skin tones; earth/denim/plaid clothing; golden-hour saturation) —
       cross-check ART_DIRECTION.md.
-- [ ] Catalog `characters.rs`: `CharacterCatalog::ALL` — 8 `CharacterDef`
+- [x] Catalog `characters.rs`: `CharacterCatalog::ALL` — 8 `CharacterDef`
       entries; character 1 = default male farmer.
-- [ ] `HairStyle` variants (≥4: short, cap-cut, bun/ponytail, long) baked
+- [x] `HairStyle` variants (≥4: short, cap-cut, bun/ponytail, long) baked
       into the head model.
-- [ ] Body parameter spread: heights ≈ 64–70 voxels, builds slim↔sturdy,
+- [x] Body parameter spread: heights ≈ 64–70 voxels, builds slim↔sturdy,
       female proportions per owner ask.
 - [ ] Debug preview screen (hidden key or menu entry) rendering all 8
       rotating via `CharacterDrawer` for visual sign-off.
+      (Crate-side helper done: `CharacterPreview` in
+      `voxel-character/src/preview.rs` draws all 8 rotating; screen
+      wiring is a later phase.)
 - [ ] Owner visual review of the 8 designs (screenshot pass).
 
 ### P3 — first-person body in game

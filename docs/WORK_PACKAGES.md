@@ -2,7 +2,7 @@
 
 Bite-sized, **parallel-safe** packages. Claim via PR + note in [`AI/HANDOFF.md`](../AI/HANDOFF.md). Fine detail always in linked docs — do not re-decide contracts here.
 
-**Legend:** WP-D docs · WP-E engine/graphics · WP-S streaming · WP-T tools · WP-C content · WP-U UX · WP-G gameplay · WP-P physics · WP-V vehicles · **WP-N multiplayer**
+**Legend:** WP-D docs · WP-E engine/graphics · WP-S streaming · WP-T tools · WP-C content · WP-U UX · WP-G gameplay · WP-P physics · WP-V vehicles · **WP-N multiplayer** · **WP-CH characters**
 
 ## Parallel lanes (ownership)
 
@@ -15,6 +15,7 @@ Bite-sized, **parallel-safe** packages. Claim via PR + note in [`AI/HANDOFF.md`]
 | MP client/UI | WP-N03–N05, U-MP | `game/` net + menus | Authoritative sim on peer |
 | Content | WP-C* | `assets/` (+ content crates under `engine/crates/` when needed) | Engine tracer |
 | Tools | WP-T* | `tools/` (Python under `tools/voxelize/`, `tools/blender/`; Rust tools under `tools/crates/`) | Engine tracer |
+| Characters | WP-CH* | `engine/crates/voxel-character`, `game/src/character*.rs`, `game/src/profile.rs`, `game/src/overlay.rs` | `server/`, voxel-vehicle internals |
 
 Update [`AI/CHANGELOG.md`](../AI/CHANGELOG.md) when a package lands meaningfully.
 
