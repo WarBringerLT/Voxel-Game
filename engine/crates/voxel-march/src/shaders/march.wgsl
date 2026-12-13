@@ -302,8 +302,13 @@ fn select_lod_near(prev: i32, distance: f32) -> i32 {
     let enter2 = frame.lod_enter * 2.0;
     let exit2 = frame.lod_exit * 2.0;
     // Ring 0 (1×) → ring 1 (2×) → ring 2 (4×) with hysteresis.
+    // WGSL `select(f, t, cond)` returns `t` when `cond` holds; written as
+    // plain branches so the rings read like `lod::select_lod` on the CPU.
     if (prev == 1 && d >= frame.lod_enter) {
-        return select(4, 2, d >= enter2);
+        if (d >= enter2) {
+            return 4;
+        }
+        return 2;
     }
     if (prev == 2) {
         if (d >= enter2) {
@@ -316,7 +321,10 @@ fn select_lod_near(prev: i32, distance: f32) -> i32 {
     }
     if (prev == 4) {
         if (d < exit2) {
-            return select(1, 2, d < frame.lod_exit);
+            if (d < frame.lod_exit) {
+                return 1;
+            }
+            return 2;
         }
         return 4;
     }

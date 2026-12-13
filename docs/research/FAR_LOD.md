@@ -89,6 +89,57 @@ Eye-level views are dominated by near rings, so they barely change; the win
 grows with how much of the frame is far terrain (elevated views, the full
 1280 m map later).
 
+## Field edges (2026-12-13 fix)
+
+Owner report: a field beside a road, seen from 10–40 m at a low angle,
+"sometimes" showed its outer side as the field's carved-out inside (a
+cross-section) instead of its real edge. View `field_edge_side` in
+`--lod-shots` reproduces it on `walkable_test_01`. Two causes, both fixed:
+
+1. **Hollow interior open to the road (the main look).** Tall ripe crops are
+   generated hollow more than `EDGE_FULL` (48) cubes in from a plot's edge:
+   only the head and a 4-cube collar stand, 18 cubes above the soil, so rays
+   skip the empty mid bricks. A plot's `edge` is measured to the roads,
+   tracks, yards and margins that bound it, but the two **tutorial fields**
+   measured it to their rectangles only, and the farm driveway runs over
+   both rectangles. Along the driveway the visible edge was therefore
+   hollow: from the road you looked under a floating canopy at the soil
+   floor (the reddish furrowed "strip" in the owner's screenshot) and at the
+   inside of the field. The 48-cube rim at the rectangle's own edges was
+   full, which is why only some edges looked wrong. Fix: `Fields::surface`
+   (voxel-walkable-map) measures tutorial edges to the nearer of the
+   rectangle and the same open ground ordinary plots use; the tutorial
+   margin distance is square-cornered like the margin itself. Generator
+   version 18. Test `hollow_crop_interior_is_never_near_open_ground` checks
+   every hollow plot column has field all round it within the full rim.
+2. **LOD rings 1×/4× flicker (all fields at 10–20 m).** `select_lod_near`
+   in `march.wgsl` had both `select()` calls with their arguments swapped
+   (WGSL `select(f, t, cond)` returns `t` when `cond` holds). From ring 0
+   a ray jumped to **4×** at the 1× edge (~10 m), and from 4× inside the
+   ring-2 exit it dropped back to **1×**, so between ~10 and ~15 m the ring
+   alternated 1×/4× per brick step and up to ~20 m it was 4×; ring 1 (2×)
+   was only ever used for one step. Crop walls there were drawn as solid
+   4-cube blocks with 1× stripes, and the pattern moved with the camera.
+   Fix: plain branches matching `lod::select_lod`. GPU test
+   `tests/shader_lod_rings.rs` cuts both WGSL functions out of the real
+   shader, runs them in a compute pass and compares every (ring, distance)
+   pair with the CPU rings.
+
+Not causes (checked): ring 3 boxes and the field proxy start at ≥ 24 m and
+only draw columns whose bricks are already a full stalk wall at the rim
+(hollow canopy columns are not heightfield-safe, so the proxy never covers
+them); `sample_virtual_cell` coverage and side colours match the 1× look once
+the rings are right (`field_edge_road`, `off` vs `--lod-distance 2`).
+
+**Cuts stay correct.** Working a column (`set_cover` / `set_worked`) queues
+its 16 × 16 tile and the 8 around it for `fill_hollow_stalk`, and
+`stamp_budgeted` runs those fills before any stamp, so a cut strip exposes
+full stalks, never the hollow interior. The edits reach the GPU through the
+normal path: `upload_queue.enqueue_dirty` → `ResidentBrickSet::apply_batch_owned`
+recomputes each touched column's `ColumnSkip` (min/max/overhang, so proxy
+safety follows the new stalks) and its tile max, and every re-uploaded
+brick gets a fresh `brick_summary`.
+
 ## Not done here (next steps)
 
 * **Clipmap streaming:** the proxy only needs column max/min + one summary

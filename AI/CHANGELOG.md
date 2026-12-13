@@ -512,3 +512,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Prices (placeholders): seed bags £40–£60, fertilizer bag £35, utility / mower / mid / field tractors £8,500 / £9,200 / £12,000 / £22,000, attachments £1,600–£2,400. The top-left money HUD follows the wallet. Bought tractors keep the current tractor look and park on the shop apron with the attachments.
 - `--ui-screen shop-seeds|shop-tractors|shop-attachments` opens that shop after the map loads, for captures. Barn size and farm envelope are unchanged.
 - Branch: `cursor/shop-buy-screens-0723`
+
+## 2026-12-13 — Field edges no longer show the crop's hollow inside
+
+- Owner report: a field by a road looked like a cut-open cross-section from 10–40 m, "sometimes". Cause 1: the tutorial fields measured their hollow-interior rim to their rectangles, but the driveway crosses both, so the road-side edge was hollow and you saw under the canopy (the reddish "strip"). Tutorial `edge` now also measures to roads / tracks / yards like other plots; generator version 18. Cause 2: swapped `select()` arguments in the shader's `select_lod_near` made rings go 1× → 4× → 1× at 10–20 m instead of 2×. Details: `docs/research/FAR_LOD.md` "Field edges".
+- Tests: `hollow_crop_interior_is_never_near_open_ground` (generator), `voxel-march/tests/shader_lod_rings.rs` (WGSL rings vs CPU rings in a compute pass).
+- `--lod-shots` views `field_edge_side`, `field_edge_face`, `field_edge_road`, `field_edge_rise` (game README).
+- Branch: `claude/field-edge-fix`

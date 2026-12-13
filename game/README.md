@@ -89,7 +89,11 @@ logged once as `settings not saved`). All runs below end on their own.
 | Settings tab screenshot | `voxel_game --frames 60 --width 1280 --height 720 --ui-screen settings-lod --capture lod.ppm` |
 
 Tour views (offsets from spawn): `eye_north`, `eye_west` (standing), `rise_25m`
-(25 m up, NW), `aerial_70m` (70 m up, 20 m south). Configs: `off`, `boxes`,
+(25 m up, NW), `aerial_70m` (70 m up, 20 m south), and four views of the
+tutorial hay field beside the driveway for field-edge checks: `field_edge_side`
+(low, along the road), `field_edge_face` (facing the road-side edge),
+`field_edge_road` (south edge 12–15 m away, the 2× ring) and `field_edge_rise`
+(6 m up). Configs: `off`, `boxes`,
 `proxy`, `both`, `tint`. On software Vulkan (lavapipe, Linux CI) a full tour
 takes ~5 min with `--test-map`; frame times are only comparable within one
 run. Captures are PPM; convert with any image tool.
