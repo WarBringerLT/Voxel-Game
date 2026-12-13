@@ -218,8 +218,9 @@ impl Palette {
 
     /// Plants the player walks through (movement ignores them; they still
     /// render and are cuttable).
-    fn flora(&self) -> [u16; 23] {
+    fn flora(&self) -> [u16; 24] {
         [
+            52,
             self.scrub,
             self.vine,
             self.flower_red,

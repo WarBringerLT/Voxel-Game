@@ -31,6 +31,7 @@ mod renderer;
 mod shadow;
 mod skip;
 mod upload;
+mod work;
 
 pub use camera::{CameraSnapshot, MarchView};
 pub use cpu_trace::{
@@ -57,3 +58,4 @@ pub use upload::{
     batch_bricks_near, batch_residency_delta, drain_upload_batch, mix3_page,
     nearest_brick_positions, page_hash, required_device_limits, upload_channel,
 };
+pub use work::{LIVE_CAP, SPAWN_CAP, WorkParticle, WorkPool};

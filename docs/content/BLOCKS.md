@@ -68,8 +68,9 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 49 | flower_yellow | `#E8C43A` | S C G P | 40 | 1 | Wildflower bloom |
 | 50 | flower_white | `#F4F0E4` | S C G P | 40 | 1 | Wildflower bloom / pale center |
 | 51 | crop_sunflower_center | `#5A3418` | S C G P | 50 | 4 | Sunflower seed disk |
+| 52 | field_residue | `#C4B15A` | — | 40 | 0 | Crop residue slab (walk-through; height from the residue amount) |
 
-IDs 52–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
+IDs 53–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
 
 ## Material guidance
 

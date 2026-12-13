@@ -83,6 +83,7 @@ Options:
   --regen-map          Regenerate the farm instead of loading the stored one
                        (saves/cache/; rebuilt automatically when stale)
   --test-map           Build only a small landmarks region (fast; not stored)
+  --mow-field          After the window loads, mow every growing hay column
   --play-shots <DIR>   Scripted tour after loading (spawn, tractor, cab, chase,
                        map); writes PPM shots to DIR, then exits
   --tractor-shots <DIR>  Park each new tractor and write PPM shots to DIR,
@@ -261,6 +262,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             }
             "--test-map" => {
                 crate::loading::TEST_MAP.store(true, std::sync::atomic::Ordering::Relaxed)
+            }
+            "--mow-field" => {
+                crate::loading::MOW_FIELD.store(true, std::sync::atomic::Ordering::Relaxed);
+                cli.walkable = true;
             }
             "--march-smoke" => cli.march_smoke = true,
             "--shadow" => {

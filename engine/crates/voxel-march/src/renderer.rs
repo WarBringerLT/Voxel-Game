@@ -288,6 +288,12 @@ pub struct MarchRenderer {
     precip: crate::precip::PrecipPass,
     /// Animation clock for clouds and falling particles.
     started: std::time::Instant,
+    /// Residue bytes for the current skip grid (one per cube column).
+    residue_plane: Vec<u8>,
+    residue_plane_dirty: bool,
+    /// F8: draw residue slabs. Off uploads zeros.
+    residue_visible: bool,
+    work: crate::work::WorkPass,
 }
 
 /// Offscreen colour target for reduced-resolution marching.
@@ -605,6 +611,10 @@ impl MarchRenderer {
             weather: SceneWeather::default(),
             precip,
             started: std::time::Instant::now(),
+            residue_plane: Vec::new(),
+            residue_plane_dirty: true,
+            residue_visible: true,
+            work: crate::work::WorkPass::new(device, surface.format),
         }
     }
 
@@ -1057,7 +1067,8 @@ impl MarchRenderer {
             .max_solid_y()
             .unwrap_or(i32::MIN / 2);
         let grid = self.resident.column_grid();
-        let need = grid.gpu_word_count().max(4) as u64;
+        let residue_words = residue_word_count(grid.size_x, grid.size_z);
+        let need = (grid.gpu_word_count() + residue_words).max(4) as u64;
         let mut whole = ranges.is_none();
         if need > self.column_capacity_words {
             self.column_capacity_words = need.next_power_of_two();
@@ -1083,6 +1094,19 @@ impl MarchRenderer {
                     bytemuck::cast_slice(&scratch),
                 );
             }
+        }
+        if whole || self.residue_plane_dirty || rebind {
+            let words = pack_residue_words(
+                &self.residue_plane,
+                grid.size_x,
+                grid.size_z,
+                self.residue_visible,
+            );
+            let offset = grid.gpu_word_count() as u64 * 4;
+            if !words.is_empty() {
+                queue.write_buffer(&self.column_buf, offset, bytemuck::cast_slice(&words));
+            }
+            self.residue_plane_dirty = false;
         }
         if rebind {
             self.precip.rebind(device, &self.column_buf);
@@ -1193,7 +1217,7 @@ impl MarchRenderer {
                     drift(self.weather.wind[0]),
                     drift(self.weather.wind[1]),
                     (t % 3600.0) as f32,
-                    0.0,
+                    if self.residue_visible { 1.0 } else { 0.0 },
                 ]
             },
             world_max_y: self.world_max_y,
@@ -1281,6 +1305,67 @@ impl MarchRenderer {
     pub fn resident(&self) -> &ResidentBricks {
         &self.resident
     }
+
+    /// Skip-grid origin and size in bricks, for building the residue plane.
+    pub fn column_grid_dims(&self) -> (i32, i32, u32, u32) {
+        let g = self.resident.column_grid();
+        (g.origin_bx, g.origin_bz, g.size_x, g.size_z)
+    }
+
+    /// Upload residue bytes (one per cube column of the current grid).
+    pub fn set_residue_plane(&mut self, plane: Vec<u8>, visible: bool) {
+        if self.residue_visible != visible {
+            self.residue_visible = visible;
+            self.residue_plane_dirty = true;
+        }
+        if self.residue_plane != plane {
+            self.residue_plane = plane;
+            self.residue_plane_dirty = true;
+        }
+    }
+
+    /// Draw field-work particles against the march depth.
+    pub fn draw_work_particles(
+        &self,
+        target: &mut RenderTarget<'_>,
+        camera: CameraSnapshot,
+        particles: &[crate::work::WorkParticle],
+    ) {
+        if particles.is_empty() {
+            return;
+        }
+        let Some(depth) = self.depth_view() else {
+            return;
+        };
+        let size = self.scene_size(target.width, target.height);
+        let color: &wgpu::TextureView = match &self.scene {
+            Some(scene) => &scene.view,
+            None => target.view,
+        };
+        self.work
+            .draw(target, camera, color, depth, size, self.fov_y, particles);
+    }
+}
+
+fn residue_word_count(size_x: u32, size_z: u32) -> usize {
+    let cols = size_x as usize * 8 * size_z as usize * 8;
+    cols.div_ceil(4)
+}
+
+fn pack_residue_words(plane: &[u8], size_x: u32, size_z: u32, visible: bool) -> Vec<i32> {
+    let n = residue_word_count(size_x, size_z);
+    let mut words = vec![0i32; n];
+    if !visible {
+        return words;
+    }
+    let cols = size_x as usize * 8 * size_z as usize * 8;
+    for (i, &byte) in plane.iter().enumerate().take(cols) {
+        let b = byte as u32;
+        let w = i / 4;
+        let shift = (i & 3) * 8;
+        words[w] |= (b << shift) as i32;
+    }
+    words
 }
 
 impl<S> Renderer<S> for MarchRenderer

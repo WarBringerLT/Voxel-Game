@@ -61,10 +61,14 @@ At load, every growing tile inside a numbered plot gets a **stock sowing** whose
 `fields.bin` sits in the save folder beside `clock.json` (`profile::save_dir()`), written with the clock (every 60 real seconds of play and when play ends; never on test runs). Binary, little-endian, because it holds per-column covers:
 
 ```
-"VXFS"  u16 version = 1
+"VXFS"  u16 version = 2
 u32 sowings; each: u8 crop, u8 stock, f32 factor, f64 sown_elapsed_days, f64 sown_calendar_day
 u32 tiles;   each: i32 tile_x, i32 tile_z, u32 sowing (1-based, 0 = none),
-             u16 len, len bytes of run-length pairs (count 1–255, meta byte) for the 256 columns
+             u16 len, len bytes of run-length pairs (count 1–255, meta byte) for the 256 columns,
+             then (version 2) u16 len and run-length pairs of the residue byte
+             (kind in bits 0–3: 0 none, 1 grass, 2 hay, 3 straw; amount in bits 4–5)
+
+Version-1 files still load: covers and sowings as before, residue all zero. Continue restamps residue from the loaded bytes.
 ```
 
 Only tiles changed since the map scan are written (tools, sowing, emergence). The column meta byte is the in-memory one: crop (bits 0–2), cover (bits 3–5), fertilized (bit 6), rows along X (bit 7). Continue scans the stock map, re-creates the stock sowings, applies the save (worked covers are stamped back on the loading screen, sowings restored), then evaluates growth for the saved clock. New Game ignores the file (overwritten at the next save). A truncated or foreign file is rejected whole and logged.
