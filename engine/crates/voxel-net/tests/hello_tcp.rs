@@ -45,6 +45,21 @@ impl Drop for ChildServer {
 fn spawn_server(server_dir: &PathBuf) -> Child {
     let mut last_err = None;
     for bin in ["python3", "python"] {
+        // A Microsoft Store alias spawns fine but is not an interpreter;
+        // probe with --version so we fall through to the next candidate.
+        let probe = Command::new(bin)
+            .args(["--version"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !matches!(probe, Ok(ref status) if status.success()) {
+            let err = match probe {
+                Ok(_) => std::io::Error::other("interpreter probe failed"),
+                Err(err) => err,
+            };
+            last_err = Some((bin, err));
+            continue;
+        }
         match Command::new(bin)
             .current_dir(server_dir)
             .env("PYTHONUNBUFFERED", "1")
