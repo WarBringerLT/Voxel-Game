@@ -380,9 +380,11 @@ fn sample_virtual_cell(slot: i32, hdr: BrickHeader, base: vec3<i32>, voxel: vec3
             let index = u32(pick.x) + u32(pick.z) * 8u + u32(pick.y) * 64u;
             let bid = cell_id(slot, index);
             // Field crops are thin stems on a pitch grid, so a layer is
-            // always sparse; they still stand (as a canopy cell, see
-            // `march_brick`) or a growing field reads as bare soil with green
-            // specks between the fine ring and the far proxy.
+            // always sparse; they still stand or a growing field reads as
+            // bare soil with green specks between the fine ring and the far
+            // proxy. The hit box stays the tight stem AABB (`cell_bounds`),
+            // so stems keep their real width and look the same on both
+            // sides of the ring edge (a widened 4× box read as fat blocks).
             if (bid != 0u && (count >= need || is_crop_block(bid))) {
                 return vec4<f32>(vec3<f32>(base + pick), f32(bid));
             }
@@ -563,15 +565,6 @@ fn march_brick(
                 let tight = cell_bounds(hdr, base, voxel, scale, i32(sample.y));
                 bmin = vec3<f32>(base) + tight.lo;
                 bsize = tight.hi - tight.lo;
-                if (scale >= 4 && is_crop_block(u32(sample.w))) {
-                    // Crop canopy: fill the cell's footprint so stems spaced a
-                    // few cubes apart read as one stand, like the far proxy
-                    // (`seen` coverage) instead of 1-cube flickering specks.
-                    bmin.x = f32(voxel.x);
-                    bmin.z = f32(voxel.z);
-                    bsize.x = f32(scale);
-                    bsize.z = f32(scale);
-                }
             }
             var entry = box_hit(origin, dir, bmin, bsize);
             if (entry.w > -0.5) {
