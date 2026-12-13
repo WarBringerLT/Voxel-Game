@@ -512,3 +512,12 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Prices (placeholders): seed bags £40–£60, fertilizer bag £35, utility / mower / mid / field tractors £8,500 / £9,200 / £12,000 / £22,000, attachments £1,600–£2,400. The top-left money HUD follows the wallet. Bought tractors keep the current tractor look and park on the shop apron with the attachments.
 - `--ui-screen shop-seeds|shop-tractors|shop-attachments` opens that shop after the map loads, for captures. Barn size and farm envelope are unchanged.
 - Branch: `cursor/shop-buy-screens-0723`
+
+## 2026-12-13 — Game clock and day / night light
+
+- New crate `engine/crates/voxel-time`: `GameClock` with a 36-day calendar (12 months × 3 days, years from 2026), one game day = 40 real minutes (05:00–21:00 over 25 min, night over 15 min, split exactly at the boundaries), seasons, monotonic `game_days_elapsed`, set / add helpers, `time_scale` / `paused` (not saved), serde. `sun_position` puts the sun on a fixed summer arc at 52° N, on the horizon at 05:00 / 21:00, peak 61° at 13:00. Contract for later work (growth, weather, F8 dev menu): `docs/architecture/GAME_TIME.md`. D42.
+- Game: the clock lives in the play session, advances each sim step with real dt (not under the pause menu; no speeds depend on it), and is saved per save as `clock.json` beside the wallet (every 60 s and when play ends). New Game starts on 1 Jun 2026 08:00; Continue loads the save.
+- Day / night: `game/src/daylight.rs` keys the marcher light rig on sun elevation. The 24° row is the old golden-hour rig (about 18:10). Warm sunrise and sunset, a dark-blue moonlit night with a dim moon key. The shader fades direct light and shadow rays at the horizon.
+- HUD: time and `1 Jun 2026 · Summer` top right. Launch args `--time HH:MM`, `--date YYYY-MM-DD`, `--time-scale X` (never saved; shot tours freeze the clock unless `--time-scale` is given).
+- Checked on software Vulkan with `--test-map` captures at 05:30, 08:00, 12:00, 18:10, 19:30, 21:00, 21:40 and 02:00 (full farm cache was stale, and regenerating it ran out of memory on the shared runner). **Not yet seen on the 3060 PC.**
+- Branch: `claude/game-clock`

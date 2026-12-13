@@ -330,6 +330,11 @@ impl Loading {
 
     /// Advances one tick; returns the world once it is built **and** resident
     /// on the GPU.
+    /// New Game or Continue.
+    pub fn action(&self) -> MenuAction {
+        self.action
+    }
+
     pub fn poll(&mut self) -> Option<Loaded> {
         self.ticks += 1;
         if self.ready.is_none() {

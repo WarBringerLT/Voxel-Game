@@ -368,6 +368,26 @@ pub fn draw_identity(ui: &mut UiDraw, screen: (u32, u32), name: &str, money: &st
     ui.text(false, 15.0 * k, x + 12.0 * k, y + 28.0 * k, money, AMBER);
 }
 
+/// Top-right game clock: big time over "1 Jun 2026 · Summer". `night`
+/// tints the time cool so dusk reads at a glance.
+pub fn draw_clock(ui: &mut UiDraw, screen: (u32, u32), time: &str, date: &str, night: bool) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let pad = 12.0 * k;
+    let date_size = 14.0 * k;
+    let time_size = 22.0 * k;
+    let w = (ui.text_width(false, date_size, date))
+        .max(ui.text_width(true, time_size, time))
+        .max(150.0 * k)
+        + pad * 2.0;
+    let h = 58.0 * k;
+    let x = screen.0 as f32 - 18.0 * k - w;
+    let y = 14.0 * k;
+    ui.rect(x, y, w, h, PANEL);
+    let ink = if night { [0.72, 0.80, 1.0, 1.0] } else { AMBER };
+    ui.text(true, time_size, x + pad, y + 4.0 * k, time, ink);
+    ui.text(false, date_size, x + pad, y + 34.0 * k, date, INK);
+}
+
 /// Top-of-screen compass. Marks are gear the farm already has.
 pub fn draw_compass(
     ui: &mut UiDraw,

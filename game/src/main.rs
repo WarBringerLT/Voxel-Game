@@ -8,6 +8,8 @@
 //! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
 //! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
+mod clock;
+mod daylight;
 mod drive;
 mod field_hud;
 mod hud;
@@ -106,6 +108,12 @@ Options:
   --lod-views <LIST>   Only these tour views: eye_north,eye_west,rise_25m,aerial_70m
   --lod-configs <LIST> Only these tour configs: off,boxes,proxy,both,tint
                        Settings overrides above are never saved.
+  --time <HH:MM>       Start the game clock at this time of day (05:00 sunrise,
+                       21:00 sunset)
+  --date <YYYY-MM-DD>  Start on this date (year 2026+, month 1-12, day 1-3)
+  --time-scale <X>     Clock speed multiplier (0 freezes; test only). Shot
+                       tours freeze the clock unless this is given.
+                       Clock overrides are never saved (nor is settings.json).
   --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments for captures
   -h, --help           Print this help
 
@@ -154,6 +162,8 @@ struct Cli {
     ui_screen: UiScreen,
     /// Launch-argument settings overrides (never saved).
     overrides: crate::settings::SettingsOverrides,
+    /// `--time` / `--date` / `--time-scale` (never saved).
+    clock: crate::clock::ClockArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -190,6 +200,7 @@ impl Default for Cli {
             debris_smoke: false,
             ui_screen: UiScreen::Default,
             overrides: crate::settings::SettingsOverrides::default(),
+            clock: crate::clock::ClockArgs::default(),
         }
     }
 }
@@ -321,6 +332,20 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = crate::lod_shots::LOD_SHOTS.set(dir);
                 cli.walkable = true;
+            }
+            "--time" => {
+                let v = args.next().ok_or("--time needs HH:MM")?;
+                cli.clock.time =
+                    Some(voxel_time::parse_time(&v).map_err(|e| format!("--time: {e}"))?);
+            }
+            "--date" => {
+                let v = args.next().ok_or("--date needs YYYY-MM-DD")?;
+                cli.clock.date =
+                    Some(voxel_time::parse_date(&v).map_err(|e| format!("--date: {e}"))?);
+            }
+            "--time-scale" => {
+                let v = args.next().ok_or("--time-scale needs a number")?;
+                cli.clock.scale = Some(crate::clock::ClockArgs::parse_scale(&v)?);
             }
             "--ui-screen" => {
                 let value = args.next().ok_or(
@@ -502,9 +527,27 @@ fn run(cli: Cli) -> ExitCode {
     let testing = crate::lod_shots::LOD_SHOTS.get().is_some()
         || crate::lod_shots::camera_override().is_some()
         || crate::tractor_shots::TRACTOR_SHOTS.get().is_some();
-    if !cli.overrides.is_empty() || testing {
+    if !cli.overrides.is_empty() || !cli.clock.is_empty() || testing {
         crate::settings::NO_SAVE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    // The game clock follows the same rule, and unattended runs never
+    // write `clock.json` either. Shot tours freeze it so a slow software
+    // adapter does not drift the light between shots.
+    let shot_tour = testing
+        || crate::shots::PLAY_SHOTS.get().is_some()
+        || !matches!(cli.ui_screen, UiScreen::Default);
+    if !cli.clock.is_empty()
+        || testing
+        || shot_tour
+        || cli.frames.is_some()
+        || cli.seconds.is_some()
+    {
+        crate::clock::NO_SAVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if shot_tour {
+        crate::clock::FREEZE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _ = crate::clock::ARGS.set(cli.clock);
     if !cli.overrides.is_empty() {
         let _ = crate::settings::OVERRIDES.set(cli.overrides.clone());
     }
@@ -1105,6 +1148,28 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Command, String> {
         parse_args(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn clock_args_parse() {
+        let Command::Run(cli) = parse(&[
+            "--time",
+            "19:30",
+            "--date",
+            "2027-03-2",
+            "--time-scale",
+            "60",
+        ])
+        .unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(cli.clock.time, Some((19, 30)));
+        assert_eq!(cli.clock.date, Some((2027, 3, 2)));
+        assert_eq!(cli.clock.scale, Some(60.0));
+        assert!(parse(&["--time", "25:00"]).is_err());
+        assert!(parse(&["--date", "2026-06-04"]).is_err());
+        assert!(parse(&["--time-scale", "-2"]).is_err());
+        assert!(parse(&["--time"]).is_err());
     }
 
     #[test]

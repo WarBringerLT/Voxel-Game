@@ -9,5 +9,6 @@
 | [DATA.md](DATA.md) | IDs, encodings |
 | [PHYSICS.md](PHYSICS.md) | Debris, piles, vehicles |
 | [REPO_LAYOUT.md](REPO_LAYOUT.md) | Tree + lanes |
+| [GAME_TIME.md](GAME_TIME.md) | Game clock: 36-day calendar, 40-min days (25 day / 15 night), seasons, sun, day / night light |
 
 MP: [../multiplayer/](../multiplayer/).

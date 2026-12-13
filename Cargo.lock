@@ -2021,6 +2021,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-time"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "voxel-upload"
 version = "0.1.0"
 dependencies = [
@@ -2087,6 +2095,7 @@ dependencies = [
  "voxel-march",
  "voxel-perf-hud",
  "voxel-player",
+ "voxel-time",
  "voxel-vehicle",
  "voxel-walkable-map",
  "voxel_engine",

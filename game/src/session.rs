@@ -63,6 +63,8 @@ struct PlaySnapshot {
     shop: crate::shop::ShopUi,
     field: Option<crate::field_hud::FieldHud>,
     compass: Vec<crate::field_hud::CompassMark>,
+    /// Game clock this tick (lighting + HUD date / time).
+    clock: voxel_time::GameClock,
 }
 
 impl MarchView for SessionSnapshot {
@@ -103,6 +105,19 @@ struct WalkablePlay {
     nickname: String,
     money_pence: i64,
     shop: crate::shop::ShopUi,
+    /// The save's game clock (`docs/architecture/GAME_TIME.md`). Advanced
+    /// once per sim step with real dt while the pause menu is closed.
+    /// Systems that need game time read it here each tick.
+    clock: voxel_time::GameClock,
+    /// Real seconds since `clock.json` was last written.
+    clock_save_timer: f32,
+}
+
+impl Drop for WalkablePlay {
+    /// Leaving play (Main Menu, quit) writes the clock.
+    fn drop(&mut self) {
+        crate::clock::save(&self.clock);
+    }
 }
 
 struct BootSim {
@@ -162,6 +177,7 @@ impl Simulation for BootSim {
                     .filter(|action| action.enters_play());
             }
             SessionMode::Loading(loading) => {
+                let action = loading.action();
                 if let Some(loaded) = loading.poll() {
                     log::info!("Loading done → play");
                     let mut pause = PauseState::default();
@@ -196,6 +212,8 @@ impl Simulation for BootSim {
                         nickname: crate::profile::nickname(),
                         money_pence: crate::profile::money_pence(),
                         shop: crate::shop::ShopUi::default(),
+                        clock: crate::clock::load_for(action),
+                        clock_save_timer: 0.0,
                     }));
                 }
             }
@@ -298,6 +316,15 @@ impl Simulation for BootSim {
                     }
                 }
                 if !play.pause.open {
+                    // Game time runs with the world (not under the pause
+                    // menu). It only moves the calendar and the sun; no
+                    // speed below depends on it.
+                    play.clock.advance(step.dt as f64);
+                    play.clock_save_timer += step.dt;
+                    if play.clock_save_timer >= crate::clock::AUTOSAVE_REAL_SECONDS {
+                        play.clock_save_timer = 0.0;
+                        crate::clock::save(&play.clock);
+                    }
                     if let Ok(size) = self.surface_size.lock() {
                         play.shop.surface = *size;
                     }
@@ -551,6 +578,7 @@ impl Simulation for BootSim {
                             &implements,
                         )
                     },
+                    clock: play.clock,
                 }))
             }
         }
@@ -624,6 +652,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 play.beacon_phase,
             );
             self.walkable.set_vehicles(instances);
+            self.walkable
+                .set_lighting(crate::daylight::lighting_for(&play.clock));
             self.walkable.render(frame);
 
             let screen = (frame.target.width, frame.target.height);
@@ -666,6 +696,14 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
                 }
                 crate::hud::draw_identity(&mut self.ui, screen, &play.nickname, &play.money);
+                let (time, date) = crate::clock::hud_lines(play.clock.date());
+                crate::hud::draw_clock(
+                    &mut self.ui,
+                    screen,
+                    &time,
+                    &date,
+                    !play.clock.is_daylight(),
+                );
                 if play.settings.show_compass {
                     crate::hud::draw_compass(&mut self.ui, screen, play.camera.yaw, &play.compass);
                 }
@@ -881,6 +919,7 @@ mod tests {
             },
             field: None,
             compass: Vec::new(),
+            clock: voxel_time::GameClock::default(),
         }));
         assert_eq!(snap.march_camera(), CameraSnapshot::TEST_OVER_SLAB);
     }

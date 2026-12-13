@@ -254,6 +254,12 @@ impl MarchOverlayRenderer {
     /// Catalog tractor meshes are uploaded with the starter tractor.
     pub fn ensure_shot_tractors(&mut self, _device: &wgpu::Device) {}
 
+    /// Day / night light rig for the marcher and the vehicle pass (see
+    /// `daylight`).
+    pub fn set_lighting(&mut self, lighting: voxel_march::SceneLighting) {
+        self.march.set_lighting(lighting);
+    }
+
     /// Live graphics knobs from the settings menu. Defaults keep the shipped look.
     pub fn apply_settings(&mut self, settings: &crate::settings::GameSettings) {
         self.march.set_fov_degrees(settings.fov);

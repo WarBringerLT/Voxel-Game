@@ -1485,11 +1485,14 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let pos = origin + dir * tr.t;
     let sun = sun_dir();
     let ndl = max(dot(surf.n_shade, sun), 0.0);
+    // Key light at or below the horizon (the game clock keeps it above, as
+    // sun or moon): no direct light and no grazing shadow rays.
+    let above = smoothstep(0.0, 0.03, sun.y);
     var vis = 0.0;
-    if (ndl > 0.0) {
+    if (ndl > 0.0 && above > 0.0) {
         vis = sun_visibility(pos, n, sun, tr.t, shadow_scale);
     }
-    let direct = frame.sun_color.xyz * ndl * vis;
+    let direct = frame.sun_color.xyz * ndl * vis * above;
     let amb = ambient(surf.n_shade) * surf.ao;
     return surf.albedo * (direct * mix(0.85, 1.0, surf.ao) + amb);
 }

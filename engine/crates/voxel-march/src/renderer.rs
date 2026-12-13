@@ -144,10 +144,16 @@ impl FarLod {
 /// (the shader works in linear HDR and tonemaps; the swapchain is sRGB).
 ///
 /// Defaults follow `docs/art/ART_DIRECTION.md`: low warm key with long
-/// shadows, warm horizon haze, cool-blue sky fill.
+/// shadows, warm horizon haze, cool-blue sky fill. The game replaces the
+/// rig every frame from its clock (`game/src/daylight.rs`, see
+/// `docs/architecture/GAME_TIME.md`); the default equals its 24° sun row.
+///
+/// `sun_dir` / `sun_color` are the one directional **key** light: the sun by
+/// day, a dim moon at night. Keep `sun_dir.y > 0`; the shader drops direct
+/// light (and shadow rays) as the key reaches the horizon.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SceneLighting {
-    /// Unit-ish vector **toward** the sun (cube space, +Y up).
+    /// Unit-ish vector **toward** the key light (cube space, +Y up).
     pub sun_dir: Vec3,
     /// Direct sun radiance (intensity baked in).
     pub sun_color: Vec3,
