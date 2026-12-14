@@ -647,7 +647,7 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `voxel-perf-hud`: `HostSampler` gains `pause()`/`resume()` - the 250 ms CPU/RAM/NVML thread skips sampling while paused and re-baselines CPU deltas on resume. `PerfOverlay::set_enabled` drives it (`toggle` delegates too); `new()` unchanged (enabled + sampling) so `headless_panel.rs` still passes. New GPU-gated test `tests/sampler_gate.rs`.
 - `game/src/overlay.rs`: `begin_profile_frame` reads `overlay_enabled` once per frame, pushes it into the voxel-prof gate, calls `profiler.reset()` on the off->on edge, skips `end_frame` when hidden, and passes `in_play && visible` to `GpuTimer::begin` (readback drain still runs every frame so in-flight frames flush). `end_profile_frame` returns early when hidden, before `gpu_mark(GpuUi)` + `timer.end()`.
 - Docs: `docs/architecture/PERFORMANCE.md` WP-E12 documents the visibility-gated contract. Behavior notes: `lod_shots` benchmarks (`show_overlay = false`) now exclude profiler overhead; `--no-overlay` = start hidden AND not collecting.
-- Branch `perf/f3-gated-collection`, commit `ecdddbe`. Verified: workspace `cargo fmt --check` / `clippy -D warnings` / `test` all green, `python -m unittest discover -s tools/voxelize` (46 OK), `python -m unittest` from `server/` (36 OK, 1 skipped).
+- Branch `perf/f3-gated-collection`, commit `ecdddbe`. Verified: workspace `cargo fmt --check` / `clippy -D warnings` / `test` all green, `python -m unittest discover -s tools/voxelize` (46 OK), `python -m unittest` from `server/` (36 OK, 1 skipped). **Merged via PR #101** (`53570f`, 2026-12-14).
 
 ## 2026-12-13 - hello_tcp test fix + WP-CH pause (b99cdb1)
 
