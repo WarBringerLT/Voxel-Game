@@ -4,7 +4,7 @@
 **Handoff brief for agents:** [../AI/STAGE1_ASTAR_HANDOFF.md](../AI/STAGE1_ASTAR_HANDOFF.md).  
 **Roadmap:** [ROADMAP.md](ROADMAP.md). **Packages:** [WORK_PACKAGES.md](WORK_PACKAGES.md) WP-E*, WP-S01, WP-C01–C02, WP-U01.
 
-Stage 1 builds the **Rust + wgpu** cube engine far enough that Stage 2 can implement **A★** (lawnmower → bunker silo) without rewriting foundation.
+Stage 1 builds the **Rust + wgpu** cube engine far enough that Stage 2 can implement **A★** (mow → collect → sell) without rewriting foundation.
 
 ---
 
@@ -33,7 +33,7 @@ This is intentionally **earlier** than LOD/cascades/debris/`homestead_01`/E11. D
 
 ## Non-goals (Stage 1)
 
-- Full A★ economy (£3000, shop, leases) — Stage 2  
+- Full A★ economy (sell economy, shop, leases) — Stage 2 *(was "£3000"; amended 2026-12-14 — [gameplay/STORY_AND_PROGRESSION.md](gameplay/STORY_AND_PROGRESSION.md))*  
 - Plot purchase / full map `M` polish — Stage 3  
 - Fertilize / lime / ferment / multi-crop — Stage 5+  
 - Multiplayer join as exit requirement (N* may parallel)  
@@ -97,7 +97,7 @@ Streaming: Stage 1 may keep a **warm window** around campus; stub S01 hysteresis
 
 Once E11 + U01 + C02 pass, gameplay lane implements FARMING_SIM_LOOP:
 
-G01 spawn → G02 cut leave-world → G03 piles/liters → G04 silo fill + £3000 → G05 collector stub → G06 acceptance → U03 delta saves.
+G01 spawn → G02 cut leave-world → G03 piles/liters → G04 silo fill + sell economy → G05 collector stub → G06 acceptance → U03 delta saves.
 
 Physics P01–P03 and vehicles V01 parallel as documented.
 

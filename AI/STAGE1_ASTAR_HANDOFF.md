@@ -1,5 +1,11 @@
 # Stage 1 → A★ handoff pack
 
+> **Amended 2026-12-14:** the A★ reward changed — the one-shot **£3000** is replaced by
+> the **sell economy** (per litre + £250 first-delivery bonus) and the starter is a
+> **tractor + mower head**, not a free lawnmower. Current contract:
+> [docs/gameplay/STORY_AND_PROGRESSION.md](../docs/gameplay/STORY_AND_PROGRESSION.md).
+> £3000 mentions below are historical.
+
 **Audience:** coding agents starting implementation after Stage 0 docs.  
 **Status:** Docs gate cleared on `main` (PRs #1, #2, #4 merged). This pack is the **operating brief** — not a license to invent new locks.
 

@@ -25,15 +25,16 @@ Swept capsule vs solids; no tunneling. Eye height realistic relative to tractor 
 
 ## Vehicles
 
-### Lawnmower (Stage 2 starter — LOCKED)
+### Starter tractor + mower head (Stage 2 starter — LOCKED, amended 2026-12-14)
 
-- Free, low-tier, **slow**, drivable from New Game.
-- Cut volume under deck; batch `CutQuery` per tick; surplus → piles or into **tank liters**.
+- Grandpa's free **starter tractor** + **front mower head** (was: free lawnmower); see
+  [../gameplay/STORY_AND_PROGRESSION.md](../gameplay/STORY_AND_PROGRESSION.md).
+- Cut volume under the mower head; batch `CutQuery` per tick; surplus → piles or into **tank liters**.
 - Capacity UI: **liters primary** (kg optional via Settings).
 
 ### Rake / collector attachment (Stage 2–3)
 
-- Hitch/attach to lawnmower (or successor); **cuts + collects** into shared/extended capacity.
+- Hitch/attach to the starter tractor; **cuts + collects** into shared/extended capacity.
 - Dump interaction targets the **bunker silo** (flat concrete horizontal silo).
 
 ### Later machines (Stage 3+)
