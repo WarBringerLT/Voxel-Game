@@ -11,7 +11,7 @@
 |---|---|
 | [architecture/](architecture/) | Engine, perf, streaming, worlds, physics, layout |
 | [ux/](ux/) | Menus, map UI, saves, settings |
-| [gameplay/](gameplay/) | A★ loop, plots, shops/upgrades |
+| [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades |
 | [content/](content/) | Blocks / palette |
 | [art/](art/) | Art direction + reference stills |
 | [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto) |

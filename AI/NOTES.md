@@ -32,7 +32,7 @@ Short, high-signal. Prefer linking docs over essays — long memory lives in `US
 
 - Capacity UI = **liters** first.
 - Bunker silo = flat concrete **horizontal** silo.
-- Field objective ≥80% dumped → **£3000 once**; visual fill is a **separate** meter.
+- Field objective ≥80% dumped → ~~£3000 once~~ — **amended 2026-12-14: sell economy** (per litre + £250 first-delivery bonus); see `docs/gameplay/STORY_AND_PROGRESSION.md`. Visual fill is a separate meter.
 - Lease early → buy later; placeholders in CONCEPT_LEAD §3B until balance pass.
 - Stage 2: any grass liters to silo count toward objective (provenance later).
 

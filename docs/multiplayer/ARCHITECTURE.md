@@ -4,7 +4,7 @@
 
 ## Goals
 
-- Coop A★ loop with shared piles / bunker silo / lawnmowers.  
+- Coop A★ loop with shared piles / silo-depot / tractors + implements; **shared wallet + shared quest state** ([../gameplay/STORY_AND_PROGRESSION.md](../gameplay/STORY_AND_PROGRESSION.md)).  
 - Parallel agent lanes: Python server, Rust net client, engine.  
 - SP = same sim with local host, no sockets.
 

@@ -640,7 +640,6 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Docs: WP-CH lane row + legend in `docs/WORK_PACKAGES.md`; CHARACTERS.md P0-P2 checkboxes ticked except the debug-preview-screen item (crate-side `CharacterPreview` done, screen wiring is P3+) and owner visual review.
 - Verified: `cargo fmt --check`, `cargo clippy -p voxel-character --all-targets -- -D warnings`, `cargo test -p voxel-character` all green. Not wired into `game/` yet (P3+).
 
-
 ## 2026-12-14 - F3 timing collection gated on overlay visibility
 
 - Owner request: stop computing timers/timings while the F3 perf window is hidden; resume when it renders. Owner decisions: the lag-spike log (`perf_spikes.log`) follows visibility too; ~1 s table fill-in after opening F3 is accepted.
@@ -649,3 +648,22 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `game/src/overlay.rs`: `begin_profile_frame` reads `overlay_enabled` once per frame, pushes it into the voxel-prof gate, calls `profiler.reset()` on the off->on edge, skips `end_frame` when hidden, and passes `in_play && visible` to `GpuTimer::begin` (readback drain still runs every frame so in-flight frames flush). `end_profile_frame` returns early when hidden, before `gpu_mark(GpuUi)` + `timer.end()`.
 - Docs: `docs/architecture/PERFORMANCE.md` WP-E12 documents the visibility-gated contract. Behavior notes: `lod_shots` benchmarks (`show_overlay = false`) now exclude profiler overhead; `--no-overlay` = start hidden AND not collecting.
 - Branch `perf/f3-gated-collection`, commit `ecdddbe`. Verified: workspace `cargo fmt --check` / `clippy -D warnings` / `test` all green, `python -m unittest discover -s tools/voxelize` (46 OK), `python -m unittest` from `server/` (36 OK, 1 skipped).
+
+## 2026-12-13 - hello_tcp test fix + WP-CH pause (b99cdb1)
+
+- oxel-net hello_tcp.rs: probe each Python candidate with `--version` before spawning. The Microsoft Store `python3` stub spawns "successfully" but isn't an interpreter, which broke the fallback to real `python`. 8/8 hello_tcp tests pass; full workspace suite green at b99cdb1 (branch `feat/wp-ch-player-characters`).
+- WP-CH paused by owner mid-P3 (context restart to 128k). Subagent B's only output: 8-line uncommitted diff (`game/Cargo.toml` voxel-character dep + `PlaySnapshot` character fields in `game/src/session.rs`; incomplete, `CharacterBody` undefined). Resume with a fresh subagent; full state in PROGRESS.md + AI/HANDOFF.md (incl. the codebase-memory index briefing).
+
+## 2026-12-14 - Player characters P3+P4 complete, PR #99
+
+- P3 (`8932a58`): first-person body. `game/src/character.rs` (`CharacterBody` sim state + `pose()`); `MarchOverlayRenderer` draws the body after vehicles (head hidden, on foot only); pose driven by player velocity + camera yaw/pitch; meshes uploaded on demand at the first play frame (cached per id).
+- P4 (`3c9df27`): `game/src/character_select.rs` select screen between New Game and loading (4×2 grid, arrows/WASD/Enter/Esc/mouse, rotating preview of all 8 designs via `CharacterPreview`); `profile.json` gains `character_id` (serde default 1); save `meta.json` `player_summary` gains `character` + `docs/ux/SAVES.md` contract update.
+- 14 new tests (character 4, select 7, profile 3); fmt / clippy / full workspace suite green (orchestrator-verified). PR #99 opened with an owner visual sign-off checklist.
+- Owner in-game feedback on the PR build: (1) first-person body sits behind the camera — looking down shows "a block of shoulders" / spine when walking backwards; needs a forward torso/eye offset so the chest is visible; (2) select-screen character previews don't render properly. Fix subagent running (`ses_d8d347fb6ffeAvkAcczFp8F7QD`), two commits expected. Full state: PROGRESS.md.
+
+## 2026-12-14 - Story & progression docs (WP-D02, branch docs/story-progression)
+
+- New contract docs/gameplay/STORY_AND_PROGRESSION.md (owner-approved 2026-12-14): grandpa-handover story; alpha welcome modal; auto-advancing quest HUD (shared coop state); chapters 0-2 scripted (grass grind -> full wheat cycle) + open-ended sandbox endgame; per-field ledgers; **sell economy** (per litre + £250 first-delivery bonus) replaces the one-shot £3000; FS-style lease (20% upfront + 1.5%/game-day); ~0.2 ha starter fields (enlarge + regenerate); combine harvester (UI name 'harvester'); realistic fuel (30/40-min tank, £/L, rebalance flag); grass regrowth (~2 game days, winter-dormant, until ploughed); FS-style sleep/'wait until ripe'; workers = much later (keep sim player-agnostic).
+- Reconciled locked docs: VISION (A★ fantasy amended, rows 8/12 amended + new row 21, opens), FARMING_SIM_LOOP (A★ flow + sell economy section + deferred-systems note + stage map), ROADMAP (spine/stage 2/stage 5), SHOPS_AND_UPGRADES (lease model + harvester row + fuel note), gameplay + docs README indexes, AI/DECISIONS (D12 amended, D46/D47 added, D20/D21 proposals updated), AI/USER_REQUIREMENTS (owner-voice section + locked checklist rows 12/21).
+- Grounded in the build: shop catalog prices (game/src/shop.rs), tractor catalog + fuel sim (oxel-vehicle::tractors), towed plough/drill/sprayer + tutorial attachments already implemented (docs/gameplay/IMPLEMENTS.md), crop calendar (ssets/crops.toml: wheat sow Sep/Oct or Mar -> ripe Jul/Aug, 4 stages; hay ley first cut 2 months).
+- Note: PR #99 merged to main **without** the two owner-feedback fixes (374f144 chest tip, 04879c7 select-preview depth clear); they live on origin/feat/wp-ch-player-characters and need a follow-up PR. Owner to decide.

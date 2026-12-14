@@ -20,10 +20,28 @@
 - **UI language: English** for now.
 - **Player scale: realistic.**
 - Multi-threaded from day one; **NVIDIA GPU** from day one with **rich graphics settings**.
-- **A★ intro:** spawn at **house + grass field**, free **low-tier lawnmower**, **rake/collector** attachment with **liter** capacity, dump at **bunker silo**.
-- Silo objective: **visual fill**; at **≥80%** of the **field objective** dumped → **one-shot £3000**; **lease** gear early, **buy** later (FS-like).
+- **A★ intro:** spawn at **house + grass field**, free **low-tier lawnmower**, **rake/collector** attachment with **liter** capacity, dump at **bunker silo**. *(Amended 2026-12-14: starter **tractor + mower head**, grass collector + trailer, **sell per litre** — see "Story & economy decisions" below.)*
+- Silo objective: **visual fill**; at **≥80%** of the **field objective** dumped → **one-shot £3000**; **lease** gear early, **buy** later (FS-like). *(Amended 2026-12-14: one-shot replaced by the **sell economy** + £250 first-delivery bonus.)*
 - Broader **FS 25/26**-style field pipeline is a long-term goal, but **stage scope stays a lean A★ loop first**: harvest → piles → collect → sell/credit → unlock machines.
 - **Mass-cut surplus** stays mainly as **ground piles** (FS-style), not inventory-primary.
+
+## Story & economy decisions (owner, 2026-12-14)
+
+Canonical contract: [`docs/gameplay/STORY_AND_PROGRESSION.md`](../docs/gameplay/STORY_AND_PROGRESSION.md). Owner's calls:
+
+- **Reward model = sell economy.** Grass/wheat sell **per litre** at the depot; the one-shot £3000 is dropped; keep a one-time **first-delivery bonus** (default £250).
+- **Starter fields enlarged to ~0.2 ha** (the documented 0.15–0.4 ha beginner tier) — the current ~148 m² test-farm fields are stand-ins; map regeneration needed.
+- **Leasable starter harvester** (~£12k buy / ~£2.4k lease upfront) — "own or rent" kept.
+- **FS-style lease:** ~20% of buy price upfront + ~1.5%/game-day, returnable anytime.
+- **Quest chain** (owner's words, honoured): alpha welcome dialog ("in development / ALPHA testing") with OK → get in tractor + attach mower head from barn → mow grandpa's first field (free plot) → mow second owned field (95% = complete) → return attachment → lease grass collector + grass trailer → collect grass, empty into trailer until full → haul to silo/depot, **sell for money** → repeat → rent trailer, buy full trailer of wheat seeds → lease/buy plough, plough both fields (**independent per-field progress**) → sow with seed drill → fertilize 2nd field (buy solid fertilizer, drive trailer near field, refill fertilizer sprayer from trailer) → wait for growth → harvester with 5 m cutter (spins at front, own storage, nozzle/straw to open/close and dump into trailer — "all like farming simulator") → harvest and sell.
+- **Endgame = open-ended sandbox** with loose guidance (buy bigger plots, own as many as you can; business/farm/harvest management). No hard win.
+- **Grandpa = ambient NPC** near the house; no forced interaction. Quests progress **automatically in a quest HUD** and dismiss on completion, loading the next.
+- **Fuel realistic:** full tank ≈ **40 min** runtime on a good tractor, **≈ 30 min** on the free starter tractor; fuel tank capacity + fuel efficiency upgrades affect burn.
+- **Grass regrows:** mowing doesn't destroy roots — regrows after a couple of days, except in winter; re-growable until ploughed/harrowed for the next crop.
+- **Time-skip** works like Farming Simulator (sleep / fast-forward).
+- **Multiplayer = joint coop:** shared quest-progression state + shared wallet; any coop player can contribute and complete quests.
+- **Harvester naming:** real machine names — the wheat machine is a **harvester** (combine); "cultivator" stays a tillage tool.
+- Exact fertilizer/seed amounts: **owner will tweak later** — placeholders acceptable.
 
 ## Art look (**LOCKED** — owner refs 2026-12-11)
 
@@ -91,7 +109,7 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 | 9 | Map **`homestead_01` only** (Stage 2) |
 | 10 | Shadows **cascades** default |
 | 11 | MP ≤4, host-auth, Python **:43933**, no auth |
-| 12 | Silo visual fill; **£3000 once** at **≥80%** field objective |
+| 12 | Silo/depot visual fill; **sell economy** (per litre) + £250 first-delivery bonus (amended 2026-12-14; was £3000 once at ≥80%) |
 | 13 | Net **TCP only** |
 | 14 | Envelope **1280×1280 m** default |
 | 15 | Lease early → buy later (document now) |
@@ -100,6 +118,7 @@ Canonical analysis: [`docs/art/ART_DIRECTION.md`](../docs/art/ART_DIRECTION.md).
 | 18 | Plots: size × rectangularity; tiers ~10/15/4–5/3; no fences; shed rules |
 | 19 | Vehicle + attachment stores + mechanic; config-only upgrades |
 | 20 | Layout ref map-v1; hills; collection hubs; map-art cleanliness |
+| 21 | Story & progression: quest chain, sell economy, lease 20%+1.5%/day, ~0.2 ha starter fields, combine harvester, realistic fuel, shared coop quest state — `docs/gameplay/STORY_AND_PROGRESSION.md` |
 
 ## Still open (owner must confirm lead proposals)
 
@@ -108,8 +127,8 @@ See [CONCEPT_LEAD.md](CONCEPT_LEAD.md) §Proposed locks + art/plot open question
 1. Exact plot polygons / POI coords (use `docs/art/MAP_IMAGE_GEN_PROMPT.md`).  
 2. Stage 2 field: green scrub vs early gold wheat carpet.  
 3. Sunflower vs canola Stage 5 ID; trees as props vs world voxels.  
-4. Keep silo visual fill after £3000 vs reset (lead default: **keep**).  
-5. Lease fee / £/m² placeholder balance pass.  
+4. ~~Keep silo visual fill after £3000 vs reset~~ — moot 2026-12-14 (sell economy keeps the fill).  
+5. Lease fee / £/m² placeholder balance pass (lease **model** locked 2026-12-14: 20% + 1.5%/day; numbers still placeholders).  
 6. Trespass-cut on unowned plots (docs default: allow cut, no ownership).
 
 ---

@@ -20,7 +20,7 @@ Same process: wgpu/NVIDIA init, threads, settings, profile username load → Mai
 
 | Entry | Action |
 |---|---|
-| **New Game** | `homestead_01` → slot → in-game (house, field, lawnmower, bunker silo) |
+| **New Game** | `homestead_01` → slot → in-game (house, fields, starter tractor, silo/depot) |
 | **Continue** | Newest valid save |
 | **Load Save** | Slot browser |
 | **Multiplayer** | Username gate → Host / Join ([../multiplayer/UX.md](../multiplayer/UX.md)) |

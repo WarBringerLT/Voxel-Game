@@ -15,9 +15,23 @@
 
 ## Next
 
-1. **WP-CH player characters:** crate P0–P2 done on branch
-   `feat/wp-ch-player-characters` (`engine/crates/voxel-character`); next
-   P3+ = game integration (select UI, persistence, first-person body).
+1. **Story & progression docs (WP-D02, branch `docs/story-progression`):**
+   `docs/gameplay/STORY_AND_PROGRESSION.md` written + locked docs reconciled
+   (VISION rows 8/12/21, FARMING_SIM_LOOP sell economy, ROADMAP, SHOPS lease model,
+   DECISIONS D12/D46/D47, USER_REQUIREMENTS). Owner-approved 2026-12-14. **Not pushed.**
+   Next: owner review → implementation WPs (quest engine, lease, selling, harvester,
+   sleep/time-skip, grass regrowth, fuel cost, enlarged starter fields).
+1. **WP-CH player characters (P0–P4 + owner fixes complete, PR #99 updated,
+   awaiting owner visual re-verify):**
+   branch `feat/wp-ch-player-characters` — crate (7b37e5c, 5371c28, b99cdb1)
+   + P3 first-person body (8932a58) + P4 select screen & persistence
+   (3c9df27) + owner-feedback fixes: chest tip (374f144) + select-screen
+   depth clear (04879c7). PR #99 updated 2026-12-14; fmt/clippy/workspace
+   suite green (orchestrator-verified). Owner to re-verify in-game: looking
+   down shows the chest (standing / walking / backwards), feet stay planted,
+   select-screen previews render fully while rotating; `CHEST_TIP = 0.45`
+   is the tunable. Next: subagent C (P5 accessories + P6 polish) awaits
+   owner go-ahead. Full state: PROGRESS.md.
 1. FPS drops: streaming hitches optimised 2026-12-13; owner to re-check the F3 table. Known next: column-grid re-lay when driving into new ground (re-sends the whole grid + residue, `ColumnSkipGrid::ensure_contains`); world pass 23 ms at 2560×1369.
 1. On the owner PC: first New Game (generate + store) and second (cache load) times; FPS while running / driving (no restream hitch expected); try Render Scale 75 %; drive the tractor round the farm (collisions, slopes, fuel); `voxel_game --play-shots shots/` for a quick visual check.
 1. Re-verify 3060 farm FPS after #60/#61.  
@@ -29,7 +43,8 @@
 | Agent / human | WP | Notes |
 |---|---|---|
 | OpenCode session `qwen4` | F3 gated collection | branch `perf/f3-gated-collection` — **PR #101** (`ecdddbe` + memory): timing collection (prof markers, GPU stamps, sampler, spike log) gated on F3 visibility; full suite green; owner in-game check pending |
-| OpenCode session `qwen4` | WP-CH01..04 (crate P0–P2) | branch `feat/wp-ch-player-characters` — **Merged** via PR #99 (`140386b`): crate + P3 first-person body + P4 select screen; fix round was owner-tested |
+| OpenCode session `qwen4` | WP-D02 story & progression docs | **Merged** via PR #100 (`94af3a9`): `docs/gameplay/STORY_AND_PROGRESSION.md` + locked-doc reconciliation (owner-approved 2026-12-14) |
+| OpenCode session `qwen4` | WP-CH01..04 (P0–P4) | **Merged** via PR #99 (`140386b`); owner-feedback fixes (374f144 chest tip, 04879c7 select-preview depth clear) live on origin/feat/wp-ch-player-characters — follow-up PR pending owner decision |
 | Cloud agent `0723` | VG-67 shop buying screens | branch `cursor/shop-buy-screens-0723` — buy catalogs at the three roadside shops; confirm spends the wallet |
 | Cloud agent `5287` | VG-63 more tractor models | branch `cursor/more-tractor-models-5287` — utility, mower and field tractors in the current look; front and rear hitch points; map, barn and shops untouched |
 | Cloud agent `0eaa` | VG-50 marcher skip wins | **Merged** #60 (`97eff82`) — up-facing heightfield early, off-map jump, far macro-AO skip |
@@ -67,6 +82,39 @@
 | Cloud agent `8464` | CI | **Merged** `b87f2b4` |
 | _(PR #12)_ | D27 unique usernames | **Merged** `a534597` |
 | Cloud agent `7095` | WP-I01 | **Merged** #23 (`004907f`) |
+
+## Index briefing (pass verbatim to WP-CH subagents)
+
+Use the codebase-memory index for structural exploration instead of reading
+whole files. Call via `execute` in Code Mode. Project ID:
+`D-Programming-Voxel-Game` (pass this exact string as `project`). The index
+is git-watched (5s poll) — it auto-refreshes after edits/commits.
+
+- `tools["codebase-memory"].search_graph({ project, name_pattern: "^Name$", label: "Class" })`
+  — find a symbol's qualified name, file, line range WITHOUT reading the file.
+- `tools["codebase-memory"].get_file_outline({ project, file_path })` — cheap
+  declaration map of big files (session.rs, menu.rs ~1,100 lines each;
+  overlay.rs ~700). Navigate with this instead of full reads.
+- `tools["codebase-memory"].get_code_snippet({ project, qualified_name, source_mode: "auto" })`
+  — auto-outlines 200+ line containers; `source_mode: "full"` + `start_line`/
+  `max_lines` only when the body is truly needed. Never full-read a 30KB+
+  file when a snippet answers the question.
+- `tools["codebase-memory"].trace_path({ project, function_name, direction: "inbound"|"outbound", depth })`
+  — who calls what; map New Game → play flow instead of grepping call sites.
+- `tools["codebase-memory"].search_code({ project, pattern, mode: "compact" })`
+  — literal text (strings, comments, JSON keys) with graph ranking. Use grep
+  only for non-code files (docs, wgsl, json).
+
+Caveats: the graph has no edges for stdlib/wgpu method calls (receiver types
+unresolved — `unwrap_or`, `lock`, `create_shader_module` show as unresolved;
+normal). Verify call semantics with `get_code_snippet` on the caller. Don't
+re-read files already in context; a targeted snippet beats a re-read.
+
+P3 starting points: `trace_path` on `MarchOverlayRenderer.render` (outbound)
+for the draw pipeline order; snippets for `MarchOverlayRenderer.new`/`render`.
+P4: `get_file_outline` on `game/src/menu.rs`; snippets for `MenuSim.activate`,
+`MenuSim.request_play`, `MenuRenderer.render`; `search_code` for
+`profile.json` / `meta.json` / `player_summary`.
 
 ## Do not
 
