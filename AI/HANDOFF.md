@@ -15,9 +15,14 @@
 
 ## Next
 
-1. **WP-CH player characters:** crate P0–P2 done on branch
-   `feat/wp-ch-player-characters` (`engine/crates/voxel-character`); next
-   P3+ = game integration (select UI, persistence, first-person body).
+1. **WP-CH player characters (P0–P4 complete, PR #99, fix round running):**
+   branch `feat/wp-ch-player-characters` — crate (7b37e5c, 5371c28, b99cdb1)
+   + P3 first-person body (8932a58) + P4 select screen & persistence
+   (3c9df27). PR #99 opened 2026-12-14 with the owner visual sign-off
+   checklist. Owner in-game feedback: body/camera offset (looking down shows
+   shoulders/spine, not chest) + select-screen previews don't render — fix
+   subagent running (`ses_d8d347fb6ffeAvkAcczFp8F7QD`). Full state:
+   PROGRESS.md.
 1. FPS drops: streaming hitches optimised 2026-12-13; owner to re-check the F3 table. Known next: column-grid re-lay when driving into new ground (re-sends the whole grid + residue, `ColumnSkipGrid::ensure_contains`); world pass 23 ms at 2560×1369.
 1. On the owner PC: first New Game (generate + store) and second (cache load) times; FPS while running / driving (no restream hitch expected); try Render Scale 75 %; drive the tractor round the farm (collisions, slopes, fuel); `voxel_game --play-shots shots/` for a quick visual check.
 1. Re-verify 3060 farm FPS after #60/#61.  
@@ -28,7 +33,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| OpenCode session `qwen4` | WP-CH01..04 (crate P0–P2) | branch `feat/wp-ch-player-characters` — **crate committed**: `engine/crates/voxel-character` (rig, pose, drawer, 8 designs, preview); fmt/clippy/test green. Game integration (P3+) pending |
+| OpenCode session `qwen4` | WP-CH01..04 (P0–P4) | branch `feat/wp-ch-player-characters` — crate + first-person body + select screen committed; **PR #99** opened 2026-12-14; owner visual feedback (body/camera offset, select-preview rendering) → fix subagent running |
 | Cloud agent `0723` | VG-67 shop buying screens | branch `cursor/shop-buy-screens-0723` — buy catalogs at the three roadside shops; confirm spends the wallet |
 | Cloud agent `5287` | VG-63 more tractor models | branch `cursor/more-tractor-models-5287` — utility, mower and field tractors in the current look; front and rear hitch points; map, barn and shops untouched |
 | Cloud agent `0eaa` | VG-50 marcher skip wins | **Merged** #60 (`97eff82`) — up-facing heightfield early, off-map jump, far macro-AO skip |
@@ -66,6 +71,39 @@
 | Cloud agent `8464` | CI | **Merged** `b87f2b4` |
 | _(PR #12)_ | D27 unique usernames | **Merged** `a534597` |
 | Cloud agent `7095` | WP-I01 | **Merged** #23 (`004907f`) |
+
+## Index briefing (pass verbatim to WP-CH subagents)
+
+Use the codebase-memory index for structural exploration instead of reading
+whole files. Call via `execute` in Code Mode. Project ID:
+`D-Programming-Voxel-Game` (pass this exact string as `project`). The index
+is git-watched (5s poll) — it auto-refreshes after edits/commits.
+
+- `tools["codebase-memory"].search_graph({ project, name_pattern: "^Name$", label: "Class" })`
+  — find a symbol's qualified name, file, line range WITHOUT reading the file.
+- `tools["codebase-memory"].get_file_outline({ project, file_path })` — cheap
+  declaration map of big files (session.rs, menu.rs ~1,100 lines each;
+  overlay.rs ~700). Navigate with this instead of full reads.
+- `tools["codebase-memory"].get_code_snippet({ project, qualified_name, source_mode: "auto" })`
+  — auto-outlines 200+ line containers; `source_mode: "full"` + `start_line`/
+  `max_lines` only when the body is truly needed. Never full-read a 30KB+
+  file when a snippet answers the question.
+- `tools["codebase-memory"].trace_path({ project, function_name, direction: "inbound"|"outbound", depth })`
+  — who calls what; map New Game → play flow instead of grepping call sites.
+- `tools["codebase-memory"].search_code({ project, pattern, mode: "compact" })`
+  — literal text (strings, comments, JSON keys) with graph ranking. Use grep
+  only for non-code files (docs, wgsl, json).
+
+Caveats: the graph has no edges for stdlib/wgpu method calls (receiver types
+unresolved — `unwrap_or`, `lock`, `create_shader_module` show as unresolved;
+normal). Verify call semantics with `get_code_snippet` on the caller. Don't
+re-read files already in context; a targeted snippet beats a re-read.
+
+P3 starting points: `trace_path` on `MarchOverlayRenderer.render` (outbound)
+for the draw pipeline order; snippets for `MarchOverlayRenderer.new`/`render`.
+P4: `get_file_outline` on `game/src/menu.rs`; snippets for `MenuSim.activate`,
+`MenuSim.request_play`, `MenuRenderer.render`; `search_code` for
+`profile.json` / `meta.json` / `player_summary`.
 
 ## Do not
 
