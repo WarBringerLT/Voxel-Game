@@ -639,3 +639,15 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `rig.rs`/`pose.rs`: neck/shoulder/hip anchors; walk phase, swing amplitude, speed lean, idle breathing sway -> per-part `Mat4`. `characters.rs`: `CharacterCatalog::all()` / `def(id)` (static catalog handing out `'static` refs; the plan's `ALL` const can't) - 8 named farmers (4 male + 4 female), heights 64-70, id 1 = default male. `draw.rs` + `shaders/character.wgsl`: instanced, depth-tested vs the marcher, opaque-only. `preview.rs`: grid of all 8 for a later select screen.
 - Docs: WP-CH lane row + legend in `docs/WORK_PACKAGES.md`; CHARACTERS.md P0-P2 checkboxes ticked except the debug-preview-screen item (crate-side `CharacterPreview` done, screen wiring is P3+) and owner visual review.
 - Verified: `cargo fmt --check`, `cargo clippy -p voxel-character --all-targets -- -D warnings`, `cargo test -p voxel-character` all green. Not wired into `game/` yet (P3+).
+
+## 2026-12-13 - hello_tcp test fix + WP-CH pause (b99cdb1)
+
+- oxel-net hello_tcp.rs: probe each Python candidate with `--version` before spawning. The Microsoft Store `python3` stub spawns "successfully" but isn't an interpreter, which broke the fallback to real `python`. 8/8 hello_tcp tests pass; full workspace suite green at b99cdb1 (branch `feat/wp-ch-player-characters`).
+- WP-CH paused by owner mid-P3 (context restart to 128k). Subagent B's only output: 8-line uncommitted diff (`game/Cargo.toml` voxel-character dep + `PlaySnapshot` character fields in `game/src/session.rs`; incomplete, `CharacterBody` undefined). Resume with a fresh subagent; full state in PROGRESS.md + AI/HANDOFF.md (incl. the codebase-memory index briefing).
+
+## 2026-12-14 - Player characters P3+P4 complete, PR #99
+
+- P3 (`8932a58`): first-person body. `game/src/character.rs` (`CharacterBody` sim state + `pose()`); `MarchOverlayRenderer` draws the body after vehicles (head hidden, on foot only); pose driven by player velocity + camera yaw/pitch; meshes uploaded on demand at the first play frame (cached per id).
+- P4 (`3c9df27`): `game/src/character_select.rs` select screen between New Game and loading (4×2 grid, arrows/WASD/Enter/Esc/mouse, rotating preview of all 8 designs via `CharacterPreview`); `profile.json` gains `character_id` (serde default 1); save `meta.json` `player_summary` gains `character` + `docs/ux/SAVES.md` contract update.
+- 14 new tests (character 4, select 7, profile 3); fmt / clippy / full workspace suite green (orchestrator-verified). PR #99 opened with an owner visual sign-off checklist.
+- Owner in-game feedback on the PR build: (1) first-person body sits behind the camera — looking down shows "a block of shoulders" / spine when walking backwards; needs a forward torso/eye offset so the chest is visible; (2) select-screen character previews don't render properly. Fix subagent running (`ses_d8d347fb6ffeAvkAcczFp8F7QD`), two commits expected. Full state: PROGRESS.md.
