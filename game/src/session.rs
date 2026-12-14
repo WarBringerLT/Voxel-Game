@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
+use glam::Vec3;
 use voxel_bricks::BrickMap;
 use voxel_engine::app::{
     self, AppConfig, ExitReason, Frame, Renderer, Simulation, StepContext, SurfaceInfo,
@@ -16,6 +17,7 @@ use voxel_player::PlayerController;
 use voxel_prof::{Gauge, Probe, gauge, scope};
 use voxel_walkable_map::{apply_garage_door, spring_step};
 
+use crate::character::CharacterBody;
 use crate::drive::{VehicleHud, lerp_state};
 use crate::loading::{Loading, LoadingSnapshot};
 use crate::map_ui::{
@@ -63,6 +65,12 @@ struct PlaySnapshot {
     implements: Vec<voxel_vehicle::ImplementState>,
     implement_hud: Option<crate::machinery::ImplementHud>,
     notice: Option<String>,
+    /// The player's character (CHARACTERS.md P3): the first-person body.
+    character: CharacterBody,
+    /// Where the player's feet are (world space) — the body's anchor.
+    player_feet: Vec3,
+    /// Camera yaw/pitch (radians) for the body pose.
+    camera_look: (f32, f32),
     tractor_lamps: bool,
     beacon_phase: f32,
     /// Set while driving: gauges to draw.
@@ -109,6 +117,8 @@ struct WalkablePlay {
     world: BrickMap,
     fields: FieldMap,
     player: PlayerController,
+    /// The player's character (CHARACTERS.md P3): id + walk-cycle state.
+    character: CharacterBody,
     upload_queue: UploadQueue,
     logged_motion: bool,
     spawn: ([f32; 3], f32),
@@ -228,6 +238,7 @@ impl Simulation for BootSim {
                         world: loaded.world,
                         fields: loaded.fields,
                         player: loaded.player,
+                        character: CharacterBody::new(crate::profile::character_id()),
                         upload_queue: UploadQueue::with_default_budget(),
                         logged_motion: false,
                         spawn: loaded.spawn,
@@ -540,6 +551,10 @@ impl Simulation for BootSim {
                         drop(timer);
                         let pose = play.player.camera_pose();
                         let cam = CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch);
+                        // Walk cycle from horizontal speed (CHARACTERS.md P3).
+                        let vel = play.player.velocity();
+                        let speed = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
+                        play.character.advance(speed, step.dt);
                         let f = cam.forward();
                         if play.shop.open.is_some() {
                             // Shop menu owns F / clicks.
@@ -747,6 +762,9 @@ impl Simulation for BootSim {
                         .collect(),
                     implement_hud: play.machinery.implement_hud(),
                     notice: play.machinery.notice.as_ref().map(|n| n.0.clone()),
+                    character: play.character.clone(),
+                    player_feet: Vec3::from(feet),
+                    camera_look: (pose.yaw, pose.pitch),
                     tractor_lamps: play.machinery.tractor.state.engine_on,
                     beacon_phase: play.machinery.tractor.beacon_phase(),
                     vehicle_hud: play
@@ -896,6 +914,26 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 (1 + play.extra_tractors.len() + implements.len()) as u64,
             );
             self.walkable.set_vehicles(instances);
+            // First-person body (CHARACTERS.md P3): on foot only, head
+            // hidden, facing the camera. Feet lerp with the vehicle pass so
+            // the body does not step at high refresh rates.
+            if !play.markers.driving {
+                self.walkable
+                    .set_character(frame.target.device, play.character.id);
+                let mut pose = play.character.pose();
+                let moving = pose.speed > 1.0;
+                // Looking down pitches the torso slightly forward while moving.
+                pose.pitch_lean = if moving {
+                    (-play.camera_look.1).clamp(-0.6, 0.6) * 0.25
+                } else {
+                    0.0
+                };
+                let feet = prev.as_ref().map_or(play.player_feet, |p| {
+                    p.player_feet.lerp(play.player_feet, frame.sim.alpha)
+                });
+                self.walkable
+                    .set_character_pose(feet.to_array(), play.camera_look.0, pose, true);
+            }
             drop(timer);
             let timer = scope(Probe::Lighting);
             self.walkable.set_lighting(crate::weather::lighting(
@@ -1229,6 +1267,9 @@ mod tests {
             implements: Vec::new(),
             implement_hud: None,
             notice: None,
+            character: CharacterBody::new(1),
+            player_feet: Vec3::ZERO,
+            camera_look: (0.0, 0.0),
             tractor_lamps: false,
             beacon_phase: 0.0,
             vehicle_hud: None,

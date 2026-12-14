@@ -2125,6 +2125,7 @@ dependencies = [
  "serde_json",
  "voxel-blocks",
  "voxel-bricks",
+ "voxel-character",
  "voxel-debris",
  "voxel-field",
  "voxel-march",

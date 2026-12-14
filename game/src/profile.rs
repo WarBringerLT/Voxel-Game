@@ -21,6 +21,9 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 struct ProfileFile {
     #[serde(default = "default_name")]
     username: String,
+    /// Selected character (CHARACTERS.md P4); 1 is the default.
+    #[serde(default = "default_character_id")]
+    character_id: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +36,16 @@ fn default_name() -> String {
     "Farmer".into()
 }
 
+fn default_character_id() -> u8 {
+    1
+}
+
 fn profile_path() -> PathBuf {
+    if let Ok(dir) = TEST_DIR.lock()
+        && let Some(dir) = dir.as_ref()
+    {
+        return dir.join("profile.json");
+    }
     settings_path()
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
@@ -98,6 +110,18 @@ pub fn nickname() -> String {
             })
             .unwrap_or_else(default_name),
         Err(_) => default_name(),
+    }
+}
+
+/// Selected character id (CHARACTERS.md P4). Missing file or field means
+/// the default character.
+pub fn character_id() -> u8 {
+    match fs::read_to_string(profile_path()) {
+        Ok(text) => serde_json::from_str::<ProfileFile>(&text)
+            .ok()
+            .map(|p| p.character_id)
+            .unwrap_or_else(default_character_id),
+        Err(_) => default_character_id(),
     }
 }
 

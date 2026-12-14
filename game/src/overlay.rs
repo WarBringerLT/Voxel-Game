@@ -79,6 +79,17 @@ pub fn handle_debug_toggles(
     }
 }
 
+/// One character body to draw this frame.
+struct CharacterPending {
+    /// Feet anchor in world voxels (follows the controller on slopes).
+    feet: [f32; 3],
+    /// Facing yaw (radians); the body turns with the camera.
+    yaw: f32,
+    pose: voxel_character::CharacterPose,
+    /// First person hides the head.
+    hide_head: bool,
+}
+
 /// March pass + vehicles + WP-E12 perf overlay composited on top.
 pub struct MarchOverlayRenderer {
     march: MarchRenderer,
@@ -94,6 +105,14 @@ pub struct MarchOverlayRenderer {
     /// Vehicles to draw this frame (set by the session before `render`).
     pending_vehicles: Vec<voxel_vehicle::VehicleInstance>,
     pending_work: Vec<voxel_march::WorkParticle>,
+    /// First-person body pass (CHARACTERS.md P3): the selected farmer.
+    character: voxel_character::CharacterDrawer,
+    /// Catalog id of the uploaded character (0 = none yet).
+    character_id: u8,
+    character_meshes: Option<voxel_character::CharacterMeshes>,
+    character_rig: Option<voxel_character::CharacterRig>,
+    /// Body to draw this frame (set by the session before `render`).
+    pending_character: Option<CharacterPending>,
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
@@ -158,6 +177,11 @@ impl MarchOverlayRenderer {
             implements,
             pending_vehicles: Vec::new(),
             pending_work: Vec::new(),
+            character: voxel_character::CharacterDrawer::new(surface.device, surface.format),
+            character_id: 0,
+            character_meshes: None,
+            character_rig: None,
+            pending_character: None,
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
             heatmap_enabled,
@@ -318,6 +342,45 @@ impl MarchOverlayRenderer {
         self.pending_vehicles = vehicles;
     }
 
+    /// Uploads the selected character's meshes (CHARACTERS.md P3). Only
+    /// re-uploads when the catalog id changes; called from the session each
+    /// frame, so the check is the guard.
+    pub fn set_character(&mut self, device: &wgpu::Device, id: u8) {
+        if self.character_id == id && self.character_meshes.is_some() {
+            return;
+        }
+        let def = voxel_character::CharacterCatalog::def(id)
+            .or_else(|| voxel_character::CharacterCatalog::def(1))
+            .expect("the default character exists");
+        let started = std::time::Instant::now();
+        let parts = voxel_character::build_parts(def);
+        self.character_meshes = Some(self.character.add_parts(device, &parts));
+        self.character_rig = Some(voxel_character::CharacterRig::from_def(def));
+        self.character_id = def.id;
+        log::info!(
+            "character {} ({}) mesh uploaded in {:.1?}",
+            def.id,
+            def.name,
+            started.elapsed()
+        );
+    }
+
+    /// The body drawn by the next [`Renderer::render`] call.
+    pub fn set_character_pose(
+        &mut self,
+        feet: [f32; 3],
+        yaw: f32,
+        pose: voxel_character::CharacterPose,
+        hide_head: bool,
+    ) {
+        self.pending_character = Some(CharacterPending {
+            feet,
+            yaw,
+            pose,
+            hide_head,
+        });
+    }
+
     pub fn sync_residue_tiles(
         &mut self,
         tiles: &[((i32, i32), [u8; 256])],
@@ -412,6 +475,34 @@ where
         }
         drop(timer);
         self.gpu_mark(frame.target.encoder, Probe::GpuVehicles);
+        // First-person body after the vehicles (CHARACTERS.md P3): same
+        // scene target, same march depth, same lighting as the vehicles.
+        if let Some(pc) = self.pending_character.take()
+            && let (Some(meshes), Some(rig), Some(depth)) = (
+                self.character_meshes.as_ref(),
+                self.character_rig.as_ref(),
+                self.march.depth_view(),
+            )
+        {
+            let size = self
+                .march
+                .scene_size(frame.target.width, frame.target.height);
+            let color = self.march.scene_view().unwrap_or(frame.target.view);
+            let world = glam::Mat4::from_translation(glam::Vec3::from(pc.feet))
+                * glam::Mat4::from_rotation_y(pc.yaw);
+            let instances =
+                voxel_character::character_instances(meshes, world, rig, &pc.pose, pc.hide_head);
+            self.character.draw(
+                &mut frame.target,
+                color,
+                size,
+                depth,
+                camera,
+                self.march.fov_y_radians(),
+                &self.march.lighting(),
+                &instances,
+            );
+        }
         let timer = scope(Probe::Particles);
         self.march
             .draw_work_particles(&mut frame.target, camera, &self.pending_work);

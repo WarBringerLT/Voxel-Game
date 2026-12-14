@@ -133,11 +133,11 @@ and ships an empty list; the straw hat validates the system first.
 - [ ] Owner visual review of the 8 designs (screenshot pass).
 
 ### P3 — first-person body in game
-- [ ] Session holds the selected `CharacterDef` (from profile/save); passes
+- [x] Session holds the selected `CharacterDef` (from profile/save); passes
       it to the overlay.
-- [ ] `MarchOverlayRenderer`: add `CharacterDrawer`; upload the selected
+- [x] `MarchOverlayRenderer`: add `CharacterDrawer`; upload the selected
       character's meshes at session start.
-- [ ] Per frame: build pose from player velocity + camera yaw/pitch; draw
+- [x] Per frame: build pose from player velocity + camera yaw/pitch; draw
       the body after vehicles.
 - [ ] Hide head in first person; verify no clipping looking straight down;
       tune torso/eye offset.
