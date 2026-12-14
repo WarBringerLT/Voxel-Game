@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
+use glam::Vec3;
 use voxel_bricks::BrickMap;
 use voxel_engine::app::{
     self, AppConfig, ExitReason, Frame, Renderer, Simulation, StepContext, SurfaceInfo,
@@ -16,6 +17,10 @@ use voxel_player::PlayerController;
 use voxel_prof::{Gauge, Probe, gauge, scope};
 use voxel_walkable_map::{apply_garage_door, spring_step};
 
+use crate::character::CharacterBody;
+use crate::character_select::{
+    CharacterSelectRenderer, CharacterSelectSim, CharacterSelectSnapshot, SelectResult,
+};
 use crate::drive::{VehicleHud, lerp_state};
 use crate::loading::{Loading, LoadingSnapshot};
 use crate::map_ui::{
@@ -44,6 +49,7 @@ pub(crate) mod dev_menu;
 #[derive(Clone)]
 enum SessionSnapshot {
     Menu(Box<MenuSnapshot>),
+    CharacterSelect(CharacterSelectSnapshot),
     Loading(LoadingSnapshot),
     Walkable(Box<PlaySnapshot>),
 }
@@ -63,6 +69,12 @@ struct PlaySnapshot {
     implements: Vec<voxel_vehicle::ImplementState>,
     implement_hud: Option<crate::machinery::ImplementHud>,
     notice: Option<String>,
+    /// The player's character (CHARACTERS.md P3): the first-person body.
+    character: CharacterBody,
+    /// Where the player's feet are (world space) — the body's anchor.
+    player_feet: Vec3,
+    /// Camera yaw/pitch (radians) for the body pose.
+    camera_look: (f32, f32),
     tractor_lamps: bool,
     beacon_phase: f32,
     /// Set while driving: gauges to draw.
@@ -92,15 +104,16 @@ impl MarchView for SessionSnapshot {
     fn march_camera(&self) -> CameraSnapshot {
         match self {
             SessionSnapshot::Walkable(play) => play.camera,
-            SessionSnapshot::Menu(_) | SessionSnapshot::Loading(_) => {
-                CameraSnapshot::TEST_OVER_SLAB
-            }
+            SessionSnapshot::Menu(_)
+            | SessionSnapshot::CharacterSelect(_)
+            | SessionSnapshot::Loading(_) => CameraSnapshot::TEST_OVER_SLAB,
         }
     }
 }
 
 enum SessionMode {
     Menu(Box<MenuSim>),
+    CharacterSelect(Box<CharacterSelectSim>),
     Loading(Box<Loading>),
     Walkable(Box<WalkablePlay>),
 }
@@ -109,6 +122,8 @@ struct WalkablePlay {
     world: BrickMap,
     fields: FieldMap,
     player: PlayerController,
+    /// The player's character (CHARACTERS.md P3): id + walk-cycle state.
+    character: CharacterBody,
     upload_queue: UploadQueue,
     logged_motion: bool,
     spawn: ([f32; 3], f32),
@@ -174,6 +189,19 @@ struct BootSim {
 
 impl BootSim {
     fn enter_walkable(&mut self, action: MenuAction) {
+        // Character persistence (CHARACTERS.md P4): a new world records the
+        // chosen character in the save meta; Continue restores it.
+        match action {
+            MenuAction::NewGame => {
+                crate::profile::save_meta_character(crate::profile::character_id());
+            }
+            MenuAction::Continue => {
+                if let Some(id) = crate::profile::meta_character() {
+                    crate::profile::save_character_id(id);
+                }
+            }
+            MenuAction::Quit => {}
+        }
         log::info!("Boot session: {action:?} → loading screen (same EventLoop)");
         self.mode = SessionMode::Loading(Box::new(Loading::start(
             action,
@@ -204,6 +232,7 @@ impl Simulation for BootSim {
         self.apply_live_settings(step);
         let mut enter_play = None;
         let mut leave_to_menu = false;
+        let mut select_result = None;
         match &mut self.mode {
             SessionMode::Menu(menu) => {
                 menu.fixed_update(step);
@@ -213,6 +242,10 @@ impl Simulation for BootSim {
                     .ok()
                     .and_then(|mut g| g.take())
                     .filter(|action| action.enters_play());
+            }
+            SessionMode::CharacterSelect(select) => {
+                select.fixed_update(step);
+                select_result = select.take_result();
             }
             SessionMode::Loading(loading) => {
                 if let Some(loaded) = loading.poll() {
@@ -228,6 +261,7 @@ impl Simulation for BootSim {
                         world: loaded.world,
                         fields: loaded.fields,
                         player: loaded.player,
+                        character: CharacterBody::new(crate::profile::character_id()),
                         upload_queue: UploadQueue::with_default_budget(),
                         logged_motion: false,
                         spawn: loaded.spawn,
@@ -540,6 +574,10 @@ impl Simulation for BootSim {
                         drop(timer);
                         let pose = play.player.camera_pose();
                         let cam = CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch);
+                        // Walk cycle from horizontal speed (CHARACTERS.md P3).
+                        let vel = play.player.velocity();
+                        let speed = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
+                        play.character.advance(speed, step.dt);
                         let f = cam.forward();
                         if play.shop.open.is_some() {
                             // Shop menu owns F / clicks.
@@ -696,14 +734,48 @@ impl Simulation for BootSim {
             )));
             step.app.set_cursor_captured(false);
         }
+        match select_result {
+            Some(SelectResult::Confirm(id)) => {
+                // The chosen farmer is persisted before the world loads
+                // (CHARACTERS.md P4); the meta records it for Continue.
+                crate::profile::save_character_id(id);
+                self.enter_walkable(MenuAction::NewGame);
+            }
+            Some(SelectResult::Cancel) => {
+                log::info!("Character select → Main Menu (same EventLoop)");
+                let settings = Arc::clone(&self.settings);
+                self.mode = SessionMode::Menu(Box::new(MenuSim::new(
+                    true,
+                    Arc::clone(&self.play_intent),
+                    Arc::clone(&self.surface_size),
+                    settings,
+                    MenuShot::Main,
+                )));
+                step.app.set_cursor_captured(false);
+            }
+            None => {}
+        }
         if let Some(action) = enter_play {
-            self.enter_walkable(action);
+            if action == MenuAction::NewGame {
+                // New worlds pick a character first (CHARACTERS.md P4).
+                let preselect = crate::profile::character_id();
+                self.mode = SessionMode::CharacterSelect(Box::new(CharacterSelectSim::new(
+                    preselect,
+                    Arc::clone(&self.surface_size),
+                )));
+                step.app.set_cursor_captured(false);
+            } else {
+                self.enter_walkable(action);
+            }
         }
     }
 
     fn snapshot(&self) -> Self::Snapshot {
         match &self.mode {
             SessionMode::Menu(menu) => SessionSnapshot::Menu(Box::new(menu.snapshot())),
+            SessionMode::CharacterSelect(select) => {
+                SessionSnapshot::CharacterSelect(select.snapshot())
+            }
             SessionMode::Loading(loading) => SessionSnapshot::Loading(loading.snapshot()),
             SessionMode::Walkable(play) => {
                 let _t = scope(Probe::Snapshot);
@@ -747,6 +819,9 @@ impl Simulation for BootSim {
                         .collect(),
                     implement_hud: play.machinery.implement_hud(),
                     notice: play.machinery.notice.as_ref().map(|n| n.0.clone()),
+                    character: play.character.clone(),
+                    player_feet: Vec3::from(feet),
+                    camera_look: (pose.yaw, pose.pitch),
                     tractor_lamps: play.machinery.tractor.state.engine_on,
                     beacon_phase: play.machinery.tractor.beacon_phase(),
                     vehicle_hud: play
@@ -817,6 +892,7 @@ impl Simulation for BootSim {
 
 struct BootRenderer {
     menu: MenuRenderer,
+    select: CharacterSelectRenderer,
     walkable: MarchOverlayRenderer,
     map: MapRenderer,
     ui: UiDraw,
@@ -839,6 +915,11 @@ impl Renderer<SessionSnapshot> for BootRenderer {
         }
         let menu_snap = match frame.sim.current.as_ref() {
             SessionSnapshot::Menu(snap) => Some((**snap).clone()),
+            SessionSnapshot::CharacterSelect(snap) => {
+                let snap = snap.clone();
+                self.select.draw_on_frame(frame, &snap);
+                return;
+            }
             SessionSnapshot::Loading(snap) => {
                 let block = snap.text_block(frame.target.width, frame.target.height);
                 self.menu.draw_block_on_frame(frame, &block);
@@ -896,6 +977,26 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 (1 + play.extra_tractors.len() + implements.len()) as u64,
             );
             self.walkable.set_vehicles(instances);
+            // First-person body (CHARACTERS.md P3): on foot only, head
+            // hidden, facing the camera. Feet lerp with the vehicle pass so
+            // the body does not step at high refresh rates.
+            if !play.markers.driving {
+                self.walkable
+                    .set_character(frame.target.device, play.character.id);
+                let mut pose = play.character.pose();
+                let moving = pose.speed > 1.0;
+                // Looking down pitches the torso slightly forward while moving.
+                pose.pitch_lean = if moving {
+                    (-play.camera_look.1).clamp(-0.6, 0.6) * 0.25
+                } else {
+                    0.0
+                };
+                let feet = prev.as_ref().map_or(play.player_feet, |p| {
+                    p.player_feet.lerp(play.player_feet, frame.sim.alpha)
+                });
+                self.walkable
+                    .set_character_pose(feet.to_array(), play.camera_look.0, pose, true);
+            }
             drop(timer);
             let timer = scope(Probe::Lighting);
             self.walkable.set_lighting(crate::weather::lighting(
@@ -1059,6 +1160,7 @@ pub fn run_boot(
 
     let size_for_sim = Arc::clone(&surface_size);
     let size_for_render = Arc::clone(&surface_size);
+    let size_for_select = Arc::clone(&surface_size);
     let play_for_sim = Arc::clone(&play_intent);
     let overlay_for_sim = Arc::clone(&overlay_enabled);
     let heatmap_for_sim = Arc::clone(&heatmap_enabled);
@@ -1119,6 +1221,11 @@ pub fn run_boot(
             );
             let mut boot = BootRenderer {
                 menu: MenuRenderer::new(surface, size_for_render),
+                select: CharacterSelectRenderer::new(
+                    surface.device,
+                    surface.format,
+                    size_for_select,
+                ),
                 walkable: MarchOverlayRenderer::new(
                     surface,
                     upload_rx,
@@ -1229,6 +1336,9 @@ mod tests {
             implements: Vec::new(),
             implement_hud: None,
             notice: None,
+            character: CharacterBody::new(1),
+            player_feet: Vec3::ZERO,
+            camera_look: (0.0, 0.0),
             tractor_lamps: false,
             beacon_phase: 0.0,
             vehicle_hud: None,

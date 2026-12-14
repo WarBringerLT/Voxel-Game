@@ -25,6 +25,7 @@ Slots `slot_01`…`slot_09` + optional autosave.
   "saved_at": "2026-12-11T14:00:00Z",
   "playtime_seconds": 3600,
   "player_summary": {
+    "character": 1,
     "currency": 500,
     "has_lawnmower": true,
     "has_rake_collector": false,
@@ -33,6 +34,11 @@ Slots `slot_01`…`slot_09` + optional autosave.
   }
 }
 ```
+
+`player_summary.character` is the selected character id (CHARACTERS.md P4);
+written on New World, read on Continue. The current build writes only a
+minimal subset (`format_version`, `content_version`, `stock_map_id`,
+`player_summary.character`); every field defaults so partial files parse.
 
 ## Persisted
 

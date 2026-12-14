@@ -8,6 +8,8 @@
 //! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
 //! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
+mod character;
+mod character_select;
 mod clock;
 mod crop_growth;
 mod daylight;

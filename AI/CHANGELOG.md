@@ -624,3 +624,18 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Per tick: 6000 → 4000 adds, removals 4× → 2× adds.
 - A column-grid re-lay no longer uploads the residue plane twice; residue packing is a block copy.
 - Upload timing on lavapipe (900 k brick window) was mixed: fewer ticks over 30 ms, median slightly higher, and re-lay ticks still 50–80 ms. **Not measured on the 3060.**
+
+## 2026-12-13 - Player characters plan (WP-CH, planning only)
+
+- New doc `docs/gameplay/CHARACTERS.md`: contract + phased task list for the player-character harness - first-person voxel body, 4 male + 4 female farmer designs (default char 1), character-select screen at New World, accessory sockets for hats/shoes.
+- Approach: new `voxel-character` crate reusing `voxel-vehicle`'s VoxelModel/build_mesh as a dependency; own rig/pose/instanced drawer (VehicleDrawer pattern) because Articulated is fold-state driven. Character persisted in profile.json + save meta.json (SAVES.md contract change flagged).
+- No code yet; awaiting owner approval. Linked from docs/gameplay/README.md.
+
+
+## 2026-12-13 - Player characters crate (WP-CH01..04, P0-P2)
+
+- New crate `engine/crates/voxel-character`: parametric voxel farmer bodies on a walk-cycle rig, plus an instanced raster drawer that mirrors `voxel_vehicle`'s vehicle pass (same march depth test, same `SceneLighting`, one golden-hour look).
+- `character.rs`: `CharacterDef`/`BodyParams`/`CharacterPalette`/`Sex`/`HairStyle` + `AccessoryDef`/`Socket` (sockets defined, shipped empty). `humanoid.rs` builds 6 `VoxelModel` parts (head/torso/arms/legs, pivot at feet, 1 cube = 1 inch).
+- `rig.rs`/`pose.rs`: neck/shoulder/hip anchors; walk phase, swing amplitude, speed lean, idle breathing sway -> per-part `Mat4`. `characters.rs`: `CharacterCatalog::all()` / `def(id)` (static catalog handing out `'static` refs; the plan's `ALL` const can't) - 8 named farmers (4 male + 4 female), heights 64-70, id 1 = default male. `draw.rs` + `shaders/character.wgsl`: instanced, depth-tested vs the marcher, opaque-only. `preview.rs`: grid of all 8 for a later select screen.
+- Docs: WP-CH lane row + legend in `docs/WORK_PACKAGES.md`; CHARACTERS.md P0-P2 checkboxes ticked except the debug-preview-screen item (crate-side `CharacterPreview` done, screen wiring is P3+) and owner visual review.
+- Verified: `cargo fmt --check`, `cargo clippy -p voxel-character --all-targets -- -D warnings`, `cargo test -p voxel-character` all green. Not wired into `game/` yet (P3+).

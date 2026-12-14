@@ -1933,6 +1933,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-character"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "voxel-march",
+ "voxel-vehicle",
+ "voxel_engine",
+ "wgpu",
+]
+
+[[package]]
 name = "voxel-debris"
 version = "0.1.0"
 dependencies = [
@@ -2113,6 +2125,7 @@ dependencies = [
  "serde_json",
  "voxel-blocks",
  "voxel-bricks",
+ "voxel-character",
  "voxel-debris",
  "voxel-field",
  "voxel-march",
