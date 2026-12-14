@@ -640,6 +640,15 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Docs: WP-CH lane row + legend in `docs/WORK_PACKAGES.md`; CHARACTERS.md P0-P2 checkboxes ticked except the debug-preview-screen item (crate-side `CharacterPreview` done, screen wiring is P3+) and owner visual review.
 - Verified: `cargo fmt --check`, `cargo clippy -p voxel-character --all-targets -- -D warnings`, `cargo test -p voxel-character` all green. Not wired into `game/` yet (P3+).
 
+## 2026-12-14 - F3 timing collection gated on overlay visibility
+
+- Owner request: stop computing timers/timings while the F3 perf window is hidden; resume when it renders. Owner decisions: the lag-spike log (`perf_spikes.log`) follows visibility too; ~1 s table fill-in after opening F3 is accepted.
+- `voxel-prof`: process-wide `RECORDING: AtomicBool` gate (default on) + `set_recording_enabled`/`recording_enabled`. When off, `record`/`scope`/`count`/`gauge` are no-ops and `end_frame` skips its rollup + spike detection. `Scope` is now an enum (`Active`/`NoOp`) so the disabled path avoids `Instant::now()` entirely. New `Profiler::reset()` clears history, spike tallies, and the `CELLS`/`COUNTS`/`LEVELS` statics so a reopened F3 shows no stale pre-hide rows. `set_load_times` left ungated (one-shot).
+- `voxel-perf-hud`: `HostSampler` gains `pause()`/`resume()` - the 250 ms CPU/RAM/NVML thread skips sampling while paused and re-baselines CPU deltas on resume. `PerfOverlay::set_enabled` drives it (`toggle` delegates too); `new()` unchanged (enabled + sampling) so `headless_panel.rs` still passes. New GPU-gated test `tests/sampler_gate.rs`.
+- `game/src/overlay.rs`: `begin_profile_frame` reads `overlay_enabled` once per frame, pushes it into the voxel-prof gate, calls `profiler.reset()` on the off->on edge, skips `end_frame` when hidden, and passes `in_play && visible` to `GpuTimer::begin` (readback drain still runs every frame so in-flight frames flush). `end_profile_frame` returns early when hidden, before `gpu_mark(GpuUi)` + `timer.end()`.
+- Docs: `docs/architecture/PERFORMANCE.md` WP-E12 documents the visibility-gated contract. Behavior notes: `lod_shots` benchmarks (`show_overlay = false`) now exclude profiler overhead; `--no-overlay` = start hidden AND not collecting.
+- Branch `perf/f3-gated-collection`, commit `ecdddbe`. Verified: workspace `cargo fmt --check` / `clippy -D warnings` / `test` all green, `python -m unittest discover -s tools/voxelize` (46 OK), `python -m unittest` from `server/` (36 OK, 1 skipped).
+
 ## 2026-12-13 - hello_tcp test fix + WP-CH pause (b99cdb1)
 
 - oxel-net hello_tcp.rs: probe each Python candidate with `--version` before spawning. The Microsoft Store `python3` stub spawns "successfully" but isn't an interpreter, which broke the fallback to real `python`. 8/8 hello_tcp tests pass; full workspace suite green at b99cdb1 (branch `feat/wp-ch-player-characters`).
@@ -658,4 +667,3 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Reconciled locked docs: VISION (A★ fantasy amended, rows 8/12 amended + new row 21, opens), FARMING_SIM_LOOP (A★ flow + sell economy section + deferred-systems note + stage map), ROADMAP (spine/stage 2/stage 5), SHOPS_AND_UPGRADES (lease model + harvester row + fuel note), gameplay + docs README indexes, AI/DECISIONS (D12 amended, D46/D47 added, D20/D21 proposals updated), AI/USER_REQUIREMENTS (owner-voice section + locked checklist rows 12/21).
 - Grounded in the build: shop catalog prices (game/src/shop.rs), tractor catalog + fuel sim (oxel-vehicle::tractors), towed plough/drill/sprayer + tutorial attachments already implemented (docs/gameplay/IMPLEMENTS.md), crop calendar (ssets/crops.toml: wheat sow Sep/Oct or Mar -> ripe Jul/Aug, 4 stages; hay ley first cut 2 months).
 - Note: PR #99 merged to main **without** the two owner-feedback fixes (374f144 chest tip, 04879c7 select-preview depth clear); they live on origin/feat/wp-ch-player-characters and need a follow-up PR. Owner to decide.
-

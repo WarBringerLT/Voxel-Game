@@ -120,6 +120,9 @@ pub struct MarchOverlayRenderer {
     adapter_name: String,
     log_overlay_once: bool,
     profiler: Profiler,
+    /// Whether timing collection was on last frame (F3 off→on edge clears
+    /// stale pre-hide rows).
+    was_collecting: bool,
     gpu_timer: Option<GpuTimer>,
     /// The F3 timing table (its own vertex buffer, so it cannot overwrite
     /// the panel above it).
@@ -189,6 +192,7 @@ impl MarchOverlayRenderer {
             adapter_name: surface.gpu.adapter_summary().name.clone(),
             log_overlay_once: true,
             profiler: Profiler::new(),
+            was_collecting: true,
             gpu_timer: GpuTimer::new(surface.device, surface.queue),
             table: PanelRenderer::new(surface.device, surface.queue, surface.format),
             table_lines: Vec::new(),
@@ -204,16 +208,28 @@ impl MarchOverlayRenderer {
     }
 
     /// Call first in every frame: closes the previous frame's timings and
-    /// starts this frame's GPU timestamps.
+    /// starts this frame's GPU timestamps. Collection is gated on F3
+    /// visibility: while hidden, `record`/`scope` are no-ops and no GPU
+    /// stamps are written, but the readback ring still drains so in-flight
+    /// frames flush.
     pub fn begin_profile_frame(
         &mut self,
         target: &mut voxel_engine::app::RenderTarget<'_>,
         dt: std::time::Duration,
         in_play: bool,
     ) {
-        self.profiler.end_frame(dt, in_play);
+        let visible = self.overlay_enabled.load(Ordering::Relaxed);
+        if visible && !self.was_collecting {
+            // F3 reopened: drop pre-hide history so the table starts clean.
+            self.profiler.reset();
+        }
+        voxel_prof::set_recording_enabled(visible);
+        self.was_collecting = visible;
+        if visible {
+            self.profiler.end_frame(dt, in_play);
+        }
         if let Some(timer) = &mut self.gpu_timer {
-            timer.begin(target.device, target.encoder, in_play);
+            timer.begin(target.device, target.encoder, in_play && visible);
         }
     }
 
@@ -224,14 +240,16 @@ impl MarchOverlayRenderer {
     }
 
     /// Call after the HUD: finishes the GPU timestamps and draws the timing
-    /// table under the F3 panel, on top of everything else.
+    /// table under the F3 panel, on top of everything else. While hidden,
+    /// skips the GpuUi stamp and resolve entirely (with `active=false` in
+    /// `begin`, `current` is `None`, so both would be no-ops anyway).
     pub fn end_profile_frame(&mut self, target: &mut voxel_engine::app::RenderTarget<'_>) {
+        if !self.overlay_enabled.load(Ordering::Relaxed) {
+            return;
+        }
         self.gpu_mark(target.encoder, Probe::GpuUi);
         if let Some(timer) = &mut self.gpu_timer {
             timer.end(target.encoder);
-        }
-        if !self.overlay_enabled.load(Ordering::Relaxed) {
-            return;
         }
         let _t = scope(Probe::Overlay);
         // Four updates a second: readable, and cheap.

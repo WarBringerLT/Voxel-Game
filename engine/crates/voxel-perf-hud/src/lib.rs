@@ -91,13 +91,21 @@ impl PerfOverlay {
         self.enabled
     }
 
+    /// Shows or hides the overlay. Hiding also pauses the background host
+    /// sampler (no CPU/RAM/NVML work while hidden); showing resumes it.
+    /// Idempotent — the game may call this every frame.
     pub fn set_enabled(&mut self, on: bool) {
+        if on {
+            self.sampler.resume();
+        } else {
+            self.sampler.pause();
+        }
         self.enabled = on;
     }
 
     /// Returns the new enabled state.
     pub fn toggle(&mut self) -> bool {
-        self.enabled = !self.enabled;
+        self.set_enabled(!self.enabled);
         self.enabled
     }
 

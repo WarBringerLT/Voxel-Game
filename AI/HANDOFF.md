@@ -42,8 +42,9 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
-| OpenCode session `qwen4` | WP-D02 story & progression docs | branch `docs/story-progression` — `docs/gameplay/STORY_AND_PROGRESSION.md` + locked-doc reconciliation (owner-approved 2026-12-14); **not pushed** |
-| OpenCode session `qwen4` | WP-CH01..04 (P0–P4) | branch `feat/wp-ch-player-characters` — crate + first-person body + select screen committed; **PR #99** opened 2026-12-14; owner visual feedback (body/camera offset, select-preview rendering) → fix subagent running |
+| OpenCode session `qwen4` | F3 gated collection | branch `perf/f3-gated-collection` — **PR #101** (`ecdddbe` + memory): timing collection (prof markers, GPU stamps, sampler, spike log) gated on F3 visibility; full suite green; owner in-game check pending |
+| OpenCode session `qwen4` | WP-D02 story & progression docs | **Merged** via PR #100 (`94af3a9`): `docs/gameplay/STORY_AND_PROGRESSION.md` + locked-doc reconciliation (owner-approved 2026-12-14) |
+| OpenCode session `qwen4` | WP-CH01..04 (P0–P4) | **Merged** via PR #99 (`140386b`); owner-feedback fixes (374f144 chest tip, 04879c7 select-preview depth clear) live on origin/feat/wp-ch-player-characters — follow-up PR pending owner decision |
 | Cloud agent `0723` | VG-67 shop buying screens | branch `cursor/shop-buy-screens-0723` — buy catalogs at the three roadside shops; confirm spends the wallet |
 | Cloud agent `5287` | VG-63 more tractor models | branch `cursor/more-tractor-models-5287` — utility, mower and field tractors in the current look; front and rear hitch points; map, barn and shops untouched |
 | Cloud agent `0eaa` | VG-50 marcher skip wins | **Merged** #60 (`97eff82`) — up-facing heightfield early, off-map jump, far macro-AO skip |

@@ -82,6 +82,7 @@ impl HostSample {
 pub struct HostSampler {
     shared: Arc<Mutex<HostSample>>,
     stop: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -89,17 +90,33 @@ impl HostSampler {
     pub fn start() -> Self {
         let shared = Arc::new(Mutex::new(HostSample::unavailable()));
         let stop = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(false));
         let shared_thread = Arc::clone(&shared);
         let stop_thread = Arc::clone(&stop);
+        let pause_thread = Arc::clone(&pause);
         let handle = thread::Builder::new()
             .name("voxel-perf-sampler".into())
-            .spawn(move || sampler_loop(shared_thread, stop_thread))
+            .spawn(move || sampler_loop(shared_thread, stop_thread, pause_thread))
             .expect("spawn perf sampler");
         Self {
             shared,
             stop,
+            pause,
             handle: Some(handle),
         }
+    }
+
+    /// Stops sampling until [`HostSampler::resume`]: the loop skips all
+    /// CPU/RAM/NVML work while paused. Idempotent.
+    pub fn pause(&self) {
+        self.pause.store(true, Ordering::Relaxed);
+    }
+
+    /// Resumes sampling. The loop re-baselines its CPU delta bookkeeping, so
+    /// the first post-resume sample covers only the time since resume, not
+    /// the whole paused period. Idempotent.
+    pub fn resume(&self) {
+        self.pause.store(false, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> HostSample {
@@ -119,11 +136,25 @@ impl Drop for HostSampler {
     }
 }
 
-fn sampler_loop(shared: Arc<Mutex<HostSample>>, stop: Arc<AtomicBool>) {
+fn sampler_loop(shared: Arc<Mutex<HostSample>>, stop: Arc<AtomicBool>, pause: Arc<AtomicBool>) {
     let mut cpu = CpuTracker::new();
     // First NVML probe: cheap no-op when the library is absent.
     let mut nvml = gpu_nvml::NvmlHandle::open();
+    let mut paused = false;
     while !stop.load(Ordering::Relaxed) {
+        if pause.load(Ordering::Relaxed) {
+            paused = true;
+            // No sampling while paused; wake often enough to notice resume
+            // or stop quickly.
+            thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        if paused {
+            // Re-baseline so the first post-resume sample is not averaged
+            // over the whole paused period.
+            cpu.rebaseline();
+            paused = false;
+        }
         let sample = take_sample(&mut cpu, &mut nvml);
         if let Ok(mut slot) = shared.lock() {
             *slot = sample;
@@ -201,6 +232,13 @@ impl CpuTracker {
             prev: platform::cpu_snapshot(),
             prev_at: Some(Instant::now()),
         }
+    }
+
+    /// Resets the delta baseline to now. Used after a pause so the first
+    /// sample covers only the time since resume, not the paused period.
+    fn rebaseline(&mut self) {
+        self.prev = platform::cpu_snapshot();
+        self.prev_at = Some(Instant::now());
     }
 
     fn sample(&mut self) -> (MetricValue, MetricValue) {
@@ -485,5 +523,49 @@ mod platform {
         pub fn cpu_snapshot() -> Option<CpuSnapshot> {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The sampler is a real background thread; these are the only timing
+    // waits and they stay around one SAMPLE_INTERVAL each.
+    #[test]
+    fn pause_freezes_snapshots_and_resume_refreshes_them() {
+        let sampler = HostSampler::start();
+        // Let the first sample land (>= 1x SAMPLE_INTERVAL).
+        thread::sleep(SAMPLE_INTERVAL + Duration::from_millis(150));
+        sampler.pause();
+        // Give any in-flight sample time to land, then freeze the clock.
+        thread::sleep(Duration::from_millis(50));
+        let paused_at = sampler.snapshot().taken_at;
+        thread::sleep(SAMPLE_INTERVAL * 3);
+        assert_eq!(
+            sampler.snapshot().taken_at,
+            paused_at,
+            "no new samples while paused"
+        );
+        sampler.resume();
+        thread::sleep(SAMPLE_INTERVAL + Duration::from_millis(150));
+        assert!(
+            sampler.snapshot().taken_at > paused_at,
+            "sampling resumes after resume()"
+        );
+    }
+
+    #[test]
+    fn rebaseline_resets_the_cpu_delta_window() {
+        let mut cpu = CpuTracker::new();
+        let stale = cpu.prev_at.expect("tracker starts with a baseline");
+        thread::sleep(Duration::from_millis(5));
+        cpu.rebaseline();
+        let fresh = cpu.prev_at.expect("rebaseline sets a fresh baseline");
+        assert!(fresh > stale, "baseline moved forward");
+        // The first sample after re-baseline sees a ~0 ms window, so it
+        // reports Na instead of averaging over the whole paused period.
+        let (proc, _) = cpu.sample();
+        assert_eq!(proc, MetricValue::Na);
     }
 }
