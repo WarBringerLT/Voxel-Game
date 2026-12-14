@@ -91,6 +91,15 @@ impl Spikes {
         }
     }
 
+    /// Clears spike tallies and warm-up counters (keeps the log channel).
+    pub(crate) fn reset(&mut self) {
+        self.recent.clear();
+        self.total = 0;
+        self.culprits.clear();
+        self.play_frames = 0;
+        self.play_ms = 0.0;
+    }
+
     pub fn check(&mut self, frame: &FrameRecord, in_play: bool) {
         if !in_play {
             self.play_frames = 0;

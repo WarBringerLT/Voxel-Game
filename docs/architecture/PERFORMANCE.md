@@ -173,6 +173,8 @@ Instrument `primary_steps` in dense gold fields as a named benchmark scene (WP-E
 
 Owner-facing panel (F3, **on by default**; wired in `voxel_game`). This is **WP-E12**; one HUD only — later Stage 1 lines (ray steps, dirty bricks, upload MB) **extend this panel**, they do not invent a second overlay.
 
+**Visibility gating:** timing collection — prof scope markers, GPU timestamp queries, host sampler, lag-spike log (`perf_spikes.log`) — is gated on F3 overlay visibility; F3 remains **on by default**. While hidden: no per-frame scope markers, no GPU stamps, sampler paused, `perf_spikes.log` not written. Opening F3 clears stale pre-hide rows; the table fills in over ~1 s (avg window). `--no-overlay` starts hidden **and** not collecting.
+
 | Crate | Role |
 |---|---|
 | `engine/crates/voxel-perf-hud` | Frame stats, host sampler (CPU/RAM/GPU), WGSL panel |
