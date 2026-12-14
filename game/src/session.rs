@@ -984,13 +984,15 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 self.walkable
                     .set_character(frame.target.device, play.character.id);
                 let mut pose = play.character.pose();
-                let moving = pose.speed > 1.0;
-                // Looking down pitches the torso slightly forward while moving.
-                pose.pitch_lean = if moving {
-                    (-play.camera_look.1).clamp(-0.6, 0.6) * 0.25
-                } else {
-                    0.0
-                };
+                // First-person chest presentation (CHARACTERS.md P3): the eye
+                // sits directly above the body origin, so a level torso only
+                // ever shows the flat top of the shoulders. Tip the torso back
+                // about the hips in proportion to the downward pitch (and
+                // cancel the walk-cycle speed lean, which would otherwise show
+                // the spine) so the chest presents to the view. Torso-only: the
+                // crate applies the lean to the torso/head/arms, legs stay put.
+                pose.pitch_lean =
+                    crate::character::chest_pitch_lean(play.camera_look.1, pose.speed);
                 let feet = prev.as_ref().map_or(play.player_feet, |p| {
                     p.player_feet.lerp(play.player_feet, frame.sim.alpha)
                 });

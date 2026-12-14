@@ -17,6 +17,38 @@ const CADENCE: f32 = 0.055;
 /// Idle breathing rate (radians per second).
 const IDLE_RATE: f32 = 1.7;
 
+/// Torso tip (radians per clamped downward-pitch unit) that presents the
+/// chest to the first-person camera (CHARACTERS.md P3). The eye sits
+/// directly above the body origin, so a level torso only ever shows the
+/// flat top of the shoulders; tipping the torso back about the hips in
+/// proportion to the downward pitch turns the chest up into the view.
+const CHEST_TIP: f32 = 0.45;
+
+/// Downward pitch (radians) at which the chest tip saturates. Pitch is
+/// clamped to ±1.52 by the controller; saturating a little earlier keeps
+/// the tip from growing to an extreme arch at the very bottom of the look.
+const CHEST_TIP_PITCH: f32 = 1.2;
+
+/// Walk-cycle speed lean the crate adds (radians per voxel/second), mirrored
+/// here so [`chest_pitch_lean`] can cancel it — otherwise walking tips the
+/// torso forward and looking down shows the spine instead of the chest.
+const SPEED_LEAN: f32 = 0.0015;
+
+/// Backward torso pitch (radians, negative = chest tips up toward the
+/// first-person camera) for a camera at `look_pitch` moving at `speed`.
+///
+/// The eye sits directly above the body origin, so a level torso only ever
+/// shows the flat top of the shoulders; tipping the torso back about the
+/// hips in proportion to the downward pitch turns the chest up into the
+/// view. The walk-cycle speed lean (forward, from the crate) is cancelled so
+/// the tip is the same standing or walking — otherwise walking shows the
+/// spine. The tip is torso-only (the crate applies `pitch_lean` to the
+/// torso/head/arms), so the legs stay planted on the ground.
+pub fn chest_pitch_lean(look_pitch: f32, speed: f32) -> f32 {
+    let down = (-look_pitch).clamp(0.0, CHEST_TIP_PITCH);
+    -down * CHEST_TIP - speed.max(0.0) * SPEED_LEAN
+}
+
 /// How fast amplitude / speed ease toward their targets (per second).
 const EASE_RATE: f32 = 9.0;
 
@@ -127,5 +159,45 @@ mod tests {
             sprint.advance(WALK_SPEED * 1.6, dt);
         }
         assert!(sprint.pose().swing_amplitude > walk.pose().swing_amplitude);
+    }
+
+    #[test]
+    fn chest_lean_is_zero_when_looking_level() {
+        // Standing and looking level: no tip.
+        assert_eq!(chest_pitch_lean(0.0, 0.0), 0.0);
+        // Walking and looking level: the tip cancels the crate's speed lean,
+        // leaving the net torso lean at zero.
+        let lean = chest_pitch_lean(0.0, WALK_SPEED);
+        assert!((lean + WALK_SPEED * SPEED_LEAN).abs() < 1e-6);
+    }
+
+    #[test]
+    fn chest_lean_tips_back_when_looking_down() {
+        // Looking down tips the torso back (negative = chest up).
+        let down = chest_pitch_lean(-1.0, 0.0);
+        assert!(down < 0.0, "down-look must tip back, got {down}");
+        // Steeper look = more tip, saturating at CHEST_TIP_PITCH.
+        let shallow = chest_pitch_lean(-0.5, 0.0);
+        let steep = chest_pitch_lean(-1.0, 0.0);
+        assert!(steep < shallow, "steeper look tips further back");
+        let sat = chest_pitch_lean(-CHEST_TIP_PITCH - 1.0, 0.0);
+        let at_sat = chest_pitch_lean(-CHEST_TIP_PITCH, 0.0);
+        assert!((sat - at_sat).abs() < 1e-6, "tip saturates");
+        // Looking up never tips (no negative tip from up-look).
+        assert_eq!(chest_pitch_lean(1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn chest_lean_cancels_the_speed_lean() {
+        // The crate adds speed * SPEED_LEAN forward; the tip cancels it so
+        // the net torso lean depends only on the downward pitch.
+        let standing = chest_pitch_lean(-0.8, 0.0);
+        let walking = chest_pitch_lean(-0.8, WALK_SPEED);
+        // Net lean (tip + crate speed lean) is identical standing or walking.
+        let net_standing = standing + 0.0 * SPEED_LEAN;
+        let net_walking = walking + WALK_SPEED * SPEED_LEAN;
+        assert!((net_standing - net_walking).abs() < 1e-6);
+        // And the net is a backward tip proportional to the down-look.
+        assert!((net_standing - (-0.8 * CHEST_TIP)).abs() < 1e-6);
     }
 }

@@ -139,7 +139,7 @@ and ships an empty list; the straw hat validates the system first.
       character's meshes at session start.
 - [x] Per frame: build pose from player velocity + camera yaw/pitch; draw
       the body after vehicles.
-- [ ] Hide head in first person; verify no clipping looking straight down;
+- [x] Hide head in first person; verify no clipping looking straight down;
       tune torso/eye offset.
 - [ ] Walk animation tuning on foot: swing frequency/amplitude vs speed;
       idle sway; optional jump leg-tuck.
