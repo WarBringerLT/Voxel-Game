@@ -15,14 +15,23 @@
 
 ## Next
 
-1. **WP-CH player characters (P0–P4 complete, PR #99, fix round running):**
+1. **Story & progression docs (WP-D02, branch `docs/story-progression`):**
+   `docs/gameplay/STORY_AND_PROGRESSION.md` written + locked docs reconciled
+   (VISION rows 8/12/21, FARMING_SIM_LOOP sell economy, ROADMAP, SHOPS lease model,
+   DECISIONS D12/D46/D47, USER_REQUIREMENTS). Owner-approved 2026-12-14. **Not pushed.**
+   Next: owner review → implementation WPs (quest engine, lease, selling, harvester,
+   sleep/time-skip, grass regrowth, fuel cost, enlarged starter fields).
+1. **WP-CH player characters (P0–P4 + owner fixes complete, PR #99 updated,
+   awaiting owner visual re-verify):**
    branch `feat/wp-ch-player-characters` — crate (7b37e5c, 5371c28, b99cdb1)
    + P3 first-person body (8932a58) + P4 select screen & persistence
-   (3c9df27). PR #99 opened 2026-12-14 with the owner visual sign-off
-   checklist. Owner in-game feedback: body/camera offset (looking down shows
-   shoulders/spine, not chest) + select-screen previews don't render — fix
-   subagent running (`ses_d8d347fb6ffeAvkAcczFp8F7QD`). Full state:
-   PROGRESS.md.
+   (3c9df27) + owner-feedback fixes: chest tip (374f144) + select-screen
+   depth clear (04879c7). PR #99 updated 2026-12-14; fmt/clippy/workspace
+   suite green (orchestrator-verified). Owner to re-verify in-game: looking
+   down shows the chest (standing / walking / backwards), feet stay planted,
+   select-screen previews render fully while rotating; `CHEST_TIP = 0.45`
+   is the tunable. Next: subagent C (P5 accessories + P6 polish) awaits
+   owner go-ahead. Full state: PROGRESS.md.
 1. FPS drops: streaming hitches optimised 2026-12-13; owner to re-check the F3 table. Known next: column-grid re-lay when driving into new ground (re-sends the whole grid + residue, `ColumnSkipGrid::ensure_contains`); world pass 23 ms at 2560×1369.
 1. On the owner PC: first New Game (generate + store) and second (cache load) times; FPS while running / driving (no restream hitch expected); try Render Scale 75 %; drive the tractor round the farm (collisions, slopes, fuel); `voxel_game --play-shots shots/` for a quick visual check.
 1. Re-verify 3060 farm FPS after #60/#61.  
@@ -33,6 +42,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| OpenCode session `qwen4` | WP-D02 story & progression docs | branch `docs/story-progression` — `docs/gameplay/STORY_AND_PROGRESSION.md` + locked-doc reconciliation (owner-approved 2026-12-14); **not pushed** |
 | OpenCode session `qwen4` | WP-CH01..04 (P0–P4) | branch `feat/wp-ch-player-characters` — crate + first-person body + select screen committed; **PR #99** opened 2026-12-14; owner visual feedback (body/camera offset, select-preview rendering) → fix subagent running |
 | Cloud agent `0723` | VG-67 shop buying screens | branch `cursor/shop-buy-screens-0723` — buy catalogs at the three roadside shops; confirm spends the wallet |
 | Cloud agent `5287` | VG-63 more tractor models | branch `cursor/more-tractor-models-5287` — utility, mower and field tractors in the current look; front and rear hitch points; map, barn and shops untouched |

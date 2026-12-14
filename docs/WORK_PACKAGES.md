@@ -275,10 +275,10 @@ P00 (player) ─────────────→ I01
 
 ## Tier 2 — A★ gameplay
 
-### WP-G01 — New Game spawn (house + lawnmower)
-- **Docs:** FARMING_SIM_LOOP, PHYSICS  
+### WP-G01 — New Game spawn (house + starter tractor)
+- **Docs:** FARMING_SIM_LOOP, STORY_AND_PROGRESSION, PHYSICS  
 - **Depends on:** E06, C02, U01  
-- **Done when:** drive free lawnmower on grass
+- **Done when:** drive the starter tractor (grandpa's) + attach the mower head in the barn
 
 ### WP-G02 — Cut leave-world · **Depends on:** G01, E09, P01
 
@@ -286,9 +286,9 @@ P00 (player) ─────────────→ I01
 - **Docs:** PHYSICS, FARMING_SIM_LOOP (liters UI)  
 - **Done when:** piles + capacity liters update
 
-### WP-G04 — Bunker silo dump + visual fill + £3000 objective
-- **Docs:** FARMING_SIM_LOOP (80% field objective → **£3000 once**), WORLD_AND_SAVES  
-- **Done when:** visual fill updates; dump counts toward objective; reward pays once and persists in save  
+### WP-G04 — Depot sell economy + first-delivery bonus
+- **Docs:** FARMING_SIM_LOOP (sell per litre + **£250** once), STORY_AND_PROGRESSION, WORLD_AND_SAVES  
+- **Done when:** dump pays `litres × price/L` into the shared wallet; first-delivery bonus pays once and persists in save; visual fill updates  
 - **Parallel-safe:** after G03
 
 ### WP-G05 — Unlock / lease rake-collector attachment
@@ -297,7 +297,7 @@ P00 (player) ─────────────→ I01
 - **Parallel-safe:** after G04 or parallel with shop UI stub
 
 ### WP-G06 — A★ SP acceptance
-- **Done when:** house→mow→(piles|tank)→silo fill→**£3000 @ ≥80%**→save→continue
+- **Done when:** house→mow→(piles|tank)→trailer→silo fill→**sell per litre + £250 bonus**→save→continue
 
 ### WP-G07 — Plot ownership + purchase
 - **Docs:** PLOTS.md, MAP_UI.md  

@@ -40,7 +40,7 @@ Roads **cut plot boundaries**. **No fence lines.** Palette: `asphalt`, `dirt_tra
 
 ### 1. Vehicle store
 
-- Catalog: lawnmowers → utility → mid tractors (red hero tractor when unlocked).  
+- Catalog: starter → mid → heavy tractors (Classic 65 Open → Titan 4WD 320; red hero tractor when unlocked).  
 - Actions: **Lease** / **Buy** / preview stats.  
 - Spawns purchased/leased vehicles on the asphalt apron pads.
 
@@ -68,15 +68,25 @@ Roads **cut plot boundaries**. **No fence lines.** Palette: `asphalt`, `dirt_tra
 | **Lease** | Upfront + £ / in-game day | Use item; upgrades stripped on return (default) |
 | **Buy** | Full price | Owned; upgrades persist on instance |
 
-Prefer **lease** mid-tier early (post–£3000). Data flag `economy_placeholder`.
+Prefer **lease** mid-tier early (after the first grass sales); **buy** later. Data flag `economy_placeholder`.
+
+**Lease model (LOCKED 2026-12-14):** upfront ≈ **20 % of buy price** + **~1.5 % of buy price per game day**, returnable anytime. Full tables in [STORY_AND_PROGRESSION.md](STORY_AND_PROGRESSION.md) §6.2–6.3.
 
 ### Placeholders
 
 | Item | Lease upfront | / day | Buy |
 |---|---|---|---|
-| Rake/collector | £400 | £25 | £2,200 |
+| Rake/collector | £440 | £33 | £2,200 |
+| Grass trailer | £380 | £28 | £1,900 |
+| Plough | £360 | £27 | £1,800 |
+| Seed drill | £480 | £36 | £2,400 |
+| Fertilizer sprayer | £420 | £32 | £2,100 |
+| Front mower | £320 | £24 | £1,600 |
+| **Starter harvester** (combine) | **~£2,400** | **~£180** | **~£12,000** |
 | Mid mower | £1,200 | £80 | £7,500 |
 | Utility tractor (Stage 4) | £3,500 | £150 | £28,000 |
+
+Fuel is charged at the farm/shops (placeholder **£1.50/L**); a full tank ≈ 30 min runtime on the starter tractor, ≈ 40 min on a good tractor (owner spec — burn rebalance open). See [STORY_AND_PROGRESSION.md](STORY_AND_PROGRESSION.md) §6.6.
 
 ---
 

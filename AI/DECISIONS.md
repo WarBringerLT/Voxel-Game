@@ -15,7 +15,7 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D09 | One stock map `homestead_01` | WORLD_AND_SAVES |
 | D10 | Shadow default = cascaded heightfield/brick-mip | PERFORMANCE, SETTINGS |
 | D11 | MP ≤4, host-auth, Python :43933, no auth | `docs/multiplayer/*` |
-| D12 | Silo visual fill; **£3000 once** at **≥80%** field objective dumped | FARMING_SIM_LOOP, SAVES |
+| D12 | Silo/depot visual fill; **sell economy** (per litre) + one-time first-delivery bonus **£250** (amended 2026-12-14; was £3000 once at ≥80% field objective) | FARMING_SIM_LOOP, STORY_AND_PROGRESSION |
 | D13 | Networking **TCP only** | PROTOCOL, ARCHITECTURE |
 | D14 | `homestead_01` default envelope **1280×1280 m** (map-v1; was 640² / 320²) | WORLD_AND_SAVES, VISION |
 | D15 | Lease equipment early, purchase later (FS-like) | FARMING_SIM_LOOP, ROADMAP |
@@ -45,6 +45,8 @@ Canonical prose lives in `docs/`. This file is a checklist for agents.
 | D43 | Crop calendar (FS-like): per-crop sowing window in `assets/crops.toml`, out-of-window sowing **refused**, late months −20 %/month yield; growth by month on **elapsed** game time only (skips grow, date jumps don't); ripe window then withering to 0; stock fields clamped to plausible 1 Jun stages; per-tile sowings saved in `fields.bin` | `docs/architecture/CROPS_AND_SEASONS.md` |
 | D44 | Weather: event chain (clear / cloudy / rain / storm / snow) rolled from a per-save seed with monthly odds, driven only by the clock's elapsed game time; snow only Nov–Mar and when cold; ground wetness + snow depth; `weather.json` per save; visuals only (no mechanics change) | `docs/architecture/WEATHER.md` |
 | D45 | F8 developer menu ships in **every build** (owner wants it), opened only by F8 (`BindAction::DevMenu`, rebindable) or `--dev-menu`; world and clock keep running under it; time skips use `add_*` (count as played), set time / date are calendar jumps | `docs/ux/DEV_MENU.md` |
+| D46 | Story & progression (owner 2026-12-14): grandpa-handover quest chain (Ch 0–2 scripted, Ch 3+ open sandbox, no hard win); quest HUD auto-advances/dismisses, shared coop state; **sell economy** replaces the £3000 one-shot (+£250 first-delivery bonus); lease = **20% upfront + 1.5%/game-day**; starter fields **~0.2 ha** (enlarge; regenerate map); chapter-2 machine is a **combine harvester** (UI name "harvester"); grass regrows ~2 game days after mow (dormant in winter, until ploughed); FS-style sleep/"wait until ripe"; workers = much later, keep sim player-agnostic | `docs/gameplay/STORY_AND_PROGRESSION.md`, VISION |
+| D47 | Fuel is realistic & charged (placeholder £1.50/L): full tank ≈ **30 min** runtime on the starter tractor, **≈ 40 min** on a good tractor; `fuel_capacity`/`fuel_efficiency` upgrades change burn; current catalog burn rates (≈7–11 h/tank) need rebalancing | `docs/gameplay/STORY_AND_PROGRESSION.md` §6.6 |
 | D40 | Vehicles are raster meshes over the march (shared reverse-Z depth), not baked bricks; tractor keys F / E / WASD / Space / V | voxel-vehicle README |
 
 **D27, owner's words (2026-12-11):** "Usernames if they collide on the server reject the join and prompt the client to rename as that name in this server is already taken and "Disconnect" or "Change & Connect" will be the only available buttons that will attempt reconnect with the new username".
@@ -69,8 +71,8 @@ One-line reasons (D28–D36; do not change D01–D27):
 
 | ID | Proposal | Default in lead |
 |---|---|---|
-| D20 | Keep silo visual fill after £3000 | **Keep** (trophy / capacity) |
-| D21 | Lease fee / plot £/m² placeholders for UI wiring | Collector £400+£25/day; see PLOTS rates |
+| D20 | ~~Keep silo visual fill after £3000~~ — moot 2026-12-14: sell economy keeps the fill as a progress prop | **Keep** |
+| D21 | Lease fee / plot £/m² placeholders for UI wiring — lease **model** locked (20% + 1.5%/day, D46); numbers still placeholders | Collector £440+£33/day; see PLOTS rates |
 | D22 | Exact authored polygons for plots/POIs on **1280²** (trace map-v1) | WORLD_AND_SAVES + refs/07 |
 
 Update VISION when promoting proposals to locked rows.

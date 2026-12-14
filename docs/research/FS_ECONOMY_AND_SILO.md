@@ -1,5 +1,10 @@
 # Research: FS-like lease, grass, bunker silo
 
+> **Amended 2026-12-14:** our reward is now the **sell economy** (per litre + £250
+> first-delivery bonus), not the one-shot £3000 described below — see
+> [../gameplay/STORY_AND_PROGRESSION.md](../gameplay/STORY_AND_PROGRESSION.md).
+> The FS research itself stands.
+
 Inspiration only — we are not cloning FS UI/assets. Map → [../gameplay/FARMING_SIM_LOOP.md](../gameplay/FARMING_SIM_LOOP.md), ROADMAP.
 
 ## Takeaways we adopt
