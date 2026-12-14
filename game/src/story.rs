@@ -1,0 +1,611 @@
+//! Story glue (`docs/gameplay/STORY_AND_PROGRESSION.md` §1–6): feeds the
+//! quest chain from game state, charges lease rent, sells trailer loads,
+//! refuels, refills the sprayer, and saves it all to `progress.json`.
+//!
+//! Hooks for the harvester / sleep / Farm panel work:
+//! [`Machinery::load_trailer`] takes wheat, [`Story::events`] queues quest
+//! events, [`Story::fields`] holds the per-field progress, and the harvester
+//! tank is fed in [`Story::world_status`].
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use voxel_economy::{LeaseLedger, Produce, refuel, sale_payout_pence, tractor_fuel};
+use voxel_field::{CropKind, FieldMap};
+use voxel_quest::{
+    ALPHA_MODAL_TEXT, FieldStatus, QuestEvent, QuestLog, QuestOutput, QuestView, WorldStatus,
+};
+use voxel_time::GameClock;
+use voxel_vehicle::ImplementKind;
+use voxel_walkable_map::{shop_stands, starter_field_rects};
+
+use crate::machinery::{Cargo, Machinery};
+use crate::profile::{self, format_money};
+use crate::shop::{Inventory, equipment_of};
+use crate::ui_draw::UiDraw;
+
+/// Depth (cubes) of the field strip read each tick. A whole field is millions
+/// of columns, so both fields are refreshed over about a second.
+const STRIP_DEPTH: i32 = 64;
+/// Fertilized columns are sampled every this many cubes.
+const SAMPLE_STEP: usize = 8;
+/// Trailer this close to the silo grate can dump (cubes, ≈ 8 m).
+const DUMP_REACH: f32 = 320.0;
+/// Tractor this close to the yard can refuel (cubes, ≈ 23 m).
+const FARM_REACH: f32 = 900.0;
+/// Tractor or trailer this close to a shop stand counts as "at the shop".
+const SHOP_APRON: f32 = 700.0;
+/// Sprayer this close to the trailer can be refilled (cubes, ≈ 10 m).
+const REFILL_REACH: f32 = 400.0;
+/// Fuel below this share of the tank offers a refuel.
+const REFUEL_BELOW: f32 = 0.7;
+/// Delivered to a tractor that ran dry away from the pumps.
+const JERRY_CAN_L: f32 = 10.0;
+
+fn save_path() -> PathBuf {
+    profile::save_dir().join("progress.json")
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SaveFile {
+    quest: QuestLog,
+    leases: LeaseLedger,
+    trailer_l: f32,
+    trailer: Cargo,
+    collector_l: f32,
+    sprayer_l: f32,
+}
+
+/// Deletes the story, wallet and inventory of the previous game.
+pub fn reset_for_new_game() {
+    if crate::clock::saving_disabled() {
+        return;
+    }
+    let _ = fs::remove_file(save_path());
+    let _ = fs::remove_file(profile::save_dir().join("inventory.json"));
+    profile::save_money_pence(profile::STARTING_WALLET_PENCE);
+}
+
+/// Progress of one starter field, gathered strip by strip.
+#[derive(Debug, Clone, Default)]
+struct FieldPass {
+    next_z: i32,
+    columns: f64,
+    mowed: f64,
+    ploughed: f64,
+    sown_wheat: f64,
+    harvested: f64,
+    samples: u32,
+    fertilized: u32,
+    growth: Option<(u8, u8)>,
+}
+
+impl FieldPass {
+    /// Reads the next strip; `Some` when the whole field has been read.
+    fn advance(&mut self, fields: &FieldMap, [x0, z0, x1, z1]: [i32; 4]) -> Option<FieldStatus> {
+        let from = self.next_z.max(z0);
+        let to = ((from.div_euclid(STRIP_DEPTH) + 1) * STRIP_DEPTH).min(z1);
+        if let Some(p) = fields.field_progress([x0, from, x1, to]) {
+            let n = p.columns as f64;
+            self.columns += n;
+            self.mowed += n * f64::from(p.mowed_pct);
+            self.ploughed += n * f64::from(p.ploughed_pct);
+            self.harvested += n * f64::from(p.harvested_pct);
+            if p.crop == Some(CropKind::Wheat) {
+                self.sown_wheat += n * f64::from(p.sown_pct);
+                if let Some(g) = p.growth {
+                    let least = self.growth.map_or(g.stage, |(s, _)| s.min(g.stage));
+                    self.growth = Some((least, g.stages));
+                }
+            }
+        }
+        for z in (from..to).step_by(SAMPLE_STEP) {
+            for x in (x0..x1).step_by(SAMPLE_STEP) {
+                if let Some(cell) = fields.cell(x, z) {
+                    self.samples += 1;
+                    self.fertilized += u32::from(cell.fertilized);
+                }
+            }
+        }
+        self.next_z = to;
+        if to < z1 {
+            return None;
+        }
+        let done = std::mem::take(self);
+        let share = |sum: f64| (sum / done.columns.max(1.0) / 100.0) as f32;
+        let (growth_stage, growth_stages) = done.growth.unwrap_or_default();
+        Some(FieldStatus {
+            mowed: share(done.mowed),
+            ploughed: share(done.ploughed),
+            sown_wheat: share(done.sown_wheat),
+            fertilized: done.fertilized as f32 / done.samples.max(1) as f32,
+            growth_stage,
+            growth_stages,
+            wheat_harvested: share(done.harvested),
+        })
+    }
+}
+
+/// Something `F` does here, ahead of getting out of the tractor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Action {
+    Sell,
+    RefillSprayer,
+    Refuel(f32),
+}
+
+/// Quest HUD and alpha modal, copied into the render snapshot.
+#[derive(Debug, Clone)]
+pub struct StoryHud {
+    pub quest: QuestView,
+    pub modal: bool,
+    pub ok_hover: bool,
+    pub owed_pence: i64,
+}
+
+pub struct Story {
+    pub log: QuestLog,
+    pub leases: LeaseLedger,
+    /// The sale message, shown with what the next quest step says.
+    receipt: Option<String>,
+    /// Events for the next quest step.
+    pub events: Vec<QuestEvent>,
+    /// `[field 1, field 2]`, refreshed about once a second.
+    pub fields: [FieldStatus; 2],
+    passes: [FieldPass; 2],
+    scanning: usize,
+    /// Latest status fed to the quest log.
+    status: WorldStatus,
+    /// The welcome modal is up (it takes all input).
+    pub modal: bool,
+    pub ok_hover: bool,
+    /// Lock implements until leased or bought, and spend fertilizer (off in
+    /// scripted and capture runs).
+    gating: bool,
+    silo_grate: [f32; 2],
+    yard: [f32; 2],
+}
+
+fn dist(a: [f32; 3], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).hypot(a[2] - b[1])
+}
+
+fn near_shop(at: [f32; 3]) -> bool {
+    shop_stands()
+        .iter()
+        .any(|s| dist(at, [s.feet[0], s.feet[2]]) <= SHOP_APRON)
+}
+
+impl Story {
+    /// Loads `progress.json` and restores the loads onto `machinery`.
+    /// `interactive` is false for scripted and capture runs.
+    pub fn load(
+        machinery: &mut Machinery,
+        silo_grate: [f32; 2],
+        yard: [f32; 2],
+        interactive: bool,
+    ) -> Self {
+        let saved: Option<SaveFile> = fs::read_to_string(save_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok());
+        let first_run = saved.is_none();
+        let saved = saved.unwrap_or_default();
+        if let Some(t) = machinery.farm_unit_mut(ImplementKind::GrassTrailer) {
+            t.hopper_l = saved.trailer_l;
+            t.cargo = saved.trailer;
+        }
+        if let Some(c) = machinery.farm_unit_mut(ImplementKind::GrassCollector) {
+            c.hopper_l = saved.collector_l;
+        }
+        if let Some(s) = machinery.farm_unit_mut(ImplementKind::Sprayer) {
+            s.hopper_l = saved.sprayer_l;
+        }
+        let status = WorldStatus::default();
+        let story = Self {
+            modal: interactive && !saved.quest.alpha_modal_shown(),
+            log: saved.quest,
+            leases: saved.leases,
+            events: Vec::new(),
+            receipt: None,
+            fields: Default::default(),
+            passes: Default::default(),
+            scanning: 0,
+            status,
+            ok_hover: false,
+            gating: interactive,
+            silo_grate,
+            yard,
+        };
+        // A new farm (or a save from before the story) needs enough to lease
+        // the first two attachments.
+        if first_run && !crate::clock::saving_disabled() {
+            if profile::money_pence() < profile::STARTING_WALLET_PENCE {
+                profile::save_money_pence(profile::STARTING_WALLET_PENCE);
+            }
+            story.save(machinery);
+        }
+        story
+    }
+
+    pub fn save(&self, machinery: &Machinery) {
+        if crate::clock::saving_disabled() {
+            return;
+        }
+        let load = |kind| machinery.farm_unit(kind).map_or(0.0, |i| i.hopper_l);
+        let file = SaveFile {
+            quest: self.log.clone(),
+            leases: self.leases.clone(),
+            trailer_l: load(ImplementKind::GrassTrailer),
+            trailer: machinery
+                .farm_unit(ImplementKind::GrassTrailer)
+                .map(|i| i.cargo)
+                .unwrap_or_default(),
+            collector_l: load(ImplementKind::GrassCollector),
+            sprayer_l: load(ImplementKind::Sprayer),
+        };
+        let path = save_path();
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let result = serde_json::to_string_pretty(&file)
+            .map_err(std::io::Error::other)
+            .and_then(|body| fs::write(&path, body));
+        if let Err(error) = result {
+            log::warn!("could not save progress: {error}");
+        }
+    }
+
+    pub fn accept_modal(&mut self) {
+        self.modal = false;
+        self.events.push(QuestEvent::AlphaModalOk);
+    }
+
+    /// One sim step while the world runs.
+    pub fn tick(
+        &mut self,
+        machinery: &mut Machinery,
+        fields: &FieldMap,
+        clock: &GameClock,
+        inventory: &mut Inventory,
+        money_pence: &mut i64,
+    ) {
+        let mut changed = false;
+        let mut lines: Vec<String> = self.receipt.take().into_iter().collect();
+
+        let k = self.scanning;
+        if let Some(status) = self.passes[k].advance(fields, starter_field_rects()[k].1) {
+            self.fields[k] = status;
+            self.scanning = 1 - k;
+        }
+
+        // Lease rent.
+        let today = clock.game_days_elapsed().floor() as u64;
+        let before = self.leases.clone();
+        let charge = self.leases.charge(today, *money_pence);
+        if charge.paid_pence > 0
+            && let Some(next) = profile::try_spend(charge.paid_pence)
+        {
+            *money_pence = next;
+            lines.push(format!("Lease rent {}", format_money(charge.paid_pence)));
+        }
+        changed |= self.leases != before;
+
+        if self.gating {
+            machinery.needs_fertilizer = true;
+            machinery.locked = ImplementKind::ALL
+                .into_iter()
+                .filter(|&kind| !inventory.owns(kind) && !self.leases.is_leased(equipment_of(kind)))
+                .collect();
+        }
+
+        // Running-cost balance (§6.6): a stock tank lasts 30–40 minutes.
+        if let Some(fuel) = tractor_fuel(machinery.tractor.kind.id()) {
+            machinery.tractor.spec.fuel_idle_lph = fuel.idle_lph();
+            machinery.tractor.spec.fuel_full_lph = fuel.full_lph();
+        }
+
+        if let Some(line) = load_bags(machinery, inventory) {
+            lines.push(line);
+            changed = true;
+        }
+
+        self.status = self.world_status(machinery, *money_pence);
+        let events = std::mem::take(&mut self.events);
+        changed |= !events.is_empty();
+        for out in self.log.step(&events, &self.status) {
+            changed = true;
+            match out {
+                QuestOutput::Completed(id) => lines.push(format!("Done: {}", id.title())),
+                QuestOutput::PayBonus { pence } => {
+                    *money_pence = profile::add_money(pence);
+                    lines.push(format!("First delivery bonus {}", format_money(pence)));
+                }
+                QuestOutput::GrandpaNod => lines.push("Grandpa gives you a proud nod".into()),
+                QuestOutput::ChapterStarted(n) => lines.push(format!("Chapter {n}")),
+                QuestOutput::ExpansionUnlocked => lines.push("Expansion unlocked".into()),
+            }
+        }
+        if !lines.is_empty() {
+            machinery.notice(lines.join(" · "));
+        }
+        if changed {
+            self.save(machinery);
+        }
+    }
+
+    fn world_status(&self, machinery: &Machinery, money_pence: i64) -> WorldStatus {
+        let hitched =
+            |kind: ImplementKind| machinery.farm_unit(kind).is_some_and(|i| i.state.attached);
+        let has = |kind: ImplementKind| !machinery.locked.contains(&kind);
+        let trailer = machinery.farm_unit(ImplementKind::GrassTrailer);
+        let litres = |produce: Produce| {
+            trailer
+                .filter(|t| t.cargo.produce == Some(produce))
+                .map_or(0.0, |t| t.hopper_l)
+        };
+        WorldStatus {
+            seated_in_tractor: machinery.tractor.occupied,
+            front_mower_hitched: hitched(ImplementKind::FrontMower),
+            front_mower_parked: !hitched(ImplementKind::FrontMower)
+                && machinery.is_parked(ImplementKind::FrontMower),
+            has_grass_collector: self.gating && has(ImplementKind::GrassCollector),
+            has_grass_trailer: self.gating && has(ImplementKind::GrassTrailer),
+            trailer_grass_l: litres(Produce::Grass),
+            trailer_wheat_l: litres(Produce::Wheat),
+            trailer_capacity_l: trailer.map_or(0.0, |t| t.spec.capacity_l),
+            wheat_seed_aboard: trailer.is_some_and(|t| t.cargo.seed_bags > 0),
+            // No harvester in the game yet.
+            harvester_tank_l: 0.0,
+            harvester_capacity_l: 0.0,
+            wallet_pence: money_pence,
+            fields: self.fields,
+        }
+    }
+
+    /// What `F` would do here, with its prompt. `at` is the tractor when
+    /// `seated`, else the player's feet.
+    pub fn action(
+        &self,
+        machinery: &Machinery,
+        money_pence: i64,
+        seated: bool,
+        at: [f32; 3],
+    ) -> Option<(Action, String)> {
+        if let Some(t) = machinery.farm_unit(ImplementKind::GrassTrailer)
+            && let Some(produce) = t.cargo.produce
+            && t.hopper_l >= 1.0
+            && dist(t.state.pos, self.silo_grate) <= DUMP_REACH
+            && dist(at, self.silo_grate) <= DUMP_REACH * 2.0
+        {
+            let pay = sale_payout_pence(produce, t.hopper_l);
+            let text = format!(
+                "Press F to dump and sell {:.0} L for {}",
+                t.hopper_l,
+                format_money(pay)
+            );
+            return Some((Action::Sell, text));
+        }
+        if let Some((bags, pos)) = machinery.sprayer_refill()
+            && dist(at, [pos[0], pos[2]]) <= REFILL_REACH
+        {
+            let text = format!("Press F to refill the sprayer ({bags} fertilizer bags)");
+            return Some((Action::RefillSprayer, text));
+        }
+        if !seated {
+            return None;
+        }
+        let tank = machinery.tractor.spec.fuel_capacity_l;
+        let fuel = machinery.tractor.state.fuel_l;
+        let at_pump = dist(at, self.yard) <= FARM_REACH || near_shop(at);
+        if at_pump && fuel < tank * REFUEL_BELOW && money_pence > 0 {
+            let fill = refuel(tank - fuel, money_pence);
+            let text = format!(
+                "Press F to refuel {:.0} L for {}",
+                fill.litres,
+                format_money(fill.cost_pence)
+            );
+            return Some((Action::Refuel(tank - fuel), text));
+        }
+        if fuel <= 0.01 {
+            let text = "Out of fuel: press F for a jerry can".to_string();
+            return Some((Action::Refuel(JERRY_CAN_L), text));
+        }
+        None
+    }
+
+    pub fn perform(&mut self, action: Action, machinery: &mut Machinery, money_pence: &mut i64) {
+        match action {
+            Action::Sell => {
+                let Some((produce, litres)) = machinery.take_trailer_load() else {
+                    return;
+                };
+                let pay = sale_payout_pence(produce, litres);
+                *money_pence = profile::add_money(pay);
+                self.events.push(match produce {
+                    Produce::Grass => QuestEvent::GrassSold,
+                    Produce::Wheat => QuestEvent::WheatSold,
+                });
+                self.receipt = Some(format!("Sold {litres:.0} L for {}", format_money(pay)));
+            }
+            Action::RefillSprayer => {
+                let bags = machinery.refill_sprayer();
+                machinery.notice(format!("Sprayer refilled with {bags} bags"));
+            }
+            Action::Refuel(wanted) => {
+                let fill = refuel(wanted, *money_pence);
+                // A penniless farmer still gets half a jerry can.
+                let litres = if *money_pence <= 0 {
+                    JERRY_CAN_L * 0.5
+                } else {
+                    if let Some(next) = profile::try_spend(fill.cost_pence) {
+                        *money_pence = next;
+                    } else {
+                        return;
+                    }
+                    fill.litres
+                };
+                let tank = machinery.tractor.spec.fuel_capacity_l;
+                let fuel = &mut machinery.tractor.state.fuel_l;
+                *fuel = (*fuel + litres).min(tank);
+                machinery.notice(format!("Refuelled {litres:.0} L"));
+            }
+        }
+        self.save(machinery);
+    }
+
+    pub fn hud(&self) -> StoryHud {
+        StoryHud {
+            quest: self.log.view(&self.status),
+            modal: self.modal,
+            ok_hover: self.ok_hover,
+            owed_pence: self.leases.owed_pence(),
+        }
+    }
+}
+
+/// Moves wheat seed and fertilizer bags from the inventory onto the trailer
+/// while it stands at the seed shop.
+fn load_bags(machinery: &mut Machinery, inventory: &mut Inventory) -> Option<String> {
+    let seed = inventory.wheat_seed_bags();
+    let fert = inventory.fertilizer_bags;
+    if seed + fert == 0 || machinery.locked.contains(&ImplementKind::GrassTrailer) {
+        return None;
+    }
+    let shop = shop_stands()
+        .into_iter()
+        .find(|s| s.id.ends_with("seeds"))?;
+    let trailer = machinery.farm_unit_mut(ImplementKind::GrassTrailer)?;
+    // Bags and loose produce never share the trailer.
+    if trailer.hopper_l >= 1.0 || dist(trailer.state.pos, [shop.feet[0], shop.feet[2]]) > SHOP_APRON
+    {
+        return None;
+    }
+    trailer.cargo.seed_bags += seed;
+    trailer.cargo.fert_bags += fert;
+    inventory.take_bags();
+    inventory.save();
+    Some(format!(
+        "Loaded {seed} seed and {fert} fertilizer bags onto the trailer"
+    ))
+}
+
+/// Greedy word wrap to `max` pixels.
+fn wrap(ui: &mut UiDraw, bold: bool, size: f32, text: &str, max: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let joined = match lines.last() {
+            Some(last) => format!("{last} {word}"),
+            None => word.to_string(),
+        };
+        match lines.last_mut() {
+            Some(last) if ui.text_width(bold, size, &joined) <= max => *last = joined,
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+/// Persistent quest panel, right side under the clock.
+pub fn draw_quest_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &StoryHud) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let q = &hud.quest;
+    let w = 330.0 * k;
+    let pad = 12.0 * k;
+    let line = 20.0 * k;
+    let size = 14.0 * k;
+    let body = wrap(ui, false, size, q.objective, w - pad * 2.0);
+    let mut extra = Vec::new();
+    if !q.label.is_empty() {
+        extra.push((q.label.clone(), [1.0, 0.70, 0.12, 1.0]));
+    }
+    if hud.owed_pence > 0 {
+        let text = format!("Unpaid rent {}", format_money(hud.owed_pence));
+        extra.push((text, [0.95, 0.22, 0.14, 1.0]));
+    }
+    let h = pad * 2.0 + line * (1 + body.len() + extra.len()) as f32 + 10.0 * k;
+    let x = screen.0 as f32 - 18.0 * k - w;
+    let y = 82.0 * k;
+    ui.rect(x, y, w, h, [0.04, 0.035, 0.03, 0.72]);
+    let mut ty = y + pad;
+    ui.text(
+        true,
+        17.0 * k,
+        x + pad,
+        ty,
+        q.title,
+        [0.99, 0.90, 0.55, 1.0],
+    );
+    ty += line + 4.0 * k;
+    for row in &body {
+        ui.text(false, size, x + pad, ty, row, [0.96, 0.94, 0.88, 1.0]);
+        ty += line;
+    }
+    for (row, color) in &extra {
+        ui.text(false, size, x + pad, ty, row, *color);
+        ty += line;
+    }
+    let bar = w - pad * 2.0;
+    ui.rect(x + pad, ty + 2.0 * k, bar, 4.0 * k, [1.0, 1.0, 1.0, 0.15]);
+    ui.rect(
+        x + pad,
+        ty + 2.0 * k,
+        bar * q.progress.clamp(0.0, 1.0),
+        4.0 * k,
+        [0.40, 0.86, 0.42, 1.0],
+    );
+}
+
+type Rect = (f32, f32, f32, f32);
+
+fn modal_box(screen: (u32, u32)) -> Rect {
+    let w = 560.0f32.min(screen.0 as f32 - 40.0);
+    let h = 280.0;
+    (
+        (screen.0 as f32 - w) * 0.5,
+        (screen.1 as f32 - h) * 0.5,
+        w,
+        h,
+    )
+}
+
+fn ok_button(screen: (u32, u32)) -> Rect {
+    let (x, y, w, h) = modal_box(screen);
+    (x + (w - 150.0) * 0.5, y + h - 70.0, 150.0, 40.0)
+}
+
+pub fn hit_ok(screen: (u32, u32), x: f32, y: f32) -> bool {
+    let (bx, by, bw, bh) = ok_button(screen);
+    x >= bx && x <= bx + bw && y >= by && y <= by + bh
+}
+
+/// The one-time alpha welcome.
+pub fn draw_alpha_modal(ui: &mut UiDraw, screen: (u32, u32), hover: bool) {
+    ui.rect(
+        0.0,
+        0.0,
+        screen.0 as f32,
+        screen.1 as f32,
+        [0.0, 0.0, 0.0, 0.45],
+    );
+    let (x, y, w, h) = modal_box(screen);
+    ui.notice_board(x, y, w, h);
+    let mut ty = y + 40.0;
+    for row in wrap(ui, false, 19.0, ALPHA_MODAL_TEXT, w - 72.0) {
+        ui.text(false, 19.0, x + 36.0, ty, &row, [0.96, 0.90, 0.74, 1.0]);
+        ty += 28.0;
+    }
+    let (bx, by, bw, bh) = ok_button(screen);
+    let fill = if hover { 0.95 } else { 0.70 };
+    ui.rect(bx, by, bw, bh, [0.22, 0.12, 0.06, fill]);
+    let tw = ui.text_width(true, 20.0, "OK");
+    ui.text(
+        true,
+        20.0,
+        bx + (bw - tw) * 0.5,
+        by + 9.0,
+        "OK",
+        [0.99, 0.88, 0.42, 1.0],
+    );
+}

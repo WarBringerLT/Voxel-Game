@@ -46,6 +46,8 @@ pub const PLOUGH_WIDTH_M: f32 = 3.0;
 pub const HARROW_WIDTH_M: f32 = 4.0;
 /// Grass liters credited for one mown / collected hay column.
 pub const HAY_LITERS_PER_COLUMN: f32 = 1.6;
+/// Grain liters from one ripe wheat column at full yield (≈1800 L per 0.2 ha).
+pub const WHEAT_LITERS_PER_COLUMN: f32 = 0.00058;
 /// Collector hopper capacity (liters).
 pub const COLLECTOR_CAPACITY_L: f32 = 800.0;
 /// Grass trailer capacity (liters).

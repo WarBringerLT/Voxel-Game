@@ -8,6 +8,7 @@ use std::fs;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
+use voxel_economy::{Equipment, LeaseError, LeaseLedger};
 use voxel_engine::app::StepContext;
 use voxel_engine::input::{KeyCode, MouseButton};
 use voxel_field::CropKind;
@@ -216,7 +217,26 @@ impl Inventory {
         if !inv.tractors.iter().any(|id| id == TractorKind::Mid.id()) {
             inv.tractors.push(TractorKind::Mid.id().into());
         }
+        // Grandpa hands over the mower head with the tractor.
+        if !inv.owns(ImplementKind::FrontMower) {
+            inv.attachments
+                .push(implement_id(ImplementKind::FrontMower).into());
+        }
         inv
+    }
+
+    pub fn owns(&self, kind: ImplementKind) -> bool {
+        self.attachments.iter().any(|id| id == implement_id(kind))
+    }
+
+    pub fn wheat_seed_bags(&self) -> u32 {
+        self.seeds[seed_slot(CropKind::Wheat)]
+    }
+
+    /// Clears the wheat seed and fertilizer bags (loaded onto the trailer).
+    pub fn take_bags(&mut self) {
+        self.seeds[seed_slot(CropKind::Wheat)] = 0;
+        self.fertilizer_bags = 0;
     }
 
     pub fn save(&self) {
@@ -258,6 +278,37 @@ fn seed_slot(crop: CropKind) -> usize {
     CropKind::SEEDS.iter().position(|&c| c == crop).unwrap_or(0)
 }
 
+pub fn equipment_of(kind: ImplementKind) -> Equipment {
+    match kind {
+        ImplementKind::Plough => Equipment::Plough,
+        ImplementKind::Seeder => Equipment::SeedDrill,
+        ImplementKind::Sprayer => Equipment::Sprayer,
+        ImplementKind::FrontMower => Equipment::FrontMower,
+        ImplementKind::GrassCollector => Equipment::GrassCollector,
+        ImplementKind::GrassTrailer => Equipment::GrassTrailer,
+    }
+}
+
+/// A button of the confirm row. The first one is what Enter does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Buy,
+    Lease,
+    Return,
+    Cancel,
+}
+
+impl Choice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Buy => "Buy",
+            Self::Lease => "Lease",
+            Self::Return => "Return",
+            Self::Cancel => "Cancel",
+        }
+    }
+}
+
 fn implement_id(kind: ImplementKind) -> &'static str {
     match kind {
         ImplementKind::Plough => "plough",
@@ -283,6 +334,8 @@ pub struct ShopUi {
     pub pressed: bool,
     /// Catalog index waiting for Confirm. A misclick stops here.
     pub confirm: Option<usize>,
+    /// Buttons shown while confirming.
+    pub choices: Vec<Choice>,
     pub status: String,
     pub inventory: Inventory,
     pub surface: (u32, u32),
@@ -296,6 +349,7 @@ impl Default for ShopUi {
             hover: None,
             pressed: false,
             confirm: None,
+            choices: Vec::new(),
             status: String::new(),
             inventory: Inventory::load(),
             surface: (1920, 1080),
@@ -308,6 +362,8 @@ pub enum ShopTick {
     None,
     Closed,
     Bought,
+    /// A lease started or ended.
+    Leased,
 }
 
 impl ShopUi {
@@ -378,12 +434,135 @@ impl ShopUi {
         (next, Some(item.grant))
     }
 
+    /// Opens the confirm row for the selected item.
+    fn ask(&mut self, index: usize, leases: &LeaseLedger) {
+        let Some(kind) = self.open else {
+            return;
+        };
+        let item = kind.items()[index];
+        let price = format_money(item.price_pence);
+        let Grant::Attachment(implement) = item.grant else {
+            self.confirm = Some(index);
+            self.choices = vec![Choice::Buy, Choice::Cancel];
+            self.status = format!("Buy {} for {price}?", item.name);
+            return;
+        };
+        if self.inventory.owns(implement) {
+            self.status = format!("You already own the {}", item.name);
+            return;
+        }
+        let equipment = equipment_of(implement);
+        let Some(terms) = equipment.lease_terms() else {
+            return;
+        };
+        let daily = format_money(terms.daily_pence);
+        self.confirm = Some(index);
+        if leases.is_leased(equipment) {
+            self.choices = vec![Choice::Return, Choice::Buy, Choice::Cancel];
+            self.status = format!("{}: return ({daily}/day) or buy for {price}?", item.name);
+        } else {
+            self.choices = vec![Choice::Lease, Choice::Buy, Choice::Cancel];
+            self.status = format!(
+                "Lease {} + {daily}/day, or buy for {price}?",
+                format_money(terms.upfront_pence)
+            );
+        }
+    }
+
+    /// Carries out a confirm button.
+    fn choose(
+        &mut self,
+        choice: Choice,
+        money_pence: i64,
+        machinery: &mut Machinery,
+        leases: &mut LeaseLedger,
+        today: u64,
+    ) -> (ShopTick, i64) {
+        let (Some(kind), Some(index)) = (self.open, self.confirm) else {
+            return (ShopTick::None, money_pence);
+        };
+        let item = kind.items()[index];
+        let implement = match item.grant {
+            Grant::Attachment(implement) => Some(implement),
+            _ => None,
+        };
+        if choice == Choice::Cancel {
+            self.confirm = None;
+            self.status = "Purchase cancelled".into();
+            return (ShopTick::None, money_pence);
+        }
+        if choice == Choice::Lease
+            && let Some(implement) = implement
+        {
+            self.confirm = None;
+            match leases.start(equipment_of(implement), today, money_pence) {
+                Ok(upfront) => {
+                    let next = profile::try_spend(upfront).unwrap_or(money_pence);
+                    self.status = format!("Leased {}: it is in the machinery park", item.name);
+                    return (ShopTick::Leased, next);
+                }
+                Err(LeaseError::Arrears) => self.status = "Pay your unpaid rent first".into(),
+                Err(LeaseError::InsufficientFunds) => {
+                    self.status = format!("Not enough money to lease the {}", item.name);
+                }
+                Err(_) => self.status = "That cannot be leased".into(),
+            }
+            return (ShopTick::None, money_pence);
+        }
+        if choice == Choice::Return
+            && let Some(implement) = implement
+        {
+            self.confirm = None;
+            if machinery.is_loaded(implement) {
+                self.status = format!("Empty the {} before returning it", item.name);
+                return (ShopTick::None, money_pence);
+            }
+            // Implements carry no upgrades yet, so there is nothing to strip.
+            let Some(back) = leases.give_back(equipment_of(implement), today, money_pence) else {
+                return (ShopTick::None, money_pence);
+            };
+            let next = profile::try_spend(back.charge.paid_pence).unwrap_or(money_pence);
+            machinery.return_to_park(implement);
+            self.status = format!("Returned {}", item.name);
+            return (ShopTick::Leased, next);
+        }
+        let Some(implement) = implement else {
+            let (next, grant) = self.confirm_purchase(money_pence);
+            let Some(grant) = grant else {
+                return (ShopTick::None, next);
+            };
+            apply_grant(machinery, grant);
+            return (ShopTick::Bought, next);
+        };
+        // Buying an implement unlocks the farm's unit; a lease on it ends.
+        self.confirm = None;
+        let mut settled = leases.clone();
+        let rent = settled
+            .give_back(equipment_of(implement), today, money_pence)
+            .map_or(0, |back| back.charge.paid_pence);
+        if money_pence - rent < item.price_pence {
+            self.status = format!("Not enough money for {}", item.name);
+            return (ShopTick::None, money_pence);
+        }
+        let Some(next) = profile::try_spend(rent + item.price_pence) else {
+            self.status = "Could not spend that amount".into();
+            return (ShopTick::None, money_pence);
+        };
+        *leases = settled;
+        self.inventory.grant(&item);
+        self.inventory.save();
+        self.status = format!("Bought {}", item.name);
+        (ShopTick::Bought, next)
+    }
+
     pub fn tick(
         &mut self,
         step: &StepContext<'_>,
         binds: &ControlBinds,
         money_pence: i64,
         machinery: &mut Machinery,
+        leases: &mut LeaseLedger,
+        today: u64,
     ) -> (ShopTick, i64) {
         if self.open.is_none() {
             return (ShopTick::None, money_pence);
@@ -419,42 +598,26 @@ impl ShopUi {
             self.close();
             return (ShopTick::Closed, money_pence);
         }
-        let activate = step.input.key_pressed(binds.key(BindAction::Confirm))
-            || (self.hover.is_some() && step.input.mouse_button_pressed(MouseButton::Left));
         if self.confirm.is_some() {
-            if let Some((x, y)) = step.input.cursor_position() {
-                if step.input.mouse_button_pressed(MouseButton::Left) {
-                    match hit_confirm(self.surface, x, y) {
-                        Some(true) => {
-                            let (next, grant) = self.confirm_purchase(money_pence);
-                            if let Some(g) = grant {
-                                apply_grant(machinery, g);
-                                return (ShopTick::Bought, next);
-                            }
-                            return (ShopTick::None, next);
-                        }
-                        Some(false) => {
-                            self.confirm = None;
-                            self.status = "Purchase cancelled".into();
-                        }
-                        None => {}
-                    }
-                }
-            }
-            if step.input.key_pressed(binds.key(BindAction::Confirm)) {
-                let (next, grant) = self.confirm_purchase(money_pence);
-                if let Some(g) = grant {
-                    apply_grant(machinery, g);
-                    return (ShopTick::Bought, next);
-                }
-                return (ShopTick::None, next);
+            let clicked = step
+                .input
+                .cursor_position()
+                .filter(|_| step.input.mouse_button_pressed(MouseButton::Left))
+                .and_then(|(x, y)| hit_confirm(self.surface, self.choices.len(), x, y))
+                .or_else(|| {
+                    step.input
+                        .key_pressed(binds.key(BindAction::Confirm))
+                        .then_some(0)
+                });
+            if let Some(&choice) = clicked.and_then(|i| self.choices.get(i)) {
+                return self.choose(choice, money_pence, machinery, leases, today);
             }
             return (ShopTick::None, money_pence);
         }
+        let activate = step.input.key_pressed(binds.key(BindAction::Confirm))
+            || (self.hover.is_some() && step.input.mouse_button_pressed(MouseButton::Left));
         if activate {
-            let item = items[self.selected.min(n - 1)];
-            self.confirm = Some(self.selected);
-            self.status = format!("Buy {} for {}?", item.name, format_money(item.price_pence));
+            self.ask(self.selected.min(n - 1), leases);
         }
         (ShopTick::None, money_pence)
     }
@@ -462,9 +625,8 @@ impl ShopUi {
 
 fn apply_grant(machinery: &mut Machinery, grant: Grant) {
     match grant {
-        Grant::Seed(_) | Grant::Fertilizer => {}
+        Grant::Seed(_) | Grant::Fertilizer | Grant::Attachment(_) => {}
         Grant::Tractor(kind) => machinery.park_bought_tractor(kind),
-        Grant::Attachment(kind) => machinery.park_bought_implement(kind),
     }
 }
 
@@ -497,26 +659,23 @@ fn hit_item(screen: (u32, u32), n: usize, x: f32, y: f32) -> Option<usize> {
 
 type Rect = (f32, f32, f32, f32);
 
-fn confirm_buttons(screen: (u32, u32)) -> (Rect, Rect) {
+fn confirm_buttons(screen: (u32, u32), n: usize) -> Vec<Rect> {
     let (x, y, w, h) = board_box(screen);
     let bw = 150.0;
-    let bh = 36.0;
-    let by = y + h - 78.0;
-    let buy = (x + w * 0.5 - bw - 12.0, by, bw, bh);
-    let cancel = (x + w * 0.5 + 12.0, by, bw, bh);
-    (buy, cancel)
+    let gap = 16.0;
+    let total = n as f32 * (bw + gap) - gap;
+    (0..n)
+        .map(|i| {
+            let bx = x + (w - total) * 0.5 + i as f32 * (bw + gap);
+            (bx, y + h - 78.0, bw, 36.0)
+        })
+        .collect()
 }
 
-fn hit_confirm(screen: (u32, u32), x: f32, y: f32) -> Option<bool> {
-    let (buy, cancel) = confirm_buttons(screen);
-    let inside = |r: Rect| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3;
-    if inside(buy) {
-        Some(true)
-    } else if inside(cancel) {
-        Some(false)
-    } else {
-        None
-    }
+fn hit_confirm(screen: (u32, u32), n: usize, x: f32, y: f32) -> Option<usize> {
+    confirm_buttons(screen, n)
+        .iter()
+        .position(|r| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3)
 }
 
 fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
@@ -691,35 +850,20 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
         [0.86, 0.74, 0.52, 1.0],
     );
     if shop.confirm.is_some() {
-        let (buy, cancel) = confirm_buttons(screen);
-        ui.rect(buy.0, buy.1, buy.2, buy.3, [0.22, 0.12, 0.06, 0.70]);
-        ui.rect(
-            cancel.0,
-            cancel.1,
-            cancel.2,
-            cancel.3,
-            [0.22, 0.12, 0.06, 0.55],
-        );
-        let buy_l = "Confirm";
-        let can_l = "Cancel";
-        let btw = ui.text_width(true, 18.0, buy_l);
-        let ctw = ui.text_width(true, 18.0, can_l);
-        ui.text(
-            true,
-            18.0,
-            buy.0 + (buy.2 - btw) * 0.5,
-            buy.1 + 8.0,
-            buy_l,
-            [0.99, 0.88, 0.42, 1.0],
-        );
-        ui.text(
-            true,
-            18.0,
-            cancel.0 + (cancel.2 - ctw) * 0.5,
-            cancel.1 + 8.0,
-            can_l,
-            [0.96, 0.90, 0.74, 1.0],
-        );
+        let buttons = confirm_buttons(screen, shop.choices.len());
+        for (choice, r) in shop.choices.iter().zip(buttons) {
+            ui.rect(r.0, r.1, r.2, r.3, [0.22, 0.12, 0.06, 0.65]);
+            let label = choice.label();
+            let tw = ui.text_width(true, 18.0, label);
+            ui.text(
+                true,
+                18.0,
+                r.0 + (r.2 - tw) * 0.5,
+                r.1 + 8.0,
+                label,
+                [0.99, 0.88, 0.42, 1.0],
+            );
+        }
     }
 }
 

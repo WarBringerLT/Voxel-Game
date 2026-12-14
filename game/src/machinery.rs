@@ -7,7 +7,9 @@
 //! fertilizes. Each tick the implement's tool bar sweeps from where it was
 //! to where it is now, and every field column under that sweep changes.
 
+use serde::{Deserialize, Serialize};
 use voxel_bricks::{BrickMap, VOXEL_SIZE_M};
+use voxel_economy::Produce;
 use voxel_engine::app::StepContext;
 use voxel_field::{AttachmentKind, FieldMap};
 use voxel_prof::{Gauge, Probe, gauge, scope};
@@ -26,6 +28,27 @@ pub const HITCH_REACH: f32 = 44.0;
 /// Within this (≈ 6 m) the HUD guides the reverse.
 pub const HITCH_GUIDE: f32 = 236.0;
 
+/// Sprayer tank, and what one fertilizer bag puts in it (§6.4: about three
+/// bags cover one starter field).
+pub const SPRAYER_TANK_L: f32 = 2_500.0;
+pub const FERTILIZER_BAG_L: f32 = 500.0;
+const FERTILIZER_BAG_M2: f32 = 700.0;
+/// Sprayer this close to the trailer can take its bags (cubes).
+const REFILL_GAP: f32 = 400.0;
+/// An implement this close to its park spot counts as put away (cubes).
+const PARK_REACH: f32 = 400.0;
+
+/// What a trailer carries besides its litres count. Grass, wheat and bags
+/// never mix.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cargo {
+    /// What [`Implement::hopper_l`] holds in a trailer.
+    pub produce: Option<Produce>,
+    pub seed_bags: u32,
+    pub fert_bags: u32,
+}
+
 /// One implement in the world.
 #[derive(Debug, Clone)]
 pub struct Implement {
@@ -33,8 +56,10 @@ pub struct Implement {
     pub state: ImplementState,
     /// Hectares this implement has worked this session.
     pub worked_ha: f32,
-    /// Grass liters in the hopper or trailer.
+    /// Liters in the hopper, trailer or sprayer tank.
     pub hopper_l: f32,
+    /// Trailer contents.
+    pub cargo: Cargo,
     /// Spawned from the F8 developer menu (removed by "Despawn spawned").
     pub dev_spawned: bool,
 }
@@ -60,6 +85,10 @@ pub struct Machinery {
     pub dev_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
     /// The active tractor came from the developer menu (despawn removes it).
     active_is_dev: bool,
+    /// Farm implements that are neither owned nor leased (cannot be hitched).
+    pub locked: Vec<ImplementKind>,
+    /// The sprayer only works with fertilizer in its tank.
+    pub needs_fertilizer: bool,
 }
 
 /// Implement status for the HUD.
@@ -97,6 +126,7 @@ impl Machinery {
                 state,
                 worked_ha: 0.0,
                 hopper_l: 0.0,
+                cargo: Cargo::default(),
                 dev_spawned: false,
             });
             parts.push(a);
@@ -111,6 +141,8 @@ impl Machinery {
             bought_tractors: Vec::new(),
             dev_tractors: Vec::new(),
             active_is_dev: false,
+            locked: Vec::new(),
+            needs_fertilizer: false,
         }
     }
 
@@ -219,6 +251,7 @@ impl Machinery {
             state: ImplementState::parked(kind, pos, yaw),
             worked_ha: 0.0,
             hopper_l: 0.0,
+            cargo: Cargo::default(),
             dev_spawned: true,
         });
         self.parts.push(parts);
@@ -323,7 +356,9 @@ impl Machinery {
         }
     }
 
-    /// Parks a purchased attachment on the attachment-shop apron.
+    /// An extra attachment on the attachment-shop apron (the shop itself
+    /// unlocks the farm's own unit).
+    #[cfg(test)]
     pub fn park_bought_implement(&mut self, kind: ImplementKind) {
         let (parts, spec) = implement(kind);
         let n = self.implements.len() as f32;
@@ -334,6 +369,7 @@ impl Machinery {
             state: ImplementState::parked(kind, pos, yaw),
             worked_ha: 0.0,
             hopper_l: 0.0,
+            cargo: Cargo::default(),
             dev_spawned: false,
         });
         self.parts.push(parts);
@@ -467,7 +503,121 @@ impl Machinery {
         out
     }
 
-    fn notice(&mut self, text: impl Into<String>) {
+    /// The farm's own unit of `kind` (never a developer-spawned one).
+    pub fn farm_unit(&self, kind: ImplementKind) -> Option<&Implement> {
+        self.implements
+            .iter()
+            .find(|i| !i.dev_spawned && i.spec.kind == kind)
+    }
+
+    pub fn farm_unit_mut(&mut self, kind: ImplementKind) -> Option<&mut Implement> {
+        self.implements
+            .iter_mut()
+            .find(|i| !i.dev_spawned && i.spec.kind == kind)
+    }
+
+    fn is_locked(&self, k: usize) -> bool {
+        let i = &self.implements[k];
+        !i.dev_spawned && self.locked.contains(&i.spec.kind)
+    }
+
+    /// The farm's unit of `kind` stands unhitched at its park spot.
+    pub fn is_parked(&self, kind: ImplementKind) -> bool {
+        self.implements
+            .iter()
+            .zip(&self.parks)
+            .find(|(i, _)| !i.dev_spawned && i.spec.kind == kind)
+            .is_some_and(|(i, park)| {
+                let p = park.position_voxels;
+                !i.state.attached
+                    && (i.state.pos[0] - p[0]).hypot(i.state.pos[2] - p[2]) <= PARK_REACH
+            })
+    }
+
+    /// The farm's unit of `kind` still carries something that would be lost.
+    pub fn is_loaded(&self, kind: ImplementKind) -> bool {
+        kind != ImplementKind::Sprayer
+            && self
+                .farm_unit(kind)
+                .is_some_and(|i| i.hopper_l >= 1.0 || i.cargo.seed_bags + i.cargo.fert_bags > 0)
+    }
+
+    /// Sends a returned lease back to its park spot, empty.
+    pub fn return_to_park(&mut self, kind: ImplementKind) {
+        let Some(k) = self
+            .implements
+            .iter()
+            .position(|i| !i.dev_spawned && i.spec.kind == kind)
+        else {
+            return;
+        };
+        // A trailer towed behind a returned collector stays where it is.
+        if kind == ImplementKind::GrassCollector
+            && let Some(t) = self.trailer_index()
+        {
+            self.implements[t].state.attached = false;
+        }
+        self.park(k);
+        self.implements[k].hopper_l = 0.0;
+        self.implements[k].cargo = Cargo::default();
+    }
+
+    /// Puts up to `litres` of `produce` in the farm trailer and returns what
+    /// fitted. Takes nothing while it holds another produce or bags.
+    pub fn load_trailer(&mut self, produce: Produce, litres: f32) -> f32 {
+        if self.locked.contains(&ImplementKind::GrassTrailer) {
+            return 0.0;
+        }
+        let Some(t) = self.farm_unit_mut(ImplementKind::GrassTrailer) else {
+            return 0.0;
+        };
+        let other = t.cargo.produce.is_some_and(|p| p != produce) && t.hopper_l > 0.0;
+        if other || t.cargo.seed_bags + t.cargo.fert_bags > 0 {
+            return 0.0;
+        }
+        let take = litres.min(t.spec.capacity_l - t.hopper_l).max(0.0);
+        if take > 0.0 {
+            t.cargo.produce = Some(produce);
+            t.hopper_l += take;
+        }
+        take
+    }
+
+    /// Empties the farm trailer of its produce.
+    pub fn take_trailer_load(&mut self) -> Option<(Produce, f32)> {
+        let t = self.farm_unit_mut(ImplementKind::GrassTrailer)?;
+        let produce = t.cargo.produce.take()?;
+        Some((produce, std::mem::take(&mut t.hopper_l)))
+    }
+
+    /// Bags the sprayer can take from the trailer now, and where it stands.
+    pub fn sprayer_refill(&self) -> Option<(u32, [f32; 3])> {
+        if self.locked.contains(&ImplementKind::Sprayer) {
+            return None;
+        }
+        let s = self.farm_unit(ImplementKind::Sprayer)?;
+        let t = self.farm_unit(ImplementKind::GrassTrailer)?;
+        let (a, b) = (s.state.pos, t.state.pos);
+        let room = ((SPRAYER_TANK_L - s.hopper_l) / FERTILIZER_BAG_L) as u32;
+        let bags = room.min(t.cargo.fert_bags);
+        (bags > 0 && (a[0] - b[0]).hypot(a[2] - b[2]) <= REFILL_GAP).then_some((bags, a))
+    }
+
+    /// Pours the trailer's fertilizer into the sprayer; returns the bags used.
+    pub fn refill_sprayer(&mut self) -> u32 {
+        let Some((bags, _)) = self.sprayer_refill() else {
+            return 0;
+        };
+        if let Some(t) = self.farm_unit_mut(ImplementKind::GrassTrailer) {
+            t.cargo.fert_bags -= bags;
+        }
+        if let Some(s) = self.farm_unit_mut(ImplementKind::Sprayer) {
+            s.hopper_l += bags as f32 * FERTILIZER_BAG_L;
+        }
+        bags
+    }
+
+    pub(crate) fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         log::info!("{text}");
         self.notice = Some((text, 3.0));
@@ -503,7 +653,12 @@ impl Machinery {
                     }
                 } else if let Some((k, d)) = self.nearest_unhitched() {
                     if d <= HITCH_REACH && self.tractor.state.speed.abs() < 1.0 {
-                        if self.mount_taken(k) {
+                        if self.is_locked(k) {
+                            let name = self.implements[k].spec.kind.name().to_lowercase();
+                            self.notice(format!(
+                                "Lease or buy the {name} at the attachment shop first"
+                            ));
+                        } else if self.mount_taken(k) {
                             self.notice("That hitch is already in use");
                         } else {
                             self.implements[k].state.attached = true;
@@ -566,6 +721,7 @@ impl Machinery {
             }
             if let Some((k, d)) = self.nearest_unhitched()
                 && !self.mount_taken(k)
+                && !self.is_locked(k)
             {
                 let name = self.implements[k].spec.kind.name();
                 if d <= HITCH_REACH {
@@ -657,6 +813,7 @@ impl Machinery {
             .map(|(k, _)| k)
             .collect();
         let mut working = 0;
+        let mut dry = false;
         for k in workers {
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
@@ -687,6 +844,11 @@ impl Machinery {
                                 report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
                         }
                         ToolEffect::Carry => {}
+                        ToolEffect::Fertilize
+                            if self.needs_fertilizer && !i.dev_spawned && i.hopper_l <= 0.0 =>
+                        {
+                            dry = true;
+                        }
                         effect => {
                             let kind = match effect {
                                 ToolEffect::Plough => AttachmentKind::Plough,
@@ -699,8 +861,12 @@ impl Machinery {
                             let report = fields.work_bar(last, bar, kind, i.state.yaw);
                             fields.set_seed_crop(None);
                             refused = refused.or(fields.take_sow_refusal());
-                            i.worked_ha +=
-                                report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
+                            let m2 = report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M;
+                            i.worked_ha += m2 / 10_000.0;
+                            if kind == AttachmentKind::Fertilizer && self.needs_fertilizer {
+                                let used = m2 * FERTILIZER_BAG_L / FERTILIZER_BAG_M2;
+                                i.hopper_l = (i.hopper_l - used).max(0.0);
+                            }
                         }
                     }
                 }
@@ -716,6 +882,10 @@ impl Machinery {
                 Some((current, t)) if *current == text => *t = 3.0,
                 _ => self.notice(text),
             }
+        }
+        let empty = "Sprayer empty: refill it from the trailer (F)";
+        if dry && self.notice.as_ref().is_none_or(|n| n.0 != empty) {
+            self.notice(empty);
         }
         gauge(Gauge::ActiveImplements, working);
         self.transfer_to_trailer(dt);
@@ -742,13 +912,12 @@ impl Machinery {
         if !self.implements[c].state.attached || !self.implements[t].state.attached {
             return;
         }
-        let room = (self.implements[t].spec.capacity_l - self.implements[t].hopper_l).max(0.0);
-        let take = (self.implements[c].hopper_l).min(room).min(80.0 * dt);
-        if take <= 0.0 {
+        let pour = self.implements[c].hopper_l.min(80.0 * dt);
+        if pour <= 0.0 {
             return;
         }
-        self.implements[c].hopper_l -= take;
-        self.implements[t].hopper_l += take;
+        let taken = self.load_trailer(Produce::Grass, pour);
+        self.implements[c].hopper_l -= taken;
     }
 
     /// HUD block for the hitched implement.
@@ -792,7 +961,11 @@ impl Machinery {
                 ToolEffect::Collect => "Collecting",
                 ToolEffect::Carry => "Hauling",
             },
-            fill_l: (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l)),
+            fill_l: if i.spec.kind == ImplementKind::Sprayer && self.needs_fertilizer {
+                Some((i.hopper_l, SPRAYER_TANK_L))
+            } else {
+                (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l))
+            },
         })
     }
 }

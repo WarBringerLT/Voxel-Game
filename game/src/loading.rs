@@ -114,6 +114,8 @@ pub struct Loaded {
     /// Which bricks are on the GPU; moves with the player.
     pub streamer: BrickStreamer,
     pub garage_door: voxel_walkable_map::GarageDoorSpec,
+    /// Silo dump grate (x, z): where trailer loads are sold.
+    pub silo_grate: [f32; 2],
     /// Top-down map + numbered plots (map screen, minimap).
     pub map_data: Arc<MapData>,
     /// Where the drivable tractor parks.
@@ -339,6 +341,10 @@ impl Loading {
                     bounds: meta.bounds,
                     streamer,
                     garage_door: meta.garage_door,
+                    silo_grate: [
+                        meta.landmarks.silo_grate.x as f32,
+                        meta.landmarks.silo_grate.z as f32,
+                    ],
                     map_data: Arc::new(MapData {
                         overview,
                         plots: meta.plots,

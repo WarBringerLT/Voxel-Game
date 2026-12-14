@@ -86,6 +86,7 @@ struct PlaySnapshot {
     money: String,
     money_pence: i64,
     shop: crate::shop::ShopUi,
+    story: crate::story::StoryHud,
     field: Option<crate::field_hud::FieldHud>,
     compass: Vec<crate::field_hud::CompassMark>,
     /// Game clock this tick (lighting + HUD date / time).
@@ -141,6 +142,8 @@ struct WalkablePlay {
     nickname: String,
     money_pence: i64,
     shop: crate::shop::ShopUi,
+    /// Quests, leases and selling (`STORY_AND_PROGRESSION.md`).
+    story: crate::story::Story,
     /// The save's game clock (`docs/architecture/GAME_TIME.md`). Advanced
     /// once per sim step with real dt while the pause menu is closed.
     /// Systems that need game time read it here each tick.
@@ -168,6 +171,7 @@ impl Drop for WalkablePlay {
         crate::clock::save(&self.clock);
         crate::crop_growth::save(&self.fields);
         crate::weather::save(&self.weather);
+        self.story.save(&self.machinery);
     }
 }
 
@@ -193,6 +197,7 @@ impl BootSim {
         // chosen character in the save meta; Continue restores it.
         match action {
             MenuAction::NewGame => {
+                crate::story::reset_for_new_game();
                 crate::profile::save_meta_character(crate::profile::character_id());
             }
             MenuAction::Continue => {
@@ -257,6 +262,21 @@ impl Simulation for BootSim {
                     if let Ok(size) = self.surface_size.lock() {
                         pause.surface = *size;
                     }
+                    let mut machinery = crate::machinery::Machinery::new(
+                        loaded.tractor_spawn,
+                        &loaded.implement_spawns,
+                        &loaded.tutorial_attachment_spawns,
+                    );
+                    let yard = loaded.tractor_spawn.position_voxels;
+                    let interactive = self.allow_mouse_lock
+                        && crate::shots::PLAY_SHOTS.get().is_none()
+                        && crate::tractor_shots::TRACTOR_SHOTS.get().is_none();
+                    let story = crate::story::Story::load(
+                        &mut machinery,
+                        loaded.silo_grate,
+                        [yard[0], yard[2]],
+                        interactive,
+                    );
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
                         world: loaded.world,
                         fields: loaded.fields,
@@ -273,16 +293,13 @@ impl Simulation for BootSim {
                         garage_open: 0.0,
                         map_data: loaded.map_data,
                         map_view: MapView::default(),
-                        machinery: crate::machinery::Machinery::new(
-                            loaded.tractor_spawn,
-                            &loaded.implement_spawns,
-                            &loaded.tutorial_attachment_spawns,
-                        ),
+                        machinery,
                         prompt: None,
                         time: 0.0,
                         nickname: crate::profile::nickname(),
                         money_pence: crate::profile::money_pence(),
                         shop: crate::shop::ShopUi::default(),
+                        story,
                         clock: loaded.clock,
                         clock_save_timer: 0.0,
                         weather: loaded.weather,
@@ -367,13 +384,32 @@ impl Simulation for BootSim {
                     .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0));
                 play.time += step.dt;
                 let menus = scope(Probe::Menus);
+                // The welcome modal takes all input until OK.
+                let modal = play.story.modal && !play.pause.open;
+                if modal {
+                    let cursor = step.input.cursor_position();
+                    play.story.ok_hover =
+                        cursor.is_some_and(|(x, y)| crate::story::hit_ok(play.pause.surface, x, y));
+                    let ok = step.input.key_pressed(binds.key(BindAction::Confirm))
+                        || step.input.key_pressed(voxel_engine::input::KeyCode::Escape)
+                        || (play.story.ok_hover
+                            && step
+                                .input
+                                .mouse_button_pressed(voxel_engine::input::MouseButton::Left));
+                    if ok {
+                        play.story.accept_modal();
+                    }
+                    if self.allow_mouse_lock {
+                        step.app.set_cursor_captured(ok);
+                    }
+                }
                 // F8 developer menu (docs/ux/DEV_MENU.md): opens over play
                 // and frees the mouse; the world and the clock keep running.
                 let mut dev_consumed_esc = false;
                 if let Ok(size) = self.surface_size.lock() {
                     play.dev.surface = *size;
                 }
-                if !play.pause.open && play.shop.open.is_none() {
+                if !modal && !play.pause.open && play.shop.open.is_none() {
                     let env = dev_menu::DevEnv {
                         overlay: &self.overlay_enabled,
                         settings: &self.settings,
@@ -414,7 +450,7 @@ impl Simulation for BootSim {
                 // Full map (M): opens over play, frees the mouse; M or Esc
                 // closes it (Esc does not also open pause).
                 let mut map_consumed_esc = false;
-                if !play.pause.open && play.shop.open.is_none() && !play.dev.open {
+                if !modal && !play.pause.open && play.shop.open.is_none() && !play.dev.open {
                     let toggle = step.input.key_pressed(binds.key(BindAction::Map));
                     let esc = step.input.key_pressed(binds.key(BindAction::Pause));
                     if toggle || (esc && play.map_view.open) {
@@ -464,7 +500,8 @@ impl Simulation for BootSim {
                     if settings.show_overlay != before {
                         settings.save();
                     }
-                    if !map_consumed_esc
+                    if !modal
+                        && !map_consumed_esc
                         && !dev_consumed_esc
                         && !play.dev.open
                         && play.shop.open.is_none()
@@ -503,6 +540,7 @@ impl Simulation for BootSim {
                         crate::clock::save(&play.clock);
                         crate::crop_growth::save(&play.fields);
                         crate::weather::save(&play.weather);
+                        play.story.save(&play.machinery);
                     }
                     if let Ok(size) = self.surface_size.lock() {
                         play.shop.surface = *size;
@@ -511,10 +549,22 @@ impl Simulation for BootSim {
                         if self.allow_mouse_lock {
                             step.app.set_cursor_captured(false);
                         }
-                        let (tick, next) =
-                            play.shop
-                                .tick(step, &binds, play.money_pence, &mut play.machinery);
+                        let today = play.clock.game_days_elapsed().floor() as u64;
+                        let (tick, next) = play.shop.tick(
+                            step,
+                            &binds,
+                            play.money_pence,
+                            &mut play.machinery,
+                            &mut play.story.leases,
+                            today,
+                        );
                         play.money_pence = next;
+                        if matches!(
+                            tick,
+                            crate::shop::ShopTick::Bought | crate::shop::ShopTick::Leased
+                        ) {
+                            play.story.save(&play.machinery);
+                        }
                         if matches!(tick, crate::shop::ShopTick::Bought) {
                             play.machinery.settle_bought(&play.world);
                         }
@@ -523,10 +573,11 @@ impl Simulation for BootSim {
                         }
                     }
                     let mut input = player_input_from_step(step, &binds);
-                    if play.map_view.open || play.shop.open.is_some() || play.dev.open {
+                    if modal || play.map_view.open || play.shop.open.is_some() || play.dev.open {
                         input = voxel_player::PlayerInput::default();
                     }
-                    let interact = !play.map_view.open
+                    let interact = !modal
+                        && !play.map_view.open
                         && play.shop.open.is_none()
                         && !play.dev.open
                         && step.input.key_pressed(binds.key(BindAction::Interact));
@@ -546,15 +597,28 @@ impl Simulation for BootSim {
                     if scripted {
                         // The tour drives the machinery itself this tick.
                     } else if play.machinery.tractor.occupied {
-                        let controls = (!play.map_view.open && !play.dev.open).then_some((
-                            step,
-                            &binds,
-                            sensitivity,
-                        ));
+                        let controls = (!modal && !play.map_view.open && !play.dev.open)
+                            .then_some((step, &binds, sensitivity));
                         play.prompt =
                             play.machinery
                                 .tick(controls, &play.world, &mut play.fields, step.dt);
-                        if interact && play.machinery.tractor.state.speed.abs() < 1.5 {
+                        let slow = play.machinery.tractor.state.speed.abs() < 1.5;
+                        let action = play.story.action(
+                            &play.machinery,
+                            play.money_pence,
+                            true,
+                            play.machinery.tractor.state.pos,
+                        );
+                        if let Some((action, text)) = action.filter(|_| slow) {
+                            play.prompt = Some(text);
+                            if interact {
+                                play.story.perform(
+                                    action,
+                                    &mut play.machinery,
+                                    &mut play.money_pence,
+                                );
+                            }
+                        } else if interact && slow {
                             play.player = play.machinery.tractor.exit(&play.world, sensitivity);
                         } else if interact {
                             play.prompt = Some("Slow down to get out".into());
@@ -602,6 +666,20 @@ impl Simulation for BootSim {
                                 play.machinery.tractor.enter();
                                 play.prompt = None;
                             }
+                        } else if let Some((action, text)) = play.story.action(
+                            &play.machinery,
+                            play.money_pence,
+                            false,
+                            play.player.feet_position(),
+                        ) {
+                            play.prompt = Some(text);
+                            if interact {
+                                play.story.perform(
+                                    action,
+                                    &mut play.machinery,
+                                    &mut play.money_pence,
+                                );
+                            }
                         } else if let Some(kind) =
                             crate::shop::ShopUi::nearby(play.player.feet_position())
                         {
@@ -615,6 +693,13 @@ impl Simulation for BootSim {
                             }
                         }
                     }
+                    play.story.tick(
+                        &mut play.machinery,
+                        &play.fields,
+                        &play.clock,
+                        &mut play.shop.inventory,
+                        &mut play.money_pence,
+                    );
                     let feet = if play.machinery.tractor.occupied {
                         play.machinery.tractor.state.pos
                     } else {
@@ -835,6 +920,7 @@ impl Simulation for BootSim {
                     money: crate::profile::format_money(play.money_pence),
                     money_pence: play.money_pence,
                     shop: play.shop.clone(),
+                    story: play.story.hud(),
                     field: {
                         let from = if play.machinery.tractor.occupied {
                             play.machinery.tractor.state.pos
@@ -1055,12 +1141,13 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     if let Some(imp) = &play.implement_hud {
                         crate::hud::draw_implement_hud(&mut self.ui, screen, imp);
                     }
-                    if let Some(n) = &play.notice {
-                        crate::hud::draw_notice(&mut self.ui, screen, n);
-                    }
                 } else {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
                 }
+                if let Some(n) = &play.notice {
+                    crate::hud::draw_notice(&mut self.ui, screen, n);
+                }
+                crate::story::draw_quest_hud(&mut self.ui, screen, &play.story);
                 crate::hud::draw_identity(&mut self.ui, screen, &play.nickname, &play.money);
                 let (time, date) = crate::clock::hud_lines(play.clock.date());
                 let clock_x = crate::hud::draw_clock(
@@ -1099,6 +1186,9 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     );
                 }
                 dev_menu::draw_dev_menu(&mut self.ui, screen, &play.dev);
+                if play.story.modal {
+                    crate::story::draw_alpha_modal(&mut self.ui, screen, play.story.ok_hover);
+                }
             }
             if play.pause.open {
                 let settings_snap = play.pause.settings_open.then(|| {
@@ -1279,7 +1369,7 @@ fn mow_tutorial_field(play: &mut WalkablePlay) {
     }
     play.fields.stamp_all(&mut play.world);
     play.upload_queue.enqueue_dirty(&mut play.world);
-    let (x, z) = (3120.0, -1820.0);
+    let (x, z) = (5052.0, -3750.0);
     let y = play
         .world
         .max_solid_y(x as i32, z as i32)
@@ -1350,6 +1440,12 @@ mod tests {
             shop: crate::shop::ShopUi {
                 inventory: crate::shop::Inventory::default(),
                 ..crate::shop::ShopUi::default()
+            },
+            story: crate::story::StoryHud {
+                quest: voxel_quest::QuestLog::new().view(&voxel_quest::WorldStatus::default()),
+                modal: false,
+                ok_hover: false,
+                owed_pence: 0,
             },
             field: None,
             compass: Vec::new(),

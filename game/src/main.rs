@@ -30,6 +30,7 @@ mod settings;
 mod settings_ui;
 mod shop;
 mod shots;
+mod story;
 mod tractor_shots;
 mod ui_draw;
 mod weather;
