@@ -149,17 +149,17 @@ and ships an empty list; the straw hat validates the system first.
       instances).
 
 ### P4 — character select + persistence
-- [ ] `game/src/character_select.rs`: screen state between New Game and
+- [x] `game/src/character_select.rs`: screen state between New Game and
       loading; 4×2 grid UI (reuse `settings_ui` / `ui_draw` patterns).
-- [ ] Input: arrows / Enter / Esc, mouse click; default = character 1;
+- [x] Input: arrows / Enter / Esc, mouse click; default = character 1;
       confirm → `MenuAction::NewGame` carries the id.
-- [ ] Rotating 3D preview of the selected character.
-- [ ] `profile.json`: `character_id` field (serde default 1); preselect in
+- [x] Rotating 3D preview of the selected character.
+- [x] `profile.json`: `character_id` field (serde default 1); preselect in
       the select screen.
-- [ ] Save `meta.json`: `player_summary.character`; write on New World;
+- [x] Save `meta.json`: `player_summary.character`; write on New World;
       read on Continue.
-- [ ] Update [../ux/SAVES.md](../ux/SAVES.md) meta.json contract.
-- [ ] Menu tests: select-screen entry/action tests mirroring `menu.rs`.
+- [x] Update [../ux/SAVES.md](../ux/SAVES.md) meta.json contract.
+- [x] Menu tests: select-screen entry/action tests mirroring `menu.rs`.
 
 ### P5 — accessory system (future-ready)
 - [ ] `Socket` enum + socket anchors on the rig (`head_top`, `feet`, `back`,

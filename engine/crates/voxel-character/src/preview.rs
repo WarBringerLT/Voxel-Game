@@ -1,5 +1,6 @@
-//! Preview helper: all eight farmers in a slowly rotating grid, for the
-//! character-select screen (screen wiring is a later phase).
+//! Preview helper: all eight farmers in a slowly rotating grid, plus
+//! per-entry access for the character-select screen
+//! (`game/src/character_select.rs`).
 
 use voxel_engine::app::RenderTarget;
 use voxel_march::{CameraSnapshot, SceneLighting};
@@ -15,9 +16,12 @@ const SPACING: f32 = 22.0;
 /// Columns in the preview grid.
 const COLUMNS: usize = 4;
 
-struct Entry {
-    meshes: CharacterMeshes,
-    rig: CharacterRig,
+/// One uploaded catalog character: its part meshes and rig.
+pub struct Entry {
+    /// The six part meshes, in [`crate::PartKind`] order.
+    pub meshes: CharacterMeshes,
+    /// The rig the meshes are posed on.
+    pub rig: CharacterRig,
 }
 
 /// Uploads every catalog character once; draws them in a grid.
@@ -46,6 +50,12 @@ impl CharacterPreview {
     /// The underlying drawer (for the game to draw its own characters).
     pub fn drawer(&self) -> &CharacterDrawer {
         &self.drawer
+    }
+
+    /// Meshes + rig for one catalog entry (index into
+    /// [`CharacterCatalog::all`]); `None` when the index is out of range.
+    pub fn entry(&self, index: usize) -> Option<&Entry> {
+        self.entries.get(index)
     }
 
     /// Number of catalog characters uploaded.

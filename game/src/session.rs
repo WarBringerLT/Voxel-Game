@@ -18,6 +18,9 @@ use voxel_prof::{Gauge, Probe, gauge, scope};
 use voxel_walkable_map::{apply_garage_door, spring_step};
 
 use crate::character::CharacterBody;
+use crate::character_select::{
+    CharacterSelectRenderer, CharacterSelectSim, CharacterSelectSnapshot, SelectResult,
+};
 use crate::drive::{VehicleHud, lerp_state};
 use crate::loading::{Loading, LoadingSnapshot};
 use crate::map_ui::{
@@ -46,6 +49,7 @@ pub(crate) mod dev_menu;
 #[derive(Clone)]
 enum SessionSnapshot {
     Menu(Box<MenuSnapshot>),
+    CharacterSelect(CharacterSelectSnapshot),
     Loading(LoadingSnapshot),
     Walkable(Box<PlaySnapshot>),
 }
@@ -100,15 +104,16 @@ impl MarchView for SessionSnapshot {
     fn march_camera(&self) -> CameraSnapshot {
         match self {
             SessionSnapshot::Walkable(play) => play.camera,
-            SessionSnapshot::Menu(_) | SessionSnapshot::Loading(_) => {
-                CameraSnapshot::TEST_OVER_SLAB
-            }
+            SessionSnapshot::Menu(_)
+            | SessionSnapshot::CharacterSelect(_)
+            | SessionSnapshot::Loading(_) => CameraSnapshot::TEST_OVER_SLAB,
         }
     }
 }
 
 enum SessionMode {
     Menu(Box<MenuSim>),
+    CharacterSelect(Box<CharacterSelectSim>),
     Loading(Box<Loading>),
     Walkable(Box<WalkablePlay>),
 }
@@ -184,6 +189,19 @@ struct BootSim {
 
 impl BootSim {
     fn enter_walkable(&mut self, action: MenuAction) {
+        // Character persistence (CHARACTERS.md P4): a new world records the
+        // chosen character in the save meta; Continue restores it.
+        match action {
+            MenuAction::NewGame => {
+                crate::profile::save_meta_character(crate::profile::character_id());
+            }
+            MenuAction::Continue => {
+                if let Some(id) = crate::profile::meta_character() {
+                    crate::profile::save_character_id(id);
+                }
+            }
+            MenuAction::Quit => {}
+        }
         log::info!("Boot session: {action:?} → loading screen (same EventLoop)");
         self.mode = SessionMode::Loading(Box::new(Loading::start(
             action,
@@ -214,6 +232,7 @@ impl Simulation for BootSim {
         self.apply_live_settings(step);
         let mut enter_play = None;
         let mut leave_to_menu = false;
+        let mut select_result = None;
         match &mut self.mode {
             SessionMode::Menu(menu) => {
                 menu.fixed_update(step);
@@ -223,6 +242,10 @@ impl Simulation for BootSim {
                     .ok()
                     .and_then(|mut g| g.take())
                     .filter(|action| action.enters_play());
+            }
+            SessionMode::CharacterSelect(select) => {
+                select.fixed_update(step);
+                select_result = select.take_result();
             }
             SessionMode::Loading(loading) => {
                 if let Some(loaded) = loading.poll() {
@@ -711,14 +734,48 @@ impl Simulation for BootSim {
             )));
             step.app.set_cursor_captured(false);
         }
+        match select_result {
+            Some(SelectResult::Confirm(id)) => {
+                // The chosen farmer is persisted before the world loads
+                // (CHARACTERS.md P4); the meta records it for Continue.
+                crate::profile::save_character_id(id);
+                self.enter_walkable(MenuAction::NewGame);
+            }
+            Some(SelectResult::Cancel) => {
+                log::info!("Character select → Main Menu (same EventLoop)");
+                let settings = Arc::clone(&self.settings);
+                self.mode = SessionMode::Menu(Box::new(MenuSim::new(
+                    true,
+                    Arc::clone(&self.play_intent),
+                    Arc::clone(&self.surface_size),
+                    settings,
+                    MenuShot::Main,
+                )));
+                step.app.set_cursor_captured(false);
+            }
+            None => {}
+        }
         if let Some(action) = enter_play {
-            self.enter_walkable(action);
+            if action == MenuAction::NewGame {
+                // New worlds pick a character first (CHARACTERS.md P4).
+                let preselect = crate::profile::character_id();
+                self.mode = SessionMode::CharacterSelect(Box::new(CharacterSelectSim::new(
+                    preselect,
+                    Arc::clone(&self.surface_size),
+                )));
+                step.app.set_cursor_captured(false);
+            } else {
+                self.enter_walkable(action);
+            }
         }
     }
 
     fn snapshot(&self) -> Self::Snapshot {
         match &self.mode {
             SessionMode::Menu(menu) => SessionSnapshot::Menu(Box::new(menu.snapshot())),
+            SessionMode::CharacterSelect(select) => {
+                SessionSnapshot::CharacterSelect(select.snapshot())
+            }
             SessionMode::Loading(loading) => SessionSnapshot::Loading(loading.snapshot()),
             SessionMode::Walkable(play) => {
                 let _t = scope(Probe::Snapshot);
@@ -835,6 +892,7 @@ impl Simulation for BootSim {
 
 struct BootRenderer {
     menu: MenuRenderer,
+    select: CharacterSelectRenderer,
     walkable: MarchOverlayRenderer,
     map: MapRenderer,
     ui: UiDraw,
@@ -857,6 +915,11 @@ impl Renderer<SessionSnapshot> for BootRenderer {
         }
         let menu_snap = match frame.sim.current.as_ref() {
             SessionSnapshot::Menu(snap) => Some((**snap).clone()),
+            SessionSnapshot::CharacterSelect(snap) => {
+                let snap = snap.clone();
+                self.select.draw_on_frame(frame, &snap);
+                return;
+            }
             SessionSnapshot::Loading(snap) => {
                 let block = snap.text_block(frame.target.width, frame.target.height);
                 self.menu.draw_block_on_frame(frame, &block);
@@ -1097,6 +1160,7 @@ pub fn run_boot(
 
     let size_for_sim = Arc::clone(&surface_size);
     let size_for_render = Arc::clone(&surface_size);
+    let size_for_select = Arc::clone(&surface_size);
     let play_for_sim = Arc::clone(&play_intent);
     let overlay_for_sim = Arc::clone(&overlay_enabled);
     let heatmap_for_sim = Arc::clone(&heatmap_enabled);
@@ -1157,6 +1221,11 @@ pub fn run_boot(
             );
             let mut boot = BootRenderer {
                 menu: MenuRenderer::new(surface, size_for_render),
+                select: CharacterSelectRenderer::new(
+                    surface.device,
+                    surface.format,
+                    size_for_select,
+                ),
                 walkable: MarchOverlayRenderer::new(
                     surface,
                     upload_rx,

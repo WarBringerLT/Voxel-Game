@@ -33,5 +33,5 @@ pub use draw::{
 };
 pub use humanoid::{CharacterParts, build_parts};
 pub use pose::{CharacterPose, PART_COUNT, PartKind};
-pub use preview::CharacterPreview;
+pub use preview::{CharacterPreview, Entry};
 pub use rig::CharacterRig;
