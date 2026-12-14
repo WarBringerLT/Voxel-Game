@@ -1958,6 +1958,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-economy"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "voxel-field"
 version = "0.1.0"
 dependencies = [
@@ -2036,6 +2044,14 @@ name = "voxel-prof"
 version = "0.1.0"
 dependencies = [
  "log",
+]
+
+[[package]]
+name = "voxel-quest"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2127,11 +2143,13 @@ dependencies = [
  "voxel-bricks",
  "voxel-character",
  "voxel-debris",
+ "voxel-economy",
  "voxel-field",
  "voxel-march",
  "voxel-perf-hud",
  "voxel-player",
  "voxel-prof",
+ "voxel-quest",
  "voxel-time",
  "voxel-vehicle",
  "voxel-walkable-map",

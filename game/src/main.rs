@@ -11,9 +11,11 @@
 mod character;
 mod character_select;
 mod clock;
+mod combine;
 mod crop_growth;
 mod daylight;
 mod drive;
+mod farm;
 mod field_hud;
 mod gpu_timer;
 mod hud;

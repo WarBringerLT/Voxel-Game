@@ -357,6 +357,42 @@ pub fn draw_implement_hud(
     }
 }
 
+/// Harvester: header, auger, grain tank and their keys (where the implement
+/// panel sits).
+pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combine::CombineHud) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let w = 300.0 * k;
+    let line = 22.0 * k;
+    let pad = 12.0 * k;
+    let h = line * 5.0 + 22.0 * k;
+    let minimap = crate::map_ui::MINIMAP_D * k + 22.0 * k;
+    let x = screen.0 as f32 - minimap - w - 16.0 * k;
+    let y = screen.1 as f32 - h - 22.0 * k;
+    ui.rect(x, y, w, h, PANEL);
+    let mut ty = y + pad;
+    ui.text(true, 19.0 * k, x + pad, ty, "Harvester", INK);
+    ty += line + 4.0 * k;
+    let header = if hud.header_on { "on" } else { "off" };
+    let auger = if hud.auger_open { "out" } else { "folded" };
+    let rows = [
+        (format!("Header         {header}"), INK),
+        (format!("Auger          {auger}"), INK),
+        (
+            format!("Grain tank     {:.0} / {:.0} L", hud.tank_l, hud.capacity_l),
+            if hud.tank_l >= hud.capacity_l - 1.0 {
+                AMBER
+            } else {
+                INK
+            },
+        ),
+        (hud.keys.clone(), DIM),
+    ];
+    for (row, color) in &rows {
+        ui.text(false, 15.0 * k, x + pad, ty, row, *color);
+        ty += line;
+    }
+}
+
 /// Nickname and money, top-left under the perf overlay.
 pub fn draw_identity(ui: &mut UiDraw, screen: (u32, u32), name: &str, money: &str) {
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);

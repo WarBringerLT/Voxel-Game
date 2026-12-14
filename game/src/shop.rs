@@ -92,6 +92,7 @@ pub enum Grant {
     Fertilizer,
     Tractor(TractorKind),
     Attachment(ImplementKind),
+    Harvester,
 }
 
 const SEED_ITEMS: &[ShopItem] = &[
@@ -193,7 +194,16 @@ const ATTACH_ITEMS: &[ShopItem] = &[
         price_pence: 190_000,
         grant: Grant::Attachment(ImplementKind::GrassTrailer),
     },
+    ShopItem {
+        name: "Harvester",
+        detail: "5 m combine, delivered to field 1",
+        price_pence: voxel_economy::HARVESTER_BUY_PENCE,
+        grant: Grant::Harvester,
+    },
 ];
+
+/// [`Inventory::attachments`] id of an owned harvester.
+const HARVESTER_ID: &str = "harvester";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Inventory {
@@ -229,13 +239,23 @@ impl Inventory {
         self.attachments.iter().any(|id| id == implement_id(kind))
     }
 
+    pub fn owns_harvester(&self) -> bool {
+        self.attachments.iter().any(|id| id == HARVESTER_ID)
+    }
+
     pub fn wheat_seed_bags(&self) -> u32 {
         self.seeds[seed_slot(CropKind::Wheat)]
     }
 
-    /// Clears the wheat seed and fertilizer bags (loaded onto the trailer).
+    pub fn grass_seed_bags(&self) -> u32 {
+        self.seeds[seed_slot(CropKind::Hay)]
+    }
+
+    /// Clears the wheat / grass seed and fertilizer bags (loaded onto the
+    /// trailer).
     pub fn take_bags(&mut self) {
         self.seeds[seed_slot(CropKind::Wheat)] = 0;
+        self.seeds[seed_slot(CropKind::Hay)] = 0;
         self.fertilizer_bags = 0;
     }
 
@@ -261,6 +281,7 @@ impl Inventory {
                 .iter()
                 .filter(|id| id.as_str() == implement_id(kind))
                 .count() as u32,
+            Grant::Harvester => u32::from(self.owns_harvester()),
         }
     }
 
@@ -270,6 +291,7 @@ impl Inventory {
             Grant::Fertilizer => self.fertilizer_bags += 1,
             Grant::Tractor(kind) => self.tractors.push(kind.id().into()),
             Grant::Attachment(kind) => self.attachments.push(implement_id(kind).into()),
+            Grant::Harvester => self.attachments.push(HARVESTER_ID.into()),
         }
     }
 }
@@ -434,6 +456,15 @@ impl ShopUi {
         (next, Some(item.grant))
     }
 
+    /// Lease-or-buy items: the ledger entry and whether it is already owned.
+    fn leasable(&self, grant: Grant) -> Option<(Equipment, bool)> {
+        match grant {
+            Grant::Attachment(kind) => Some((equipment_of(kind), self.inventory.owns(kind))),
+            Grant::Harvester => Some((Equipment::Harvester, self.inventory.owns_harvester())),
+            _ => None,
+        }
+    }
+
     /// Opens the confirm row for the selected item.
     fn ask(&mut self, index: usize, leases: &LeaseLedger) {
         let Some(kind) = self.open else {
@@ -441,17 +472,16 @@ impl ShopUi {
         };
         let item = kind.items()[index];
         let price = format_money(item.price_pence);
-        let Grant::Attachment(implement) = item.grant else {
+        let Some((equipment, owned)) = self.leasable(item.grant) else {
             self.confirm = Some(index);
             self.choices = vec![Choice::Buy, Choice::Cancel];
             self.status = format!("Buy {} for {price}?", item.name);
             return;
         };
-        if self.inventory.owns(implement) {
+        if owned {
             self.status = format!("You already own the {}", item.name);
             return;
         }
-        let equipment = equipment_of(implement);
         let Some(terms) = equipment.lease_terms() else {
             return;
         };
@@ -482,23 +512,25 @@ impl ShopUi {
             return (ShopTick::None, money_pence);
         };
         let item = kind.items()[index];
-        let implement = match item.grant {
-            Grant::Attachment(implement) => Some(implement),
-            _ => None,
-        };
+        let equipment = self.leasable(item.grant).map(|(equipment, _)| equipment);
         if choice == Choice::Cancel {
             self.confirm = None;
             self.status = "Purchase cancelled".into();
             return (ShopTick::None, money_pence);
         }
         if choice == Choice::Lease
-            && let Some(implement) = implement
+            && let Some(equipment) = equipment
         {
             self.confirm = None;
-            match leases.start(equipment_of(implement), today, money_pence) {
+            match leases.start(equipment, today, money_pence) {
                 Ok(upfront) => {
                     let next = profile::try_spend(upfront).unwrap_or(money_pence);
-                    self.status = format!("Leased {}: it is in the machinery park", item.name);
+                    let place = if item.grant == Grant::Harvester {
+                        "waiting at the south end of field 1"
+                    } else {
+                        "in the machinery park"
+                    };
+                    self.status = format!("Leased {}: it is {place}", item.name);
                     return (ShopTick::Leased, next);
                 }
                 Err(LeaseError::Arrears) => self.status = "Pay your unpaid rent first".into(),
@@ -510,23 +542,31 @@ impl ShopUi {
             return (ShopTick::None, money_pence);
         }
         if choice == Choice::Return
-            && let Some(implement) = implement
+            && let Some(equipment) = equipment
         {
             self.confirm = None;
-            if machinery.is_loaded(implement) {
+            let loaded = match item.grant {
+                Grant::Attachment(implement) => machinery.is_loaded(implement),
+                Grant::Harvester => machinery.harvester_loaded(),
+                _ => false,
+            };
+            if loaded {
                 self.status = format!("Empty the {} before returning it", item.name);
                 return (ShopTick::None, money_pence);
             }
             // Implements carry no upgrades yet, so there is nothing to strip.
-            let Some(back) = leases.give_back(equipment_of(implement), today, money_pence) else {
+            let Some(back) = leases.give_back(equipment, today, money_pence) else {
                 return (ShopTick::None, money_pence);
             };
             let next = profile::try_spend(back.charge.paid_pence).unwrap_or(money_pence);
-            machinery.return_to_park(implement);
+            // A returned harvester leaves in `Machinery::sync_harvester`.
+            if let Grant::Attachment(implement) = item.grant {
+                machinery.return_to_park(implement);
+            }
             self.status = format!("Returned {}", item.name);
             return (ShopTick::Leased, next);
         }
-        let Some(implement) = implement else {
+        let Some(equipment) = equipment else {
             let (next, grant) = self.confirm_purchase(money_pence);
             let Some(grant) = grant else {
                 return (ShopTick::None, next);
@@ -534,11 +574,11 @@ impl ShopUi {
             apply_grant(machinery, grant);
             return (ShopTick::Bought, next);
         };
-        // Buying an implement unlocks the farm's unit; a lease on it ends.
+        // Buying a leasable machine unlocks the farm's unit; a lease ends.
         self.confirm = None;
         let mut settled = leases.clone();
         let rent = settled
-            .give_back(equipment_of(implement), today, money_pence)
+            .give_back(equipment, today, money_pence)
             .map_or(0, |back| back.charge.paid_pence);
         if money_pence - rent < item.price_pence {
             self.status = format!("Not enough money for {}", item.name);
@@ -625,7 +665,7 @@ impl ShopUi {
 
 fn apply_grant(machinery: &mut Machinery, grant: Grant) {
     match grant {
-        Grant::Seed(_) | Grant::Fertilizer | Grant::Attachment(_) => {}
+        Grant::Seed(_) | Grant::Fertilizer | Grant::Attachment(_) | Grant::Harvester => {}
         Grant::Tractor(kind) => machinery.park_bought_tractor(kind),
     }
 }
@@ -875,7 +915,7 @@ mod tests {
     fn catalogs_cover_the_three_shops() {
         assert_eq!(ShopKind::Seeds.items().len(), 7);
         assert_eq!(ShopKind::Tractors.items().len(), TractorKind::ALL.len());
-        assert_eq!(ShopKind::Attachments.items().len(), 6);
+        assert_eq!(ShopKind::Attachments.items().len(), 7);
         for kind in [ShopKind::Seeds, ShopKind::Tractors, ShopKind::Attachments] {
             assert!(!kind.title().is_empty());
             for item in kind.items() {

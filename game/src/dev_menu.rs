@@ -1249,11 +1249,8 @@ fn play_targets(play: &WalkablePlay) -> Vec<TeleportTarget> {
 
 /// Feet and heading of whoever the player is (on foot, or the tractor).
 fn viewer(play: &WalkablePlay) -> ([f32; 3], f32) {
-    if play.machinery.tractor.occupied {
-        (
-            play.machinery.tractor.state.pos,
-            play.machinery.tractor.state.yaw,
-        )
+    if let Some(s) = play.machinery.driven_state() {
+        (s.pos, s.yaw)
     } else {
         (play.player.feet_position(), play.player.yaw())
     }
@@ -1262,7 +1259,7 @@ fn viewer(play: &WalkablePlay) -> ([f32; 3], f32) {
 /// A safe spot on the ground in front of the player for a machine.
 fn place_ahead(play: &WalkablePlay) -> Result<([f32; 3], f32), String> {
     let (feet, yaw) = viewer(play);
-    let distance = if play.machinery.tractor.occupied {
+    let distance = if play.machinery.driven_state().is_some() {
         SPAWN_AHEAD_DRIVING_M
     } else {
         SPAWN_AHEAD_M
@@ -1292,6 +1289,10 @@ fn teleport(play: &mut WalkablePlay, label: &str, x: f32, z: f32, env: &DevEnv<'
     if play.machinery.tractor.occupied {
         play.machinery.tractor.state.speed = 0.0;
         play.player = play.machinery.tractor.exit(&play.world, env.sensitivity);
+    }
+    if let Some(c) = play.machinery.combine.as_mut().filter(|c| c.occupied) {
+        c.h.state.speed = 0.0;
+        play.player = c.exit(&play.world, env.sensitivity);
     }
     let (yaw, pitch) = (play.player.yaw(), play.player.pitch());
     let mut player = PlayerController::with_default_config([x, top as f32 + 1.0, z], yaw);

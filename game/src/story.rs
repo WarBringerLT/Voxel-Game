@@ -2,10 +2,8 @@
 //! quest chain from game state, charges lease rent, sells trailer loads,
 //! refuels, refills the sprayer, and saves it all to `progress.json`.
 //!
-//! Hooks for the harvester / sleep / Farm panel work:
-//! [`Machinery::load_trailer`] takes wheat, [`Story::events`] queues quest
-//! events, [`Story::fields`] holds the per-field progress, and the harvester
-//! tank is fed in [`Story::world_status`].
+//! [`Story::fields`] and [`Story::crops`] hold the per-field progress the
+//! quests and the Farm panel read; the harvester is saved here too.
 
 use std::fs;
 use std::path::PathBuf;
@@ -17,9 +15,10 @@ use voxel_quest::{
     ALPHA_MODAL_TEXT, FieldStatus, QuestEvent, QuestLog, QuestOutput, QuestView, WorldStatus,
 };
 use voxel_time::GameClock;
-use voxel_vehicle::ImplementKind;
+use voxel_vehicle::{HARVESTER_TANK_L, ImplementKind};
 use voxel_walkable_map::{shop_stands, starter_field_rects};
 
+use crate::combine::{Combine, CombineSave};
 use crate::machinery::{Cargo, Machinery};
 use crate::profile::{self, format_money};
 use crate::shop::{Inventory, equipment_of};
@@ -56,6 +55,8 @@ struct SaveFile {
     trailer: Cargo,
     collector_l: f32,
     sprayer_l: f32,
+    drill_l: [f32; 2],
+    harvester: Option<CombineSave>,
 }
 
 /// Deletes the story, wallet and inventory of the previous game.
@@ -80,11 +81,28 @@ struct FieldPass {
     samples: u32,
     fertilized: u32,
     growth: Option<(u8, u8)>,
+    /// Sown columns per crop, and each crop's least advanced growth.
+    sown_by_crop: [f64; 8],
+    growth_by_crop: [Option<(u8, u8, Option<u8>)>; 8],
+}
+
+/// What the Farm panel shows beside [`FieldStatus`]: the main crop.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FieldCrop {
+    pub crop: Option<CropKind>,
+    /// Share of the field with a crop in the ground, 0..1.
+    pub sown: f32,
+    /// `(stage, stages, month ripe)`.
+    pub growth: Option<(u8, u8, Option<u8>)>,
 }
 
 impl FieldPass {
     /// Reads the next strip; `Some` when the whole field has been read.
-    fn advance(&mut self, fields: &FieldMap, [x0, z0, x1, z1]: [i32; 4]) -> Option<FieldStatus> {
+    fn advance(
+        &mut self,
+        fields: &FieldMap,
+        [x0, z0, x1, z1]: [i32; 4],
+    ) -> Option<(FieldStatus, FieldCrop)> {
         let from = self.next_z.max(z0);
         let to = ((from.div_euclid(STRIP_DEPTH) + 1) * STRIP_DEPTH).min(z1);
         if let Some(p) = fields.field_progress([x0, from, x1, to]) {
@@ -93,6 +111,15 @@ impl FieldPass {
             self.mowed += n * f64::from(p.mowed_pct);
             self.ploughed += n * f64::from(p.ploughed_pct);
             self.harvested += n * f64::from(p.harvested_pct);
+            if let Some(crop) = p.crop {
+                let k = crop as usize & 7;
+                self.sown_by_crop[k] += n * f64::from(p.sown_pct);
+                if let Some(g) = p.growth
+                    && self.growth_by_crop[k].is_none_or(|(s, _, _)| g.stage < s)
+                {
+                    self.growth_by_crop[k] = Some((g.stage, g.stages, g.ready_month));
+                }
+            }
             if p.crop == Some(CropKind::Wheat) {
                 self.sown_wheat += n * f64::from(p.sown_pct);
                 if let Some(g) = p.growth {
@@ -116,7 +143,17 @@ impl FieldPass {
         let done = std::mem::take(self);
         let share = |sum: f64| (sum / done.columns.max(1.0) / 100.0) as f32;
         let (growth_stage, growth_stages) = done.growth.unwrap_or_default();
-        Some(FieldStatus {
+        let main = (0..8u8)
+            .max_by(|&a, &b| {
+                done.sown_by_crop[a as usize].total_cmp(&done.sown_by_crop[b as usize])
+            })
+            .filter(|&k| done.sown_by_crop[k as usize] > 0.0);
+        let crop = FieldCrop {
+            crop: main.and_then(CropKind::from_u8),
+            sown: share(done.sown_by_crop.iter().sum()),
+            growth: main.and_then(|k| done.growth_by_crop[k as usize]),
+        };
+        let status = FieldStatus {
             mowed: share(done.mowed),
             ploughed: share(done.ploughed),
             sown_wheat: share(done.sown_wheat),
@@ -124,7 +161,8 @@ impl FieldPass {
             growth_stage,
             growth_stages,
             wheat_harvested: share(done.harvested),
-        })
+        };
+        Some((status, crop))
     }
 }
 
@@ -133,6 +171,7 @@ impl FieldPass {
 pub enum Action {
     Sell,
     RefillSprayer,
+    RefillDrill,
     Refuel(f32),
 }
 
@@ -154,6 +193,8 @@ pub struct Story {
     pub events: Vec<QuestEvent>,
     /// `[field 1, field 2]`, refreshed about once a second.
     pub fields: [FieldStatus; 2],
+    /// Main crop of each field, refreshed with [`Self::fields`].
+    pub crops: [FieldCrop; 2],
     passes: [FieldPass; 2],
     scanning: usize,
     /// Latest status fed to the quest log.
@@ -202,6 +243,10 @@ impl Story {
         if let Some(s) = machinery.farm_unit_mut(ImplementKind::Sprayer) {
             s.hopper_l = saved.sprayer_l;
         }
+        if let Some(d) = machinery.farm_unit_mut(ImplementKind::Seeder) {
+            d.seed_l = saved.drill_l;
+        }
+        machinery.combine = saved.harvester.map(Combine::restore);
         let status = WorldStatus::default();
         let story = Self {
             modal: interactive && !saved.quest.alpha_modal_shown(),
@@ -210,6 +255,7 @@ impl Story {
             events: Vec::new(),
             receipt: None,
             fields: Default::default(),
+            crops: Default::default(),
             passes: Default::default(),
             scanning: 0,
             status,
@@ -244,6 +290,11 @@ impl Story {
                 .unwrap_or_default(),
             collector_l: load(ImplementKind::GrassCollector),
             sprayer_l: load(ImplementKind::Sprayer),
+            drill_l: machinery
+                .farm_unit(ImplementKind::Seeder)
+                .map(|i| i.seed_l)
+                .unwrap_or_default(),
+            harvester: machinery.combine.as_ref().map(Combine::save),
         };
         let path = save_path();
         if let Some(dir) = path.parent() {
@@ -275,8 +326,9 @@ impl Story {
         let mut lines: Vec<String> = self.receipt.take().into_iter().collect();
 
         let k = self.scanning;
-        if let Some(status) = self.passes[k].advance(fields, starter_field_rects()[k].1) {
+        if let Some((status, crop)) = self.passes[k].advance(fields, starter_field_rects()[k].1) {
             self.fields[k] = status;
+            self.crops[k] = crop;
             self.scanning = 1 - k;
         }
 
@@ -293,7 +345,7 @@ impl Story {
         changed |= self.leases != before;
 
         if self.gating {
-            machinery.needs_fertilizer = true;
+            machinery.uses_supplies = true;
             machinery.locked = ImplementKind::ALL
                 .into_iter()
                 .filter(|&kind| !inventory.owns(kind) && !self.leases.is_leased(equipment_of(kind)))
@@ -356,15 +408,14 @@ impl Story {
             trailer_wheat_l: litres(Produce::Wheat),
             trailer_capacity_l: trailer.map_or(0.0, |t| t.spec.capacity_l),
             wheat_seed_aboard: trailer.is_some_and(|t| t.cargo.seed_bags > 0),
-            // No harvester in the game yet.
-            harvester_tank_l: 0.0,
-            harvester_capacity_l: 0.0,
+            harvester_tank_l: machinery.combine.as_ref().map_or(0.0, |c| c.h.tank_l),
+            harvester_capacity_l: machinery.combine.as_ref().map_or(0.0, |_| HARVESTER_TANK_L),
             wallet_pence: money_pence,
             fields: self.fields,
         }
     }
 
-    /// What `F` would do here, with its prompt. `at` is the tractor when
+    /// What `F` would do here, with its prompt. `at` is the vehicle when
     /// `seated`, else the player's feet.
     pub fn action(
         &self,
@@ -393,11 +444,19 @@ impl Story {
             let text = format!("Press F to refill the sprayer ({bags} fertilizer bags)");
             return Some((Action::RefillSprayer, text));
         }
+        if let Some((bags, crop, pos)) = machinery.drill_refill()
+            && dist(at, [pos[0], pos[2]]) <= REFILL_REACH
+        {
+            let text = format!(
+                "Press F to fill the seed drill ({bags} bags of {} seed)",
+                crop.label()
+            );
+            return Some((Action::RefillDrill, text));
+        }
         if !seated {
             return None;
         }
-        let tank = machinery.tractor.spec.fuel_capacity_l;
-        let fuel = machinery.tractor.state.fuel_l;
+        let (tank, fuel) = machinery.driven_tank();
         let at_pump = dist(at, self.yard) <= FARM_REACH || near_shop(at);
         if at_pump && fuel < tank * REFUEL_BELOW && money_pence > 0 {
             let fill = refuel(tank - fuel, money_pence);
@@ -433,6 +492,14 @@ impl Story {
                 let bags = machinery.refill_sprayer();
                 machinery.notice(format!("Sprayer refilled with {bags} bags"));
             }
+            Action::RefillDrill => {
+                if let Some((bags, crop)) = machinery.refill_drill() {
+                    machinery.notice(format!(
+                        "Seed drill filled with {bags} bags of {} seed",
+                        crop.label()
+                    ));
+                }
+            }
             Action::Refuel(wanted) => {
                 let fill = refuel(wanted, *money_pence);
                 // A penniless farmer still gets half a jerry can.
@@ -446,9 +513,7 @@ impl Story {
                     }
                     fill.litres
                 };
-                let tank = machinery.tractor.spec.fuel_capacity_l;
-                let fuel = &mut machinery.tractor.state.fuel_l;
-                *fuel = (*fuel + litres).min(tank);
+                machinery.refuel_driven(litres);
                 machinery.notice(format!("Refuelled {litres:.0} L"));
             }
         }
@@ -465,12 +530,13 @@ impl Story {
     }
 }
 
-/// Moves wheat seed and fertilizer bags from the inventory onto the trailer
+/// Moves wheat / grass seed and fertilizer bags from the inventory onto the trailer
 /// while it stands at the seed shop.
 fn load_bags(machinery: &mut Machinery, inventory: &mut Inventory) -> Option<String> {
     let seed = inventory.wheat_seed_bags();
+    let grass = inventory.grass_seed_bags();
     let fert = inventory.fertilizer_bags;
-    if seed + fert == 0 || machinery.locked.contains(&ImplementKind::GrassTrailer) {
+    if seed + grass + fert == 0 || machinery.locked.contains(&ImplementKind::GrassTrailer) {
         return None;
     }
     let shop = shop_stands()
@@ -483,11 +549,12 @@ fn load_bags(machinery: &mut Machinery, inventory: &mut Inventory) -> Option<Str
         return None;
     }
     trailer.cargo.seed_bags += seed;
+    trailer.cargo.grass_bags += grass;
     trailer.cargo.fert_bags += fert;
     inventory.take_bags();
     inventory.save();
     Some(format!(
-        "Loaded {seed} seed and {fert} fertilizer bags onto the trailer"
+        "Loaded {seed} wheat seed, {grass} grass seed and {fert} fertilizer bags onto the trailer"
     ))
 }
 

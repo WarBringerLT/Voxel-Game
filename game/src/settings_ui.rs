@@ -342,6 +342,11 @@ pub struct ControlsLayout {
     pub full_w: f32,
 }
 
+/// Bind rows in the taller (left) column.
+fn controls_column_rows() -> usize {
+    BindAction::ALL.len().div_ceil(2)
+}
+
 pub fn controls_look_row() -> usize {
     BindAction::ALL.len()
 }
@@ -358,7 +363,7 @@ pub fn controls_layout(surface: (u32, u32)) -> ControlsLayout {
     let col_w = ((full_w - gap) * 0.5).max(180.0);
     let header = by + 132.0;
     let footer = by + bh - 58.0;
-    let rows = 9.0;
+    let rows = controls_column_rows() as f32;
     let lower = 3.0;
     let spare = (footer - header).max(120.0);
     let row_h = ((spare - 16.0) / (rows + lower)).clamp(22.0, 30.0);
@@ -384,13 +389,14 @@ pub fn controls_row_rect(
         return None;
     }
     let layout = controls_layout(surface);
-    let (x, w, local) = if row < 9 {
+    let split = controls_column_rows();
+    let (x, w, local) = if row < split {
         (layout.left, layout.col_w, row)
     } else if row < BindAction::ALL.len() {
-        (layout.right_col, layout.col_w, row - 9)
+        (layout.right_col, layout.col_w, row - split)
     } else {
         let lower = row - BindAction::ALL.len();
-        (layout.full_left, layout.full_w, 9 + lower)
+        (layout.full_left, layout.full_w, split + lower)
     };
     let y = layout.top + local as f32 * layout.row_h - scroll;
     Some((x, y, w, layout.row_h))

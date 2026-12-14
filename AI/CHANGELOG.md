@@ -667,3 +667,12 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Reconciled locked docs: VISION (A★ fantasy amended, rows 8/12 amended + new row 21, opens), FARMING_SIM_LOOP (A★ flow + sell economy section + deferred-systems note + stage map), ROADMAP (spine/stage 2/stage 5), SHOPS_AND_UPGRADES (lease model + harvester row + fuel note), gameplay + docs README indexes, AI/DECISIONS (D12 amended, D46/D47 added, D20/D21 proposals updated), AI/USER_REQUIREMENTS (owner-voice section + locked checklist rows 12/21).
 - Grounded in the build: shop catalog prices (game/src/shop.rs), tractor catalog + fuel sim (oxel-vehicle::tractors), towed plough/drill/sprayer + tutorial attachments already implemented (docs/gameplay/IMPLEMENTS.md), crop calendar (ssets/crops.toml: wheat sow Sep/Oct or Mar -> ripe Jul/Aug, 4 stages; hay ley first cut 2 months).
 - Note: PR #99 merged to main **without** the two owner-feedback fixes (374f144 chest tip, 04879c7 select-preview depth clear); they live on origin/feat/wp-ch-player-characters and need a follow-up PR. Owner to decide.
+
+## 2026-12-14 — Harvester, sleep, Farm panel, grandpa, seed bags (NOT compiled or tested)
+
+- Harvester in play (`game/src/combine.rs`): lease/buy at the attachment shop, delivered to the south-west corner of field 1; drive, `R` header, `T` auger, unload into the trailer, player collision, saved in `progress.json`.
+- House porch (`game/src/farm.rs`): `F` sleeps to 06:00, `N` waits until wheat is ripe. `P` Farm panel. Ambient grandpa.
+- Seed drill now uses wheat / grass seed bags (buy, load on trailer, `F` to fill the drill). Other crops still sow free.
+- Controls tab splits binds into two equal columns for the four new keys.
+- **Code is not compiled or tested** (no cargo build / check / test / clippy; rustfmt only).
+- Branch: `feat/story-progression`

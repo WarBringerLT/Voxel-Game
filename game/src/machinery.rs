@@ -20,6 +20,7 @@ use voxel_vehicle::{
 };
 use voxel_walkable_map::SpawnPose;
 
+use crate::combine::Combine;
 use crate::drive::Tractor;
 use crate::settings::{BindAction, ControlBinds};
 
@@ -33,10 +34,24 @@ pub const HITCH_GUIDE: f32 = 236.0;
 pub const SPRAYER_TANK_L: f32 = 2_500.0;
 pub const FERTILIZER_BAG_L: f32 = 500.0;
 const FERTILIZER_BAG_M2: f32 = 700.0;
-/// Sprayer this close to the trailer can take its bags (cubes).
+/// Seed drill hopper per crop, what one seed bag puts in it and covers.
+pub const DRILL_TANK_L: f32 = 2_500.0;
+pub const SEED_BAG_L: f32 = 500.0;
+const SEED_BAG_M2: f32 = 700.0;
+/// Sprayer / drill this close to the trailer can take its bags (cubes).
 const REFILL_GAP: f32 = 400.0;
 /// An implement this close to its park spot counts as put away (cubes).
 const PARK_REACH: f32 = 400.0;
+
+/// Hopper of [`Implement::seed_l`] and trailer bags that feed `crop`. Only
+/// wheat and grass are sown from bags.
+fn bag_slot(crop: voxel_field::CropKind) -> Option<usize> {
+    match crop {
+        voxel_field::CropKind::Wheat => Some(0),
+        voxel_field::CropKind::Hay => Some(1),
+        _ => None,
+    }
+}
 
 /// What a trailer carries besides its litres count. Grass, wheat and bags
 /// never mix.
@@ -45,8 +60,24 @@ const PARK_REACH: f32 = 400.0;
 pub struct Cargo {
     /// What [`Implement::hopper_l`] holds in a trailer.
     pub produce: Option<Produce>,
+    /// Wheat seed bags.
     pub seed_bags: u32,
+    pub grass_bags: u32,
     pub fert_bags: u32,
+}
+
+impl Cargo {
+    pub fn bags(&self) -> u32 {
+        self.seed_bags + self.grass_bags + self.fert_bags
+    }
+
+    fn seed_bags_mut(&mut self, slot: usize) -> &mut u32 {
+        if slot == 0 {
+            &mut self.seed_bags
+        } else {
+            &mut self.grass_bags
+        }
+    }
 }
 
 /// One implement in the world.
@@ -60,6 +91,8 @@ pub struct Implement {
     pub hopper_l: f32,
     /// Trailer contents.
     pub cargo: Cargo,
+    /// Seed drill hoppers in litres: `[wheat, grass]`.
+    pub seed_l: [f32; 2],
     /// Spawned from the F8 developer menu (removed by "Despawn spawned").
     pub dev_spawned: bool,
 }
@@ -87,8 +120,10 @@ pub struct Machinery {
     active_is_dev: bool,
     /// Farm implements that are neither owned nor leased (cannot be hitched).
     pub locked: Vec<ImplementKind>,
-    /// The sprayer only works with fertilizer in its tank.
-    pub needs_fertilizer: bool,
+    /// The sprayer needs fertilizer and the drill wheat / grass seed.
+    pub uses_supplies: bool,
+    /// The farm's combine, while owned or leased.
+    pub combine: Option<Combine>,
 }
 
 /// Implement status for the HUD.
@@ -127,6 +162,7 @@ impl Machinery {
                 worked_ha: 0.0,
                 hopper_l: 0.0,
                 cargo: Cargo::default(),
+                seed_l: [0.0; 2],
                 dev_spawned: false,
             });
             parts.push(a);
@@ -142,7 +178,8 @@ impl Machinery {
             dev_tractors: Vec::new(),
             active_is_dev: false,
             locked: Vec::new(),
-            needs_fertilizer: false,
+            uses_supplies: false,
+            combine: None,
         }
     }
 
@@ -252,6 +289,7 @@ impl Machinery {
             worked_ha: 0.0,
             hopper_l: 0.0,
             cargo: Cargo::default(),
+            seed_l: [0.0; 2],
             dev_spawned: true,
         });
         self.parts.push(parts);
@@ -370,6 +408,7 @@ impl Machinery {
             worked_ha: 0.0,
             hopper_l: 0.0,
             cargo: Cargo::default(),
+            seed_l: [0.0; 2],
             dev_spawned: false,
         });
         self.parts.push(parts);
@@ -500,7 +539,59 @@ impl Machinery {
         for (i, parts) in self.implements.iter().zip(&self.parts) {
             out.extend(implement_boxes(parts, &i.state));
         }
+        if let Some(c) = &self.combine {
+            out.extend(c.h.boxes());
+        }
         out
+    }
+
+    /// The combine, while someone drives it.
+    pub fn driven_combine(&self) -> Option<&Combine> {
+        self.combine.as_ref().filter(|c| c.occupied)
+    }
+
+    /// The vehicle the player is in, if any.
+    pub fn driven_state(&self) -> Option<&voxel_vehicle::VehicleState> {
+        match self.driven_combine() {
+            Some(c) => Some(&c.h.state),
+            None => self.tractor.occupied.then_some(&self.tractor.state),
+        }
+    }
+
+    /// Fuel tank size and contents of the combine if driven, else the tractor.
+    pub fn driven_tank(&self) -> (f32, f32) {
+        match self.driven_combine() {
+            Some(c) => (
+                voxel_vehicle::harvester_spec().fuel_capacity_l,
+                c.h.state.fuel_l,
+            ),
+            None => (self.tractor.spec.fuel_capacity_l, self.tractor.state.fuel_l),
+        }
+    }
+
+    /// Adds fuel to the vehicle [`Self::driven_tank`] describes.
+    pub fn refuel_driven(&mut self, litres: f32) {
+        let (capacity, fuel) = self.driven_tank();
+        let next = (fuel + litres).min(capacity);
+        match self.combine.as_mut().filter(|c| c.occupied) {
+            Some(c) => c.h.state.fuel_l = next,
+            None => self.tractor.state.fuel_l = next,
+        }
+    }
+
+    /// Delivers the combine when it is owned or leased and removes it when
+    /// it no longer is.
+    pub fn sync_harvester(&mut self, has: bool, world: &BrickMap) {
+        match &self.combine {
+            None if has => self.combine = Some(Combine::delivered(world)),
+            Some(c) if !has && !c.occupied => self.combine = None,
+            _ => {}
+        }
+    }
+
+    /// Grain still in the combine's tank.
+    pub fn harvester_loaded(&self) -> bool {
+        self.combine.as_ref().is_some_and(|c| c.h.tank_l >= 1.0)
     }
 
     /// The farm's own unit of `kind` (never a developer-spawned one).
@@ -539,7 +630,7 @@ impl Machinery {
         kind != ImplementKind::Sprayer
             && self
                 .farm_unit(kind)
-                .is_some_and(|i| i.hopper_l >= 1.0 || i.cargo.seed_bags + i.cargo.fert_bags > 0)
+                .is_some_and(|i| i.hopper_l >= 1.0 || i.cargo.bags() > 0)
     }
 
     /// Sends a returned lease back to its park spot, empty.
@@ -560,23 +651,32 @@ impl Machinery {
         self.park(k);
         self.implements[k].hopper_l = 0.0;
         self.implements[k].cargo = Cargo::default();
+        self.implements[k].seed_l = [0.0; 2];
     }
 
-    /// Puts up to `litres` of `produce` in the farm trailer and returns what
-    /// fitted. Takes nothing while it holds another produce or bags.
-    pub fn load_trailer(&mut self, produce: Produce, litres: f32) -> f32 {
+    /// Litres of `produce` the farm trailer can take: none while it holds
+    /// another produce or bags, or is not leased or owned.
+    pub fn trailer_room(&self, produce: Produce) -> f32 {
         if self.locked.contains(&ImplementKind::GrassTrailer) {
             return 0.0;
         }
-        let Some(t) = self.farm_unit_mut(ImplementKind::GrassTrailer) else {
+        let Some(t) = self.farm_unit(ImplementKind::GrassTrailer) else {
             return 0.0;
         };
         let other = t.cargo.produce.is_some_and(|p| p != produce) && t.hopper_l > 0.0;
-        if other || t.cargo.seed_bags + t.cargo.fert_bags > 0 {
+        if other || t.cargo.bags() > 0 {
             return 0.0;
         }
-        let take = litres.min(t.spec.capacity_l - t.hopper_l).max(0.0);
-        if take > 0.0 {
+        (t.spec.capacity_l - t.hopper_l).max(0.0)
+    }
+
+    /// Puts up to `litres` of `produce` in the farm trailer and returns what
+    /// fitted.
+    pub fn load_trailer(&mut self, produce: Produce, litres: f32) -> f32 {
+        let take = litres.min(self.trailer_room(produce)).max(0.0);
+        if take > 0.0
+            && let Some(t) = self.farm_unit_mut(ImplementKind::GrassTrailer)
+        {
             t.cargo.produce = Some(produce);
             t.hopper_l += take;
         }
@@ -615,6 +715,73 @@ impl Machinery {
             s.hopper_l += bags as f32 * FERTILIZER_BAG_L;
         }
         bags
+    }
+
+    /// Bags the seed drill can take from the trailer now, their crop, and
+    /// where the drill stands. The selected seed goes first.
+    pub fn drill_refill(&self) -> Option<(u32, voxel_field::CropKind, [f32; 3])> {
+        use voxel_field::CropKind;
+        if self.locked.contains(&ImplementKind::Seeder) {
+            return None;
+        }
+        let d = self.farm_unit(ImplementKind::Seeder)?;
+        let t = self.farm_unit(ImplementKind::GrassTrailer)?;
+        let (a, b) = (d.state.pos, t.state.pos);
+        if (a[0] - b[0]).hypot(a[2] - b[2]) > REFILL_GAP {
+            return None;
+        }
+        let mut cargo = t.cargo;
+        [self.seed, CropKind::Wheat, CropKind::Hay]
+            .into_iter()
+            .find_map(|crop| {
+                let slot = bag_slot(crop)?;
+                let room = ((DRILL_TANK_L - d.seed_l[slot]) / SEED_BAG_L) as u32;
+                let bags = room.min(*cargo.seed_bags_mut(slot));
+                (bags > 0).then_some((bags, crop, a))
+            })
+    }
+
+    /// Pours the trailer's seed into the drill and selects that crop.
+    pub fn refill_drill(&mut self) -> Option<(u32, voxel_field::CropKind)> {
+        let (bags, crop, _) = self.drill_refill()?;
+        let slot = bag_slot(crop)?;
+        if let Some(t) = self.farm_unit_mut(ImplementKind::GrassTrailer) {
+            *t.cargo.seed_bags_mut(slot) -= bags;
+        }
+        if let Some(d) = self.farm_unit_mut(ImplementKind::Seeder) {
+            d.seed_l[slot] += bags as f32 * SEED_BAG_L;
+        }
+        self.seed = crop;
+        Some((bags, crop))
+    }
+
+    /// Combine: drive, cut ripe wheat into the tank, and pour into a trailer
+    /// parked under the open auger.
+    fn tick_combine(
+        &mut self,
+        controls: Option<(&StepContext<'_>, &ControlBinds, f32)>,
+        world: &BrickMap,
+        fields: &mut FieldMap,
+        dt: f32,
+    ) {
+        let Some(mut c) = self.combine.take() else {
+            return;
+        };
+        c.tick(controls, world, dt);
+        c.h.harvest(|prev, cur, yaw, room| fields.harvest_bar(prev, cur, yaw, room).1);
+        if let Some(trailer) = self
+            .farm_unit(ImplementKind::GrassTrailer)
+            .map(|t| t.state.clone())
+        {
+            // Room is zero for grass or bags aboard, so nothing mixes.
+            let room = self.trailer_room(Produce::Wheat);
+            let moved = c.h.unload(&trailer, room, dt);
+            if moved > 0.0 {
+                let taken = self.load_trailer(Produce::Wheat, moved);
+                c.h.tank_l += moved - taken;
+            }
+        }
+        self.combine = Some(c);
     }
 
     pub(crate) fn notice(&mut self, text: impl Into<String>) {
@@ -814,6 +981,7 @@ impl Machinery {
             .collect();
         let mut working = 0;
         let mut dry = false;
+        let mut no_seed = false;
         for k in workers {
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
@@ -845,9 +1013,16 @@ impl Machinery {
                         }
                         ToolEffect::Carry => {}
                         ToolEffect::Fertilize
-                            if self.needs_fertilizer && !i.dev_spawned && i.hopper_l <= 0.0 =>
+                            if self.uses_supplies && !i.dev_spawned && i.hopper_l <= 0.0 =>
                         {
                             dry = true;
+                        }
+                        ToolEffect::Seed
+                            if self.uses_supplies
+                                && !i.dev_spawned
+                                && bag_slot(self.seed).is_some_and(|s| i.seed_l[s] <= 0.0) =>
+                        {
+                            no_seed = true;
                         }
                         effect => {
                             let kind = match effect {
@@ -863,9 +1038,16 @@ impl Machinery {
                             refused = refused.or(fields.take_sow_refusal());
                             let m2 = report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M;
                             i.worked_ha += m2 / 10_000.0;
-                            if kind == AttachmentKind::Fertilizer && self.needs_fertilizer {
+                            if kind == AttachmentKind::Fertilizer && self.uses_supplies {
                                 let used = m2 * FERTILIZER_BAG_L / FERTILIZER_BAG_M2;
                                 i.hopper_l = (i.hopper_l - used).max(0.0);
+                            }
+                            if kind == AttachmentKind::Seeder
+                                && self.uses_supplies
+                                && let Some(s) = bag_slot(self.seed)
+                            {
+                                let used = m2 * SEED_BAG_L / SEED_BAG_M2;
+                                i.seed_l[s] = (i.seed_l[s] - used).max(0.0);
                             }
                         }
                     }
@@ -887,8 +1069,13 @@ impl Machinery {
         if dry && self.notice.as_ref().is_none_or(|n| n.0 != empty) {
             self.notice(empty);
         }
+        let empty = "Seed drill empty: refill it from the trailer (F)";
+        if no_seed && self.notice.as_ref().is_none_or(|n| n.0 != empty) {
+            self.notice(empty);
+        }
         gauge(Gauge::ActiveImplements, working);
         self.transfer_to_trailer(dt);
+        self.tick_combine(controls, world, fields, dt);
         prompt
     }
 
@@ -961,8 +1148,10 @@ impl Machinery {
                 ToolEffect::Collect => "Collecting",
                 ToolEffect::Carry => "Hauling",
             },
-            fill_l: if i.spec.kind == ImplementKind::Sprayer && self.needs_fertilizer {
+            fill_l: if i.spec.kind == ImplementKind::Sprayer && self.uses_supplies {
                 Some((i.hopper_l, SPRAYER_TANK_L))
+            } else if i.spec.kind == ImplementKind::Seeder && self.uses_supplies {
+                bag_slot(self.seed).map(|s| (i.seed_l[s], DRILL_TANK_L))
             } else {
                 (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l))
             },

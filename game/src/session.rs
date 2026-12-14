@@ -88,6 +88,14 @@ struct PlaySnapshot {
     shop: crate::shop::ShopUi,
     story: crate::story::StoryHud,
     field: Option<crate::field_hud::FieldHud>,
+    /// The harvester and its beacon phase.
+    combine: Option<(voxel_vehicle::Harvester, f32)>,
+    /// Set while driving the harvester.
+    combine_hud: Option<crate::combine::CombineHud>,
+    /// Grandpa's feet, facing and pose.
+    npc: ([f32; 3], f32, voxel_character::CharacterPose),
+    /// Set while the Farm panel is open.
+    farm_panel: Option<([voxel_quest::FieldStatus; 2], [crate::story::FieldCrop; 2])>,
     compass: Vec<crate::field_hud::CompassMark>,
     /// Game clock this tick (lighting + HUD date / time).
     clock: voxel_time::GameClock,
@@ -144,6 +152,11 @@ struct WalkablePlay {
     shop: crate::shop::ShopUi,
     /// Quests, leases and selling (`STORY_AND_PROGRESSION.md`).
     story: crate::story::Story,
+    grandpa: crate::farm::Grandpa,
+    farm_panel: bool,
+    /// Days until wheat is ripe, re-read about once a second on the porch.
+    ripe_wait: Option<f32>,
+    ripe_scan_timer: f32,
     /// The save's game clock (`docs/architecture/GAME_TIME.md`). Advanced
     /// once per sim step with real dt while the pause menu is closed.
     /// Systems that need game time read it here each tick.
@@ -277,7 +290,12 @@ impl Simulation for BootSim {
                         [yard[0], yard[2]],
                         interactive,
                     );
+                    let grandpa = crate::farm::Grandpa::new(&loaded.world);
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
+                        grandpa,
+                        farm_panel: false,
+                        ripe_wait: None,
+                        ripe_scan_timer: 0.0,
                         world: loaded.world,
                         fields: loaded.fields,
                         player: loaded.player,
@@ -455,11 +473,10 @@ impl Simulation for BootSim {
                     let esc = step.input.key_pressed(binds.key(BindAction::Pause));
                     if toggle || (esc && play.map_view.open) {
                         map_consumed_esc = esc;
-                        let at = if play.machinery.tractor.occupied {
-                            play.machinery.tractor.state.pos
-                        } else {
-                            play.player.feet_position()
-                        };
+                        let at = play
+                            .machinery
+                            .driven_state()
+                            .map_or_else(|| play.player.feet_position(), |s| s.pos);
                         if play.map_view.open {
                             play.map_view.open = false;
                         } else {
@@ -481,6 +498,14 @@ impl Simulation for BootSim {
                         let screen = self.surface_size.lock().map(|g| *g).unwrap_or((1920, 1080));
                         play.map_view.handle_input(step, &play.map_data, screen);
                     }
+                }
+                if !modal
+                    && !play.pause.open
+                    && play.shop.open.is_none()
+                    && !play.dev.open
+                    && step.input.key_pressed(binds.key(BindAction::FarmPanel))
+                {
+                    play.farm_panel = !play.farm_panel;
                 }
                 handle_debug_toggles(
                     step,
@@ -521,11 +546,10 @@ impl Simulation for BootSim {
                     let timer = scope(Probe::Clock);
                     play.clock.advance(step.dt as f64);
                     // Crops grow on elapsed game time (CROPS_AND_SEASONS.md).
-                    let growth_focus = if play.machinery.tractor.occupied {
-                        play.machinery.tractor.state.pos
-                    } else {
-                        play.player.feet_position()
-                    };
+                    let growth_focus = play
+                        .machinery
+                        .driven_state()
+                        .map_or_else(|| play.player.feet_position(), |s| s.pos);
                     drop(timer);
                     let timer = scope(Probe::CropGrowth);
                     crate::crop_growth::tick(&mut play.fields, &play.clock, growth_focus);
@@ -596,19 +620,20 @@ impl Simulation for BootSim {
                     );
                     if scripted {
                         // The tour drives the machinery itself this tick.
-                    } else if play.machinery.tractor.occupied {
+                    } else if play.machinery.driven_state().is_some() {
                         let controls = (!modal && !play.map_view.open && !play.dev.open)
                             .then_some((step, &binds, sensitivity));
                         play.prompt =
                             play.machinery
                                 .tick(controls, &play.world, &mut play.fields, step.dt);
-                        let slow = play.machinery.tractor.state.speed.abs() < 1.5;
-                        let action = play.story.action(
-                            &play.machinery,
-                            play.money_pence,
-                            true,
-                            play.machinery.tractor.state.pos,
-                        );
+                        let (at, speed) = play
+                            .machinery
+                            .driven_state()
+                            .map_or(([0.0; 3], 0.0), |s| (s.pos, s.speed));
+                        let slow = speed.abs() < 1.5;
+                        let action = play
+                            .story
+                            .action(&play.machinery, play.money_pence, true, at);
                         if let Some((action, text)) = action.filter(|_| slow) {
                             play.prompt = Some(text);
                             if interact {
@@ -619,7 +644,10 @@ impl Simulation for BootSim {
                                 );
                             }
                         } else if interact && slow {
-                            play.player = play.machinery.tractor.exit(&play.world, sensitivity);
+                            play.player = match &mut play.machinery.combine {
+                                Some(c) if c.occupied => c.exit(&play.world, sensitivity),
+                                _ => play.machinery.tractor.exit(&play.world, sensitivity),
+                            };
                         } else if interact {
                             play.prompt = Some("Slow down to get out".into());
                         }
@@ -652,6 +680,14 @@ impl Simulation for BootSim {
                             ));
                             if interact {
                                 play.machinery.tractor.enter();
+                                play.prompt = None;
+                            }
+                        } else if let Some(c) = play.machinery.combine.as_mut().filter(|c| {
+                            c.h.in_reach(pose.eye, [f.x, f.y, f.z], crate::drive::ENTER_REACH)
+                        }) {
+                            play.prompt = Some("Press F to drive the harvester".into());
+                            if interact {
+                                c.enter();
                                 play.prompt = None;
                             }
                         } else if let Some(i) =
@@ -691,8 +727,21 @@ impl Simulation for BootSim {
                                 }
                                 play.prompt = None;
                             }
+                        } else if crate::farm::at_porch(play.player.feet_position()) {
+                            porch(play, step, &binds, interact);
                         }
                     }
+                    let feet = play.player.feet_position();
+                    if !crate::farm::at_porch(feet) {
+                        play.ripe_scan_timer = 0.0;
+                    }
+                    play.grandpa.tick(feet, step.dt);
+                    let has_harvester = play.shop.inventory.owns_harvester()
+                        || play
+                            .story
+                            .leases
+                            .is_leased(voxel_economy::Equipment::Harvester);
+                    play.machinery.sync_harvester(has_harvester, &play.world);
                     play.story.tick(
                         &mut play.machinery,
                         &play.fields,
@@ -700,13 +749,12 @@ impl Simulation for BootSim {
                         &mut play.shop.inventory,
                         &mut play.money_pence,
                     );
-                    let feet = if play.machinery.tractor.occupied {
-                        play.machinery.tractor.state.pos
-                    } else {
-                        play.player.feet_position()
-                    };
+                    let feet = play
+                        .machinery
+                        .driven_state()
+                        .map_or_else(|| play.player.feet_position(), |s| s.pos);
                     let b = play.bounds;
-                    let out = !play.machinery.tractor.occupied
+                    let out = play.machinery.driven_state().is_none()
                         && (feet[0] < b.min.x as f32
                             || feet[0] >= b.max.x as f32
                             || feet[2] < b.min.z as f32
@@ -732,8 +780,7 @@ impl Simulation for BootSim {
                     // Stream the GPU window with the player (removals and adds
                     // under a per-tick budget). While driving, centre it ahead
                     // of the tractor so the edge it drives toward loads first.
-                    let stream_focus = if play.machinery.tractor.occupied {
-                        let s = &play.machinery.tractor.state;
+                    let stream_focus = if let Some(s) = play.machinery.driven_state() {
                         let lead = s.speed * STREAM_LEAD_SECONDS / voxel_bricks::VOXEL_SIZE_M;
                         let f = s.forward_xz();
                         [feet[0] + f[0] * lead, feet[1], feet[2] + f[1] * lead]
@@ -762,7 +809,9 @@ impl Simulation for BootSim {
                     let events = play.fields.take_work_events();
                     // Cull against the camera on screen. The on-foot eye stays
                     // where the player got in, often more than 64 m from the tool.
-                    let view = if play.machinery.tractor.occupied {
+                    let view = if let Some(c) = play.machinery.driven_combine() {
+                        c.camera(&play.world)
+                    } else if play.machinery.tractor.occupied {
                         play.machinery.tractor.camera(&play.world)
                     } else {
                         let pose = play.player.camera_pose();
@@ -770,11 +819,7 @@ impl Simulation for BootSim {
                     };
                     let eye = view.eye;
                     let forward = view.forward();
-                    let heading = if play.machinery.tractor.occupied {
-                        play.machinery.tractor.state.yaw
-                    } else {
-                        view.yaw
-                    };
+                    let heading = play.machinery.driven_state().map_or(view.yaw, |s| s.yaw);
                     let wet = play.weather.sample(&play.clock).wetness;
                     let timer = scope(Probe::WorkParticles);
                     play.particles.emit(
@@ -870,6 +915,8 @@ impl Simulation for BootSim {
                     cam
                 } else if let Some(cam) = crate::lod_shots::camera_override() {
                     cam.snapshot(play.spawn.0)
+                } else if let Some(c) = play.machinery.driven_combine() {
+                    c.camera(&play.world)
                 } else if play.machinery.tractor.occupied {
                     play.machinery.tractor.camera(&play.world)
                 } else {
@@ -879,19 +926,15 @@ impl Simulation for BootSim {
                 SessionSnapshot::Walkable(Box::new(PlaySnapshot {
                     camera,
                     pause: play.pause.clone(),
-                    settings,
+                    settings: settings.clone(),
                     map_data: Arc::clone(&play.map_data),
                     map_view: play.map_view,
                     markers: MapMarkers {
-                        player: if play.machinery.tractor.occupied {
-                            play.machinery.tractor.state.pos
-                        } else {
-                            feet
-                        },
+                        player: play.machinery.driven_state().map_or(feet, |s| s.pos),
                         player_yaw: camera.yaw,
                         tractor: play.machinery.tractor.state.pos,
                         tractor_yaw: play.machinery.tractor.state.yaw,
-                        driving: play.machinery.tractor.occupied,
+                        driving: play.machinery.driven_state().is_some(),
                     },
                     tractor: play.machinery.tractor.state.clone(),
                     tractor_kind: play.machinery.tractor.kind,
@@ -902,18 +945,41 @@ impl Simulation for BootSim {
                         .iter()
                         .map(|i| i.state.clone())
                         .collect(),
-                    implement_hud: play.machinery.implement_hud(),
+                    implement_hud: play
+                        .machinery
+                        .implement_hud()
+                        .filter(|_| play.machinery.driven_combine().is_none()),
+                    combine: play
+                        .machinery
+                        .combine
+                        .as_ref()
+                        .map(|c| (c.h.clone(), c.beacon_phase())),
+                    combine_hud: play
+                        .machinery
+                        .driven_combine()
+                        .map(|c| c.hud(&settings.binds)),
+                    npc: (
+                        play.grandpa.feet,
+                        play.grandpa.yaw,
+                        play.grandpa.body.pose(),
+                    ),
+                    farm_panel: play
+                        .farm_panel
+                        .then_some((play.story.fields, play.story.crops)),
                     notice: play.machinery.notice.as_ref().map(|n| n.0.clone()),
                     character: play.character.clone(),
                     player_feet: Vec3::from(feet),
                     camera_look: (pose.yaw, pose.pitch),
                     tractor_lamps: play.machinery.tractor.state.engine_on,
                     beacon_phase: play.machinery.tractor.beacon_phase(),
-                    vehicle_hud: play
-                        .machinery
-                        .tractor
-                        .occupied
-                        .then(|| play.machinery.tractor.hud()),
+                    vehicle_hud: match play.machinery.driven_combine() {
+                        Some(c) => Some(c.vehicle_hud()),
+                        None => play
+                            .machinery
+                            .tractor
+                            .occupied
+                            .then(|| play.machinery.tractor.hud()),
+                    },
                     prompt: play.prompt.clone(),
                     time: play.time,
                     nickname: play.nickname.clone(),
@@ -922,11 +988,7 @@ impl Simulation for BootSim {
                     shop: play.shop.clone(),
                     story: play.story.hud(),
                     field: {
-                        let from = if play.machinery.tractor.occupied {
-                            play.machinery.tractor.state.pos
-                        } else {
-                            feet
-                        };
+                        let from = play.machinery.driven_state().map_or(feet, |s| s.pos);
                         let fwd = camera.forward();
                         crate::field_hud::look_or_stand(
                             &play.fields,
@@ -937,11 +999,7 @@ impl Simulation for BootSim {
                         )
                     },
                     compass: {
-                        let from = if play.machinery.tractor.occupied {
-                            play.machinery.tractor.state.pos
-                        } else {
-                            feet
-                        };
+                        let from = play.machinery.driven_state().map_or(feet, |s| s.pos);
                         let implements: Vec<[f32; 3]> = play
                             .machinery
                             .implements
@@ -1050,7 +1108,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 )
                 .collect();
             self.walkable.ensure_shot_tractors(frame.target.device);
-            let instances = self.walkable.fleet_instances(
+            let mut instances = self.walkable.fleet_instances(
                 &tractor,
                 play.tractor_kind,
                 &play.extra_tractors,
@@ -1058,6 +1116,17 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 play.tractor_lamps,
                 play.beacon_phase,
             );
+            if let Some((harvester, beacon)) = &play.combine {
+                let mut h = harvester.clone();
+                if let Some((a, _)) = prev.as_ref().and_then(|p| p.combine.as_ref()) {
+                    h.state = lerp_state(&a.state, &h.state, alpha);
+                    h.auger = a.auger + (h.auger - a.auger) * alpha;
+                }
+                instances.extend(self.walkable.harvester_instances(&h, *beacon));
+            }
+            let (npc_feet, npc_yaw, npc_pose) = play.npc;
+            self.walkable
+                .set_npc(frame.target.device, 2, npc_feet, npc_yaw, npc_pose);
             gauge(
                 Gauge::Vehicles,
                 (1 + play.extra_tractors.len() + implements.len()) as u64,
@@ -1141,6 +1210,9 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     if let Some(imp) = &play.implement_hud {
                         crate::hud::draw_implement_hud(&mut self.ui, screen, imp);
                     }
+                    if let Some(combine) = &play.combine_hud {
+                        crate::hud::draw_combine_hud(&mut self.ui, screen, combine);
+                    }
                 } else {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
                 }
@@ -1184,6 +1256,9 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                         play.money_pence,
                         play.clock.date().month,
                     );
+                }
+                if let Some((fields, crops)) = &play.farm_panel {
+                    crate::farm::draw_farm_panel(&mut self.ui, screen, fields, crops);
                 }
                 dev_menu::draw_dev_menu(&mut self.ui, screen, &play.dev);
                 if play.story.modal {
@@ -1352,6 +1427,53 @@ pub fn run_boot(
     }
 }
 
+/// On the porch: `F` sleeps until morning, the wait key skips to ripe
+/// wheat. Both advance the clock as the F8 time skip does, so crops, grass,
+/// weather and lease rent follow; vehicles are left as they are.
+fn porch(
+    play: &mut WalkablePlay,
+    step: &StepContext<'_>,
+    binds: &crate::settings::ControlBinds,
+    interact: bool,
+) {
+    use crate::farm::WAKE_HOUR;
+    play.ripe_scan_timer -= step.dt;
+    if play.ripe_scan_timer <= 0.0 {
+        play.ripe_scan_timer = 1.0;
+        play.ripe_wait = crate::farm::days_until_ripe(&play.fields);
+    }
+    let mut prompt = format!("Press F to sleep until {WAKE_HOUR:02}:00");
+    if let Some(days) = play.ripe_wait {
+        let days = days.ceil() as i64;
+        let key = crate::settings::key_label(binds.key(BindAction::WaitRipe));
+        prompt.push_str(&format!(
+            " · {key} to wait until the wheat is ripe ({days} days"
+        ));
+        let rent = play.story.leases.daily_pence() * days;
+        if rent > 0 {
+            prompt.push_str(&format!(", rent {}", crate::profile::format_money(rent)));
+        }
+        prompt.push(')');
+    }
+    play.prompt = Some(prompt);
+    let wait = step.input.key_pressed(binds.key(BindAction::WaitRipe));
+    let ripe_in = play.ripe_wait.filter(|_| wait);
+    if !interact && ripe_in.is_none() {
+        return;
+    }
+    if let Some(days) = ripe_in {
+        let minutes = (f64::from(days) * 24.0 * 60.0).ceil() as u32 + 1;
+        play.clock.add_minutes(minutes);
+    }
+    let minutes = dev_menu::minutes_until(play.clock.date(), WAKE_HOUR);
+    play.clock.add_minutes(minutes);
+    play.ripe_scan_timer = 0.0;
+    // Save on the next tick, after growth has caught up.
+    play.clock_save_timer = crate::clock::AUTOSAVE_REAL_SECONDS;
+    play.machinery
+        .notice(format!("Woke up on {}", play.clock.date()));
+}
+
 /// Mow every growing hay column, stamp the field, and stand at the south
 /// edge of the tutorial hay looking north.
 fn mow_tutorial_field(play: &mut WalkablePlay) {
@@ -1448,6 +1570,10 @@ mod tests {
                 owed_pence: 0,
             },
             field: None,
+            combine: None,
+            combine_hud: None,
+            npc: ([0.0; 3], 0.0, CharacterBody::new(2).pose()),
+            farm_panel: None,
             compass: Vec::new(),
             clock: voxel_time::GameClock::default(),
             weather: voxel_weather::WeatherSample::default(),
