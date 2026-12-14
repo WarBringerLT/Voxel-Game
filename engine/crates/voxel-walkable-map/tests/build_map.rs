@@ -12,7 +12,7 @@ use voxel_blocks::BlockTable;
 use voxel_bricks::{AIR, VoxelPos};
 use voxel_walkable_map::{
     MAP_BOUNDS_MAX, MAP_BOUNDS_MIN, MAP_SIZE_X, MAP_SIZE_Z, MapRegion, PLAYFIELD_SIZE_METERS,
-    STOCK_MAP_ID, WalkableMap, build_walkable_map, build_walkable_map_region,
+    STOCK_MAP_ID, WalkableMap, build_walkable_map, build_walkable_map_region, starter_field_rects,
 };
 
 /// One shared landmarks build per test binary (read-only).
@@ -366,14 +366,14 @@ fn wheat_interior_keeps_a_solid_stalk() {
 
 #[test]
 fn crop_fields_leave_visible_gaps_and_uneven_hay() {
-    let map = build_walkable_map_region(0, MapRegion::around(3400, -1540, 420));
+    let map = build_walkable_map_region(0, MapRegion::around(5052, -2548, 420));
     let hay = id("crop_hay");
     let ripe = id("crop_hay_ripe");
     let mut columns = 0usize;
     let mut planted = 0usize;
     let mut heights = Vec::new();
-    for z in (-1740..-1340).step_by(2) {
-        for x in (2880..3360).step_by(2) {
+    for z in (-2748..-2348).step_by(2) {
+        for x in (4812..5292).step_by(2) {
             let Some(top) = map.world.max_solid_y(x, z) else {
                 continue;
             };
@@ -527,14 +527,15 @@ fn spawn_barn_is_deep_with_open_gates() {
 }
 
 #[test]
-fn two_grown_grass_fields_sit_by_the_house() {
-    let map = build_walkable_map_region(0, MapRegion::around(3400, -1540, 420));
+fn two_grown_grass_fields_near_the_yard() {
+    let region = MapRegion::around(5052, -2548, 300).with(MapRegion::around(-1720, -2872, 300));
+    let map = build_walkable_map_region(0, region);
     let hay = id("crop_hay_ripe");
     let mut grown = [0usize; 2];
-    let fields = [(2860, 3380, -1760, -1320), (3440, 3960, -1760, -1320)];
-    for (i, &(x0, x1, z0, z1)) in fields.iter().enumerate() {
-        for z in (z0 + 20..z1 - 20).step_by(12) {
-            for x in (x0 + 20..x1 - 20).step_by(12) {
+    for (i, (_, [x0, z0, x1, z1])) in starter_field_rects().into_iter().enumerate() {
+        let (cx, cz) = ((x0 + x1) / 2, (z0 + z1) / 2);
+        for z in (cz - 240..cz + 240).step_by(12) {
+            for x in (cx - 240..cx + 240).step_by(12) {
                 let Some(top) = map.world.max_solid_y(x, z) else {
                     continue;
                 };

@@ -1,0 +1,13 @@
+[package]
+name = "voxel-economy"
+description = "Money rules: produce sales, equipment leasing, shop bag prices and fuel (pure logic, prices in pence)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

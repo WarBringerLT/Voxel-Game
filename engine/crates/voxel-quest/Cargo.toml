@@ -1,0 +1,13 @@
+[package]
+name = "voxel-quest"
+description = "Story quest chain Q01-Q18 and chapter 3 hints: pure logic over game-fed events and world status"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

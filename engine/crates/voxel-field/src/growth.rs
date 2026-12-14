@@ -13,10 +13,12 @@
 //! * When a sowing reaches a new visual stage its tiles queue for a
 //!   re-stamp, nearest the player first; [`FieldMap::stamp_budgeted`]
 //!   stamps a couple of tiles per tick.
+//! * Mown grass regrows [`GRASS_REGROW_DAYS`] after the cut, outside
+//!   Nov–Mar, until the column is ploughed or harrowed (timer per tile).
 //! * Without a clock ([`FieldMap::set_clock`] never called) sowing is not
 //!   checked and nothing grows: the old stock behaviour.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use voxel_blocks::AIR;
 use voxel_bricks::{BrickMap, VoxelPos};
@@ -36,6 +38,8 @@ pub const SHOWN_UNKNOWN: u8 = 0xFF;
 pub const SAME_SOWING_DAYS: f64 = 1.0 / 24.0;
 /// Sowings are re-checked after this many elapsed game days (15 game min).
 const UPDATE_EVERY_DAYS: f64 = 1.0 / 96.0;
+/// Game days from a cut until mown grass stands again.
+pub const GRASS_REGROW_DAYS: f64 = 2.0;
 /// Hollow tall-crop interiors only this far (cubes) inside a field.
 const INTERIOR_REACH: i32 = 56;
 /// Cubes of stalk kept under the head of a hollow interior column.
@@ -117,6 +121,10 @@ pub(crate) struct Growth {
     focus: [f32; 2],
     refused: Option<(CropKind, u8)>,
     last_new: Option<usize>,
+    /// Tiles that may hold mown grass waiting to regrow.
+    mown: BTreeSet<(i32, i32)>,
+    /// Regrown columns whose plants are not stamped yet (in the dirty queue).
+    pub(crate) regrown: HashSet<(i32, i32)>,
 }
 
 /// Counts from [`FieldMap::load_growth_bytes`].
@@ -286,13 +294,16 @@ impl FieldMap {
         let Some(now) = self.growth.now else {
             return 0;
         };
-        let g = &mut self.growth;
-        let due = g.force
-            || g.last_update
+        let due = self.growth.force
+            || self
+                .growth
+                .last_update
                 .is_none_or(|t| (now.elapsed_days - t).abs() >= UPDATE_EVERY_DAYS);
         if !due {
             return 0;
         }
+        self.regrow_mown(now);
+        let g = &mut self.growth;
         let force = std::mem::take(&mut g.force);
         g.last_update = Some(now.elapsed_days);
         let focus = g.focus;
@@ -335,6 +346,99 @@ impl FieldMap {
             g.tiles_of[idx] = list;
         }
         queued
+    }
+
+    /// Starts the regrowth timer when a grass column is cut.
+    pub(crate) fn note_mown(&mut self, x: i32, z: i32) {
+        let (key, i) = tile_key(x, z);
+        let at = self.growth.now.map(|n| n.elapsed_days);
+        if let Some(tile) = self.tiles.get_mut(&key)
+            && tile.meta[i] & 7 == CropKind::Hay as u8
+        {
+            tile.mown_at = at;
+            self.growth.mown.insert(key);
+        }
+    }
+
+    /// Stands mown grass back up where its time has come. Ploughed and
+    /// harrowed columns are no longer mown grass, so they never regrow.
+    fn regrow_mown(&mut self, now: GrowthNow) {
+        let dormant = matches!(now.month(), 11 | 12 | 1..=3);
+        let keys: Vec<(i32, i32)> = self.growth.mown.iter().copied().collect();
+        let mut sowing = None;
+        let mut cleared = false;
+        for key in keys {
+            let Some(tile) = self.tiles.get_mut(&key) else {
+                self.growth.mown.remove(&key);
+                continue;
+            };
+            if !tile.meta.iter().any(|&m| is_mown(m)) {
+                tile.mown_at = None;
+                self.growth.mown.remove(&key);
+                continue;
+            }
+            // No time yet (cut without a clock, or an old save): start now.
+            let Some(at) = tile.mown_at else {
+                tile.mown_at = Some(now.elapsed_days);
+                continue;
+            };
+            if dormant || now.elapsed_days - at < GRASS_REGROW_DAYS {
+                continue;
+            }
+            // The tile gets a fresh ripe sowing unless something else in
+            // it still depends on the old one.
+            let fresh = tile
+                .meta
+                .iter()
+                .all(|&m| match Cover::from_u8((m >> 3) & 7) {
+                    Some(Cover::Sown) => false,
+                    Some(Cover::Growing) => m & 7 == CropKind::Hay as u8,
+                    _ => true,
+                });
+            for i in 0..TILE_COLS {
+                let m = tile.meta[i];
+                if !is_mown(m) {
+                    continue;
+                }
+                tile.meta[i] =
+                    (m & (FERTILIZED | ROWS_ALONG_X)) | pack(CropKind::Hay, Cover::Growing);
+                cleared |= tile.residue[i] != 0;
+                tile.residue[i] = 0;
+                let x = key.0 * TILE + i as i32 % TILE;
+                let z = key.1 * TILE + i as i32 / TILE;
+                self.growth.regrown.insert((x, z));
+                self.dirty.push_back((x, z));
+            }
+            tile.touched = true;
+            tile.mown_at = None;
+            self.growth.mown.remove(&key);
+            if fresh {
+                let g = &mut self.growth;
+                let idx = *sowing.get_or_insert_with(|| {
+                    g.sowings.push(Sowing {
+                        stock: false,
+                        ..stock_sowing(CropKind::Hay, 3, now)
+                    });
+                    g.tiles_of.push(Vec::new());
+                    g.sowings.len() - 1
+                });
+                tile.sowing = idx as u32 + 1;
+                // A loaded tile still owes its other columns a re-stamp.
+                if tile.shown != SHOWN_UNKNOWN {
+                    tile.shown = g.sowings[idx].stage;
+                }
+                g.tiles_of[idx].push(key);
+            }
+        }
+        if cleared {
+            self.invalidate_residue_tiles();
+        }
+    }
+
+    /// Puts the standing grass back on one regrown column.
+    pub(crate) fn stamp_regrown(&mut self, world: &mut BrickMap, x: i32, z: i32, rows_x: bool) {
+        stamp_drilled_plant(world, &self.palette, x, z, CropKind::Hay, 4, rows_x, false);
+        self.set_ground(x, z, i32::MIN);
     }
 
     /// Stamps up to `max_tiles` queued growth tiles. Returns columns written.
@@ -513,6 +617,7 @@ impl FieldMap {
             let residue = rle_encode(&t.residue);
             out.extend_from_slice(&(residue.len() as u16).to_le_bytes());
             out.extend_from_slice(&residue);
+            out.extend_from_slice(&t.mown_at.unwrap_or(f64::NAN).to_le_bytes());
         }
         out
     }
@@ -527,9 +632,9 @@ impl FieldMap {
             return Err("not a field save".into());
         }
         let version = u16::from_le_bytes(r.array()?);
-        if version != 1 && version != SAVE_VERSION {
+        if !(1..=SAVE_VERSION).contains(&version) {
             return Err(format!(
-                "field save version {version} (expected 1 or {SAVE_VERSION})"
+                "field save version {version} (expected 1 to {SAVE_VERSION})"
             ));
         }
         let n_sow = r.u32()? as usize;
@@ -570,7 +675,12 @@ impl FieldMap {
             } else {
                 None
             };
-            decoded.push(((tx, tz), s, meta, residue));
+            let mown_at = if version >= 3 {
+                Some(f64::from_le_bytes(r.array()?)).filter(|t| t.is_finite())
+            } else {
+                None
+            };
+            decoded.push(((tx, tz), s, meta, residue, mown_at));
         }
         // Fully parsed: apply.
         self.growth.sowings.extend(loaded);
@@ -581,7 +691,7 @@ impl FieldMap {
             sowings: n_sow,
             ..FieldLoadStats::default()
         };
-        for (key, s, saved, residue) in decoded {
+        for (key, s, saved, residue, mown_at) in decoded {
             let Some(tile) = self.tiles.get_mut(&key) else {
                 continue;
             };
@@ -609,6 +719,10 @@ impl FieldMap {
             }
             tile.touched = true;
             tile.shown = SHOWN_UNKNOWN;
+            tile.mown_at = mown_at;
+            if tile.meta.iter().any(|&m| is_mown(m)) {
+                self.growth.mown.insert(key);
+            }
             if s != 0 {
                 let idx = base + s as usize - 1;
                 tile.sowing = idx as u32 + 1;
@@ -626,7 +740,16 @@ impl FieldMap {
 }
 
 const SAVE_MAGIC: &[u8; 4] = b"VXFS";
-const SAVE_VERSION: u16 = 2;
+const SAVE_VERSION: u16 = 3;
+
+/// A cut (or cut and collected) grass column.
+fn is_mown(meta: u8) -> bool {
+    meta & 7 == CropKind::Hay as u8
+        && matches!(
+            Cover::from_u8((meta >> 3) & 7),
+            Some(Cover::Harvested | Cover::Collected)
+        )
+}
 
 fn stock_sowing(crop: CropKind, stage: u32, start: GrowthNow) -> Sowing {
     let cal = calendar(crop);
@@ -1051,7 +1174,8 @@ mod tests {
             v1.extend_from_slice(&v2[at..at + 2 + len]);
             at += 2 + len;
             let rlen = u16::from_le_bytes(v2[at..at + 2].try_into().unwrap()) as usize;
-            at += 2 + rlen;
+            // Skip the residue run and the version 3 mow time.
+            at += 2 + rlen + 8;
         }
         let mut g = FieldMap::from_builtin();
         g.register_column(1, 1, CropKind::Hay, Cover::Growing);
@@ -1061,19 +1185,88 @@ mod tests {
     }
 
     #[test]
-    fn version_2_round_trip_keeps_residue_bytes() {
+    fn round_trip_keeps_residue_bytes() {
         let mut f = FieldMap::from_builtin();
         f.register_column(2, 2, CropKind::Hay, Cover::Growing);
         f.apply_tool(2, 2, AttachmentKind::Mower, 0.0);
         let byte = f.residue(2, 2);
         assert_ne!(byte, 0);
         let bytes = f.save_growth_bytes();
-        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 3);
         let mut g = FieldMap::from_builtin();
         g.register_column(2, 2, CropKind::Hay, Cover::Growing);
         g.load_growth_bytes(&bytes).unwrap();
         assert_eq!(g.residue(2, 2), byte);
         assert_eq!(g.save_growth_bytes(), bytes);
+    }
+
+    fn grass(n: i32) -> FieldMap {
+        let mut f = FieldMap::from_builtin();
+        for x in 0..n {
+            f.register_column(x, 0, CropKind::Hay, Cover::Growing);
+        }
+        f
+    }
+
+    fn after(f: &FieldMap, days: f64) -> GrowthNow {
+        let mut now = f.now().unwrap();
+        now.elapsed_days += days;
+        now.calendar_day += days;
+        now
+    }
+
+    #[test]
+    fn mown_grass_regrows_after_two_days_unless_worked() {
+        let mut f = grass(4);
+        f.set_clock(&clock_at(4));
+        for x in 0..4 {
+            assert!(f.apply_tool(x, 0, AttachmentKind::Mower, 0.0));
+        }
+        assert!(f.apply_tool(1, 0, AttachmentKind::Collector, 0.0));
+        assert!(f.apply_tool(2, 0, AttachmentKind::Plough, 0.0));
+        assert!(f.apply_tool(3, 0, AttachmentKind::Cultivator, 0.0));
+        f.set_now(after(&f, 1.5));
+        f.update_growth();
+        assert_eq!(f.cover(0, 0), Some(Cover::Harvested));
+        f.set_now(after(&f, 0.6));
+        f.update_growth();
+        assert_eq!(f.cover(0, 0), Some(Cover::Growing));
+        assert_eq!(f.cover(1, 0), Some(Cover::Growing));
+        assert_eq!(f.cover(2, 0), Some(Cover::Ploughed));
+        assert_eq!(f.cover(3, 0), Some(Cover::Harrowed));
+        assert_eq!(f.residue(0, 0), 0);
+        assert!(f.crop_status(0, 0).unwrap().state.ripe);
+        assert!(f.apply_tool(0, 0, AttachmentKind::Mower, 0.0), "again");
+    }
+
+    #[test]
+    fn grass_stays_cut_over_winter_and_across_a_save() {
+        let mut f = grass(1);
+        f.set_clock(&clock_at(11));
+        f.apply_tool(0, 0, AttachmentKind::Mower, 0.0);
+        f.set_now(after(&f, 6.0)); // January
+        f.update_growth();
+        assert_eq!(f.cover(0, 0), Some(Cover::Harvested));
+        let bytes = f.save_growth_bytes();
+
+        let mut g = grass(1);
+        g.set_now(after(&f, 9.0)); // April
+        g.load_growth_bytes(&bytes).unwrap();
+        g.update_growth();
+        assert_eq!(g.cover(0, 0), Some(Cover::Growing));
+    }
+
+    #[test]
+    fn regrowth_timer_survives_a_save() {
+        let mut f = grass(1);
+        f.set_clock(&clock_at(5));
+        f.apply_tool(0, 0, AttachmentKind::Mower, 0.0);
+        let bytes = f.save_growth_bytes();
+        let mut g = grass(1);
+        g.set_now(after(&f, 2.0));
+        g.load_growth_bytes(&bytes).unwrap();
+        g.update_growth();
+        assert_eq!(g.cover(0, 0), Some(Cover::Growing));
     }
 
     #[test]

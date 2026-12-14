@@ -222,6 +222,7 @@ impl FieldMap {
                     return false;
                 }
                 self.deposit_residue(x, z, crate::residue::ResidueKind::Grass, amount);
+                self.note_mown(x, z);
                 true
             }
             _ => false,

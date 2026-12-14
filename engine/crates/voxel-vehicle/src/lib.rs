@@ -14,6 +14,7 @@
 mod articulated;
 mod collide;
 mod draw;
+mod harvester;
 pub mod implements;
 mod mesh;
 mod model;
@@ -25,6 +26,10 @@ pub use articulated::{Articulated, Joint, Motion, Part, PoseInput, Stage};
 pub use collide::{WithVehicles, YawBox, implement_boxes, vehicle_boxes};
 pub use draw::{
     MAX_VEHICLE_INSTANCES, MeshId, VehicleDrawer, VehicleInstance, articulated_instances,
+};
+pub use harvester::{
+    HARVESTER_CUT_KMH, HARVESTER_NAME, HARVESTER_TANK_L, HARVESTER_UNLOAD_LPS, Harvester,
+    harvester_parts, harvester_spec,
 };
 pub use implements::{ImplementKind, ImplementSpec, ImplementState, ToolEffect, implement};
 pub use mesh::{FACE_NORMALS, MeshVertex, VoxelMesh, build_mesh};
