@@ -217,6 +217,30 @@ impl CharacterSelectRenderer {
         // slowly. The camera sits left of the body so it lands in the
         // right-hand panel (screen right is +X at yaw 0).
         let depth = self.ensure_depth(frame.target.device, width, height);
+        // The preview drawer depth-tests with reverse-Z `Greater` and loads
+        // this attachment (`LoadOp::Load`); unlike the in-game path nothing
+        // else writes it on this screen, so clear it to the far plane (0.0,
+        // the march convention) every frame. Without this, frame 2+ loads
+        // stale depth and the rotating character is eaten away.
+        {
+            let _depth_clear =
+                frame
+                    .target
+                    .encoder
+                    .begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("character-select-depth-clear"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(0.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+        }
         if let Some(entry) = self.preview.entry(snap.selected) {
             let camera = CameraSnapshot::from_pose([-48.0, 44.0, -130.0], 0.0, -0.06);
             let pose = voxel_character::CharacterPose {
