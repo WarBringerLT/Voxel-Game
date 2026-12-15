@@ -695,4 +695,4 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Owner report: the in-game first-person body sits wrong against the camera — the eye is directly above the body origin, so the framing reads as "camera too far back / body too far forward". The drawn body is now pulled back along its facing by `FP_BODY_BACK` (4 voxels, tunable) in `game/src/overlay.rs`, so a downward look frames the chest. Only the first-person body (`hide_head`) is offset; the ambient NPC is not.
 - New helper `body_world_matrix(feet, yaw, hide_head)` + two unit tests (pull-back direction at yaw 0 and π/2; NPC not offset). fmt / clippy (-D warnings) / workspace tests / voxelize / server all green.
-- Branch: `fix/playback-camera-offset`
+- Branch: `fix/playback-camera-offset` — PR #108.
