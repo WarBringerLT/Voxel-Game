@@ -296,6 +296,8 @@ pub struct MarchRenderer {
     cloud_drift: [f32; 2],
     format: wgpu::TextureFormat,
     weather: SceneWeather,
+    /// Map rectangle the backdrop forest surrounds; `None` = no forest.
+    forest: Option<[f32; 4]>,
     precip: crate::precip::PrecipPass,
     /// Animation clock for clouds and falling particles.
     started: std::time::Instant,
@@ -508,6 +510,7 @@ impl MarchRenderer {
             cloud_drift: [0.0, 0.0],
             format: surface.format,
             weather: SceneWeather::default(),
+            forest: None,
             precip,
             started: std::time::Instant::now(),
             residue_plane: Vec::new(),
@@ -682,6 +685,14 @@ impl MarchRenderer {
     /// Weather for the next frames (surfaces, sky clouds, precipitation).
     pub fn set_weather(&mut self, weather: SceneWeather) {
         self.weather = weather;
+    }
+
+    /// Draws a procedural forest around `rect` (`[x0, z0, x1, z1]`, cubes),
+    /// or none. It exists only in the march shader: no cubes are stored,
+    /// uploaded, saved or collided with, and only pixels that look past the
+    /// rectangle pay for it.
+    pub fn set_backdrop_forest(&mut self, rect: Option<[f32; 4]>) {
+        self.forest = rect;
     }
 
     pub fn set_lighting(&mut self, lighting: SceneLighting) {
@@ -1157,6 +1168,8 @@ impl MarchRenderer {
             page_mask: (self.page_len - 1) as u32,
             tiles_x: grid.tiles_x,
             tiles_z: grid.tiles_z,
+            forest_rect: self.forest.unwrap_or_default(),
+            forest: [if self.forest.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         target
             .queue

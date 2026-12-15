@@ -353,7 +353,7 @@ fn walkable_map_spawn_stays_grounded() {
 
     // The full farm needs ~2.5 GB; the yard around the spawn point is the same
     // cubes (MapRegion) and is all this test stands on.
-    let map = build_walkable_map_region(0, MapRegion::around(2990, -2090, 256));
+    let map = build_walkable_map_region(0, MapRegion::around(3820, -1610, 256));
     let config = PlayerConfig::realistic_scale();
     let spawn = map.meta.spawn.position_voxels;
     assert!(
