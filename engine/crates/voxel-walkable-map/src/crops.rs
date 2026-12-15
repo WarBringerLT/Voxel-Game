@@ -141,9 +141,20 @@ pub struct CropLook {
     /// so a column reads as a plant, not a stick (0 = plain stem).
     pub node: u16,
     pub node_every: i32,
+    /// Block of the upper head cubes (0 = the whole head is `head`).
+    pub cap: u16,
 }
 
 impl CropLook {
+    /// Block of head cube `y` (1 = on the stem).
+    pub fn head_at(&self, y: i32) -> u16 {
+        if self.cap != 0 && y > self.head_h / 3 {
+            self.cap
+        } else {
+            self.head
+        }
+    }
+
     /// Block of stem cube `y` (1 = on the soil).
     pub fn stem_at(&self, y: i32) -> u16 {
         if self.node != 0 && self.node_every > 1 && y > 2 && y % self.node_every == 0 {
@@ -422,7 +433,7 @@ impl PlantRecipe {
         let s = stage.index();
         // Wide height spread so some stalks stick out of the stand.
         let h = taller([4, 11, 20, 26][s as usize]) + extra(if s >= 2 { 10 } else { 4 });
-        let stem = if s < 2 { b.wheat_young } else { b.wheat_stem };
+        let stem = if s < 3 { b.wheat_young } else { b.wheat_stem };
         self.stem_column(h, stem, face);
         self.hollow = s >= 2 && h >= 16;
         let head = if s >= 3 { b.wheat_ripe } else { b.wheat_young };
@@ -443,7 +454,7 @@ impl PlantRecipe {
         let s = stage.index();
         let base = taller([3, 7, 12, 16][s as usize]);
         let stem = if s >= 3 { b.hay_ripe } else { b.hay };
-        let tip = if s >= 2 { b.hay_ripe } else { b.hay };
+        let tip = if s >= 3 { b.hay_ripe } else { b.hay };
         self.stem = stem;
         self.hollow = s >= 3;
         // A small clump of blades, each a different height. Blades stay
@@ -584,6 +595,43 @@ impl CropBlocks {
 }
 
 impl CropLook {
+    /// Look of a crop still growing, at growth fraction `progress` (0..1).
+    /// Height rises smoothly between the stage looks. Colours are those of
+    /// the stage reached, never the ripe ones, and it stays short of the
+    /// ripe height so ripening is a visible change.
+    pub fn growing(kind: CropKind, progress: f32, b: CropBlocks, wobble: f32) -> Self {
+        use GrowthStage::*;
+        let stage = |s| Self::for_stage(kind, s, b, wobble);
+        let (seedling, young, mature, ripe) =
+            (stage(Seedling), stage(Growing), stage(Mature), stage(Ripe));
+        let halfway = |a: i32, z: i32| a + (z - a) / 2;
+        // (growth fraction, stem height, head height) the plant passes through.
+        let keys = [
+            (0.08, (seedling.stem_h + 1) / 2, 1),
+            (0.3, young.stem_h.min(seedling.stem_h * 2), seedling.head_h),
+            (0.6, young.stem_h, young.head_h),
+            (1.0, halfway(mature.stem_h, ripe.stem_h), mature.head_h),
+        ];
+        let mut look = if progress < 0.3 {
+            seedling
+        } else if progress < 0.6 {
+            young
+        } else {
+            mature
+        };
+        let next = keys
+            .iter()
+            .position(|k| progress < k.0)
+            .unwrap_or(keys.len() - 1)
+            .max(1);
+        let (from, to) = (keys[next - 1], keys[next]);
+        let t = ((progress - from.0) / (to.0 - from.0)).clamp(0.0, 1.0);
+        let lerp = |a: i32, z: i32| a + ((z - a) as f32 * t).round() as i32;
+        look.stem_h = lerp(from.1, to.1).max(1);
+        look.head_h = lerp(from.2, to.2).max(1);
+        look
+    }
+
     /// Stage look. Heights are inch cubes (stretched by [`taller`]); ripe
     /// wheat stands ~1 m. `wobble` (0..1) spreads heights in proportion to
     /// the crop so a stand has an uneven, natural top instead of a flat lid.
@@ -601,14 +649,15 @@ impl CropLook {
             hollow,
             node: 0,
             node_every: 0,
+            cap: 0,
         };
         match kind {
             CropKind::Wheat => Self {
-                // Green leaf joints on the golden stalk until it ripens.
-                node: if s == 2 { b.wheat_young } else { 0 },
-                node_every: 5,
+                // Green until it ripens, then the whole stand turns gold.
+                node: 0,
+                node_every: 0,
                 ..plain(
-                    if s < 2 { b.wheat_young } else { b.wheat_stem },
+                    if s < 3 { b.wheat_young } else { b.wheat_stem },
                     grown([4, 12, 22, 28]),
                     if s >= 3 { b.wheat_ripe } else { b.wheat_young },
                     taller([1, 2, 4, 6][s]),
@@ -618,7 +667,7 @@ impl CropLook {
             CropKind::Carrot => plain(
                 b.carrot_leaf,
                 grown([2, 5, 8, 10]),
-                if s >= 2 { b.carrot } else { b.carrot_leaf },
+                if s >= 3 { b.carrot } else { b.carrot_leaf },
                 if s == 0 { 1 } else { 2 },
                 false,
             ),
@@ -630,13 +679,13 @@ impl CropLook {
                 false,
             ),
             CropKind::HayGrass => Self {
-                // Seed heads dotted up the blade once the grass is grown.
-                node: if s >= 2 { b.hay_ripe } else { 0 },
+                // Seed heads dotted up the blade once the grass is ripe.
+                node: if s >= 3 { b.hay_ripe } else { 0 },
                 node_every: 4,
                 ..plain(
                     if s >= 3 { b.hay_ripe } else { b.hay },
                     grown([3, 8, 14, 18]),
-                    if s >= 2 { b.hay_ripe } else { b.hay },
+                    if s >= 3 { b.hay_ripe } else { b.hay },
                     taller(2),
                     s >= 3,
                 )
@@ -648,29 +697,33 @@ impl CropLook {
                 ..plain(
                     if s >= 3 { b.cane_ripe } else { b.cane },
                     grown([6, 16, 28, 40]),
-                    if s >= 2 { b.cane_ripe } else { b.cane },
+                    if s >= 3 { b.cane_ripe } else { b.cane },
                     taller(3),
                     s >= 2,
                 )
             },
             // Tallest crop: small spread so the head stays in the scan range.
-            CropKind::Sunflower => plain(
-                b.sunflower_stem,
-                taller([8, 20, 66, 72][s]) + (wobble * 3.0) as i32,
-                if s >= 2 {
-                    b.sunflower_head
-                } else {
-                    b.sunflower_stem
-                },
-                if s >= 3 {
-                    25
-                } else if s >= 2 {
-                    19
-                } else {
-                    2
-                },
-                s >= 2,
-            ),
+            CropKind::Sunflower => Self {
+                // Ripe heads ripen to brown seed over a yellow collar.
+                cap: if s >= 3 { b.sunflower_center } else { 0 },
+                ..plain(
+                    b.sunflower_stem,
+                    taller([8, 20, 66, 72][s]) + (wobble * 3.0) as i32,
+                    if s >= 2 {
+                        b.sunflower_head
+                    } else {
+                        b.sunflower_stem
+                    },
+                    if s >= 3 {
+                        25
+                    } else if s >= 2 {
+                        19
+                    } else {
+                        2
+                    },
+                    s >= 2,
+                )
+            },
         }
     }
 }

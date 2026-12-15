@@ -676,3 +676,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Controls tab splits binds into two equal columns for the four new keys.
 - **Code is not compiled or tested** (no cargo build / check / test / clippy; rustfmt only).
 - Branch: `feat/story-progression`
+
+## 2026-12-15 — Crops grow visibly and change when ripe
+
+- Fixed: after a time skip a ripe field could look unchanged for many minutes (restamp queue ran in sowing order at 2 tiles per tick). Now nearest first, with extra catch-up near the player.
+- Crops grow in 32 height steps; ripe is a separate final form (wheat green → gold).
+- HUD / farm panel read "Ready to harvest" for a ripe crop, also with the swath in front cut.
+- Generator version 28 (mature wheat and grass no longer use ripe colours).

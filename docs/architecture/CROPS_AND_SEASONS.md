@@ -35,13 +35,13 @@ Examples: wheat sown 1 Sep is ready **1 Jul** (Sep + Oct give 1 month of growth,
 
 * Each sown area remembers a **sowing**: crop, calendar day of sowing, the clock's **elapsed** game days at sowing, and the sowing factor. Growth at any moment = Σ (month growth rate × time spent in that month) from the sowing date for (elapsed now − elapsed at sowing) days, walking the crop's own calendar on from its sowing date.
 * Only **elapsed** time counts (`GameClock::game_days_elapsed`): play and the time skips (`add_days`, `add_months`, `--skip-days`) grow crops; calendar jumps (`set_date`, `--date`) and backwards date sets change nothing and never un-grow a crop; a paused clock (pause menu, dev pause) grows nothing.
-* Progress 0 → 1 maps to stages: below 8 % the drilled seed rows stay; then **seedling** (< 30 %), **growing** (< 60 %), **mature** (< 100 %), **ripe**. These are the map generator's four crop looks (`CropLook::for_stage`). The HUD shows "stage n of m" with each crop's own stage count (`stages` in the table: grass 3, wheat / potato 4, carrot / sunflower 5, sugarcane 6) and the growth %.
+* Looks: below 8 % the drilled seed rows stay. From there to ripe the plants grow taller in 32 small steps (`CropState::visual_step`, `CropLook::growing`), taking the seedling, growing (≥ 30 %) and mature (≥ 60 %) colours on the way. Ripening is a separate final form (`CropLook::for_stage(.., Ripe, ..)`): taller, with its ripe colours (wheat turns from green to gold). The HUD shows "stage n of m · p%" with each crop's own stage count (`stages` in the table: grass 3, wheat / potato 4, carrot / sunflower 5, sugarcane 6); the last stage is reserved for ripe, which reads "Stage: Ready to harvest".
 
 ### Storage and stamping
 
 * Field columns live in 16 × 16-column tiles (`FieldMap`). A tile with sown / growing columns points at one sowing; columns sown in the same game hour share one sowing (`SAME_SOWING_DAYS`), so a whole field is a handful of sowings. Re-sowing part of a tile later resets that 40 cm tile's sowing (a seam effect only).
-* Every sim step the game feeds the clock (`crop_growth::tick`). At most every 15 game minutes the sowings are re-evaluated; a sowing whose visual stage changed queues its tiles, **nearest the player first**.
-* `FieldMap::stamp_budgeted` (the existing per-tick stamp path) stamps 2 growth tiles (≈ 512 columns) per tick after the tool stamps. A sown column emerges as plants on the drilled rows (the row slot and its neighbours, ~70 %); stock columns keep the generator's planting pattern and only change their look. Deep inside a field (≥ 56 cubes from its edge) tall stages are hollowed under the head like the generator does; the existing fill keeps them full next to worked ground.
+* Every sim step the game feeds the clock (`crop_growth::tick`). At most every 15 game minutes the sowings are re-evaluated; a sowing whose visual step changed queues its tiles. The queued tile **nearest the player** is always stamped next, across all sowings, and the order follows the player as they move.
+* `FieldMap::stamp_budgeted` (the existing per-tick stamp path) stamps 2 growth tiles (≈ 512 columns) per tick after the tool stamps, and while tiles within about 30 m are waiting, up to 12 more within 3 ms. A sown column emerges as plants on the drilled rows (the row slot and its neighbours, ~70 %); stock columns keep the generator's planting pattern, and leaves or heads overhanging from a neighbour are cleared, not turned into stalks. Deep inside a field (≥ 56 cubes from its edge) tall crops are hollowed under the head like the generator does; the existing fill keeps them full next to worked ground.
 * A big skip (or a Continue far into the season) re-stamps whole fields: the area around the spawn is stamped on the loading screen (`LOAD_GROWTH_TILES` = 20 000 tiles), the rest streams in during play.
 
 ## Start state (1 Jun 2026)
@@ -86,5 +86,5 @@ All are test-only and never saved.
 
 ## UI
 
-* **Field HUD** (looked-at or stood-on column): crop, "Stage n of m · p%" (or "Sown"), "Ready in N days" / "Ready to harvest" / "Withered" (+ "(dormant)" in a no-growth month), "Yield p%", fertilized.
+* **Field HUD** (looked-at or stood-on column): crop, "Stage n of m · p%" (or "Sown"), "Ready in N days" / "Withered" (a ripe crop reads "Stage: Ready to harvest" instead, also while the swath in front is already cut) (+ "(dormant)" in a no-growth month), "Yield p%", fertilized.
 * **Seed shop**: each seed row has a 12-month strip (top half sowing: green best, pale green late; bottom half harvest: gold), the current month framed, and "Sow now" / "Not now".

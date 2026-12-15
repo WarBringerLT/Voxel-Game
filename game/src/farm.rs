@@ -136,7 +136,11 @@ pub fn draw_farm_panel(
             "Growth",
             both(&|i| match crops[i].growth {
                 Some((stage, stages, _)) => (
-                    format!("Stage {stage} of {stages}"),
+                    if stage >= stages {
+                        "Ready to harvest".to_string()
+                    } else {
+                        format!("Stage {stage} of {stages}")
+                    },
                     Some(f32::from(stage) / f32::from(stages.max(1))),
                 ),
                 None => ("-".to_string(), None),

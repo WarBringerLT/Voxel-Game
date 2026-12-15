@@ -13,13 +13,16 @@ mod crop;
 mod drive;
 mod growth;
 mod map;
+mod near_queue;
 mod particles;
 mod progress;
 mod residue;
 mod stamp;
 mod work;
 
-pub use calendar::{CropCalendar, CropState, SowWindow, calendar, calendars};
+pub use calendar::{
+    CropCalendar, CropState, GROWTH_STEPS, RIPE_STEP, SowWindow, calendar, calendars,
+};
 pub use crop::{CropKind, CropPalette, ResidueRecipe};
 pub use drive::{DirtKick, DriveDirt, TyreResponse, kick_drive_dirt, tyre_response_for};
 pub use growth::{

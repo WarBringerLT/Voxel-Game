@@ -751,8 +751,11 @@ pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_
         "Not fertilized"
     };
     let rows = [
-        (format!("Stage     {}", field.stage), INK),
-        (field.eta.clone(), if field.ready { GREEN } else { INK }),
+        (
+            format!("Stage     {}", field.stage),
+            if field.ready { GREEN } else { INK },
+        ),
+        (field.eta.clone(), INK),
         (format!("Yield     {}", field.yield_text), INK),
         (fert.to_string(), if field.fertilized { GREEN } else { INK }),
     ];
