@@ -17,11 +17,11 @@ Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: anal
 - `game/src/settings_ui.rs` + `menu.rs`: Wheel tab FFB rows (enabled/strength/stiffness/damping/max torque/idle rumble/plow shake/impact kick); rows 17–24, calibrate 25, actions 26–37.
 
 ## Done
-- Commits `0c737c3` (gamepad analog driving + Controller tab) and `483cc60` (DirectInput wheel input + calibration). FFB phase committed as the third slice (see `git log` on this branch).
+- Commits `0c737c3` (gamepad analog driving + Controller tab), `483cc60` (DirectInput wheel input + calibration), `90e5b29` (wheel force feedback).
 - Gate green: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace` (incl. new `ffb_rows_round_trip_and_toggles_have_no_slider`). Docs `STEERING_WHEEL.md` + `INPUT.md` updated.
 
 ## Failed
 - windows-rs 0.62 structs use PascalCase fields (`lPositiveCoefficient`, `dwMagnitude`), not snake_case — fixed. Clippy flagged consecutive OR pattern `18 | 19 | 20` → range `18..=20`.
 
 ## Next
-- Commit FFB phase. Then: controller rebinding phase; polish (hotplug edges, hardware verification notes); full pre-push gate incl. Python suites. Negative-coefficient sign + per-device torque need physical wheel verification.
+- Controller rebinding phase (remap gamepad buttons/axes for on-foot + driving actions). Then polish: hotplug edge cases, hardware verification notes, full pre-push gate incl. Python suites. Negative-coefficient sign + per-device torque need physical wheel verification.
