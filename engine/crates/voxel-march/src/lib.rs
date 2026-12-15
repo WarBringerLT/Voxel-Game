@@ -25,7 +25,9 @@
 mod camera;
 mod cpu_trace;
 mod fly;
+mod fx;
 mod lod;
+mod post;
 mod precip;
 mod renderer;
 mod shadow;
@@ -40,6 +42,7 @@ pub use cpu_trace::{
     trace_brick_map_stats, trace_camera_center, trace_resident, trace_resident_stats,
 };
 pub use fly::FlyCamera;
+pub use fx::{CLOUD_HEIGHT, VisualFx};
 pub use lod::{LodConfig, LodConfigError, LodScale, select_lod, snap_voxel};
 pub use precip::{MAX_RAIN_PARTICLES, MAX_SNOW_PARTICLES, PRECIP_BOX, particle_counts};
 pub use renderer::{

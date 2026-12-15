@@ -131,7 +131,7 @@ Options:
   --snow-depth <CM>    Snow lying on the ground, 0-60 cm
   --wetness <X>        Ground wetness, 0-1
                        Weather overrides are never saved (nor is the clock).
-  --ui-screen <NAME>   Force menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu for captures
+  --ui-screen <NAME>   Force menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu for captures
   --dev-menu           Open the F8 developer menu as soon as play starts.
                        Implies --walkable
   --dev-tab <TAB>      Developer menu tab for --dev-menu / --ui-screen dev-menu:
@@ -199,6 +199,7 @@ enum UiScreen {
     #[default]
     Default,
     SettingsVideo,
+    SettingsEffects,
     SettingsLod,
     SettingsAudio,
     SettingsControls,
@@ -333,7 +334,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "--render-scale",
                     &v,
                     0.5,
-                    1.0,
+                    1.5,
                 )?);
             }
             "--no-overlay" => cli.overrides.show_overlay = Some(false),
@@ -411,11 +412,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             }
             "--ui-screen" => {
                 let value = args.next().ok_or(
-                    "--ui-screen needs menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause",
+                    "--ui-screen needs menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|pause",
                 )?;
                 cli.ui_screen = match value.as_str() {
                     "menu" => UiScreen::Default,
                     "settings-video" => UiScreen::SettingsVideo,
+                    "settings-effects" => UiScreen::SettingsEffects,
                     "settings-lod" => UiScreen::SettingsLod,
                     "settings-audio" => UiScreen::SettingsAudio,
                     "settings-controls" => UiScreen::SettingsControls,
@@ -427,7 +429,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "dev-menu" => UiScreen::DevMenu,
                     other => {
                         return Err(format!(
-                            "--ui-screen expected menu|settings-video|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
+                            "--ui-screen expected menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
                         ));
                     }
                 };
@@ -641,6 +643,7 @@ fn run(cli: Cli) -> ExitCode {
     }
     let shot = match cli.ui_screen {
         UiScreen::SettingsVideo => crate::menu::MenuShot::SettingsVideo,
+        UiScreen::SettingsEffects => crate::menu::MenuShot::SettingsEffects,
         UiScreen::SettingsLod => crate::menu::MenuShot::SettingsLod,
         UiScreen::SettingsAudio => crate::menu::MenuShot::SettingsAudio,
         UiScreen::SettingsControls => crate::menu::MenuShot::SettingsControls,

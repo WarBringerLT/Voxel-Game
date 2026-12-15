@@ -690,3 +690,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Generation and growth re-stamps share `tall_site`, so re-stamps keep the plant shapes instead of turning them into bare columns.
 - Hollow interior tiles get full stalks within 10 m (`DETAIL_REACH`) of a player on foot; drivers see tops only.
 - Not play-tested in 3D.
+
+## 2026-12-15 — Visual effects (`feat/visual-effects`)
+
+- Final pass (`voxel-march/src/post.rs`, `shaders/post.wgsl`): FXAA, adaptive sharpen, sun rays, bloom, warm grade, vignette. Replaces the upscaler; render scale now goes to 150% (supersampling).
+- Clouds are a world-space layer: ground cloud shadows match the sky, rain clouds are darker with curtains on the horizon, fair days keep some cloud.
+- New Settings tab "Effects" (`EffectsSettings` in `game/src/settings.rs`); `--ui-screen settings-effects`; `CAPTURE_FX=1` / `CAPTURE_RAIN=1` for stills.
+- Checked with lavapipe stills and the menu under Xvfb. **Not yet played or timed on the RTX 3060.**

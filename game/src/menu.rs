@@ -38,6 +38,7 @@ pub enum MenuShot {
     #[default]
     Main,
     SettingsVideo,
+    SettingsEffects,
     SettingsLod,
     SettingsAudio,
     SettingsControls,
@@ -170,6 +171,7 @@ impl MenuSim {
                 SettingsCategory::Video,
             ),
             MenuShot::SettingsVideo => (Phase::Settings, SettingsCategory::Video),
+            MenuShot::SettingsEffects => (Phase::Settings, SettingsCategory::Effects),
             MenuShot::SettingsLod => (Phase::Settings, SettingsCategory::Lod),
             MenuShot::SettingsAudio => (Phase::Settings, SettingsCategory::Audio),
             MenuShot::SettingsControls | MenuShot::SettingsRebind => {
@@ -549,30 +551,22 @@ pub fn draw_settings_board(
         snap.category == SettingsCategory::Video,
         snap.pressed,
     );
-    draw_tab(
-        ui,
-        x + tabs[1],
-        y + 82.0,
-        "LOD",
-        snap.category == SettingsCategory::Lod,
-        snap.pressed,
-    );
-    draw_tab(
-        ui,
-        x + tabs[2],
-        y + 82.0,
-        "Audio",
-        snap.category == SettingsCategory::Audio,
-        snap.pressed,
-    );
-    draw_tab(
-        ui,
-        x + tabs[3],
-        y + 82.0,
-        "Controls (Mouse&Keyboard)",
-        snap.category == SettingsCategory::Controls,
-        snap.pressed,
-    );
+    let others = [
+        ("Effects", SettingsCategory::Effects),
+        ("LOD", SettingsCategory::Lod),
+        ("Audio", SettingsCategory::Audio),
+        ("Controls (Mouse&Keyboard)", SettingsCategory::Controls),
+    ];
+    for (i, (label, category)) in others.into_iter().enumerate() {
+        draw_tab(
+            ui,
+            x + tabs[i + 1],
+            y + 82.0,
+            label,
+            snap.category == category,
+            snap.pressed,
+        );
+    }
     match snap.category {
         SettingsCategory::Video => draw_value_rows(
             ui,
@@ -581,6 +575,15 @@ pub fn draw_settings_board(
             video_labels(&snap.settings),
             y + 130.0,
             crate::settings_ui::row_height(SettingsCategory::Video),
+            0.0,
+        ),
+        SettingsCategory::Effects => draw_value_rows(
+            ui,
+            (width, height),
+            snap,
+            effect_labels(&snap.settings),
+            y + 130.0,
+            crate::settings_ui::row_height(SettingsCategory::Effects),
             0.0,
         ),
         SettingsCategory::Lod => {
@@ -934,6 +937,32 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
         ("Compass".into(), on_off(settings.show_compass)),
         ("Back".into(), String::new()),
     ]
+}
+
+fn effect_labels(settings: &GameSettings) -> Vec<(String, String)> {
+    let e = &settings.effects;
+    let on_off = |v: bool| if v { "On" } else { "Off" }.to_string();
+    let percent = |v: f32| format!("{:.0}%", v * 100.0);
+    let rays = ["Off", "Low", "Medium", "High"][e.sun_rays.min(3) as usize];
+    [
+        ("Post effects", on_off(e.post_fx)),
+        ("Anti-aliasing (FXAA)", on_off(e.fxaa)),
+        ("Sharpness", percent(e.sharpness)),
+        ("Warm colours", percent(e.warmth)),
+        ("Saturation", percent(e.saturation)),
+        ("Contrast", percent(e.contrast)),
+        ("Vignette", percent(e.vignette)),
+        ("Bloom", percent(e.bloom)),
+        ("Sun rays", rays.to_string()),
+        ("Sun ray strength", percent(e.ray_strength)),
+        ("Fair-day clouds", percent(e.fair_clouds)),
+        ("Cloud shadows", percent(e.cloud_shadows)),
+        ("Reset effects", String::new()),
+        ("Back", String::new()),
+    ]
+    .into_iter()
+    .map(|(label, value)| (label.to_string(), value))
+    .collect()
 }
 
 fn lod_labels(settings: &GameSettings) -> Vec<(String, String)> {
