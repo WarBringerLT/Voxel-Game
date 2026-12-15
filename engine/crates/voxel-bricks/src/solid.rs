@@ -164,9 +164,10 @@ blocks = [
         let blocks = BlockTable::builtin();
         let table = SolidTable::from_block_table(blocks);
         let mut saw_residue = false;
+        let mut saw_leaves = false;
         for block in blocks.blocks() {
-            // Air and non-solid flora, including field_residue, stay walk-through.
-            // Every other builtin block still carries SOLID.
+            // Air, non-solid flora (field_residue) and leaf blocks stay
+            // walk-through. Every other builtin block still carries SOLID.
             let expect_solid = block.id != AIR && block.flags.contains(BlockFlags::SOLID);
             assert_eq!(table.is_solid(block.id), expect_solid, "{}", block.name);
             if block.name == "field_residue" {
@@ -176,15 +177,24 @@ blocks = [
                     "field_residue stays non-solid"
                 );
                 assert!(!table.is_solid(block.id), "field_residue stays non-solid");
+            } else if block.name.ends_with("_leaf") || block.name == "leaves" {
+                saw_leaves = true;
+                assert!(
+                    !block.flags.contains(BlockFlags::SOLID),
+                    "{} is a leaf block and must stay non-solid",
+                    block.name
+                );
+                assert!(!table.is_solid(block.id), "{} stays non-solid", block.name);
             } else if block.id != AIR {
                 assert!(
                     block.flags.contains(BlockFlags::SOLID),
-                    "{} is not flora residue and must stay solid",
+                    "{} is not residue or leaves and must stay solid",
                     block.name
                 );
             }
         }
         assert!(saw_residue, "builtin table includes field_residue");
+        assert!(saw_leaves, "builtin table includes leaf blocks");
         assert!(!table.all_non_air_solid());
     }
 }
