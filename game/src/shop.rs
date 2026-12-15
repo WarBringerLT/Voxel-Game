@@ -8,6 +8,7 @@ use std::fs;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
+use voxel_economy::{Equipment, LeaseError, LeaseLedger};
 use voxel_engine::app::StepContext;
 use voxel_engine::input::{KeyCode, MouseButton};
 use voxel_field::CropKind;
@@ -17,6 +18,7 @@ use voxel_walkable_map::{ShopStand, shop_stand, shop_stands};
 use crate::machinery::Machinery;
 use crate::profile::{self, format_money};
 use crate::settings::{BindAction, ControlBinds};
+use crate::theme::{self, Icon, State};
 use crate::ui_draw::UiDraw;
 
 /// How close the player must stand to a shop door (cubes, ≈ 7 m).
@@ -91,6 +93,7 @@ pub enum Grant {
     Fertilizer,
     Tractor(TractorKind),
     Attachment(ImplementKind),
+    Harvester,
 }
 
 const SEED_ITEMS: &[ShopItem] = &[
@@ -192,7 +195,16 @@ const ATTACH_ITEMS: &[ShopItem] = &[
         price_pence: 190_000,
         grant: Grant::Attachment(ImplementKind::GrassTrailer),
     },
+    ShopItem {
+        name: "Harvester",
+        detail: "5 m combine, delivered to field 1",
+        price_pence: voxel_economy::HARVESTER_BUY_PENCE,
+        grant: Grant::Harvester,
+    },
 ];
+
+/// [`Inventory::attachments`] id of an owned harvester.
+const HARVESTER_ID: &str = "harvester";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Inventory {
@@ -216,7 +228,36 @@ impl Inventory {
         if !inv.tractors.iter().any(|id| id == TractorKind::Mid.id()) {
             inv.tractors.push(TractorKind::Mid.id().into());
         }
+        // Grandpa hands over the mower head with the tractor.
+        if !inv.owns(ImplementKind::FrontMower) {
+            inv.attachments
+                .push(implement_id(ImplementKind::FrontMower).into());
+        }
         inv
+    }
+
+    pub fn owns(&self, kind: ImplementKind) -> bool {
+        self.attachments.iter().any(|id| id == implement_id(kind))
+    }
+
+    pub fn owns_harvester(&self) -> bool {
+        self.attachments.iter().any(|id| id == HARVESTER_ID)
+    }
+
+    pub fn wheat_seed_bags(&self) -> u32 {
+        self.seeds[seed_slot(CropKind::Wheat)]
+    }
+
+    pub fn grass_seed_bags(&self) -> u32 {
+        self.seeds[seed_slot(CropKind::Hay)]
+    }
+
+    /// Clears the wheat / grass seed and fertilizer bags (loaded onto the
+    /// trailer).
+    pub fn take_bags(&mut self) {
+        self.seeds[seed_slot(CropKind::Wheat)] = 0;
+        self.seeds[seed_slot(CropKind::Hay)] = 0;
+        self.fertilizer_bags = 0;
     }
 
     pub fn save(&self) {
@@ -241,6 +282,7 @@ impl Inventory {
                 .iter()
                 .filter(|id| id.as_str() == implement_id(kind))
                 .count() as u32,
+            Grant::Harvester => u32::from(self.owns_harvester()),
         }
     }
 
@@ -250,12 +292,44 @@ impl Inventory {
             Grant::Fertilizer => self.fertilizer_bags += 1,
             Grant::Tractor(kind) => self.tractors.push(kind.id().into()),
             Grant::Attachment(kind) => self.attachments.push(implement_id(kind).into()),
+            Grant::Harvester => self.attachments.push(HARVESTER_ID.into()),
         }
     }
 }
 
 fn seed_slot(crop: CropKind) -> usize {
     CropKind::SEEDS.iter().position(|&c| c == crop).unwrap_or(0)
+}
+
+pub fn equipment_of(kind: ImplementKind) -> Equipment {
+    match kind {
+        ImplementKind::Plough => Equipment::Plough,
+        ImplementKind::Seeder => Equipment::SeedDrill,
+        ImplementKind::Sprayer => Equipment::Sprayer,
+        ImplementKind::FrontMower => Equipment::FrontMower,
+        ImplementKind::GrassCollector => Equipment::GrassCollector,
+        ImplementKind::GrassTrailer => Equipment::GrassTrailer,
+    }
+}
+
+/// A button of the confirm row. The first one is what Enter does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Buy,
+    Lease,
+    Return,
+    Cancel,
+}
+
+impl Choice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Buy => "Buy",
+            Self::Lease => "Lease",
+            Self::Return => "Return",
+            Self::Cancel => "Cancel",
+        }
+    }
 }
 
 fn implement_id(kind: ImplementKind) -> &'static str {
@@ -283,6 +357,8 @@ pub struct ShopUi {
     pub pressed: bool,
     /// Catalog index waiting for Confirm. A misclick stops here.
     pub confirm: Option<usize>,
+    /// Buttons shown while confirming.
+    pub choices: Vec<Choice>,
     pub status: String,
     pub inventory: Inventory,
     pub surface: (u32, u32),
@@ -296,6 +372,7 @@ impl Default for ShopUi {
             hover: None,
             pressed: false,
             confirm: None,
+            choices: Vec::new(),
             status: String::new(),
             inventory: Inventory::load(),
             surface: (1920, 1080),
@@ -308,6 +385,8 @@ pub enum ShopTick {
     None,
     Closed,
     Bought,
+    /// A lease started or ended.
+    Leased,
 }
 
 impl ShopUi {
@@ -378,12 +457,153 @@ impl ShopUi {
         (next, Some(item.grant))
     }
 
+    /// Lease-or-buy items: the ledger entry and whether it is already owned.
+    fn leasable(&self, grant: Grant) -> Option<(Equipment, bool)> {
+        match grant {
+            Grant::Attachment(kind) => Some((equipment_of(kind), self.inventory.owns(kind))),
+            Grant::Harvester => Some((Equipment::Harvester, self.inventory.owns_harvester())),
+            _ => None,
+        }
+    }
+
+    /// Opens the confirm row for the selected item.
+    fn ask(&mut self, index: usize, leases: &LeaseLedger) {
+        let Some(kind) = self.open else {
+            return;
+        };
+        let item = kind.items()[index];
+        let price = format_money(item.price_pence);
+        let Some((equipment, owned)) = self.leasable(item.grant) else {
+            self.confirm = Some(index);
+            self.choices = vec![Choice::Buy, Choice::Cancel];
+            self.status = format!("Buy {} for {price}?", item.name);
+            return;
+        };
+        if owned {
+            self.status = format!("You already own the {}", item.name);
+            return;
+        }
+        let Some(terms) = equipment.lease_terms() else {
+            return;
+        };
+        let daily = format_money(terms.daily_pence);
+        self.confirm = Some(index);
+        if leases.is_leased(equipment) {
+            self.choices = vec![Choice::Return, Choice::Buy, Choice::Cancel];
+            self.status = format!("{}: return ({daily}/day) or buy for {price}?", item.name);
+        } else {
+            self.choices = vec![Choice::Lease, Choice::Buy, Choice::Cancel];
+            self.status = format!(
+                "Lease {} + {daily}/day, or buy for {price}?",
+                format_money(terms.upfront_pence)
+            );
+        }
+    }
+
+    /// Carries out a confirm button.
+    fn choose(
+        &mut self,
+        choice: Choice,
+        money_pence: i64,
+        machinery: &mut Machinery,
+        leases: &mut LeaseLedger,
+        today: u64,
+    ) -> (ShopTick, i64) {
+        let (Some(kind), Some(index)) = (self.open, self.confirm) else {
+            return (ShopTick::None, money_pence);
+        };
+        let item = kind.items()[index];
+        let equipment = self.leasable(item.grant).map(|(equipment, _)| equipment);
+        if choice == Choice::Cancel {
+            self.confirm = None;
+            self.status = "Purchase cancelled".into();
+            return (ShopTick::None, money_pence);
+        }
+        if choice == Choice::Lease
+            && let Some(equipment) = equipment
+        {
+            self.confirm = None;
+            match leases.start(equipment, today, money_pence) {
+                Ok(upfront) => {
+                    let next = profile::try_spend(upfront).unwrap_or(money_pence);
+                    let place = if item.grant == Grant::Harvester {
+                        "waiting at the south end of field 1"
+                    } else {
+                        "in the machinery park"
+                    };
+                    self.status = format!("Leased {}: it is {place}", item.name);
+                    return (ShopTick::Leased, next);
+                }
+                Err(LeaseError::Arrears) => self.status = "Pay your unpaid rent first".into(),
+                Err(LeaseError::InsufficientFunds) => {
+                    self.status = format!("Not enough money to lease the {}", item.name);
+                }
+                Err(_) => self.status = "That cannot be leased".into(),
+            }
+            return (ShopTick::None, money_pence);
+        }
+        if choice == Choice::Return
+            && let Some(equipment) = equipment
+        {
+            self.confirm = None;
+            let loaded = match item.grant {
+                Grant::Attachment(implement) => machinery.is_loaded(implement),
+                Grant::Harvester => machinery.harvester_loaded(),
+                _ => false,
+            };
+            if loaded {
+                self.status = format!("Empty the {} before returning it", item.name);
+                return (ShopTick::None, money_pence);
+            }
+            // Implements carry no upgrades yet, so there is nothing to strip.
+            let Some(back) = leases.give_back(equipment, today, money_pence) else {
+                return (ShopTick::None, money_pence);
+            };
+            let next = profile::try_spend(back.charge.paid_pence).unwrap_or(money_pence);
+            // A returned harvester leaves in `Machinery::sync_harvester`.
+            if let Grant::Attachment(implement) = item.grant {
+                machinery.return_to_park(implement);
+            }
+            self.status = format!("Returned {}", item.name);
+            return (ShopTick::Leased, next);
+        }
+        let Some(equipment) = equipment else {
+            let (next, grant) = self.confirm_purchase(money_pence);
+            let Some(grant) = grant else {
+                return (ShopTick::None, next);
+            };
+            apply_grant(machinery, grant);
+            return (ShopTick::Bought, next);
+        };
+        // Buying a leasable machine unlocks the farm's unit; a lease ends.
+        self.confirm = None;
+        let mut settled = leases.clone();
+        let rent = settled
+            .give_back(equipment, today, money_pence)
+            .map_or(0, |back| back.charge.paid_pence);
+        if money_pence - rent < item.price_pence {
+            self.status = format!("Not enough money for {}", item.name);
+            return (ShopTick::None, money_pence);
+        }
+        let Some(next) = profile::try_spend(rent + item.price_pence) else {
+            self.status = "Could not spend that amount".into();
+            return (ShopTick::None, money_pence);
+        };
+        *leases = settled;
+        self.inventory.grant(&item);
+        self.inventory.save();
+        self.status = format!("Bought {}", item.name);
+        (ShopTick::Bought, next)
+    }
+
     pub fn tick(
         &mut self,
         step: &StepContext<'_>,
         binds: &ControlBinds,
         money_pence: i64,
         machinery: &mut Machinery,
+        leases: &mut LeaseLedger,
+        today: u64,
     ) -> (ShopTick, i64) {
         if self.open.is_none() {
             return (ShopTick::None, money_pence);
@@ -419,42 +639,26 @@ impl ShopUi {
             self.close();
             return (ShopTick::Closed, money_pence);
         }
-        let activate = step.input.key_pressed(binds.key(BindAction::Confirm))
-            || (self.hover.is_some() && step.input.mouse_button_pressed(MouseButton::Left));
         if self.confirm.is_some() {
-            if let Some((x, y)) = step.input.cursor_position() {
-                if step.input.mouse_button_pressed(MouseButton::Left) {
-                    match hit_confirm(self.surface, x, y) {
-                        Some(true) => {
-                            let (next, grant) = self.confirm_purchase(money_pence);
-                            if let Some(g) = grant {
-                                apply_grant(machinery, g);
-                                return (ShopTick::Bought, next);
-                            }
-                            return (ShopTick::None, next);
-                        }
-                        Some(false) => {
-                            self.confirm = None;
-                            self.status = "Purchase cancelled".into();
-                        }
-                        None => {}
-                    }
-                }
-            }
-            if step.input.key_pressed(binds.key(BindAction::Confirm)) {
-                let (next, grant) = self.confirm_purchase(money_pence);
-                if let Some(g) = grant {
-                    apply_grant(machinery, g);
-                    return (ShopTick::Bought, next);
-                }
-                return (ShopTick::None, next);
+            let clicked = step
+                .input
+                .cursor_position()
+                .filter(|_| step.input.mouse_button_pressed(MouseButton::Left))
+                .and_then(|(x, y)| hit_confirm(self.surface, self.choices.len(), x, y))
+                .or_else(|| {
+                    step.input
+                        .key_pressed(binds.key(BindAction::Confirm))
+                        .then_some(0)
+                });
+            if let Some(&choice) = clicked.and_then(|i| self.choices.get(i)) {
+                return self.choose(choice, money_pence, machinery, leases, today);
             }
             return (ShopTick::None, money_pence);
         }
+        let activate = step.input.key_pressed(binds.key(BindAction::Confirm))
+            || (self.hover.is_some() && step.input.mouse_button_pressed(MouseButton::Left));
         if activate {
-            let item = items[self.selected.min(n - 1)];
-            self.confirm = Some(self.selected);
-            self.status = format!("Buy {} for {}?", item.name, format_money(item.price_pence));
+            self.ask(self.selected.min(n - 1), leases);
         }
         (ShopTick::None, money_pence)
     }
@@ -462,9 +666,8 @@ impl ShopUi {
 
 fn apply_grant(machinery: &mut Machinery, grant: Grant) {
     match grant {
-        Grant::Seed(_) | Grant::Fertilizer => {}
+        Grant::Seed(_) | Grant::Fertilizer | Grant::Attachment(_) | Grant::Harvester => {}
         Grant::Tractor(kind) => machinery.park_bought_tractor(kind),
-        Grant::Attachment(kind) => machinery.park_bought_implement(kind),
     }
 }
 
@@ -497,35 +700,36 @@ fn hit_item(screen: (u32, u32), n: usize, x: f32, y: f32) -> Option<usize> {
 
 type Rect = (f32, f32, f32, f32);
 
-fn confirm_buttons(screen: (u32, u32)) -> (Rect, Rect) {
+fn confirm_buttons(screen: (u32, u32), n: usize) -> Vec<Rect> {
     let (x, y, w, h) = board_box(screen);
     let bw = 150.0;
-    let bh = 36.0;
-    let by = y + h - 78.0;
-    let buy = (x + w * 0.5 - bw - 12.0, by, bw, bh);
-    let cancel = (x + w * 0.5 + 12.0, by, bw, bh);
-    (buy, cancel)
+    let gap = 16.0;
+    let total = n as f32 * (bw + gap) - gap;
+    (0..n)
+        .map(|i| {
+            let bx = x + (w - total) * 0.5 + i as f32 * (bw + gap);
+            (bx, y + h - 78.0, bw, 36.0)
+        })
+        .collect()
 }
 
-fn hit_confirm(screen: (u32, u32), x: f32, y: f32) -> Option<bool> {
-    let (buy, cancel) = confirm_buttons(screen);
-    let inside = |r: Rect| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3;
-    if inside(buy) {
-        Some(true)
-    } else if inside(cancel) {
-        Some(false)
-    } else {
-        None
-    }
+fn hit_confirm(screen: (u32, u32), n: usize, x: f32, y: f32) -> Option<usize> {
+    confirm_buttons(screen, n)
+        .iter()
+        .position(|r| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3)
 }
 
-fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
-    if pressed && (selected || hover) {
-        [0.72, 0.48, 0.18, 1.0]
-    } else if hover || selected {
-        [0.99, 0.88, 0.42, 1.0]
-    } else {
-        [0.96, 0.90, 0.74, 1.0]
+fn item_icon(grant: Grant) -> Icon {
+    match grant {
+        Grant::Seed(CropKind::Wheat | CropKind::Hay) => Icon::Wheat,
+        Grant::Seed(_) => Icon::SeedBag,
+        Grant::Fertilizer => Icon::FertilizerBag,
+        Grant::Tractor(_) => Icon::Tractor,
+        Grant::Attachment(ImplementKind::GrassTrailer | ImplementKind::GrassCollector) => {
+            Icon::Cart
+        }
+        Grant::Attachment(_) => Icon::Implement,
+        Grant::Harvester => Icon::Harvester,
     }
 }
 
@@ -533,8 +737,8 @@ fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
 const STRIP_SOW: [f32; 4] = [0.36, 0.74, 0.30, 1.0];
 const STRIP_LATE: [f32; 4] = [0.62, 0.80, 0.46, 0.85];
 const STRIP_HARVEST: [f32; 4] = [0.95, 0.72, 0.20, 1.0];
-const STRIP_EMPTY: [f32; 4] = [0.30, 0.20, 0.12, 0.55];
-const STRIP_NOW: [f32; 4] = [0.99, 0.95, 0.80, 1.0];
+const STRIP_EMPTY: [f32; 4] = theme::rgb(12, 17, 20, 1.0);
+const STRIP_NOW: [f32; 4] = theme::INK;
 
 /// One month cell of the strip: (sow colour, harvest colour).
 pub fn strip_cell(crop: CropKind, month: u8) -> ([f32; 4], [f32; 4]) {
@@ -578,148 +782,125 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
     let Some(kind) = shop.open else {
         return;
     };
-    ui.rect(
-        0.0,
-        0.0,
-        screen.0 as f32,
-        screen.1 as f32,
-        [0.04, 0.03, 0.02, 0.30],
-    );
-    let (x, y, w, h) = board_box(screen);
-    ui.notice_board(x, y, w, h);
-    ui.text(
-        true,
-        28.0,
-        x + 32.0,
-        y + 32.0,
-        kind.title(),
-        [0.99, 0.90, 0.55, 1.0],
-    );
+    theme::scrim(ui, screen, 0.35);
+    let board = board_box(screen);
+    let (x, y, w, h) = board;
+    theme::panel(ui, board, 1.0);
+    let mark = match kind {
+        ShopKind::Seeds => Icon::SeedBag,
+        ShopKind::Tractors => Icon::Tractor,
+        ShopKind::Attachments => Icon::Implement,
+    };
+    theme::header(ui, board, 1.0, 58.0, mark, kind.title());
+    theme::icon(ui, Icon::Coin, [x + 42.0, y + 82.0], 24.0);
     let wallet = format!("Balance  {}", format_money(money_pence));
-    ui.text(
-        false,
-        16.0,
-        x + 32.0,
-        y + 70.0,
-        &wallet,
-        [0.99, 0.78, 0.28, 1.0],
-    );
+    theme::text_left(ui, true, 17.0, x + 62.0, y + 82.0, &wallet, theme::GOLD);
     let items = kind.items();
     for (i, item) in items.iter().enumerate() {
-        let hover = shop.hover == Some(i) || shop.selected == i;
-        let color = item_color(shop.selected == i, shop.hover == Some(i), shop.pressed);
+        let state = State {
+            selected: shop.selected == i,
+            hover: shop.hover == Some(i),
+            pressed: shop.pressed,
+        };
         let iy = item_row_y(y, i);
-        if hover {
-            ui.rect(x + 28.0, iy - 6.0, w - 56.0, 32.0, [0.22, 0.12, 0.06, 0.45]);
-        }
-        ui.text(hover, 18.0, x + 36.0, iy, item.name, color);
+        let cy = iy + 11.0;
+        theme::row(ui, (x + 28.0, iy - 5.0, w - 56.0, 33.0), 1.0, state);
+        theme::icon(ui, item_icon(item.grant), [x + 48.0, cy], 24.0);
+        let name_x = x + 66.0;
+        theme::text_left(ui, state.active(), 17.0, name_x, cy, item.name, state.ink());
         let price = format_money(item.price_pence);
         let pw = ui.text_width(false, 16.0, &price);
-        ui.text(
-            false,
-            16.0,
-            x + w - 36.0 - pw,
-            iy + 1.0,
-            &price,
-            [0.99, 0.78, 0.28, 1.0],
-        );
+        let price_color = if money_pence >= item.price_pence {
+            theme::GOLD
+        } else {
+            theme::MUTED
+        };
+        theme::text_right(ui, false, 16.0, x + w - 36.0, cy, &price, price_color);
         let owned = shop.inventory.owned_count(item);
         if let Grant::Seed(crop) = item.grant {
             // Month strip + "sow now" between the name and the price.
-            let left = x + 196.0;
-            let room = (w - 196.0 - 36.0 - pw - 86.0).max(96.0);
+            let left = x + 224.0;
+            let room = (w - 224.0 - 36.0 - pw - 70.0).max(96.0);
             let cell = (room / 12.0).clamp(8.0, 16.0);
-            draw_strip(ui, left, iy + 2.0, cell, 16.0, crop, month);
+            draw_strip(ui, left, iy + 3.0, cell, 16.0, crop, month);
             let (tag, tag_color) = if can_sow(crop, month) {
                 ("Sow now", STRIP_SOW)
             } else {
-                ("Not now", [0.70, 0.60, 0.48, 1.0])
+                ("Not now", theme::MUTED)
             };
-            ui.text(
+            theme::text_left(
+                ui,
                 false,
                 13.0,
                 left + cell * 12.0 + 8.0,
-                iy + 3.0,
+                cy,
                 tag,
                 tag_color,
             );
             if owned > 0 {
                 let tag = format!("x{owned}");
-                let tw = ui.text_width(false, 13.0, &tag);
-                ui.text(
-                    false,
-                    13.0,
-                    x + 188.0 - tw,
-                    iy + 3.0,
-                    &tag,
-                    [0.86, 0.74, 0.52, 1.0],
-                );
+                theme::text_right(ui, false, 13.0, left - 6.0, cy, &tag, theme::INFO);
             }
             continue;
         }
         if owned > 0 {
             let tag = format!("Owned {owned}");
-            ui.text(
-                false,
-                13.0,
-                x + 220.0,
-                iy + 3.0,
-                &tag,
-                [0.86, 0.74, 0.52, 1.0],
-            );
+            let after = name_x + ui.text_width(true, 17.0, item.name) + 12.0;
+            theme::text_left(ui, false, 13.0, after, cy, &tag, theme::INFO);
         }
     }
     if kind == ShopKind::Seeds {
-        let ly = item_row_y(y, items.len()) + 2.0;
+        let ly = item_row_y(y, items.len()) + 9.0;
         let legend = format!(
-            "Calendar Jan–Dec: green = sow (pale: late, lower yield), gold = harvest. Now: {}",
+            "Jan–Dec: green sow (pale: late, less yield), gold harvest. Now: {}",
             voxel_time::month_short_name(month)
         );
-        ui.text(false, 13.0, x + 36.0, ly, &legend, [0.86, 0.74, 0.52, 1.0]);
+        let legend = theme::fit(ui, false, 13.0, &legend, w - 56.0);
+        theme::text_left(ui, false, 13.0, x + 36.0, ly, &legend, theme::MUTED);
     }
     let status = if shop.status.is_empty() {
         "Enter or click to buy · Escape closes"
     } else {
         shop.status.as_str()
     };
-    ui.text(
-        false,
-        15.0,
-        x + 32.0,
-        y + h - 108.0,
-        status,
-        [0.86, 0.74, 0.52, 1.0],
-    );
     if shop.confirm.is_some() {
-        let (buy, cancel) = confirm_buttons(screen);
-        ui.rect(buy.0, buy.1, buy.2, buy.3, [0.22, 0.12, 0.06, 0.70]);
-        ui.rect(
-            cancel.0,
-            cancel.1,
-            cancel.2,
-            cancel.3,
-            [0.22, 0.12, 0.06, 0.55],
+        draw_confirm(ui, screen, shop, status);
+    } else {
+        let status = theme::fit(ui, false, 15.0, status, w - 64.0);
+        theme::text_left(
+            ui,
+            false,
+            15.0,
+            x + 32.0,
+            y + h - 34.0,
+            &status,
+            theme::MUTED,
         );
-        let buy_l = "Confirm";
-        let can_l = "Cancel";
-        let btw = ui.text_width(true, 18.0, buy_l);
-        let ctw = ui.text_width(true, 18.0, can_l);
-        ui.text(
-            true,
-            18.0,
-            buy.0 + (buy.2 - btw) * 0.5,
-            buy.1 + 8.0,
-            buy_l,
-            [0.99, 0.88, 0.42, 1.0],
-        );
-        ui.text(
-            true,
-            18.0,
-            cancel.0 + (cancel.2 - ctw) * 0.5,
-            cancel.1 + 8.0,
-            can_l,
-            [0.96, 0.90, 0.74, 1.0],
-        );
+    }
+}
+
+/// Confirm dialog over the shop. Its buttons sit where [`hit_confirm`] looks.
+fn draw_confirm(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, question: &str) {
+    let (x, y, w, h) = board_box(screen);
+    theme::scrim(ui, screen, 0.45);
+    let dw = (w - 16.0).min(540.0);
+    let dialog = (x + (w - dw) * 0.5, y + h - 204.0, dw, 190.0);
+    theme::panel(ui, dialog, 1.0);
+    theme::header(ui, dialog, 1.0, 46.0, Icon::Coin, "Please confirm");
+    let rows = theme::wrap(ui, false, 17.0, question, dw - 40.0);
+    for (i, row) in rows.iter().take(2).enumerate() {
+        let cy = dialog.1 + 70.0 + i as f32 * 23.0;
+        theme::text_center(ui, false, 17.0, [x + w * 0.5, cy], row, theme::INK);
+    }
+    let buttons = confirm_buttons(screen, shop.choices.len());
+    for (i, (choice, r)) in shop.choices.iter().zip(buttons).enumerate() {
+        // The first button is what Enter does.
+        let state = State {
+            selected: i == 0,
+            hover: false,
+            pressed: false,
+        };
+        theme::button(ui, r, 1.0, None, choice.label(), 18.0, state);
     }
 }
 
@@ -731,7 +912,7 @@ mod tests {
     fn catalogs_cover_the_three_shops() {
         assert_eq!(ShopKind::Seeds.items().len(), 7);
         assert_eq!(ShopKind::Tractors.items().len(), TractorKind::ALL.len());
-        assert_eq!(ShopKind::Attachments.items().len(), 6);
+        assert_eq!(ShopKind::Attachments.items().len(), 7);
         for kind in [ShopKind::Seeds, ShopKind::Tractors, ShopKind::Attachments] {
             assert!(!kind.title().is_empty());
             for item in kind.items() {

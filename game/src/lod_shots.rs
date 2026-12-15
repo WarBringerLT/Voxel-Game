@@ -119,21 +119,21 @@ pub fn camera_override() -> Option<CameraArg> {
 
 /// Tour views: name, offset from spawn feet (m), yaw, pitch (deg).
 ///
-/// The `field_edge_*` views look at the tutorial hay field west of the
-/// farm driveway, whose road-side edge once showed the hollow crop interior
-/// (docs/research/FAR_LOD.md "Field edges"): `field_edge_side` is the owner's
-/// low view along the road (fine ring), `field_edge_face` faces the road-side
-/// edge, `field_edge_road` puts the south edge in the 2× ring (10–20 m) and
-/// `field_edge_rise` sees both tutorial fields' edges from 6 m up.
+/// The `field_edge_*` views look at starter field 1 (east of the barn, see
+/// `voxel_walkable_map::starter_field_rects`), for the hollow crop interior
+/// once seen at field edges (docs/research/FAR_LOD.md "Field edges"):
+/// `field_edge_side` is a low view along the west edge, `field_edge_face`
+/// faces that edge, `field_edge_road` puts the south edge in the 2× ring
+/// (10–20 m) and `field_edge_rise` sees the south-west corner from 6 m up.
 pub const VIEWS: [(&str, [f32; 3], f32, f32); 8] = [
     ("eye_north", [0.0, 1.7, 0.0], 0.0, -2.0),
     ("eye_west", [0.0, 1.7, 0.0], -90.0, -2.0),
     ("rise_25m", [0.0, 25.0, 0.0], -45.0, -10.0),
     ("aerial_70m", [0.0, 70.0, -20.0], -30.0, -28.0),
-    ("field_edge_side", [10.4, 2.5, 4.8], -8.0, -12.0),
-    ("field_edge_face", [10.4, 1.2, 12.6], -70.0, -4.0),
-    ("field_edge_road", [9.9, 1.7, -3.0], -15.0, -5.0),
-    ("field_edge_rise", [25.0, 6.0, 0.0], -40.0, -12.0),
+    ("field_edge_side", [34.3, 2.5, -12.9], 8.0, -12.0),
+    ("field_edge_face", [32.0, 1.2, -2.8], 70.0, -4.0),
+    ("field_edge_road", [52.4, 1.7, -54.9], 15.0, -5.0),
+    ("field_edge_rise", [28.2, 6.0, -47.2], 45.0, -12.0),
 ];
 
 /// Tour configs: name, brick boxes, field proxy, debug tint.

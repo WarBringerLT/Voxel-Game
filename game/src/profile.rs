@@ -1,8 +1,7 @@
 //! Local player profile: nickname and money balance.
 //!
 //! Username lives in `profile.json` beside settings. Money is a wallet in
-//! pence so the HUD can show a real balance before selling exists. Nothing
-//! here awards the locked £3000 silo reward; that loop is not in the build yet.
+//! pence. Selling, leasing and the starting money are applied by `story`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -226,6 +225,9 @@ pub fn save_meta_character(id: u8) {
         Err(error) => log::warn!("could not serialise meta: {error}"),
     }
 }
+
+/// What grandpa leaves in the tin: covers the first two leases (£820).
+pub const STARTING_WALLET_PENCE: i64 = 100_000;
 
 /// Wallet balance in pence. Missing file means a new farm with no sales yet.
 pub fn money_pence() -> i64 {

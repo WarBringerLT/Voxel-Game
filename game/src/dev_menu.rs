@@ -31,6 +31,7 @@ use voxel_weather::{Weather, WeatherKind};
 use super::WalkablePlay;
 use crate::profile::format_money;
 use crate::settings::{BindAction, ControlBinds, GameSettings};
+use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
 
 /// Opens the menu on this tab as soon as play starts (`--dev-menu`,
@@ -1058,53 +1059,46 @@ pub fn hit_tab(l: &DevLayout, x: f32, y: f32) -> Option<DevTab> {
 // Drawing (notice-board style, like the shop and settings screens)
 // ---------------------------------------------------------------------------
 
-const GOLD: [f32; 4] = [0.99, 0.90, 0.55, 1.0];
-const CREAM: [f32; 4] = [0.96, 0.90, 0.74, 1.0];
-const MUTED: [f32; 4] = [0.86, 0.74, 0.52, 1.0];
-const HILITE: [f32; 4] = [0.99, 0.88, 0.42, 1.0];
+const GOLD: [f32; 4] = theme::GOLD;
+const CREAM: [f32; 4] = theme::INK;
+const MUTED: [f32; 4] = theme::MUTED;
+const HILITE: [f32; 4] = theme::GOLD;
+const TAB_ON: [f32; 4] = theme::rgb(92, 116, 110, 0.7);
+const TAB_HOVER: [f32; 4] = theme::rgb(92, 116, 110, 0.35);
+const RULE: [f32; 4] = theme::rgb(150, 132, 88, 0.55);
 
 pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
     if !menu.open {
         return;
     }
-    ui.rect(
-        0.0,
-        0.0,
-        screen.0 as f32,
-        screen.1 as f32,
-        [0.04, 0.03, 0.02, 0.30],
-    );
+    theme::scrim(ui, screen, 0.35);
     let l = layout(screen, &menu.rows, menu.scroll);
     let [x, y, w, h] = l.board;
     ui.notice_board(x, y, w, h);
-    ui.text(true, 26.0, x + 32.0, y + 26.0, "Developer menu", GOLD);
+    theme::accent(ui, (x, y, w, h), 1.0, theme::GOLD);
+    theme::icon(ui, Icon::Gear, [x + 46.0, y + 40.0], 30.0);
+    ui.text(true, 26.0, x + 68.0, y + 26.0, "Developer menu", GOLD);
     let key = "F8";
     let kw = ui.text_width(false, 14.0, key);
-    ui.rect(
+    ui.rounded_rect(
         x + w - 44.0 - kw,
         y + 30.0,
         kw + 14.0,
         24.0,
-        [0.22, 0.12, 0.06, 0.55],
+        6.0,
+        theme::WELL,
     );
     ui.text(false, 14.0, x + w - 37.0 - kw, y + 34.0, key, MUTED);
-    ui.text(
-        false,
-        15.0,
-        x + 32.0,
-        y + 62.0,
-        &menu.header,
-        [0.99, 0.78, 0.28, 1.0],
-    );
+    ui.text(false, 15.0, x + 32.0, y + 62.0, &menu.header, theme::WARN);
     for (i, tab) in DevTab::ALL.into_iter().enumerate() {
         let r = l.tabs[i];
         let on = tab == menu.tab;
         let hover = menu.hover_tab == Some(tab);
         if on {
-            ui.rect(r[0], r[1], r[2], r[3], [0.22, 0.12, 0.06, 0.60]);
-            ui.rect(r[0], r[1] + r[3] - 3.0, r[2], 3.0, [0.99, 0.78, 0.28, 0.9]);
+            ui.rounded_rect(r[0], r[1], r[2], r[3], 6.0, TAB_ON);
+            ui.rect(r[0] + 6.0, r[1] + r[3] - 3.0, r[2] - 12.0, 3.0, GOLD);
         } else if hover {
-            ui.rect(r[0], r[1], r[2], r[3], [0.22, 0.12, 0.06, 0.30]);
+            ui.rounded_rect(r[0], r[1], r[2], r[3], 6.0, TAB_HOVER);
         }
         let label = tab.label();
         let tw = ui.text_width(on, TAB_TEXT, label);
@@ -1119,7 +1113,7 @@ pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
         );
     }
     let c = l.content;
-    ui.rect(c[0], c[1] - 8.0, c[2], 2.0, [0.72, 0.52, 0.28, 0.45]);
+    ui.rect(c[0], c[1] - 8.0, c[2], 2.0, RULE);
     for (i, row) in menu.rows.iter().enumerate() {
         if !l.row_visible(i) {
             continue;
@@ -1147,19 +1141,19 @@ pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
                     let sel = menu.sel == (i, j);
                     let hover = menu.hover == Some((i, j));
                     let bg = if sel && menu.pressed {
-                        [0.46, 0.27, 0.10, 0.95]
+                        theme::rgb(150, 112, 40, 1.0)
                     } else if sel || hover {
-                        [0.36, 0.20, 0.08, 0.90]
+                        theme::rgb(84, 112, 104, 1.0)
                     } else if b.on {
-                        [0.24, 0.30, 0.12, 0.80]
+                        theme::rgb(52, 104, 62, 0.9)
                     } else {
-                        [0.22, 0.12, 0.06, 0.50]
+                        theme::rgb(62, 76, 80, 0.9)
                     };
-                    ui.rect(r[0], r[1], r[2], r[3], bg);
+                    ui.rounded_rect(r[0], r[1], r[2], r[3], 6.0, bg);
                     if sel {
-                        ui.rect(r[0], r[1] + r[3] - 2.0, r[2], 2.0, [0.99, 0.78, 0.28, 0.95]);
+                        ui.rect(r[0] + 5.0, r[1] + r[3] - 2.0, r[2] - 10.0, 2.0, GOLD);
                     } else if b.on {
-                        ui.rect(r[0], r[1] + r[3] - 2.0, r[2], 2.0, [0.62, 0.86, 0.38, 0.9]);
+                        ui.rect(r[0] + 5.0, r[1] + r[3] - 2.0, r[2] - 10.0, 2.0, theme::GOOD);
                     }
                     let tw = ui.text_width(sel, BTN_TEXT, &b.text);
                     let color = if sel || hover { HILITE } else { CREAM };
@@ -1179,19 +1173,13 @@ pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
     if max_scroll > 0.5 {
         // Scroll bar on the right edge of the row area.
         let track = [c[0] + c[2] - 4.0, c[1], 4.0, c[3]];
-        ui.rect(
-            track[0],
-            track[1],
-            track[2],
-            track[3],
-            [0.22, 0.12, 0.06, 0.45],
-        );
+        ui.rect(track[0], track[1], track[2], track[3], theme::WELL);
         let frac = c[3] / l.content_h;
         let th = (track[3] * frac).max(24.0);
         let ty = track[1] + (track[3] - th) * (menu.scroll / max_scroll);
-        ui.rect(track[0], ty, track[2], th, [0.99, 0.78, 0.28, 0.8]);
+        ui.rect(track[0], ty, track[2], th, theme::fade(GOLD, 0.8));
     }
-    ui.rect(c[0], c[1] + c[3] + 6.0, c[2], 2.0, [0.72, 0.52, 0.28, 0.45]);
+    ui.rect(c[0], c[1] + c[3] + 6.0, c[2], 2.0, RULE);
     ui.text(false, 15.0, x + 32.0, y + h - 66.0, &menu.status, CREAM);
     ui.text(
         false,
@@ -1249,11 +1237,8 @@ fn play_targets(play: &WalkablePlay) -> Vec<TeleportTarget> {
 
 /// Feet and heading of whoever the player is (on foot, or the tractor).
 fn viewer(play: &WalkablePlay) -> ([f32; 3], f32) {
-    if play.machinery.tractor.occupied {
-        (
-            play.machinery.tractor.state.pos,
-            play.machinery.tractor.state.yaw,
-        )
+    if let Some(s) = play.machinery.driven_state() {
+        (s.pos, s.yaw)
     } else {
         (play.player.feet_position(), play.player.yaw())
     }
@@ -1262,7 +1247,7 @@ fn viewer(play: &WalkablePlay) -> ([f32; 3], f32) {
 /// A safe spot on the ground in front of the player for a machine.
 fn place_ahead(play: &WalkablePlay) -> Result<([f32; 3], f32), String> {
     let (feet, yaw) = viewer(play);
-    let distance = if play.machinery.tractor.occupied {
+    let distance = if play.machinery.driven_state().is_some() {
         SPAWN_AHEAD_DRIVING_M
     } else {
         SPAWN_AHEAD_M
@@ -1292,6 +1277,10 @@ fn teleport(play: &mut WalkablePlay, label: &str, x: f32, z: f32, env: &DevEnv<'
     if play.machinery.tractor.occupied {
         play.machinery.tractor.state.speed = 0.0;
         play.player = play.machinery.tractor.exit(&play.world, env.sensitivity);
+    }
+    if let Some(c) = play.machinery.combine.as_mut().filter(|c| c.occupied) {
+        c.h.state.speed = 0.0;
+        play.player = c.exit(&play.world, env.sensitivity);
     }
     let (yaw, pitch) = (play.player.yaw(), play.player.pitch());
     let mut player = PlayerController::with_default_config([x, top as f32 + 1.0, z], yaw);

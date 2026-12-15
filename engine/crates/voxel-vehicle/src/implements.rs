@@ -1091,7 +1091,7 @@ fn boom_truss(m: &mut VoxelModel, p: &Paint, x0: i32, x1: i32, dir: f32) {
 const MOWER_HALF: i32 = 43; // 2.2 m
 const MOWER_HITCH_Z: f32 = -78.0;
 const COLLECTOR_HALF: i32 = 40; // 2.0 m
-const TRAILER_HALF: i32 = 46;
+pub(crate) const TRAILER_HALF: i32 = 46;
 
 fn front_mower() -> (Articulated, ImplementSpec) {
     let (pal, p) = palette([196, 22, 18], [142, 14, 12], [238, 196, 40]);

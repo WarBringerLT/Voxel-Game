@@ -46,7 +46,8 @@ pub use garage::{GarageDoorSpec, apply_garage_door, spring_step};
 pub use generate::{
     BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, ShopStand, SpawnPose, WalkableMap,
     WalkableMapMeta, build_walkable_map, build_walkable_map_region,
-    build_walkable_map_with_progress, shop_stand, shop_stands, walkable_solid_table,
+    build_walkable_map_with_progress, shop_stand, shop_stands, starter_field_rects,
+    walkable_solid_table,
 };
 pub use overview::{OVERVIEW_CUBES_PER_PX, PlotInfo, PlotLayout, group_thousands, render_overview};
 pub use region::MapRegion;

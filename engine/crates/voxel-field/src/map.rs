@@ -126,6 +126,8 @@ pub(crate) struct Tile {
     pub(crate) touched: bool,
     /// Residue byte per column (kind | amount << 4). 0 = none.
     pub(crate) residue: [u8; TILE_COLS],
+    /// `GrowthNow::elapsed_days` of the last grass cut here (regrowth timer).
+    pub(crate) mown_at: Option<f64>,
 }
 
 impl Tile {
@@ -138,6 +140,7 @@ impl Tile {
             queued: false,
             touched: false,
             residue: [0; TILE_COLS],
+            mown_at: None,
         })
     }
 }
@@ -514,6 +517,7 @@ impl FieldMap {
                     return false;
                 }
                 self.deposit_residue(x, z, kind, amount);
+                self.note_mown(x, z);
                 true
             }
             _ => false,
@@ -670,6 +674,10 @@ impl FieldMap {
                 continue;
             };
             if cell.cover == Cover::Growing {
+                if self.growth.regrown.remove(&(x, z)) {
+                    self.stamp_regrown(world, x, z, cell.rows_along_x);
+                    stamped += 1;
+                }
                 continue;
             }
             let ground = stamp_column(world, &self.palette, x, z, cell);

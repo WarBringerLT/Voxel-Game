@@ -23,6 +23,9 @@ voxel-walkable-map = { path = "../engine/crates/voxel-walkable-map" }
 # WP-E09 leave-world debris (`--debris-smoke`).
 voxel-debris = { path = "../engine/crates/voxel-debris" }
 voxel-field = { path = "../engine/crates/voxel-field" }
+# Story quest chain and money rules (STORY_AND_PROGRESSION.md).
+voxel-quest = { path = "../engine/crates/voxel-quest" }
+voxel-economy = { path = "../engine/crates/voxel-economy" }
 # Drivable tractor (model, physics, raster pass after the marcher).
 voxel-vehicle = { path = "../engine/crates/voxel-vehicle" }
 # Player character: catalog, rig, pose, raster pass after the marcher.

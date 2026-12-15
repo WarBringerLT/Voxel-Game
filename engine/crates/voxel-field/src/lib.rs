@@ -14,6 +14,7 @@ mod drive;
 mod growth;
 mod map;
 mod particles;
+mod progress;
 mod residue;
 mod stamp;
 mod work;
@@ -21,13 +22,16 @@ mod work;
 pub use calendar::{CropCalendar, CropState, SowWindow, calendar, calendars};
 pub use crop::{CropKind, CropPalette, ResidueRecipe};
 pub use drive::{DirtKick, DriveDirt, TyreResponse, kick_drive_dirt, tyre_response_for};
-pub use growth::{CropStatus, FieldLoadStats, GrowthNow, SAME_SOWING_DAYS, Sowing};
+pub use growth::{
+    CropStatus, FieldLoadStats, GRASS_REGROW_DAYS, GrowthNow, SAME_SOWING_DAYS, Sowing,
+};
 pub use map::{
     Cover, FieldCell, FieldMap, ResidueTiles, ScanStats, StampBudget, StampStats, surface_id,
 };
 pub use particles::{
     LIVE_CAP as PARTICLE_LIVE_CAP, ParticleDraw, ParticlePool, SPAWN_CAP as PARTICLE_SPAWN_CAP,
 };
+pub use progress::{FieldProgress, GrowthProgress};
 pub use residue::{
     COLLECTOR_REDUCE, RESIDUE_BLOCK, RESIDUE_SEED, ResidueEffect, ResidueKind,
     SOWING_CLEARS_RESIDUE, WorkEvent, pack_residue, residue_amount, residue_amount_for,
@@ -42,6 +46,8 @@ pub const PLOUGH_WIDTH_M: f32 = 3.0;
 pub const HARROW_WIDTH_M: f32 = 4.0;
 /// Grass liters credited for one mown / collected hay column.
 pub const HAY_LITERS_PER_COLUMN: f32 = 1.6;
+/// Grain liters from one ripe wheat column at full yield (≈1800 L per 0.2 ha).
+pub const WHEAT_LITERS_PER_COLUMN: f32 = 0.00058;
 /// Collector hopper capacity (liters).
 pub const COLLECTOR_CAPACITY_L: f32 = 800.0;
 /// Grass trailer capacity (liters).

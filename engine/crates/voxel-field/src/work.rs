@@ -1,7 +1,10 @@
 //! Driven attachment swaths. Worked width follows the attachment spec.
 
+use std::ops::RangeInclusive;
+
 use voxel_bricks::meters_to_voxels;
 
+use crate::crop::CropKind;
 use crate::map::{Cover, FieldMap};
 use crate::{HARROW_WIDTH_M, PLOUGH_WIDTH_M};
 
@@ -222,6 +225,7 @@ impl FieldMap {
                     return false;
                 }
                 self.deposit_residue(x, z, crate::residue::ResidueKind::Grass, amount);
+                self.note_mown(x, z);
                 true
             }
             _ => false,
@@ -254,27 +258,11 @@ impl FieldMap {
         if kind == AttachmentKind::None {
             return report;
         }
-        let quad = [prev[0], prev[1], cur[1], cur[0]];
-        let moved = (cur[0][0] - prev[0][0]).abs()
-            + (cur[0][1] - prev[0][1]).abs()
-            + (cur[1][0] - prev[1][0]).abs()
-            + (cur[1][1] - prev[1][1]).abs();
-        if moved < 1e-3 {
+        let Some((quad, xs, zs)) = bar_sweep(prev, cur) else {
             return report;
-        }
-        let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for p in quad {
-            x0 = x0.min(p[0]);
-            z0 = z0.min(p[1]);
-            x1 = x1.max(p[0]);
-            z1 = z1.max(p[1]);
-        }
-        // Huge jumps (teleports) are not a pass.
-        if x1 - x0 > 2000.0 || z1 - z0 > 2000.0 {
-            return report;
-        }
-        for iz in z0.floor() as i32..=z1.ceil() as i32 {
-            for ix in x0.floor() as i32..=x1.ceil() as i32 {
+        };
+        for iz in zs {
+            for ix in xs.clone() {
                 let p = [ix as f32 + 0.5, iz as f32 + 0.5];
                 if !in_quad(&quad, p) && !near_segment(cur[0], cur[1], p, 0.75) {
                     continue;
@@ -302,26 +290,11 @@ impl FieldMap {
         if room_l < crate::HAY_LITERS_PER_COLUMN {
             return (report, taken);
         }
-        let quad = [prev[0], prev[1], cur[1], cur[0]];
-        let moved = (cur[0][0] - prev[0][0]).abs()
-            + (cur[0][1] - prev[0][1]).abs()
-            + (cur[1][0] - prev[1][0]).abs()
-            + (cur[1][1] - prev[1][1]).abs();
-        if moved < 1e-3 {
+        let Some((quad, xs, zs)) = bar_sweep(prev, cur) else {
             return (report, taken);
-        }
-        let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for p in quad {
-            x0 = x0.min(p[0]);
-            z0 = z0.min(p[1]);
-            x1 = x1.max(p[0]);
-            z1 = z1.max(p[1]);
-        }
-        if x1 - x0 > 2000.0 || z1 - z0 > 2000.0 {
-            return (report, taken);
-        }
-        for iz in z0.floor() as i32..=z1.ceil() as i32 {
-            for ix in x0.floor() as i32..=x1.ceil() as i32 {
+        };
+        for iz in zs {
+            for ix in xs.clone() {
                 if taken + crate::HAY_LITERS_PER_COLUMN > room_l + 1e-3 {
                     return (report, taken);
                 }
@@ -336,6 +309,52 @@ impl FieldMap {
                 if self.apply_tool(ix, iz, AttachmentKind::Collector, heading) {
                     report.converted += 1;
                     taken += crate::HAY_LITERS_PER_COLUMN * factor;
+                }
+            }
+        }
+        (report, taken)
+    }
+
+    /// Combines ripe standing wheat along a header sweep, stopping before the
+    /// grain would exceed `room_l` liters. Other crops, unripe wheat and
+    /// worked ground are left alone. Returns the work report and the liters
+    /// taken; withered wheat is cut but gives none.
+    pub fn harvest_bar(
+        &mut self,
+        prev: [[f32; 2]; 2],
+        cur: [[f32; 2]; 2],
+        // Stubble keeps the sown row direction.
+        _heading: f32,
+        room_l: f32,
+    ) -> (WorkReport, f32) {
+        let mut report = WorkReport::default();
+        let mut taken = 0.0;
+        let Some((quad, xs, zs)) = bar_sweep(prev, cur) else {
+            return (report, taken);
+        };
+        for iz in zs {
+            for ix in xs.clone() {
+                let p = [ix as f32 + 0.5, iz as f32 + 0.5];
+                if !in_quad(&quad, p) && !near_segment(cur[0], cur[1], p, 0.75) {
+                    continue;
+                }
+                report.touched += 1;
+                let ripe_wheat = self
+                    .cell(ix, iz)
+                    .is_some_and(|c| c.crop == CropKind::Wheat && c.cover == Cover::Growing)
+                    // Stock columns without a sowing count as ripe.
+                    && self.crop_status(ix, iz).is_none_or(|s| s.state.ripe);
+                if !ripe_wheat {
+                    continue;
+                }
+                // Read before the cut: the column stops growing after it.
+                let liters = crate::WHEAT_LITERS_PER_COLUMN * self.harvest_factor_at(ix, iz);
+                if taken + liters > room_l {
+                    return (report, taken);
+                }
+                if self.harvest_column(ix, iz) {
+                    report.converted += 1;
+                    taken += liters;
                 }
             }
         }
@@ -363,6 +382,35 @@ impl FieldMap {
         };
         self.drive_work(from, to, spec)
     }
+}
+
+/// Ground swept by a tool bar: the quad and the column ranges around it.
+type BarSweep = ([[f32; 2]; 4], RangeInclusive<i32>, RangeInclusive<i32>);
+
+/// `None` when the bar did not move or jumped too far to be a pass.
+fn bar_sweep(prev: [[f32; 2]; 2], cur: [[f32; 2]; 2]) -> Option<BarSweep> {
+    let quad = [prev[0], prev[1], cur[1], cur[0]];
+    let moved = (cur[0][0] - prev[0][0]).abs()
+        + (cur[0][1] - prev[0][1]).abs()
+        + (cur[1][0] - prev[1][0]).abs()
+        + (cur[1][1] - prev[1][1]).abs();
+    if moved < 1e-3 {
+        return None;
+    }
+    let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in quad {
+        x0 = x0.min(p[0]);
+        z0 = z0.min(p[1]);
+        x1 = x1.max(p[0]);
+        z1 = z1.max(p[1]);
+    }
+    // Huge jumps (teleports) are not a pass.
+    if x1 - x0 > 2000.0 || z1 - z0 > 2000.0 {
+        return None;
+    }
+    let xs = x0.floor() as i32..=x1.ceil() as i32;
+    let zs = z0.floor() as i32..=z1.ceil() as i32;
+    Some((quad, xs, zs))
 }
 
 fn lerp_yaw(a: f32, b: f32, t: f32) -> f32 {
@@ -413,7 +461,6 @@ fn near_segment(a: [f32; 2], b: [f32; 2], p: [f32; 2], r: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crop::CropKind;
 
     fn field(n: i32) -> FieldMap {
         let mut f = FieldMap::from_builtin();
@@ -473,6 +520,28 @@ mod tests {
         let bar = [[-10.0, 0.0], [10.0, 0.0]];
         let r = f.work_bar(bar, bar, AttachmentKind::Plough, 0.0);
         assert_eq!(r.converted, 0);
+    }
+
+    #[test]
+    fn header_cuts_only_wheat_within_the_tank_room() {
+        let mut f = FieldMap::from_builtin();
+        f.register_column(0, 0, CropKind::Wheat, Cover::Growing);
+        f.register_column(1, 0, CropKind::Hay, Cover::Growing);
+        f.register_column(2, 0, CropKind::Wheat, Cover::Ploughed);
+        f.register_column(3, 0, CropKind::Wheat, Cover::Growing);
+        let prev = [[0.0, -1.0], [4.0, -1.0]];
+        let cur = [[0.0, 1.0], [4.0, 1.0]];
+        let room = crate::WHEAT_LITERS_PER_COLUMN * 1.5;
+        let (report, liters) = f.harvest_bar(prev, cur, 0.0, room);
+        assert_eq!(report.converted, 1);
+        assert!(liters <= room);
+        assert_eq!(f.cover(3, 0), Some(Cover::Growing), "tank full");
+        let (report, _) = f.harvest_bar(prev, cur, 0.0, 10.0);
+        assert_eq!(report.converted, 1);
+        assert_eq!(f.cover(1, 0), Some(Cover::Growing));
+        assert_eq!(f.cover(2, 0), Some(Cover::Ploughed));
+        let progress = f.field_progress([0, 0, 4, 1]).unwrap();
+        assert_eq!(progress.harvested_pct, 50.0);
     }
 
     #[test]

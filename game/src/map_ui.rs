@@ -16,6 +16,7 @@ use voxel_engine::app::StepContext;
 use voxel_engine::input::MouseButton;
 use voxel_walkable_map::{OverviewImage, PlotInfo, PlotLayout, group_thousands};
 
+use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
 
 /// Width of the full map's side panel (screen pixels).
@@ -886,13 +887,19 @@ pub fn draw_full_map_overlay(
 
     // Side panel.
     let px = sw - SIDE_PANEL_W;
-    ui.rect(px, 0.0, SIDE_PANEL_W, sh, [0.10, 0.07, 0.04, 1.0]);
-    ui.rect(px, 0.0, 3.0, sh, [0.75, 0.56, 0.26, 1.0]);
-    let gold = [0.98, 0.86, 0.42, 1.0];
-    let text = [0.92, 0.88, 0.78, 1.0];
-    let dim = [0.66, 0.62, 0.54, 1.0];
+    ui.rounded_gradient(
+        (px, 0.0, SIDE_PANEL_W, sh),
+        0.0,
+        theme::rgb(42, 55, 60, 1.0),
+        theme::rgb(20, 27, 32, 1.0),
+    );
+    ui.rect(px, 0.0, 3.0, sh, theme::GOLD);
+    let gold = theme::GOLD;
+    let text = theme::INK;
+    let dim = theme::MUTED;
     let mut y = 28.0;
-    ui.text(true, 30.0, px + 24.0, y, "FARM MAP", gold);
+    theme::icon(ui, Icon::Map, [px + 40.0, y + 17.0], 34.0);
+    ui.text(true, 30.0, px + 66.0, y, "FARM MAP", gold);
     y += 46.0;
     let total = data.total_field_m2();
     ui.text(
@@ -925,13 +932,7 @@ pub fn draw_full_map_overlay(
         view.hover
     };
     if let Some(p) = data.plots.plot(shown) {
-        ui.rect(
-            px + 16.0,
-            y - 8.0,
-            SIDE_PANEL_W - 32.0,
-            196.0,
-            [0.20, 0.13, 0.06, 0.9],
-        );
+        theme::card(ui, (px + 16.0, y - 8.0, SIDE_PANEL_W - 32.0, 196.0), 1.0);
         ui.text(true, 28.0, px + 28.0, y, &plot_title(p), gold);
         y += 40.0;
         ui.text(false, 18.0, px + 28.0, y, &crop_label(p), text);
@@ -999,6 +1000,16 @@ pub fn draw_full_map_overlay(
         } else {
             dim
         };
+        if p.number == view.selected || p.number == view.hover {
+            ui.rounded_rect(
+                px + 16.0,
+                y - 2.0,
+                SIDE_PANEL_W - 32.0,
+                21.0,
+                5.0,
+                theme::rgb(92, 116, 110, 0.5),
+            );
+        }
         ui.text(
             false,
             15.0,
@@ -1019,6 +1030,14 @@ pub fn draw_full_map_overlay(
         "M or Esc: close",
     ];
     let mut hy = sh - 24.0 - help.len() as f32 * 22.0;
+    ui.rounded_rect(
+        px + 16.0,
+        hy - 8.0,
+        SIDE_PANEL_W - 32.0,
+        help.len() as f32 * 22.0 + 16.0,
+        8.0,
+        theme::WELL,
+    );
     for line in help {
         ui.text(false, 15.0, px + 24.0, hy, line, dim);
         hy += 22.0;
@@ -1052,6 +1071,18 @@ pub fn draw_minimap_overlay(
 ) {
     let rc = t.rect_centre();
     let radius = t.rect[2] * 0.5;
+    // Frame ring round the minimap.
+    let tau = std::f32::consts::TAU;
+    ui.arc(rc, radius - 1.0, radius + 4.0, 0.0, tau, 64, theme::WELL);
+    ui.arc(
+        rc,
+        radius - 1.0,
+        radius + 1.0,
+        0.0,
+        tau,
+        64,
+        theme::fade(theme::GOLD, 0.8),
+    );
     // Tractor (clamped to the rim when off the minimap).
     let mut tp = t.to_screen(world_to_map(markers.tractor[0], markers.tractor[2]));
     let d = [tp[0] - rc[0], tp[1] - rc[1]];
@@ -1077,12 +1108,13 @@ pub fn draw_minimap_overlay(
         rc[0] + nd[0] / nl * (radius - 14.0),
         rc[1] + nd[1] / nl * (radius - 14.0),
     ];
-    ui.rect(
-        np[0] - 10.0,
+    ui.rounded_rect(
+        np[0] - 11.0,
         np[1] - 11.0,
-        20.0,
         22.0,
-        [0.08, 0.06, 0.04, 0.85],
+        22.0,
+        11.0,
+        theme::rgb(20, 27, 32, 0.92),
     );
     ui.text(
         true,
@@ -1100,12 +1132,10 @@ pub fn draw_minimap_overlay(
     };
     let lw = ui.text_width(true, 15.0, &label);
     let ly = t.rect[1] - 26.0;
-    ui.rect(
-        rc[0] - lw * 0.5 - 8.0,
-        ly - 3.0,
-        lw + 16.0,
-        22.0,
-        [0.06, 0.05, 0.03, 0.7],
+    theme::card(
+        ui,
+        (rc[0] - lw * 0.5 - 10.0, ly - 4.0, lw + 20.0, 24.0),
+        0.7,
     );
     ui.text(
         true,

@@ -2,15 +2,15 @@
 //! interaction prompt and a small crosshair.
 
 use crate::drive::VehicleHud;
+use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
 
-const INK: [f32; 4] = [0.96, 0.94, 0.88, 1.0];
-const DIM: [f32; 4] = [0.62, 0.60, 0.54, 1.0];
-const RED: [f32; 4] = [0.95, 0.22, 0.14, 1.0];
-const AMBER: [f32; 4] = [1.0, 0.70, 0.12, 1.0];
-const GREEN: [f32; 4] = [0.40, 0.86, 0.42, 1.0];
-const PANEL: [f32; 4] = [0.04, 0.035, 0.03, 0.72];
-const COMPASS_PANEL: [f32; 4] = [0.05, 0.045, 0.04, 0.92];
+const INK: [f32; 4] = theme::INK;
+const DIM: [f32; 4] = theme::MUTED;
+const RED: [f32; 4] = theme::BAD;
+const AMBER: [f32; 4] = theme::WARN;
+const GREEN: [f32; 4] = theme::GOOD;
+const DIAL_FACE: [f32; 4] = theme::rgb(20, 28, 32, 0.9);
 
 /// Dial sweep: 225° clockwise from lower-left (screen angles, y down).
 const SWEEP_START: f32 = std::f32::consts::PI * 0.75;
@@ -29,7 +29,7 @@ fn dial(
     scale_label: f32,
 ) {
     // Face.
-    ui.arc(c, 0.0, r, 0.0, std::f32::consts::TAU, 48, PANEL);
+    ui.arc(c, 0.0, r, 0.0, std::f32::consts::TAU, 48, DIAL_FACE);
     ui.arc(
         c,
         r - 3.0,
@@ -37,7 +37,7 @@ fn dial(
         0.0,
         std::f32::consts::TAU,
         48,
-        [0.75, 0.56, 0.26, 0.9],
+        theme::fade(theme::GOLD, 0.85),
     );
     // Red zone.
     if let Some(red) = red_from {
@@ -185,8 +185,8 @@ pub fn draw_vehicle_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &VehicleHud) {
     let fh = r * 1.5;
     let fx = cx - fw * 0.5;
     let fy = base_y - fh * 0.55;
-    ui.rect(fx - 4.0, fy - 4.0, fw + 8.0, fh + 8.0, PANEL);
-    ui.rect(fx, fy, fw, fh, [0.12, 0.11, 0.10, 0.9]);
+    theme::card(ui, (fx - 4.0, fy - 4.0, fw + 8.0, fh + 8.0), k * 0.6);
+    ui.rect(fx, fy, fw, fh, theme::WELL);
     let fill = hud.fuel_frac.clamp(0.0, 1.0);
     let fuel_color = if fill < 0.12 {
         RED
@@ -248,7 +248,8 @@ pub fn draw_vehicle_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &VehicleHud) {
     };
     let ew = ui.text_width(true, 16.0 * k, engine_text);
     let ey = base_y - r - 34.0 * k;
-    ui.rect(cx - ew * 0.5 - 10.0, ey - 4.0, ew + 20.0, 26.0 * k, PANEL);
+    let lamp = (cx - ew * 0.5 - 12.0, ey - 5.0 * k, ew + 24.0, 28.0 * k);
+    theme::card(ui, lamp, k * 0.7);
     ui.text(true, 16.0 * k, cx - ew * 0.5, ey, engine_text, engine_color);
     let help = if hud.chase {
         "W/S drive · A/D steer · Space brake · E engine · F exit · V cab view"
@@ -256,25 +257,32 @@ pub fn draw_vehicle_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &VehicleHud) {
         "W/S drive · A/D steer · Space brake · E engine · F exit · V chase view"
     };
     let hw = ui.text_width(false, 14.0 * k, help);
-    ui.text(
-        false,
-        14.0 * k,
-        screen.0 as f32 * 0.5 - hw * 0.5,
-        screen.1 as f32 - 22.0 * k,
-        help,
-        DIM,
+    let mid = screen.0 as f32 * 0.5;
+    let cy = screen.1 as f32 - 10.0 * k;
+    ui.rounded_rect(
+        mid - hw * 0.5 - 10.0 * k,
+        cy - 9.0 * k,
+        hw + 20.0 * k,
+        18.0 * k,
+        9.0 * k,
+        theme::WELL,
     );
+    theme::text_center(ui, false, 14.0 * k, [mid, cy], help, INK);
 }
 
 /// Centred prompt (e.g. "Press F to drive the tractor").
 pub fn draw_prompt(ui: &mut UiDraw, screen: (u32, u32), text: &str) {
-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let k = theme::scale(screen);
     let size = 20.0 * k;
+    // Long porch prompts shrink to the window.
+    let full = ui.text_width(true, size, text);
+    let size = size * ((screen.0 as f32 - 48.0 * k) / full.max(1.0)).min(1.0);
     let w = ui.text_width(true, size, text);
     let x = screen.0 as f32 * 0.5 - w * 0.5;
     let y = screen.1 as f32 * 0.5 + 60.0 * k;
-    ui.rect(x - 14.0, y - 8.0, w + 28.0, size + 16.0, PANEL);
-    ui.text(true, size, x, y, text, INK);
+    let r = (x - 16.0 * k, y - 10.0 * k, w + 32.0 * k, size + 20.0 * k);
+    theme::card(ui, r, k);
+    theme::text_left(ui, true, size, x, y + size * 0.5, text, INK);
 }
 
 /// Small crosshair dot so "look at the tractor" is aimable.
@@ -297,6 +305,23 @@ pub fn draw_crosshair(ui: &mut UiDraw, screen: (u32, u32), active: bool) {
     ui.arc(c, 0.0, 2.0, 0.0, std::f32::consts::TAU, 12, color);
 }
 
+/// Where the implement / harvester panel goes: left of the minimap, or on
+/// top of it when the window is too narrow to clear the dials.
+fn side_panel_origin(screen: (u32, u32), w: f32, h: f32) -> (f32, f32) {
+    let k = theme::scale(screen);
+    let (sw, sh) = (screen.0 as f32, screen.1 as f32);
+    let margin = 22.0 * k;
+    let minimap = crate::map_ui::MINIMAP_D * k + margin;
+    let x = sw - minimap - w - 16.0 * k;
+    let dials_right = sw * 0.5 + 92.0 * k * 2.15;
+    if x < dials_right + 8.0 * k {
+        // The plot label above the minimap is in unscaled pixels.
+        (sw - margin - w, sh - minimap - 36.0 - h)
+    } else {
+        (x, sh - h - margin)
+    }
+}
+
 /// Hitched implement: name, fold state, width, speed limit, keys, work done.
 pub fn draw_implement_hud(
     ui: &mut UiDraw,
@@ -304,18 +329,27 @@ pub fn draw_implement_hud(
     hud: &crate::machinery::ImplementHud,
 ) {
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
-    let w = 300.0 * k;
+    // Wide enough for the name and state side by side.
+    let state_text = if hud.working { hud.effect } else { &hud.state };
+    let title_w = ui.text_width(true, 19.0 * k, hud.name)
+        + ui.text_width(false, 15.0 * k, state_text)
+        + 64.0 * k;
+    let w = title_w.max(300.0 * k);
     let line = 22.0 * k;
     let rows_n = 5.0 + hud.seed.is_some() as u8 as f32 + hud.fill_l.is_some() as u8 as f32;
     let h = line * rows_n + 22.0 * k;
-    // Left of the minimap (bottom right), bottom-aligned with it.
-    let minimap = crate::map_ui::MINIMAP_D * k + 22.0 * k;
-    let x = screen.0 as f32 - minimap - w - 16.0 * k;
-    let y = screen.1 as f32 - h - 22.0 * k;
-    ui.rect(x, y, w, h, PANEL);
+    let (x, y) = side_panel_origin(screen, w, h);
+    theme::card(ui, (x, y, w, h), k);
+    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
     let pad = 12.0 * k;
     let mut ty = y + pad;
-    ui.text(true, 19.0 * k, x + pad, ty, hud.name, INK);
+    theme::icon(
+        ui,
+        Icon::Implement,
+        [x + pad + 10.0 * k, ty + 10.0 * k],
+        22.0 * k,
+    );
+    ui.text(true, 19.0 * k, x + pad + 28.0 * k, ty, hud.name, INK);
     let (status, color) = if hud.working {
         (hud.effect.to_string(), GREEN)
     } else if hud.state.starts_with("Folded") {
@@ -357,15 +391,64 @@ pub fn draw_implement_hud(
     }
 }
 
+/// Harvester: header, auger, grain tank and their keys (where the implement
+/// panel sits).
+pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combine::CombineHud) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let w = 300.0 * k;
+    let line = 22.0 * k;
+    let pad = 12.0 * k;
+    let h = line * 5.0 + 22.0 * k;
+    let (x, y) = side_panel_origin(screen, w, h);
+    theme::card(ui, (x, y, w, h), k);
+    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
+    let mut ty = y + pad;
+    theme::icon(
+        ui,
+        Icon::Harvester,
+        [x + pad + 11.0 * k, ty + 10.0 * k],
+        24.0 * k,
+    );
+    ui.text(true, 19.0 * k, x + pad + 30.0 * k, ty, "Harvester", INK);
+    ty += line + 4.0 * k;
+    let header = if hud.header_on { "on" } else { "off" };
+    let auger = if hud.auger_open { "out" } else { "folded" };
+    let rows = [
+        (format!("Header         {header}"), INK),
+        (format!("Auger          {auger}"), INK),
+        (
+            format!("Grain tank     {:.0} / {:.0} L", hud.tank_l, hud.capacity_l),
+            if hud.tank_l >= hud.capacity_l - 1.0 {
+                AMBER
+            } else {
+                INK
+            },
+        ),
+        (hud.keys.clone(), DIM),
+    ];
+    for (row, color) in &rows {
+        ui.text(false, 15.0 * k, x + pad, ty, row, *color);
+        ty += line;
+    }
+}
+
+/// The nickname / money panel.
+pub fn identity_rect(screen: (u32, u32)) -> theme::Rect {
+    let k = theme::scale(screen);
+    (18.0 * k, 78.0 * k, 250.0 * k, 56.0 * k)
+}
+
 /// Nickname and money, top-left under the perf overlay.
 pub fn draw_identity(ui: &mut UiDraw, screen: (u32, u32), name: &str, money: &str) {
-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
-    let x = 18.0 * k;
-    let y = 78.0 * k;
-    let w = 220.0 * k;
-    ui.rect(x, y, w, 52.0 * k, PANEL);
-    ui.text(true, 16.0 * k, x + 12.0 * k, y + 6.0 * k, name, INK);
-    ui.text(false, 15.0 * k, x + 12.0 * k, y + 28.0 * k, money, AMBER);
+    let k = theme::scale(screen);
+    let r = identity_rect(screen);
+    let (x, y, w, h) = r;
+    theme::card(ui, r, k);
+    theme::icon(ui, Icon::Coin, [x + 28.0 * k, y + h * 0.5], 34.0 * k);
+    let tx = x + 54.0 * k;
+    let name = theme::fit(ui, false, 14.0 * k, name, w - 64.0 * k);
+    theme::text_left(ui, false, 14.0 * k, tx, y + 17.0 * k, &name, DIM);
+    theme::text_left(ui, true, 21.0 * k, tx, y + 39.0 * k, money, theme::GOLD);
 }
 
 /// Top-right game clock: big time over "1 Jun 2026 · Summer". `night`
@@ -383,8 +466,8 @@ pub fn draw_clock(ui: &mut UiDraw, screen: (u32, u32), time: &str, date: &str, n
     let h = 58.0 * k;
     let x = screen.0 as f32 - 18.0 * k - w;
     let y = 14.0 * k;
-    ui.rect(x, y, w, h, PANEL);
-    let ink = if night { [0.72, 0.80, 1.0, 1.0] } else { AMBER };
+    theme::card(ui, (x, y, w, h), k);
+    let ink = if night { theme::INFO } else { theme::GOLD };
     ui.text(true, time_size, x + pad, y + 4.0 * k, time, ink);
     ui.text(false, date_size, x + pad, y + 34.0 * k, date, INK);
     x
@@ -414,7 +497,7 @@ pub fn draw_weather(
     let h = 58.0 * k;
     let x = right - 8.0 * k - w;
     let y = 14.0 * k;
-    ui.rect(x, y, w, h, PANEL);
+    theme::card(ui, (x, y, w, h), k);
     draw_weather_icon(ui, [x + pad + icon * 0.5, y + h * 0.5], icon, kind, night);
     let tx = x + pad * 2.0 + icon;
     ui.text(true, temp_size, tx, y + 4.0 * k, temp, INK);
@@ -539,8 +622,7 @@ pub fn draw_compass(
     let h = 36.0 * k;
     let x = screen.0 as f32 * 0.5 - w * 0.5;
     let y = 14.0 * k;
-    let radius = (8.0 * k).max(5.0);
-    ui.rounded_rect(x, y, w, h, radius, COMPASS_PANEL);
+    theme::card(ui, (x, y, w, h), k);
     let mid = x + w * 0.5;
     // Heading strip: N at yaw 0 (+Z). Always draw the nearest cardinal so a
     // heading between two marks still shows a letter.
@@ -626,8 +708,10 @@ pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_
     let h = 130.0 * k;
     let x = 18.0 * k;
     let y = 142.0 * k;
-    ui.rect(x, y, w, h, PANEL);
-    ui.text(true, 17.0 * k, x + 12.0 * k, y + 8.0 * k, &field.crop, INK);
+    theme::card(ui, (x, y, w, h), k);
+    theme::accent(ui, (x, y, w, h), k, theme::GOOD);
+    theme::icon(ui, Icon::Wheat, [x + 22.0 * k, y + 19.0 * k], 22.0 * k);
+    ui.text(true, 17.0 * k, x + 40.0 * k, y + 10.0 * k, &field.crop, INK);
     let fert = if field.fertilized {
         "Fertilized"
     } else {
@@ -649,15 +733,4 @@ pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_
             *color,
         );
     }
-}
-
-/// Short action notice above the dials ("Plough attached").
-pub fn draw_notice(ui: &mut UiDraw, screen: (u32, u32), text: &str) {
-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
-    let size = 18.0 * k;
-    let w = ui.text_width(true, size, text);
-    let x = screen.0 as f32 * 0.5 - w * 0.5;
-    let y = screen.1 as f32 - 300.0 * k;
-    ui.rect(x - 12.0, y - 7.0, w + 24.0, size + 14.0, PANEL);
-    ui.text(true, size, x, y, text, INK);
 }

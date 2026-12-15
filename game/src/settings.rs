@@ -46,6 +46,16 @@ pub enum BindAction {
     Hitch,
     Fold,
     SeedType,
+    /// Harvester header on / off.
+    Header,
+    /// Harvester unloading auger.
+    Auger,
+    /// At the house: skip forward until the wheat is ripe.
+    WaitRipe,
+    /// Per-field progress panel.
+    FarmPanel,
+    /// The full quest chain.
+    QuestLog,
     MenuUp,
     MenuDown,
     MenuUpAlt,
@@ -58,7 +68,7 @@ pub enum BindAction {
 }
 
 impl BindAction {
-    pub const ALL: [BindAction; 25] = [
+    pub const ALL: [BindAction; 30] = [
         BindAction::MoveForward,
         BindAction::MoveBack,
         BindAction::MoveLeft,
@@ -76,6 +86,11 @@ impl BindAction {
         BindAction::Hitch,
         BindAction::Fold,
         BindAction::SeedType,
+        BindAction::Header,
+        BindAction::Auger,
+        BindAction::WaitRipe,
+        BindAction::FarmPanel,
+        BindAction::QuestLog,
         BindAction::MenuUp,
         BindAction::MenuDown,
         BindAction::MenuUpAlt,
@@ -105,6 +120,11 @@ impl BindAction {
             BindAction::Hitch => "Attach / Detach Implement",
             BindAction::Fold => "Fold / Unfold Implement",
             BindAction::SeedType => "Seed Type (Seed Drill)",
+            BindAction::Header => "Harvester Header On / Off",
+            BindAction::Auger => "Harvester Unloading Auger",
+            BindAction::WaitRipe => "Wait Until Ripe (House)",
+            BindAction::FarmPanel => "Farm Panel",
+            BindAction::QuestLog => "Quest Log",
             BindAction::MenuUp => "Menu Up",
             BindAction::MenuDown => "Menu Down",
             BindAction::MenuUpAlt => "Menu Up (alternate)",
@@ -144,6 +164,16 @@ pub struct ControlBinds {
     pub fold: String,
     #[serde(default = "default_seed_key")]
     pub seed_type: String,
+    #[serde(default = "default_header_key")]
+    pub header: String,
+    #[serde(default = "default_auger_key")]
+    pub auger: String,
+    #[serde(default = "default_wait_ripe_key")]
+    pub wait_ripe: String,
+    #[serde(default = "default_farm_panel_key")]
+    pub farm_panel: String,
+    #[serde(default = "default_quest_log_key")]
+    pub quest_log: String,
     pub menu_up: String,
     pub menu_down: String,
     pub menu_up_alt: String,
@@ -175,6 +205,11 @@ impl Default for ControlBinds {
             hitch: default_hitch_key(),
             fold: default_fold_key(),
             seed_type: default_seed_key(),
+            header: default_header_key(),
+            auger: default_auger_key(),
+            wait_ripe: default_wait_ripe_key(),
+            farm_panel: default_farm_panel_key(),
+            quest_log: default_quest_log_key(),
             menu_up: key_id(KeyCode::ArrowUp),
             menu_down: key_id(KeyCode::ArrowDown),
             menu_up_alt: key_id(KeyCode::KeyW),
@@ -211,6 +246,11 @@ impl ControlBinds {
             BindAction::Hitch => KeyCode::KeyH,
             BindAction::Fold => KeyCode::KeyX,
             BindAction::SeedType => KeyCode::KeyG,
+            BindAction::Header => KeyCode::KeyR,
+            BindAction::Auger => KeyCode::KeyT,
+            BindAction::WaitRipe => KeyCode::KeyN,
+            BindAction::FarmPanel => KeyCode::KeyP,
+            BindAction::QuestLog => KeyCode::KeyJ,
             BindAction::MenuUp => KeyCode::ArrowUp,
             BindAction::MenuDown => KeyCode::ArrowDown,
             BindAction::MenuUpAlt => KeyCode::KeyW,
@@ -241,6 +281,11 @@ impl ControlBinds {
             BindAction::Hitch => &self.hitch,
             BindAction::Fold => &self.fold,
             BindAction::SeedType => &self.seed_type,
+            BindAction::Header => &self.header,
+            BindAction::Auger => &self.auger,
+            BindAction::WaitRipe => &self.wait_ripe,
+            BindAction::FarmPanel => &self.farm_panel,
+            BindAction::QuestLog => &self.quest_log,
             BindAction::MenuUp => &self.menu_up,
             BindAction::MenuDown => &self.menu_down,
             BindAction::MenuUpAlt => &self.menu_up_alt,
@@ -271,6 +316,11 @@ impl ControlBinds {
             BindAction::Hitch => &mut self.hitch,
             BindAction::Fold => &mut self.fold,
             BindAction::SeedType => &mut self.seed_type,
+            BindAction::Header => &mut self.header,
+            BindAction::Auger => &mut self.auger,
+            BindAction::WaitRipe => &mut self.wait_ripe,
+            BindAction::FarmPanel => &mut self.farm_panel,
+            BindAction::QuestLog => &mut self.quest_log,
             BindAction::MenuUp => &mut self.menu_up,
             BindAction::MenuDown => &mut self.menu_down,
             BindAction::MenuUpAlt => &mut self.menu_up_alt,
@@ -325,6 +375,21 @@ fn default_fold_key() -> String {
 }
 fn default_seed_key() -> String {
     key_id(KeyCode::KeyG)
+}
+fn default_header_key() -> String {
+    key_id(KeyCode::KeyR)
+}
+fn default_auger_key() -> String {
+    key_id(KeyCode::KeyT)
+}
+fn default_wait_ripe_key() -> String {
+    key_id(KeyCode::KeyN)
+}
+fn default_farm_panel_key() -> String {
+    key_id(KeyCode::KeyP)
+}
+fn default_quest_log_key() -> String {
+    key_id(KeyCode::KeyJ)
 }
 fn default_dev_menu_key() -> String {
     key_id(KeyCode::F8)

@@ -113,6 +113,14 @@ pub struct MarchOverlayRenderer {
     character_rig: Option<voxel_character::CharacterRig>,
     /// Body to draw this frame (set by the session before `render`).
     pending_character: Option<CharacterPending>,
+    /// The ambient grandpa: meshes (uploaded once) and this frame's pose.
+    npc_model: Option<(
+        voxel_character::CharacterMeshes,
+        voxel_character::CharacterRig,
+    )>,
+    pending_npc: Option<CharacterPending>,
+    /// Combine harvester parts and meshes.
+    harvester: (voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>),
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
@@ -168,6 +176,8 @@ impl MarchOverlayRenderer {
                 (parts, ids)
             })
             .collect();
+        let harvester_parts = voxel_vehicle::harvester_parts();
+        let harvester_ids = vehicles.add_articulated(surface.device, &harvester_parts);
         log::info!(
             "machinery meshes (tractor catalog + {} implements) built in {:.1?}",
             voxel_vehicle::ImplementKind::ALL.len(),
@@ -185,6 +195,9 @@ impl MarchOverlayRenderer {
             character_meshes: None,
             character_rig: None,
             pending_character: None,
+            npc_model: None,
+            pending_npc: None,
+            harvester: (harvester_parts, harvester_ids),
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
             heatmap_enabled,
@@ -355,6 +368,43 @@ impl MarchOverlayRenderer {
         out
     }
 
+    /// Instances for the combine harvester in its pose.
+    pub fn harvester_instances(
+        &self,
+        harvester: &voxel_vehicle::Harvester,
+        beacon_phase: f32,
+    ) -> Vec<voxel_vehicle::VehicleInstance> {
+        let (parts, ids) = &self.harvester;
+        harvester.instances(parts, ids, harvester.state.engine_on, beacon_phase)
+    }
+
+    /// Another body drawn by the next [`Renderer::render`] call. The meshes
+    /// are uploaded on the first call (there is one such character).
+    pub fn set_npc(
+        &mut self,
+        device: &wgpu::Device,
+        id: u8,
+        feet: [f32; 3],
+        yaw: f32,
+        pose: voxel_character::CharacterPose,
+    ) {
+        if self.npc_model.is_none()
+            && let Some(def) = voxel_character::CharacterCatalog::def(id)
+        {
+            let parts = voxel_character::build_parts(def);
+            self.npc_model = Some((
+                self.character.add_parts(device, &parts),
+                voxel_character::CharacterRig::from_def(def),
+            ));
+        }
+        self.pending_npc = Some(CharacterPending {
+            feet,
+            yaw,
+            pose,
+            hide_head: false,
+        });
+    }
+
     /// Vehicles drawn by the next [`Renderer::render`] call.
     pub fn set_vehicles(&mut self, vehicles: Vec<voxel_vehicle::VehicleInstance>) {
         self.pending_vehicles = vehicles;
@@ -493,23 +543,37 @@ where
         }
         drop(timer);
         self.gpu_mark(frame.target.encoder, Probe::GpuVehicles);
-        // First-person body after the vehicles (CHARACTERS.md P3): same
-        // scene target, same march depth, same lighting as the vehicles.
-        if let Some(pc) = self.pending_character.take()
-            && let (Some(meshes), Some(rig), Some(depth)) = (
-                self.character_meshes.as_ref(),
-                self.character_rig.as_ref(),
-                self.march.depth_view(),
-            )
+        // First-person body and grandpa after the vehicles (CHARACTERS.md
+        // P3): same scene target, depth and lighting. One draw call, since
+        // the drawer's instance buffer is rewritten on each.
+        let mut bodies = Vec::new();
+        let player = self.pending_character.take().zip(
+            self.character_meshes
+                .as_ref()
+                .zip(self.character_rig.as_ref()),
+        );
+        let npc = self
+            .pending_npc
+            .take()
+            .zip(self.npc_model.as_ref().map(|(m, r)| (m, r)));
+        for (pc, (meshes, rig)) in player.into_iter().chain(npc) {
+            let world = glam::Mat4::from_translation(glam::Vec3::from(pc.feet))
+                * glam::Mat4::from_rotation_y(pc.yaw);
+            bodies.extend(voxel_character::character_instances(
+                meshes,
+                world,
+                rig,
+                &pc.pose,
+                pc.hide_head,
+            ));
+        }
+        if !bodies.is_empty()
+            && let Some(depth) = self.march.depth_view()
         {
             let size = self
                 .march
                 .scene_size(frame.target.width, frame.target.height);
             let color = self.march.scene_view().unwrap_or(frame.target.view);
-            let world = glam::Mat4::from_translation(glam::Vec3::from(pc.feet))
-                * glam::Mat4::from_rotation_y(pc.yaw);
-            let instances =
-                voxel_character::character_instances(meshes, world, rig, &pc.pose, pc.hide_head);
             self.character.draw(
                 &mut frame.target,
                 color,
@@ -518,7 +582,7 @@ where
                 camera,
                 self.march.fov_y_radians(),
                 &self.march.lighting(),
-                &instances,
+                &bodies,
             );
         }
         let timer = scope(Probe::Particles);

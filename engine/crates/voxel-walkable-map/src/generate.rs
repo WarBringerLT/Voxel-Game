@@ -419,13 +419,19 @@ const HOUSE: (i32, i32, i32, i32) = (2920, 3260, -2400, -2140);
 const BARN: (i32, i32, i32, i32) = (3540, 4140, -2660, -2200);
 const SHED: (i32, i32, i32, i32) = (2920, 3440, -2740, -2520);
 
-/// Two grown hay-grass tutorial fields north of the house, as
-/// `(x0, x1, z0, z1, plot_id)`. A grass strip between them keeps them
-/// two numbered plots. Both sit north of `track_d`.
+/// Two grown hay-grass tutorial fields of ~0.2 ha each, as
+/// `(x0, x1, z0, z1, plot_id)`: one east of the barn (south of `track_e`),
+/// one west of the yard beyond the east road (west of `track_c`). No road,
+/// track, pad or building lies inside either rectangle.
 const TUTORIAL_FIELDS: [(i32, i32, i32, i32, u32); 2] = [
-    (2860, 3380, -1760, -1320, 0x00A0_0001),
-    (3440, 3960, -1760, -1320, 0x00A0_0002),
+    (4400, 5704, -3720, -1376, 0x00A0_0001),
+    (-2640, -800, -3712, -2032, 0x00A0_0002),
 ];
+
+/// The starter fields as `(plot_id, [x0, z0, x1, z1])`, max-exclusive cubes.
+pub fn starter_field_rects() -> [(u32, [i32; 4]); 2] {
+    TUTORIAL_FIELDS.map(|(x0, x1, z0, z1, id)| (id, [x0, z0, x1, z1]))
+}
 
 fn tutorial_field_at(x: i32, z: i32) -> Option<(i32, i32, i32, i32, u32)> {
     TUTORIAL_FIELDS
@@ -919,11 +925,8 @@ impl Fields {
             .min(INTAKE_PAD.outside(x, z) as i32)
             .min(shop_outside(x, z) as i32);
         if let Some((x0, x1, z0, z1, plot_id)) = tutorial_field_at(x, z) {
-            // The driveway runs over both tutorial rectangles, so their
-            // visible edge is the verge, not the rectangle: measure to
-            // whichever is nearer. (Measuring to the rectangle alone left
-            // the hollow crop interior open to the road; see FAR_LOD.md
-            // "Field edges".)
+            // Where a road or track verge is nearer than the rectangle,
+            // it is the visible edge (see FAR_LOD.md "Field edges").
             let edge = (x - x0)
                 .min(x1 - 1 - x)
                 .min(z - z0)
@@ -2875,6 +2878,20 @@ fn build_region(
 }
 
 impl MapRegion {
+    /// Adds both starter fields and their margins.
+    fn with_starter_fields(self) -> Self {
+        starter_field_rects()
+            .into_iter()
+            .fold(self, |region, (_, [x0, z0, x1, z1])| {
+                region.with(MapRegion::rect(
+                    x0 - MARGIN,
+                    z0 - MARGIN,
+                    x1 + MARGIN,
+                    z1 + MARGIN,
+                ))
+            })
+    }
+
     /// Small rectangles that hold every landmark the map tests probe: the
     /// starter farmyard with its fields, road and track, the mechanic
     /// garage pad, the silo pad with its grate, the three roadside shops,
@@ -2895,6 +2912,7 @@ impl MapRegion {
         .with(pad(TRACTOR_PAD, 80))
         .with(pad(ATTACH_PAD, 80))
         .with(MapRegion::around(road_x, road_z, 360))
+        .with_starter_fields()
     }
 }
 
@@ -2945,6 +2963,28 @@ mod tests {
         assert!(pairs > 10_000);
         // The stock layout does have line extensions across fields.
         assert!(joined > 0, "no split fields were joined");
+    }
+
+    #[test]
+    fn starter_fields_are_a_fifth_of_a_hectare_and_clear() {
+        let f = Fields::build(0);
+        // Short of the full margin: the distance fields are chamfered.
+        const RING: i32 = MARGIN - 16;
+        for (id, [x0, z0, x1, z1]) in starter_field_rects() {
+            let m = voxel_bricks::VOXEL_SIZE_M;
+            let ha = (x1 - x0) as f32 * m * (z1 - z0) as f32 * m / 10_000.0;
+            assert!((0.19..0.21).contains(&ha), "field {id:#x} is {ha} ha");
+            for z in (z0 - RING..z1 + RING).step_by(4) {
+                for x in (x0 - RING..x1 + RING).step_by(4) {
+                    let inside = (x0..x1).contains(&x) && (z0..z1).contains(&z);
+                    match f.surface(x, z) {
+                        Surface::Plot { plot_id, .. } if inside => assert_eq!(plot_id, id),
+                        Surface::Margin if !inside => {}
+                        other => panic!("({x}, {z}) of field {id:#x} is {other:?}"),
+                    }
+                }
+            }
+        }
     }
 
     #[test]
