@@ -214,7 +214,11 @@ pub(crate) fn drive_input(step: &StepContext<'_>, binds: &ControlBinds) -> Drive
         } else {
             pad.throttle.clamp(0.0, 1.0)
         }),
-        wheel: (pad.steer.abs() > 0.01).then_some(pad.steer),
+        wheel: (pad.steer.abs() > 0.01).then_some(
+            (pad.steer + f32::from(u8::from(key(BindAction::MoveRight)))
+                - f32::from(u8::from(key(BindAction::MoveLeft))))
+            .clamp(-1.0, 1.0),
+        ),
         analog_brake: pad.brake,
         forward,
         back,

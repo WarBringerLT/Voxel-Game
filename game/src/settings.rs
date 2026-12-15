@@ -39,15 +39,66 @@ pub enum TransmissionMode {
     HShifter,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WheelSettings {
+    pub selected_device: Option<String>,
+    pub steering_axis: Option<u8>,
+    pub accelerator_axis: Option<u8>,
+    pub brake_axis: Option<u8>,
+    pub clutch_axis: Option<u8>,
+    pub steering_offset: f32,
+    pub steering_invert: bool,
+    pub button_bindings: Vec<voxel_input::wheel::WheelButtonBinding>,
     pub accelerator: voxel_input::bindings::PedalConfig,
     pub brake: voxel_input::bindings::PedalConfig,
     pub clutch: voxel_input::bindings::PedalConfig,
     pub steering: voxel_input::bindings::SteerConfig,
     pub transmission: TransmissionMode,
     pub ffb: voxel_input::ffb::FfbSettings,
+}
+
+impl WheelSettings {
+    pub fn profile(&self) -> voxel_input::wheel::WheelProfile {
+        voxel_input::wheel::WheelProfile {
+            selected_device: self.selected_device.clone(),
+            steering_axis: self.steering_axis,
+            accelerator_axis: self.accelerator_axis,
+            brake_axis: self.brake_axis,
+            clutch_axis: self
+                .clutch_axis
+                .filter(|_| self.transmission == TransmissionMode::HShifter),
+            accelerator: self.accelerator,
+            brake: self.brake,
+            clutch: self.clutch,
+            steering: self.steering,
+            steering_offset: self.steering_offset,
+            steering_invert: self.steering_invert,
+            button_bindings: self.button_bindings.clone(),
+        }
+    }
+}
+
+// Steering defaults to X. Pedals deliberately remain unbound until captured.
+impl Default for WheelSettings {
+    fn default() -> Self {
+        Self {
+            selected_device: None,
+            steering_axis: Some(0),
+            accelerator_axis: None,
+            brake_axis: None,
+            clutch_axis: None,
+            steering_offset: 0.0,
+            steering_invert: false,
+            button_bindings: Vec::new(),
+            accelerator: Default::default(),
+            brake: Default::default(),
+            clutch: Default::default(),
+            steering: Default::default(),
+            transmission: Default::default(),
+            ffb: Default::default(),
+        }
+    }
 }
 
 /// One rebindable action shown on the Controls tab.
@@ -837,7 +888,27 @@ impl GameSettings {
         ] {
             pedal.range_pct = pedal.range_pct.clamp(10.0, 100.0);
             pedal.rest_deadzone = pedal.rest_deadzone.clamp(0.0, 0.3);
+            pedal.rest = pedal.rest.clamp(0.0, 1.0);
         }
+        for axis in [
+            &mut self.wheel.steering_axis,
+            &mut self.wheel.accelerator_axis,
+            &mut self.wheel.brake_axis,
+            &mut self.wheel.clutch_axis,
+        ] {
+            if axis.is_some_and(|id| id >= 8) {
+                *axis = None;
+            }
+        }
+        self.wheel.steering_offset = self.wheel.steering_offset.clamp(-1.0, 1.0);
+        self.wheel
+            .button_bindings
+            .retain(|binding| match binding.control {
+                voxel_input::wheel::WheelControl::Button(_) => true,
+                voxel_input::wheel::WheelControl::Pov { hat, direction } => {
+                    hat < 4 && direction < 8
+                }
+            });
         self.wheel.steering.max_angle_deg = self.wheel.steering.max_angle_deg.clamp(180.0, 1080.0);
         self.wheel.steering.sensitivity = self.wheel.steering.sensitivity.clamp(0.2, 2.0);
         self.wheel.ffb.strength = self.wheel.ffb.strength.clamp(0.0, 1.0);

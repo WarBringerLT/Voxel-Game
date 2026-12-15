@@ -19,6 +19,7 @@ pub(crate) struct SimThread<S: Simulation> {
     pub slot: Arc<SnapshotSlot<S::Snapshot>>,
     pub workers: Arc<Workers>,
     pub hz: u32,
+    pub wheel_hwnd: Option<isize>,
 }
 
 impl<S: Simulation> SimThread<S> {
@@ -35,6 +36,7 @@ impl<S: Simulation> SimThread<S> {
             slot,
             workers,
             hz,
+            wheel_hwnd,
         } = self;
         let handle = AppHandle {
             shared: Arc::clone(&shared),
@@ -45,7 +47,7 @@ impl<S: Simulation> SimThread<S> {
         let dt = step.as_secs_f32();
         let mut tick: u64 = 0;
         let mut last = Instant::now();
-        let mut controllers = voxel_input::InputManager::new();
+        let mut controllers = voxel_input::InputManager::new(wheel_hwnd);
 
         while !shared.stop.load(Ordering::Acquire) {
             let now = Instant::now();
@@ -78,10 +80,36 @@ impl<S: Simulation> SimThread<S> {
                 }
 
                 controllers.poll();
+                let wheels = controllers.wheels().to_vec();
+                if let Ok(mut current) = shared.wheels.try_lock() {
+                    *current = wheels.clone();
+                }
+                let profile = lock(&shared.wheel_profile).clone();
+                let wheel = voxel_input::wheel::map_wheel(&wheels, &profile);
+                let mut device = controllers.primary();
+                if wheel.connected {
+                    // Controllers and wheels can coexist. Never let a
+                    // nonselected wheel zero out a held gamepad pedal.
+                    device.throttle =
+                        voxel_input::bindings::merge_pedal(device.throttle, wheel.throttle);
+                    device.brake = voxel_input::bindings::merge_pedal(device.brake, wheel.brake);
+                    device.steer = voxel_input::bindings::merge_steer(device.steer, wheel.steer);
+                    device.clutch = wheel.clutch;
+                    for button in wheel.buttons {
+                        if !device.buttons.contains(&button) {
+                            device.buttons.push(button);
+                        }
+                    }
+                    device.connected = true;
+                    if device.name.is_empty() {
+                        device.name = wheel.name;
+                        device.kind = wheel.kind;
+                    }
+                }
                 let input = {
                     let mut collector = lock(&shared.input);
                     let snapshot = if collector.is_focused() {
-                        controllers.primary()
+                        device
                     } else {
                         Default::default()
                     };

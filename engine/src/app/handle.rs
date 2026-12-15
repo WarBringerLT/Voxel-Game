@@ -53,6 +53,9 @@ pub(crate) struct Shared {
     pub max_fps: std::sync::atomic::AtomicU32,
 
     pub input: Mutex<InputCollector>,
+    /// Raw DirectInput telemetry, published without waiting on UI reads.
+    pub wheels: Mutex<Vec<voxel_input::wheel::WheelState>>,
+    pub wheel_profile: Mutex<voxel_input::wheel::WheelProfile>,
     pub stats: Mutex<StatsCollector>,
     /// Scripted input drained by the sim thread. `None` when the run has no
     /// script (interactive play).
@@ -121,6 +124,20 @@ pub struct AppHandle {
 }
 
 impl AppHandle {
+    /// Raw connected wheel telemetry for device selection and calibration UI.
+    pub fn wheel_devices(&self) -> Vec<voxel_input::wheel::WheelState> {
+        self.shared
+            .wheels
+            .try_lock()
+            .map(|v| v.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_wheel_profile(&self, profile: voxel_input::wheel::WheelProfile) {
+        if let Ok(mut current) = self.shared.wheel_profile.try_lock() {
+            *current = profile;
+        }
+    }
     /// A handle that is not connected to a window, for tests of code that
     /// takes an `AppHandle`. Requests are recorded and can be read back with
     /// [`exit_requested`](Self::exit_requested),

@@ -411,6 +411,12 @@ impl Simulation for BootSim {
                         )
                     })
                     .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0, 1.0));
+                step.app.set_wheel_profile(
+                    self.settings
+                        .lock()
+                        .map(|s| s.wheel.profile())
+                        .unwrap_or_default(),
+                );
                 play.time += step.dt;
                 let menus = scope(Probe::Menus);
                 // The welcome modal takes all input until OK.

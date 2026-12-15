@@ -11,8 +11,8 @@ use voxel_engine::input::{KeyCode, MouseButton};
 use crate::loading::LoadingSnapshot;
 use crate::settings::{BindAction, GameSettings, SettingsCategory, key_label};
 use crate::settings_ui::{
-    SettingsUi, SettingsUiOutcome, controls_chip_rect, controls_look_row, controls_row_rect,
-    controls_sensitivity_row, settings_box, slider_fraction, slider_track,
+    SettingsUi, SettingsUiOutcome, WHEEL_ACTIONS, controls_chip_rect, controls_look_row,
+    controls_row_rect, controls_sensitivity_row, settings_box, slider_fraction, slider_track,
 };
 use crate::theme::{self, Icon, State};
 use crate::ui_draw::UiDraw;
@@ -115,6 +115,10 @@ pub struct MenuSnapshot {
     pub(crate) hover_bind: Option<BindAction>,
     pub(crate) listening: Option<BindAction>,
     pub(crate) scroll: f32,
+    pub(crate) wheel_devices: Vec<voxel_input::wheel::WheelState>,
+    pub(crate) wheel_capture: Option<usize>,
+    pub(crate) wheel_button_capture: Option<voxel_input::PadButton>,
+    pub(crate) calibration_step: Option<voxel_input::calibration::CalibrationStep>,
 }
 
 impl MenuSnapshot {
@@ -133,6 +137,10 @@ impl MenuSnapshot {
             hover_bind: ui.hover_bind,
             listening: ui.listening,
             scroll: ui.scroll,
+            wheel_devices: ui.wheel_devices.clone(),
+            wheel_capture: ui.capturing_axis,
+            wheel_button_capture: ui.capturing_button,
+            calibration_step: ui.calibration.as_ref().map(|w| w.step()),
         }
     }
 }
@@ -389,6 +397,10 @@ impl Simulation for MenuSim {
             hover_bind: self.ui.hover_bind,
             listening: self.ui.listening,
             scroll: self.ui.scroll,
+            wheel_devices: self.ui.wheel_devices.clone(),
+            wheel_capture: self.ui.capturing_axis,
+            wheel_button_capture: self.ui.capturing_button,
+            calibration_step: self.ui.calibration.as_ref().map(|w| w.step()),
         }
     }
 }
@@ -664,70 +676,159 @@ pub fn draw_settings_board(
         }
         SettingsCategory::SteeringWheel => {
             let s = &snap.settings.wheel;
+            let selected = snap
+                .wheel_devices
+                .iter()
+                .find(|w| s.selected_device.as_deref().is_none_or(|id| id == w.id));
+            let axis = |row: usize, bound: Option<u8>| {
+                if snap.wheel_capture == Some(row) {
+                    return "Move control now (Esc cancels)".into();
+                }
+                bound
+                    .and_then(|i| {
+                        selected.and_then(|w| {
+                            w.axis(Some(i)).map(|v| {
+                                format!(
+                                    "{}  {:.0}%",
+                                    voxel_input::wheel::AXIS_NAMES[usize::from(i)],
+                                    v * 100.0
+                                )
+                            })
+                        })
+                    })
+                    .unwrap_or_else(|| "Click to bind".into())
+            };
             ui.text(
                 false,
                 14.0,
                 x + 40.0,
                 y + 118.0,
-                "Wheel hardware / FFB / shifting not connected yet; options are saved only.",
+                &selected.map_or_else(
+                    || "No DirectInput wheel. FFB and gearbox remain inactive.".into(),
+                    |w| {
+                        format!(
+                            "Buttons: {:?}  |  POVs: {:?}",
+                            w.buttons.iter().take(4).collect::<Vec<_>>(),
+                            w.povs
+                        )
+                    },
+                ),
                 theme::MUTED,
             );
+            if let Some(wheel) = selected {
+                let readings = voxel_input::wheel::AXIS_NAMES
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, name)| {
+                        wheel.axes[i].map(|v| format!("{name}:{:.0}%", v * 100.0))
+                    })
+                    .collect::<Vec<_>>();
+                ui.text(
+                    false,
+                    13.0,
+                    x + 40.0,
+                    y + 135.0,
+                    &readings.join("  "),
+                    theme::MUTED,
+                );
+            }
+            let mut rows = vec![
+                (
+                    "Device (click to change)".into(),
+                    selected.map_or_else(|| "No wheel detected".into(), |w| w.name.clone()),
+                ),
+                ("Steering axis".into(), axis(1, s.steering_axis)),
+                ("Accelerator axis".into(), axis(2, s.accelerator_axis)),
+                ("Brake axis".into(), axis(3, s.brake_axis)),
+                (
+                    "Clutch axis (H-shifter only)".into(),
+                    axis(4, s.clutch_axis),
+                ),
+                (
+                    "Accelerator full travel".into(),
+                    format!("{:.0}%", s.accelerator.range_pct),
+                ),
+                (
+                    "Accelerator invert".into(),
+                    s.accelerator.invert.to_string(),
+                ),
+                (
+                    "Accelerator deadzone".into(),
+                    format!("{:.0}%", s.accelerator.rest_deadzone * 100.0),
+                ),
+                (
+                    "Brake full travel".into(),
+                    format!("{:.0}%", s.brake.range_pct),
+                ),
+                ("Brake invert".into(), s.brake.invert.to_string()),
+                (
+                    "Brake deadzone".into(),
+                    format!("{:.0}%", s.brake.rest_deadzone * 100.0),
+                ),
+                (
+                    "Clutch full travel".into(),
+                    format!("{:.0}%", s.clutch.range_pct),
+                ),
+                ("Clutch invert".into(), s.clutch.invert.to_string()),
+                (
+                    "Clutch deadzone".into(),
+                    format!("{:.0}%", s.clutch.rest_deadzone * 100.0),
+                ),
+                (
+                    "Transmission (gearbox pending)".into(),
+                    format!("{:?}", s.transmission),
+                ),
+                (
+                    "Steering angle".into(),
+                    format!("{:.0}°", s.steering.max_angle_deg),
+                ),
+                (
+                    "Steering sensitivity".into(),
+                    format!("{:.1}x", s.steering.sensitivity),
+                ),
+                (
+                    "FFB strength (not active)".into(),
+                    format!("{:.0}%", s.ffb.strength * 100.0),
+                ),
+                (
+                    "Calibrate pedals".into(),
+                    snap.calibration_step.map_or_else(
+                        || "Click to start (axes required)".into(),
+                        |stage| format!("{stage:?}"),
+                    ),
+                ),
+            ];
+            rows.extend(WHEEL_ACTIONS.iter().map(|(label, action)| {
+                let control = s
+                    .button_bindings
+                    .iter()
+                    .find(|binding| binding.action == *action)
+                    .map(|binding| match binding.control {
+                        voxel_input::wheel::WheelControl::Button(index) => {
+                            format!("Button {index}")
+                        }
+                        voxel_input::wheel::WheelControl::Pov { hat, direction } => {
+                            format!("POV {hat} direction {direction}")
+                        }
+                    });
+                (
+                    format!("Wheel {label}"),
+                    if snap.wheel_button_capture == Some(*action) {
+                        "Press button/POV (Backspace clears)".into()
+                    } else {
+                        control.unwrap_or_else(|| "Click to bind".into())
+                    },
+                )
+            }));
+            rows.push(("Back".into(), String::new()));
             draw_value_rows(
                 ui,
                 (width, height),
                 snap,
-                vec![
-                    (
-                        "Accelerator full travel".into(),
-                        format!("{:.0}%", s.accelerator.range_pct),
-                    ),
-                    (
-                        "Accelerator invert".into(),
-                        s.accelerator.invert.to_string(),
-                    ),
-                    (
-                        "Accelerator deadzone".into(),
-                        format!("{:.0}%", s.accelerator.rest_deadzone * 100.0),
-                    ),
-                    (
-                        "Brake full travel".into(),
-                        format!("{:.0}%", s.brake.range_pct),
-                    ),
-                    ("Brake invert".into(), s.brake.invert.to_string()),
-                    (
-                        "Brake deadzone".into(),
-                        format!("{:.0}%", s.brake.rest_deadzone * 100.0),
-                    ),
-                    (
-                        "Clutch full travel".into(),
-                        format!("{:.0}%", s.clutch.range_pct),
-                    ),
-                    ("Clutch invert".into(), s.clutch.invert.to_string()),
-                    (
-                        "Clutch deadzone".into(),
-                        format!("{:.0}%", s.clutch.rest_deadzone * 100.0),
-                    ),
-                    (
-                        "Transmission (gearbox pending)".into(),
-                        format!("{:?}", s.transmission),
-                    ),
-                    (
-                        "Steering angle".into(),
-                        format!("{:.0}°", s.steering.max_angle_deg),
-                    ),
-                    (
-                        "Steering sensitivity".into(),
-                        format!("{:.1}x", s.steering.sensitivity),
-                    ),
-                    (
-                        "FFB strength (not active)".into(),
-                        format!("{:.0}%", s.ffb.strength * 100.0),
-                    ),
-                    ("Back".into(), String::new()),
-                ],
+                rows,
                 y + 150.0,
                 28.0,
-                0.0,
+                snap.scroll,
             );
         }
     }
@@ -786,12 +887,16 @@ fn draw_value_rows(
     rows: Vec<(String, String)>,
     top: f32,
     row_h: f32,
-    _scroll: f32,
+    scroll: f32,
 ) {
     let (x, _y, w, _h) = settings_box(surface);
     let size = if row_h < 32.0 { 18.0 } else { 20.0 };
     for (i, (label, value)) in rows.iter().enumerate() {
-        let iy = top + i as f32 * row_h;
+        let iy = top + i as f32 * row_h - scroll;
+        let (_, by, _, bh) = settings_box(surface);
+        if iy < top - 1.0 || iy + row_h > by + bh - 45.0 {
+            continue;
+        }
         let cy = iy + row_h * 0.5 - 3.0;
         let state = State {
             selected: snap.settings_row == i,

@@ -2,8 +2,25 @@
 
 use voxel_engine::app::StepContext;
 use voxel_engine::input::{KeyCode, MouseButton};
+use voxel_input::PadButton;
+use voxel_input::wheel::{WheelButtonBinding, WheelControl};
 
 use crate::settings::{BindAction, GameSettings, MAX_FOV, SettingsCategory, key_id, snap_step};
+
+pub const WHEEL_ACTIONS: [(&str, PadButton); 12] = [
+    ("Confirm / Jump", PadButton::South),
+    ("Back", PadButton::East),
+    ("Interact", PadButton::West),
+    ("Engine", PadButton::North),
+    ("Pause", PadButton::Start),
+    ("Select", PadButton::Select),
+    ("Hitch", PadButton::LeftShoulder),
+    ("Camera", PadButton::RightShoulder),
+    ("Menu up", PadButton::DPadUp),
+    ("Menu down", PadButton::DPadDown),
+    ("Menu left", PadButton::DPadLeft),
+    ("Menu right", PadButton::DPadRight),
+];
 
 /// Outcome of one settings tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +46,13 @@ pub struct SettingsUi {
     pub hover_bind: Option<BindAction>,
     pub listening: Option<BindAction>,
     pub scroll: f32,
+    pub wheel_devices: Vec<voxel_input::wheel::WheelState>,
+    pub capturing_axis: Option<usize>,
+    capture_baseline: [Option<f32>; 8],
+    pub capturing_button: Option<PadButton>,
+    button_baseline: Vec<u8>,
+    pov_baseline: [Option<u8>; 4],
+    pub calibration: Option<voxel_input::calibration::CalibrationWizard>,
     drag: Option<SliderDrag>,
     /// Values shown while a slider is held. Committed on release.
     pub preview: GameSettings,
@@ -45,6 +69,13 @@ impl Default for SettingsUi {
             hover_bind: None,
             listening: None,
             scroll: 0.0,
+            wheel_devices: Vec::new(),
+            capturing_axis: None,
+            capture_baseline: [None; 8],
+            capturing_button: None,
+            button_baseline: Vec::new(),
+            pov_baseline: [None; 4],
+            calibration: None,
             drag: None,
             preview: GameSettings::default(),
         }
@@ -59,6 +90,9 @@ impl SettingsUi {
         self.hover_bind = None;
         self.listening = None;
         self.scroll = 0.0;
+        self.capturing_axis = None;
+        self.capturing_button = None;
+        self.calibration = None;
         self.drag = None;
         self.preview = settings.clone();
     }
@@ -78,8 +112,110 @@ impl SettingsUi {
         surface: (u32, u32),
     ) -> SettingsUiOutcome {
         self.pressed = step.input.mouse_button_down(MouseButton::Left);
+        self.wheel_devices = step.app.wheel_devices();
+        step.app.set_wheel_profile(settings.wheel.profile());
         self.cursor = step.input.cursor_position();
         self.hover_bind = None;
+
+        if let Some(row) = self.capturing_axis {
+            if step.input.key_pressed(KeyCode::Escape) {
+                self.capturing_axis = None;
+            } else if let Some((axis, rest, moved)) =
+                self.selected_wheel(settings).and_then(|wheel| {
+                    (0..8).find_map(|i| {
+                        wheel.axes[i]
+                            .zip(self.capture_baseline[i])
+                            .filter(|(now, initial)| (now - initial).abs() > 0.25)
+                            .map(|(now, initial)| (i, initial, now))
+                    })
+                })
+            {
+                *wheel_axis_mut(settings, row) = Some(axis as u8);
+                if row >= 2 {
+                    let pedal = match row {
+                        2 => &mut settings.wheel.accelerator,
+                        3 => &mut settings.wheel.brake,
+                        _ => &mut settings.wheel.clutch,
+                    };
+                    // Capture started at rest. Establish a safe zero before
+                    // using the new axis in vehicle physics.
+                    pedal.invert = moved < rest;
+                    pedal.rest = if pedal.invert { 1.0 - rest } else { rest };
+                } else {
+                    settings.wheel.steering_offset = rest * 2.0 - 1.0;
+                }
+                settings.save();
+                self.capturing_axis = None;
+            }
+            return SettingsUiOutcome::None;
+        }
+        if let Some(action) = self.capturing_button {
+            if step.input.key_pressed(KeyCode::Escape) {
+                self.capturing_button = None;
+            } else if step.input.key_pressed(KeyCode::Backspace) {
+                settings
+                    .wheel
+                    .button_bindings
+                    .retain(|binding| binding.action != action);
+                settings.save();
+                self.capturing_button = None;
+            } else if let Some(control) = self.selected_wheel(settings).and_then(|wheel| {
+                wheel
+                    .buttons
+                    .iter()
+                    .find(|button| !self.button_baseline.contains(button))
+                    .map(|&button| WheelControl::Button(button))
+                    .or_else(|| {
+                        wheel.povs.iter().enumerate().find_map(|(hat, direction)| {
+                            direction
+                                .filter(|&value| self.pov_baseline[hat] != Some(value))
+                                .map(|direction| WheelControl::Pov {
+                                    hat: hat as u8,
+                                    direction,
+                                })
+                        })
+                    })
+            }) {
+                settings
+                    .wheel
+                    .button_bindings
+                    .retain(|binding| binding.action != action && binding.control != control);
+                settings
+                    .wheel
+                    .button_bindings
+                    .push(WheelButtonBinding { control, action });
+                settings.save();
+                self.capturing_button = None;
+            }
+            return SettingsUiOutcome::None;
+        }
+        if let Some(wizard) = self.calibration.as_mut() {
+            if step.input.key_pressed(KeyCode::Escape) {
+                self.calibration = None;
+            } else if let Some(wheel) = self.wheel_devices.iter().find(|wheel| {
+                settings
+                    .wheel
+                    .selected_device
+                    .as_deref()
+                    .is_none_or(|id| id == wheel.id)
+            }) {
+                let sample = [
+                    wheel.axis(settings.wheel.accelerator_axis).unwrap_or(0.0),
+                    wheel.axis(settings.wheel.brake_axis).unwrap_or(0.0),
+                    wheel.axis(settings.wheel.clutch_axis).unwrap_or(0.0),
+                ];
+                wizard.feed(sample);
+                if wizard.is_done() {
+                    let [accel, brake, clutch] = wizard.finish();
+                    settings.wheel.accelerator = accel;
+                    settings.wheel.brake = brake;
+                    settings.wheel.clutch = clutch;
+                    settings.save();
+                    self.calibration = None;
+                }
+            }
+            return SettingsUiOutcome::None;
+        }
 
         if let Some(action) = self.listening {
             if step.input.key_pressed(KeyCode::Escape) {
@@ -138,7 +274,8 @@ impl SettingsUi {
             self.ensure_row_visible(surface);
         }
 
-        if step.input.key_pressed(KeyCode::ArrowLeft) {
+        if step.input.key_pressed(KeyCode::ArrowLeft) && !self.wheel_action(settings, self.row, -1)
+        {
             nudge(settings, self.category, self.row, -1);
         }
         let confirm = step
@@ -153,13 +290,18 @@ impl SettingsUi {
             }
             if self.category == SettingsCategory::Controls && self.row < BindAction::ALL.len() {
                 self.listening = Some(BindAction::ALL[self.row]);
-            } else {
+            } else if !self.wheel_action(settings, self.row, 1) {
                 nudge(settings, self.category, self.row, 1);
             }
         }
 
         let scroll = step.input.scroll_delta().1;
-        if scroll != 0.0 && self.category == SettingsCategory::Controls {
+        if scroll != 0.0
+            && matches!(
+                self.category,
+                SettingsCategory::Controls | SettingsCategory::SteeringWheel
+            )
+        {
             self.scroll = (self.scroll - scroll * 18.0).max(0.0);
             self.clamp_scroll(surface);
         }
@@ -200,6 +342,7 @@ impl SettingsUi {
                         apply_slider(&mut self.preview, self.category, i, value);
                     } else if !(self.category == SettingsCategory::Controls
                         && i < BindAction::ALL.len())
+                        && !self.wheel_action(settings, i, 1)
                     {
                         nudge(settings, self.category, i, 1);
                     }
@@ -230,18 +373,100 @@ impl SettingsUi {
         SettingsUiOutcome::None
     }
 
+    fn selected_wheel<'a>(
+        &'a self,
+        settings: &GameSettings,
+    ) -> Option<&'a voxel_input::wheel::WheelState> {
+        match &settings.wheel.selected_device {
+            Some(id) => self.wheel_devices.iter().find(|w| &w.id == id),
+            None => self.wheel_devices.first(),
+        }
+    }
+
+    fn wheel_action(&mut self, settings: &mut GameSettings, row: usize, dir: i32) -> bool {
+        if self.category != SettingsCategory::SteeringWheel {
+            return false;
+        }
+        match row {
+            0 => {
+                if self.wheel_devices.is_empty() {
+                    return true;
+                }
+                let index = self
+                    .wheel_devices
+                    .iter()
+                    .position(|w| Some(&w.id) == settings.wheel.selected_device.as_ref())
+                    .map(|i| i as i32);
+                let next = index
+                    .map_or(0, |i| i + dir)
+                    .rem_euclid(self.wheel_devices.len() as i32)
+                    as usize;
+                settings.wheel.selected_device = Some(self.wheel_devices[next].id.clone());
+                settings.save();
+            }
+            1..=4 => {
+                if let Some(wheel) = self.selected_wheel(settings).cloned() {
+                    self.capture_baseline = wheel.axes;
+                    settings.wheel.selected_device = Some(wheel.id.clone());
+                    self.capturing_axis = Some(row);
+                }
+            }
+            18 => {
+                if self.selected_wheel(settings).is_some()
+                    && settings.wheel.accelerator_axis.is_some()
+                    && settings.wheel.brake_axis.is_some()
+                {
+                    self.calibration = Some(voxel_input::calibration::CalibrationWizard::new(
+                        settings.wheel.clutch_axis.is_some(),
+                    ));
+                }
+            }
+            19..=30 => {
+                if let Some(wheel) = self.selected_wheel(settings).cloned() {
+                    self.button_baseline = wheel.buttons;
+                    self.pov_baseline = wheel.povs;
+                    settings.wheel.selected_device = Some(wheel.id);
+                    self.capturing_button = Some(WHEEL_ACTIONS[row - 19].1);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn cancel_drag(&mut self) {
         self.drag = None;
     }
 
     fn clamp_scroll(&mut self, surface: (u32, u32)) {
-        let max = controls_scroll_max(surface);
+        let max = if self.category == SettingsCategory::SteeringWheel {
+            let (_, by, _, bh) = settings_box(surface);
+            (row_top(self.category, by)
+                + row_height(self.category) * row_count(self.category) as f32
+                - (by + bh - 56.0))
+                .max(0.0)
+        } else {
+            controls_scroll_max(surface)
+        };
         if self.scroll > max {
             self.scroll = max;
         }
     }
 
     fn ensure_row_visible(&mut self, surface: (u32, u32)) {
+        if self.category == SettingsCategory::SteeringWheel {
+            let (_, by, _, bh) = settings_box(surface);
+            let top = row_top(self.category, by);
+            let y = top + self.row as f32 * row_height(self.category) - self.scroll;
+            if y < top {
+                self.scroll -= top - y;
+            }
+            if y + row_height(self.category) > by + bh - 56.0 {
+                self.scroll += y + row_height(self.category) - (by + bh - 56.0);
+            }
+            self.clamp_scroll(surface);
+            return;
+        }
         if self.category != SettingsCategory::Controls {
             return;
         }
@@ -254,6 +479,16 @@ impl SettingsUi {
             }
         }
         self.clamp_scroll(surface);
+    }
+}
+
+fn wheel_axis_mut(settings: &mut GameSettings, row: usize) -> &mut Option<u8> {
+    match row {
+        1 => &mut settings.wheel.steering_axis,
+        2 => &mut settings.wheel.accelerator_axis,
+        3 => &mut settings.wheel.brake_axis,
+        4 => &mut settings.wheel.clutch_axis,
+        _ => unreachable!("only axis capture rows"),
     }
 }
 
@@ -280,7 +515,7 @@ pub fn row_count(category: SettingsCategory) -> usize {
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
         SettingsCategory::Controller => 2,
-        SettingsCategory::SteeringWheel => 14,
+        SettingsCategory::SteeringWheel => 19 + WHEEL_ACTIONS.len() + 1,
     }
 }
 
@@ -467,10 +702,20 @@ pub fn hit_row(
     let (bx, by, bw, bh) = settings_box(surface);
     let top = row_top(category, by);
     let row_h = row_height(category);
-    if x < bx + 24.0 || x > bx + bw - 24.0 || y < top || y > by + bh - 24.0 {
+    let bottom = if category == SettingsCategory::SteeringWheel {
+        by + bh - 45.0
+    } else {
+        by + bh - 24.0
+    };
+    if x < bx + 24.0 || x > bx + bw - 24.0 || y < top || y > bottom {
         return None;
     }
-    let local = y - top;
+    let local = y - top
+        + if category == SettingsCategory::SteeringWheel {
+            scroll
+        } else {
+            0.0
+        };
     if local < 0.0 {
         return None;
     }
@@ -587,27 +832,27 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
             step: 0.1,
         }),
         SettingsCategory::SteeringWheel => match row {
-            0 | 3 | 6 => Some(SliderSpec {
+            5 | 8 | 11 => Some(SliderSpec {
                 min: 10.0,
                 max: 100.0,
                 step: 5.0,
             }),
-            2 | 5 | 8 => Some(SliderSpec {
+            7 | 10 | 13 => Some(SliderSpec {
                 min: 0.0,
                 max: 0.3,
                 step: 0.01,
             }),
-            10 => Some(SliderSpec {
+            15 => Some(SliderSpec {
                 min: 180.0,
                 max: 1080.0,
                 step: 30.0,
             }),
-            11 => Some(SliderSpec {
+            16 => Some(SliderSpec {
                 min: 0.2,
                 max: 2.0,
                 step: 0.1,
             }),
-            12 => Some(SliderSpec {
+            17 => Some(SliderSpec {
                 min: 0.0,
                 max: 1.0,
                 step: 0.05,
@@ -664,15 +909,15 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
         SettingsCategory::Controls => settings.mouse_sensitivity,
         SettingsCategory::Controller => settings.controller_sensitivity,
         SettingsCategory::SteeringWheel => match row {
-            0 => settings.wheel.accelerator.range_pct,
-            2 => settings.wheel.accelerator.rest_deadzone,
-            3 => settings.wheel.brake.range_pct,
-            5 => settings.wheel.brake.rest_deadzone,
-            6 => settings.wheel.clutch.range_pct,
-            8 => settings.wheel.clutch.rest_deadzone,
-            10 => settings.wheel.steering.max_angle_deg,
-            11 => settings.wheel.steering.sensitivity,
-            12 => settings.wheel.ffb.strength,
+            5 => settings.wheel.accelerator.range_pct,
+            7 => settings.wheel.accelerator.rest_deadzone,
+            8 => settings.wheel.brake.range_pct,
+            10 => settings.wheel.brake.rest_deadzone,
+            11 => settings.wheel.clutch.range_pct,
+            13 => settings.wheel.clutch.rest_deadzone,
+            15 => settings.wheel.steering.max_angle_deg,
+            16 => settings.wheel.steering.sensitivity,
+            17 => settings.wheel.ffb.strength,
             _ => 0.0,
         },
     }
@@ -744,15 +989,15 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
         SettingsCategory::Controls => settings.mouse_sensitivity = snapped,
         SettingsCategory::Controller => settings.controller_sensitivity = snapped,
         SettingsCategory::SteeringWheel => match row {
-            0 => settings.wheel.accelerator.range_pct = snapped,
-            2 => settings.wheel.accelerator.rest_deadzone = snapped,
-            3 => settings.wheel.brake.range_pct = snapped,
-            5 => settings.wheel.brake.rest_deadzone = snapped,
-            6 => settings.wheel.clutch.range_pct = snapped,
-            8 => settings.wheel.clutch.rest_deadzone = snapped,
-            10 => settings.wheel.steering.max_angle_deg = snapped,
-            11 => settings.wheel.steering.sensitivity = snapped,
-            12 => settings.wheel.ffb.strength = snapped,
+            5 => settings.wheel.accelerator.range_pct = snapped,
+            7 => settings.wheel.accelerator.rest_deadzone = snapped,
+            8 => settings.wheel.brake.range_pct = snapped,
+            10 => settings.wheel.brake.rest_deadzone = snapped,
+            11 => settings.wheel.clutch.range_pct = snapped,
+            13 => settings.wheel.clutch.rest_deadzone = snapped,
+            15 => settings.wheel.steering.max_angle_deg = snapped,
+            16 => settings.wheel.steering.sensitivity = snapped,
+            17 => settings.wheel.ffb.strength = snapped,
             _ => {}
         },
     }
@@ -806,10 +1051,10 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
         SettingsCategory::Controls => {}
         SettingsCategory::Controller => {}
         SettingsCategory::SteeringWheel => match row {
-            1 => settings.wheel.accelerator.invert = !settings.wheel.accelerator.invert,
-            4 => settings.wheel.brake.invert = !settings.wheel.brake.invert,
-            7 => settings.wheel.clutch.invert = !settings.wheel.clutch.invert,
-            9 => {
+            6 => settings.wheel.accelerator.invert = !settings.wheel.accelerator.invert,
+            9 => settings.wheel.brake.invert = !settings.wheel.brake.invert,
+            12 => settings.wheel.clutch.invert = !settings.wheel.clutch.invert,
+            14 => {
                 settings.wheel.transmission = match settings.wheel.transmission {
                     crate::settings::TransmissionMode::Automatic => {
                         crate::settings::TransmissionMode::Sequential
@@ -847,7 +1092,16 @@ mod tests {
     #[test]
     fn wheel_and_controller_tabs_persist_calibration_values() {
         let mut s = GameSettings::default();
-        apply_slider(&mut s, SettingsCategory::SteeringWheel, 0, 60.0);
+        s.wheel.selected_device = Some("hid://wheel-unit-1".into());
+        s.wheel.accelerator_axis = Some(6);
+        s.wheel.button_bindings.push(WheelButtonBinding {
+            control: WheelControl::Pov {
+                hat: 0,
+                direction: 2,
+            },
+            action: PadButton::DPadRight,
+        });
+        apply_slider(&mut s, SettingsCategory::SteeringWheel, 5, 60.0);
         s.wheel.accelerator.invert = true;
         apply_slider(&mut s, SettingsCategory::Controller, 0, 1.5);
         assert_eq!(s.wheel.accelerator.range_pct, 60.0);
@@ -857,6 +1111,11 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(restored.wheel, s.wheel);
         assert_eq!(restored.controller_sensitivity, 1.5);
+        assert_eq!(restored.wheel.profile().accelerator_axis, Some(6));
+        assert_eq!(
+            restored.wheel.profile().button_bindings,
+            s.wheel.button_bindings
+        );
     }
 
     #[test]
@@ -926,5 +1185,25 @@ mod tests {
         }
         let (cx, cy, cw, ch) = controls_chip_rect(surface, 0, 0.0).expect("chip");
         assert!(cx + cw * 0.5 > cx && cy + ch * 0.5 > cy);
+    }
+
+    #[test]
+    fn wheel_action_rows_remain_reachable_when_scrolled() {
+        let surface = (1280, 720);
+        let mut ui = SettingsUi {
+            category: SettingsCategory::SteeringWheel,
+            row: row_count(SettingsCategory::SteeringWheel) - 1,
+            ..Default::default()
+        };
+        ui.ensure_row_visible(surface);
+        let (bx, by, _, _) = settings_box(surface);
+        let y =
+            row_top(ui.category, by) + (ui.row as f32 + 0.5) * row_height(ui.category) - ui.scroll;
+        assert_eq!(
+            hit_row(surface, ui.category, ui.scroll, bx + 100.0, y),
+            Some(ui.row)
+        );
+        assert!(is_back(ui.category, ui.row));
+        assert_eq!(row_count(ui.category), 19 + WHEEL_ACTIONS.len() + 1);
     }
 }

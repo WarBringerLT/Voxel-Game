@@ -1,14 +1,16 @@
-//! Hardware-independent input shaping and Windows gamepad polling.
+//! Input shaping and Windows gamepad / DirectInput wheel polling.
 //!
-//! Wheel discovery and force feedback are not yet implemented. No forces are
-//! transmitted to hardware. Calibration and FFB planning are pure helpers.
+//! Force feedback is not implemented: no forces are transmitted to hardware.
 
 pub mod bindings;
 pub mod calibration;
+#[cfg(windows)]
+pub mod directinput_backend;
 pub mod ffb;
 #[cfg(windows)]
 pub mod gilrs_backend;
 pub mod presets;
+pub mod wheel;
 
 /// Kind of connected input device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -38,7 +40,7 @@ pub struct DeviceSnapshot {
     pub buttons: Vec<PadButton>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PadButton {
     South,
     East,
@@ -54,24 +56,39 @@ pub enum PadButton {
     DPadRight,
 }
 
-/// Polls connected pads on Windows. On other platforms leaves keyboard input
-/// untouched until a platform-specific backend is available.
+/// Polls connected pads on Windows and reads the latest wheel-worker result.
+/// On other platforms leaves keyboard input untouched.
 pub struct InputManager {
     #[cfg(windows)]
     gilrs: gilrs_backend::GilrsBackend,
+    #[cfg(windows)]
+    wheels: Option<directinput_backend::DirectInputBackend>,
+    cached_wheels: Vec<wheel::WheelState>,
 }
 
 impl InputManager {
-    pub fn new() -> Self {
+    pub fn new(hwnd: Option<isize>) -> Self {
+        #[cfg(not(windows))]
+        let _ = hwnd;
         Self {
             #[cfg(windows)]
             gilrs: gilrs_backend::GilrsBackend::new(),
+            #[cfg(windows)]
+            wheels: hwnd.map(directinput_backend::DirectInputBackend::new),
+            cached_wheels: Vec::new(),
         }
     }
 
     pub fn poll(&mut self) {
         #[cfg(windows)]
-        self.gilrs.poll();
+        {
+            self.gilrs.poll();
+            if let Some(backend) = &self.wheels
+                && let Some(snapshot) = backend.snapshots()
+            {
+                self.cached_wheels = snapshot;
+            }
+        }
     }
 
     pub fn primary(&self) -> DeviceSnapshot {
@@ -81,10 +98,14 @@ impl InputManager {
         }
         DeviceSnapshot::default()
     }
+
+    pub fn wheels(&self) -> &[wheel::WheelState] {
+        &self.cached_wheels
+    }
 }
 
 impl Default for InputManager {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
