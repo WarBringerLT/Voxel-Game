@@ -3,7 +3,7 @@
 //! Builds a [`BrickMap`] for WP-I01 / WP-P00 whose field / road / woodland
 //! layout is a designed farm (mood from `docs/art/refs/07-homestead-map-v1.png`):
 //! ~304 × 203 m with machinery-width roads and tracks, field plots, a woodland
-//! border and a real-scale farmyard (house, barn, machine shed, tractor).
+//! border and a real-scale farmstead (farmhouse, drive-in barn, outbuildings, tractor).
 //! Flora (grass tufts, flowers, crops, leaves) is walk-through. **Not** stock
 //! id `homestead_01` (that crate owns the full 1280² envelope).
 //!
@@ -18,7 +18,7 @@
 //!
 //! // The farmyard around the spawn point.
 //! let WalkableMap { world, meta } =
-//!     build_walkable_map_region(0, MapRegion::around(2990, -2090, 64));
+//!     build_walkable_map_region(0, MapRegion::around(3820, -1610, 64));
 //! assert_eq!(meta.stock_map_id, STOCK_MAP_ID);
 //! let l = meta.landmarks;
 //! assert_eq!(world.get(l.spawn_air), AIR);
@@ -45,7 +45,7 @@ pub use crops::{
 };
 pub use garage::{GarageDoorSpec, apply_garage_door, spring_step};
 pub use generate::{
-    BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, ShopStand, SpawnPose, WalkableMap,
+    BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, PORCH_STEP, ShopStand, SpawnPose, WalkableMap,
     WalkableMapMeta, build_walkable_map, build_walkable_map_region,
     build_walkable_map_with_progress, shop_stand, shop_stands, starter_field_rects,
     walkable_solid_table,

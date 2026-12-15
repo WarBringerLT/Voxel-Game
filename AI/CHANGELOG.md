@@ -690,3 +690,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Generation and growth re-stamps share `tall_site`, so re-stamps keep the plant shapes instead of turning them into bare columns.
 - Hollow interior tiles get full stalks within 10 m (`DETAIL_REACH`) of a player on foot; drivers see tops only.
 - Not play-tested in 3D.
+
+## 2026-12-15 — Homestead rebuild + forest backdrop
+
+- Starter property (south-east corner) redone as four quarters: farmstead north-west (farmhouse, drive-in red barn with east gates, woodshed, storehouse, workshop, kitchen garden, fences), three fields, two dirt lanes up to the main road. New code in `voxel-walkable-map/src/generate/farmstead.rs`; blocks 55–62.
+- Forest beyond the map edge is drawn by the march shader only (`MarchRenderer::set_backdrop_forest`): no bricks, saves or collision.
+- Starter fields are ~0.17–0.19 ha (were 0.2). The tutorial mower parks outside by the tractor.
+- Generator version 30 (stored farms rebuild once).
+- Branch: `feat/homestead-forest`

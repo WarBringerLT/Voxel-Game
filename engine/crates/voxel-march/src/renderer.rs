@@ -26,7 +26,7 @@ pub const MARCH_DEPTH_NEAR: f32 = 1.0;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 336;
+const UNIFORM_SIZE: u64 = 368;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -87,6 +87,10 @@ struct FrameUniforms {
     weather: [f32; 4],
     /// xy cloud-layer drift (sky units), z seconds (wraps hourly), w reserved.
     weather_anim: [f32; 4],
+    /// Backdrop forest: map rectangle `(x0, z0, x1, z1)` in cubes.
+    forest_rect: [f32; 4],
+    /// x = 1 when the backdrop forest is drawn.
+    forest: [f32; 4],
 }
 
 /// Pixel footprint (cubes per pixel) where whole bricks become one box.
@@ -286,6 +290,8 @@ pub struct MarchRenderer {
     upscale: Upscaler,
     format: wgpu::TextureFormat,
     weather: SceneWeather,
+    /// Map rectangle the backdrop forest surrounds; `None` = no forest.
+    forest: Option<[f32; 4]>,
     precip: crate::precip::PrecipPass,
     /// Animation clock for clouds and falling particles.
     started: std::time::Instant,
@@ -619,6 +625,7 @@ impl MarchRenderer {
             upscale: Upscaler::new(device, surface.format),
             format: surface.format,
             weather: SceneWeather::default(),
+            forest: None,
             precip,
             started: std::time::Instant::now(),
             residue_plane: Vec::new(),
@@ -801,6 +808,14 @@ impl MarchRenderer {
     /// Weather for the next frames (surfaces, sky clouds, precipitation).
     pub fn set_weather(&mut self, weather: SceneWeather) {
         self.weather = weather;
+    }
+
+    /// Draws a procedural forest around `rect` (`[x0, z0, x1, z1]`, cubes),
+    /// or none. It exists only in the march shader: no cubes are stored,
+    /// uploaded, saved or collided with, and only pixels that look past the
+    /// rectangle pay for it.
+    pub fn set_backdrop_forest(&mut self, rect: Option<[f32; 4]>) {
+        self.forest = rect;
     }
 
     pub fn set_lighting(&mut self, lighting: SceneLighting) {
@@ -1272,6 +1287,8 @@ impl MarchRenderer {
             page_mask: (self.page_len - 1) as u32,
             tiles_x: grid.tiles_x,
             tiles_z: grid.tiles_z,
+            forest_rect: self.forest.unwrap_or_default(),
+            forest: [if self.forest.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         target
             .queue
