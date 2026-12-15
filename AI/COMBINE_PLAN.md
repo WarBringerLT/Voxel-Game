@@ -11,7 +11,7 @@
 - F8 dev menu spawns combine and headers. Shop buy/lease lists both. Starter combine comes with the 5 m grain header.
 
 ## Steps (commit after each; tick when done)
-- [ ] 1 Engine: voxel-vehicle model + header system; voxel-field crop-filtered harvest; unit tests
+- [x] 1 Engine: voxel-vehicle model + header system; voxel-field crop-filtered harvest; unit tests
 - [ ] 2 Game: controls, HUD, saves, shop/lease, F8, selling the new produce, quests
 - [ ] 3 Verify: fmt, clippy -D warnings, tests, release build, model preview image
 - [ ] 4 Patch delivered
