@@ -71,4 +71,12 @@ blocks = [
   { id = 52, name = "field_residue", base_color = "#C4B15A", flags = [], mass_g = 40, sell_price = 0 },
   { id = 53, name = "crop_cane_leaf",   base_color = "#86B83C", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 30, sell_price = 1 },
   { id = 54, name = "crop_cane_joint",  base_color = "#7C5A38", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 70, sell_price = 1 },
+  { id = 55,  name = "barn_red",        base_color = "#94302A", flags = ["SOLID"], mass_g = 900, sell_price = 0 },
+  { id = 56,  name = "paint_white",     base_color = "#E4DFD4", flags = ["SOLID"], mass_g = 900, sell_price = 0 },
+  { id = 57,  name = "roof_slate",      base_color = "#363C48", flags = ["SOLID"], mass_g = 1100, sell_price = 0 },
+  { id = 58,  name = "roof_zinc",       base_color = "#8E9396", flags = ["SOLID"], mass_g = 1100, sell_price = 0 },
+  { id = 59,  name = "brick_red",       base_color = "#87473A", flags = ["SOLID"], mass_g = 1700, sell_price = 0 },
+  { id = 60,  name = "window_glass",    base_color = "#2B3D52", flags = ["SOLID"], mass_g = 800, sell_price = 0 },
+  { id = 61,  name = "wood_light",      base_color = "#B48456", flags = ["SOLID"], mass_g = 700, sell_price = 0 },
+  { id = 62,  name = "straw_bale",      base_color = "#C9A650", flags = ["SOLID"], mass_g = 200, sell_price = 0 },
 ]

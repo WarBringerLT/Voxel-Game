@@ -278,7 +278,7 @@ P00 (player) ─────────────→ I01
 ### WP-G01 — New Game spawn (house + starter tractor)
 - **Docs:** FARMING_SIM_LOOP, STORY_AND_PROGRESSION, PHYSICS  
 - **Depends on:** E06, C02, U01  
-- **Done when:** drive the starter tractor (grandpa's) + attach the mower head in the barn
+- **Done when:** drive the starter tractor (grandpa's) + attach the mower head parked beside the barn
 
 ### WP-G02 — Cut leave-world · **Depends on:** G01, E09, P01
 

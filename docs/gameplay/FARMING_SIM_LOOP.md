@@ -8,7 +8,7 @@ Long-term: FS-like field care and many machines. **Near-term: A★ mow → colle
 New Game on homestead_01
   → alpha welcome modal (once) → grandpa's handover
   → spawn at HOUSE beside grandpa's two GRASS FIELDS (~0.2 ha each)
-  → starter TRACTOR + MOWER HEAD in the barn (free)
+  → starter TRACTOR + MOWER HEAD parked outside the barn (free)
   → mow field 1 (practice) then field 2 — quest completes at ≥95% cut
   → return the mower head to the barn
   → lease GRASS COLLECTOR + GRASS TRAILER at the attachment store
