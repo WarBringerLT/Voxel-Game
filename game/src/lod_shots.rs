@@ -119,7 +119,7 @@ pub fn camera_override() -> Option<CameraArg> {
 
 /// Tour views: name, offset from spawn feet (m), yaw, pitch (deg).
 ///
-/// The `field_edge_*` views look at starter field 1 (east of the barn, see
+/// The `field_edge_*` views look at starter field 1 (beside the yard, see
 /// `voxel_walkable_map::starter_field_rects`), for the hollow crop interior
 /// once seen at field edges (docs/research/FAR_LOD.md "Field edges"):
 /// `field_edge_side` is a low view along the west edge, `field_edge_face`

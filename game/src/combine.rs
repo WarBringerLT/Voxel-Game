@@ -249,7 +249,7 @@ impl Combine {
                 &mut self.look_pitch,
             );
         }
-        self.h.step(&input, dt, world);
+        self.h.step(&input, dt, &crate::walls::Walled(world));
         if self.h.state.engine_on {
             self.beacon_t += dt;
         }

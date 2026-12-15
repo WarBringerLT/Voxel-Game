@@ -1000,6 +1000,7 @@ impl Machinery {
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
             let before = i.state.clone();
+            let world = &crate::walls::Walled(world);
             let hits = before.body_hits(parts, world);
             i.state.follow(&i.spec, hitch, yaw, world, dt);
             if i.state.body_hits(parts, world) > hits {

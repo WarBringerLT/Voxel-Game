@@ -5,7 +5,7 @@
 - **`feat/story-progression`: NOT compiled or tested.** Harvester, sleep / wait-until-ripe, Farm panel, grandpa and seed-bag drill are written (`game/src/combine.rs`, `farm.rs`). Next: `cargo build`, `cargo test`, clippy, then an in-game pass (harvester delivery spot, porch and grandpa positions, header/auger/unload, Controls tab layout).
 - **`main`** tip includes wider sunflower heads and solid field stalks (#82). This branch tilts grown sunflower heads 45 degrees toward the sunrise, thickens the seed center, and makes the heads a little smaller. Barn size, farm envelope, shop buying, jump, and the compass stay as on `main`.
 - **Memory rule:** the full farm needs several GB of RAM. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`. The 2.6 M brick GPU window streams; the larger farm does not stay fully resident on the RTX 3060.
-- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **30** (homestead rebuild).
+- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **31** (joined post-and-rail fences).
 
 ## Read first (new agents)
 

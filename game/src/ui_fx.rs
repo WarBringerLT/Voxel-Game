@@ -13,6 +13,44 @@ const TOAST_SECONDS: f32 = 3.0;
 const MAX_TOASTS: usize = 3;
 const MAX_FLOATERS: usize = 4;
 
+/// A finished quest ticks its box, is struck out, then fades (seconds).
+pub const QUEST_TICK: f32 = 0.4;
+pub const QUEST_STRIKE: f32 = 0.5;
+pub const QUEST_HOLD: f32 = 0.45;
+pub const QUEST_FADE: f32 = 0.45;
+const QUEST_OUT: f32 = QUEST_TICK + QUEST_STRIKE + QUEST_HOLD + QUEST_FADE;
+/// The next quest fades in.
+const QUEST_IN: f32 = 0.35;
+
+/// The quest on the HUD card, which lags the active one while it is being
+/// ticked off.
+#[derive(Debug, Clone)]
+pub struct QuestCard {
+    pub view: QuestView,
+    /// Seconds since it was completed; `None` while still open.
+    pub done: Option<f32>,
+    /// Seconds since the card appeared.
+    age: f32,
+}
+
+impl QuestCard {
+    fn new(view: QuestView, age: f32) -> Self {
+        Self {
+            view,
+            done: None,
+            age,
+        }
+    }
+
+    pub fn opacity(&self) -> f32 {
+        let fade_in = (self.age / QUEST_IN).min(1.0);
+        let fade_out = self
+            .done
+            .map_or(1.0, |t| ((QUEST_OUT - t) / QUEST_FADE).clamp(0.0, 1.0));
+        fade_in * fade_out
+    }
+}
+
 struct Floater {
     pence: i64,
     age: f32,
@@ -34,6 +72,7 @@ pub struct UiFx {
     shop_status: String,
     quest: Option<QuestId>,
     quest_bar: f32,
+    quest_card: Option<QuestCard>,
     time: f32,
 }
 
@@ -140,6 +179,38 @@ impl UiFx {
             self.quest_bar = 0.0;
         }
         self.quest_bar += (quest.progress.clamp(0.0, 1.0) - self.quest_bar) * ease(dt, 5.0);
+    }
+
+    /// Moves the HUD quest card on. `visible` is whether the card can be seen:
+    /// the tick-off waits until the player can watch it.
+    pub fn update_quest_card(&mut self, dt: f32, quest: &QuestView, visible: bool) {
+        let dt = if visible { dt.clamp(0.0, 0.1) } else { 0.0 };
+        let Some(card) = &mut self.quest_card else {
+            self.quest_card = Some(QuestCard::new(quest.clone(), QUEST_IN));
+            return;
+        };
+        card.age += dt;
+        if let Some(t) = &mut card.done {
+            *t += dt;
+            if *t >= QUEST_OUT {
+                *card = QuestCard::new(quest.clone(), 0.0);
+            }
+        } else if card.view.id == quest.id {
+            card.view = quest.clone();
+        } else if quest.id as usize > card.view.id as usize {
+            card.done = Some(0.0);
+            card.view.progress = 1.0;
+            if !card.view.label.is_empty() {
+                card.view.label = "Done".into();
+            }
+        } else {
+            // Another save or a new game: no ceremony.
+            *card = QuestCard::new(quest.clone(), QUEST_IN);
+        }
+    }
+
+    pub fn quest_card(&self) -> Option<&QuestCard> {
+        self.quest_card.as_ref()
     }
 
     fn toast(&mut self, text: &str) {

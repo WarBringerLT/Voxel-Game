@@ -19,6 +19,7 @@ use voxel_vehicle::{
 use voxel_walkable_map::SpawnPose;
 
 use crate::settings::{BindAction, ControlBinds};
+use crate::walls::Walled;
 
 /// How far the player can reach to get in (cubes, ≈ 3.5 m).
 pub const ENTER_REACH: f32 = 138.0;
@@ -151,7 +152,8 @@ impl Tractor {
             input = script;
         }
         let was_on = self.state.engine_on;
-        self.state.step_towing(&self.spec, &input, dt, world, load);
+        self.state
+            .step_towing(&self.spec, &input, dt, &Walled(world), load);
         if self.state.engine_on != was_on {
             log::info!(
                 "tractor engine {} (fuel {:.1} L)",
@@ -244,6 +246,7 @@ pub(crate) fn exit_vehicle(
     look_yaw: f32,
     sensitivity: f32,
 ) -> PlayerController {
+    let world = &Walled(world);
     let solid = WithVehicles { world, boxes };
     let o = spec.exit_offset;
     let candidates = [
