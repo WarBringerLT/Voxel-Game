@@ -50,6 +50,10 @@ pub enum BindAction {
     Header,
     /// Harvester unloading auger.
     Auger,
+    /// Harvester header down / up.
+    LowerHeader,
+    /// Pour the harvester tank through the auger.
+    Dump,
     /// At the house: skip forward until the wheat is ripe.
     WaitRipe,
     /// Per-field progress panel.
@@ -68,7 +72,7 @@ pub enum BindAction {
 }
 
 impl BindAction {
-    pub const ALL: [BindAction; 30] = [
+    pub const ALL: [BindAction; 32] = [
         BindAction::MoveForward,
         BindAction::MoveBack,
         BindAction::MoveLeft,
@@ -88,6 +92,8 @@ impl BindAction {
         BindAction::SeedType,
         BindAction::Header,
         BindAction::Auger,
+        BindAction::LowerHeader,
+        BindAction::Dump,
         BindAction::WaitRipe,
         BindAction::FarmPanel,
         BindAction::QuestLog,
@@ -117,11 +123,13 @@ impl BindAction {
             BindAction::Interact => "Enter / Exit Vehicle",
             BindAction::Engine => "Vehicle Engine On / Off",
             BindAction::VehicleCamera => "Vehicle Camera",
-            BindAction::Hitch => "Attach / Detach Implement",
+            BindAction::Hitch => "Attach / Detach Implement or Header",
             BindAction::Fold => "Fold / Unfold Implement",
             BindAction::SeedType => "Seed Type (Seed Drill)",
             BindAction::Header => "Harvester Header On / Off",
             BindAction::Auger => "Harvester Unloading Auger",
+            BindAction::LowerHeader => "Harvester Header Lower / Raise",
+            BindAction::Dump => "Harvester Dump Tank",
             BindAction::WaitRipe => "Wait Until Ripe (House)",
             BindAction::FarmPanel => "Farm Panel",
             BindAction::QuestLog => "Quest Log",
@@ -168,6 +176,10 @@ pub struct ControlBinds {
     pub header: String,
     #[serde(default = "default_auger_key")]
     pub auger: String,
+    #[serde(default = "default_lower_header_key")]
+    pub lower_header: String,
+    #[serde(default = "default_dump_key")]
+    pub dump: String,
     #[serde(default = "default_wait_ripe_key")]
     pub wait_ripe: String,
     #[serde(default = "default_farm_panel_key")]
@@ -207,6 +219,8 @@ impl Default for ControlBinds {
             seed_type: default_seed_key(),
             header: default_header_key(),
             auger: default_auger_key(),
+            lower_header: default_lower_header_key(),
+            dump: default_dump_key(),
             wait_ripe: default_wait_ripe_key(),
             farm_panel: default_farm_panel_key(),
             quest_log: default_quest_log_key(),
@@ -248,6 +262,8 @@ impl ControlBinds {
             BindAction::SeedType => KeyCode::KeyG,
             BindAction::Header => KeyCode::KeyR,
             BindAction::Auger => KeyCode::KeyT,
+            BindAction::LowerHeader => KeyCode::KeyL,
+            BindAction::Dump => KeyCode::KeyU,
             BindAction::WaitRipe => KeyCode::KeyN,
             BindAction::FarmPanel => KeyCode::KeyP,
             BindAction::QuestLog => KeyCode::KeyJ,
@@ -283,6 +299,8 @@ impl ControlBinds {
             BindAction::SeedType => &self.seed_type,
             BindAction::Header => &self.header,
             BindAction::Auger => &self.auger,
+            BindAction::LowerHeader => &self.lower_header,
+            BindAction::Dump => &self.dump,
             BindAction::WaitRipe => &self.wait_ripe,
             BindAction::FarmPanel => &self.farm_panel,
             BindAction::QuestLog => &self.quest_log,
@@ -318,6 +336,8 @@ impl ControlBinds {
             BindAction::SeedType => &mut self.seed_type,
             BindAction::Header => &mut self.header,
             BindAction::Auger => &mut self.auger,
+            BindAction::LowerHeader => &mut self.lower_header,
+            BindAction::Dump => &mut self.dump,
             BindAction::WaitRipe => &mut self.wait_ripe,
             BindAction::FarmPanel => &mut self.farm_panel,
             BindAction::QuestLog => &mut self.quest_log,
@@ -352,6 +372,23 @@ impl ControlBinds {
                 *self.id_mut(action) = defaults.id(action).to_owned();
             }
         }
+        // A file from before these actions may already use their keys.
+        for action in [BindAction::LowerHeader, BindAction::Dump] {
+            let taken = |binds: &Self, id: &str| {
+                BindAction::ALL
+                    .into_iter()
+                    .any(|other| other != action && binds.id(other) == id)
+            };
+            if taken(self, self.id(action))
+                && let Some(free) = BINDABLE
+                    .iter()
+                    .skip(1)
+                    .map(|&key| key_id(key))
+                    .find(|id| !taken(self, id))
+            {
+                *self.id_mut(action) = free;
+            }
+        }
     }
 }
 
@@ -381,6 +418,12 @@ fn default_header_key() -> String {
 }
 fn default_auger_key() -> String {
     key_id(KeyCode::KeyT)
+}
+fn default_lower_header_key() -> String {
+    key_id(KeyCode::KeyL)
+}
+fn default_dump_key() -> String {
+    key_id(KeyCode::KeyU)
 }
 fn default_wait_ripe_key() -> String {
     key_id(KeyCode::KeyN)
@@ -947,6 +990,31 @@ mod tests {
         v.as_object_mut().unwrap().remove("dev_menu");
         let binds: ControlBinds = serde_json::from_value(v).unwrap();
         assert_eq!(binds.key(BindAction::DevMenu), KeyCode::F8);
+    }
+
+    #[test]
+    fn harvester_keys_do_not_clash() {
+        let mut binds = ControlBinds::default();
+        let uses = |binds: &ControlBinds, id: &str| {
+            BindAction::ALL
+                .into_iter()
+                .filter(|&a| binds.id(a) == id)
+                .count()
+        };
+        for action in [
+            BindAction::Header,
+            BindAction::Auger,
+            BindAction::LowerHeader,
+            BindAction::Dump,
+            BindAction::Hitch,
+        ] {
+            assert_eq!(uses(&binds, binds.id(action)), 1, "{action:?}");
+        }
+        // An older file that put another action on L keeps it.
+        binds.map = key_id(KeyCode::KeyL);
+        binds.clamp();
+        assert_eq!(binds.map, key_id(KeyCode::KeyL));
+        assert_eq!(uses(&binds, &binds.lower_header), 1);
     }
 
     #[test]

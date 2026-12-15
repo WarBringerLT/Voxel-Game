@@ -121,6 +121,8 @@ pub struct MarchOverlayRenderer {
     pending_npc: Option<CharacterPending>,
     /// Combine harvester parts and meshes.
     harvester: (voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>),
+    /// Parts and meshes per row of `voxel_vehicle::HEADERS`.
+    headers: Vec<(voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>)>,
     overlay: PerfOverlay,
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
@@ -178,6 +180,14 @@ impl MarchOverlayRenderer {
             .collect();
         let harvester_parts = voxel_vehicle::harvester_parts();
         let harvester_ids = vehicles.add_articulated(surface.device, &harvester_parts);
+        let headers = voxel_vehicle::HEADERS
+            .iter()
+            .map(|spec| {
+                let parts = voxel_vehicle::header_parts(spec);
+                let ids = vehicles.add_articulated(surface.device, &parts);
+                (parts, ids)
+            })
+            .collect();
         log::info!(
             "machinery meshes (tractor catalog + {} implements) built in {:.1?}",
             voxel_vehicle::ImplementKind::ALL.len(),
@@ -198,6 +208,7 @@ impl MarchOverlayRenderer {
             npc_model: None,
             pending_npc: None,
             harvester: (harvester_parts, harvester_ids),
+            headers,
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
             overlay_enabled,
             heatmap_enabled,
@@ -375,7 +386,32 @@ impl MarchOverlayRenderer {
         beacon_phase: f32,
     ) -> Vec<voxel_vehicle::VehicleInstance> {
         let (parts, ids) = &self.harvester;
-        harvester.instances(parts, ids, harvester.state.engine_on, beacon_phase)
+        let lamps = harvester.state.engine_on;
+        let mut out = harvester.instances(parts, ids, lamps, beacon_phase);
+        if let Some((parts, ids)) = harvester.header().and_then(|h| self.header_meshes(h.id)) {
+            out.extend(harvester.header_instances(parts, ids, lamps));
+        }
+        out
+    }
+
+    /// Instances for headers standing in the world.
+    pub fn detached_header_instances(
+        &self,
+        headers: &[voxel_vehicle::DetachedHeader],
+    ) -> Vec<voxel_vehicle::VehicleInstance> {
+        headers
+            .iter()
+            .filter_map(|h| Some((h, self.header_meshes(h.spec.id)?)))
+            .flat_map(|(h, (parts, ids))| h.instances(parts, ids, false))
+            .collect()
+    }
+
+    fn header_meshes(
+        &self,
+        id: &str,
+    ) -> Option<&(voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>)> {
+        let row = voxel_vehicle::HEADERS.iter().position(|h| h.id == id)?;
+        self.headers.get(row)
     }
 
     /// Another body drawn by the next [`Renderer::render`] call. The meshes

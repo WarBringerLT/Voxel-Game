@@ -8,11 +8,14 @@ use std::fs;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use voxel_economy::{Equipment, LeaseError, LeaseLedger};
+use voxel_economy::{Equipment, HeaderLease, ItemId, LeaseError, LeaseLedger};
 use voxel_engine::app::StepContext;
 use voxel_engine::input::{KeyCode, MouseButton};
 use voxel_field::CropKind;
-use voxel_vehicle::{ImplementKind, TractorKind};
+use voxel_vehicle::{
+    HEADERS, HeaderSpec, ImplementKind, STARTER_COMBINE, STARTER_HEADER_ID, TractorKind,
+    header_spec,
+};
 use voxel_walkable_map::{ShopStand, shop_stand, shop_stands};
 
 use crate::machinery::Machinery;
@@ -73,7 +76,7 @@ impl ShopKind {
         match self {
             Self::Seeds => SEED_ITEMS,
             Self::Tractors => TRACTOR_ITEMS.as_slice(),
-            Self::Attachments => ATTACH_ITEMS,
+            Self::Attachments => ATTACH_ITEMS.as_slice(),
         }
     }
 }
@@ -94,6 +97,8 @@ pub enum Grant {
     Tractor(TractorKind),
     Attachment(ImplementKind),
     Harvester,
+    /// A combine header by its `voxel_vehicle::HEADERS` id.
+    Header(&'static str),
 }
 
 const SEED_ITEMS: &[ShopItem] = &[
@@ -158,7 +163,22 @@ static TRACTOR_ITEMS: LazyLock<Vec<ShopItem>> = LazyLock::new(|| {
         .collect()
 });
 
-const ATTACH_ITEMS: &[ShopItem] = &[
+/// The attachment shop: tractor implements, the combine, then every header
+/// the combine does not come with, straight from the header table.
+static ATTACH_ITEMS: LazyLock<Vec<ShopItem>> = LazyLock::new(|| {
+    let headers = HEADERS
+        .iter()
+        .filter(|h| h.id != STARTER_HEADER_ID)
+        .map(|h| ShopItem {
+            name: h.name,
+            detail: "Combine header",
+            price_pence: h.price_pence,
+            grant: Grant::Header(h.id),
+        });
+    IMPLEMENT_ITEMS.iter().copied().chain(headers).collect()
+});
+
+const IMPLEMENT_ITEMS: &[ShopItem] = &[
     ShopItem {
         name: "Plough",
         detail: "6-furrow, 4.0 m",
@@ -197,7 +217,7 @@ const ATTACH_ITEMS: &[ShopItem] = &[
     },
     ShopItem {
         name: "Harvester",
-        detail: "5 m combine, delivered to field 1",
+        detail: "Combine with the 5 m grain header, delivered to field 1",
         price_pence: voxel_economy::HARVESTER_BUY_PENCE,
         grant: Grant::Harvester,
     },
@@ -205,6 +225,23 @@ const ATTACH_ITEMS: &[ShopItem] = &[
 
 /// [`Inventory::attachments`] id of an owned harvester.
 const HARVESTER_ID: &str = "harvester";
+
+/// The ledger entry of a header.
+pub fn header_equipment(spec: &HeaderSpec) -> Equipment {
+    Equipment::Header(HeaderLease {
+        id: ItemId::new(spec.id).expect("header ids are short"),
+        buy_pence: spec.price_pence,
+    })
+}
+
+/// Headers bought or leased on their own.
+pub fn farm_headers(inventory: &Inventory, leases: &LeaseLedger) -> Vec<&'static HeaderSpec> {
+    HEADERS
+        .iter()
+        .filter(|h| h.id != STARTER_HEADER_ID)
+        .filter(|h| inventory.owns_header(h.id) || leases.is_leased(header_equipment(h)))
+        .collect()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Inventory {
@@ -242,6 +279,10 @@ impl Inventory {
 
     pub fn owns_harvester(&self) -> bool {
         self.attachments.iter().any(|id| id == HARVESTER_ID)
+    }
+
+    pub fn owns_header(&self, id: &str) -> bool {
+        self.attachments.iter().any(|owned| owned == id)
     }
 
     pub fn wheat_seed_bags(&self) -> u32 {
@@ -283,6 +324,7 @@ impl Inventory {
                 .filter(|id| id.as_str() == implement_id(kind))
                 .count() as u32,
             Grant::Harvester => u32::from(self.owns_harvester()),
+            Grant::Header(id) => u32::from(self.owns_header(id)),
         }
     }
 
@@ -293,6 +335,7 @@ impl Inventory {
             Grant::Tractor(kind) => self.tractors.push(kind.id().into()),
             Grant::Attachment(kind) => self.attachments.push(implement_id(kind).into()),
             Grant::Harvester => self.attachments.push(HARVESTER_ID.into()),
+            Grant::Header(id) => self.attachments.push(id.into()),
         }
     }
 }
@@ -462,6 +505,10 @@ impl ShopUi {
         match grant {
             Grant::Attachment(kind) => Some((equipment_of(kind), self.inventory.owns(kind))),
             Grant::Harvester => Some((Equipment::Harvester, self.inventory.owns_harvester())),
+            Grant::Header(id) => Some((
+                header_equipment(header_spec(id)?),
+                self.inventory.owns_header(id),
+            )),
             _ => None,
         }
     }
@@ -498,6 +545,20 @@ impl ShopUi {
                 format_money(terms.upfront_pence)
             );
         }
+        if let Grant::Header(id) = item.grant
+            && let Some(spec) = header_spec(id)
+        {
+            let engine = STARTER_COMBINE.engine_kw;
+            let fit = if spec.required_kw > engine {
+                ", too big"
+            } else {
+                ""
+            };
+            self.status = format!(
+                "{} Needs {:.0} of {engine:.0} kW{fit}",
+                self.status, spec.required_kw
+            );
+        }
     }
 
     /// Carries out a confirm button.
@@ -526,10 +587,10 @@ impl ShopUi {
             match leases.start(equipment, today, money_pence) {
                 Ok(upfront) => {
                     let next = profile::try_spend(upfront).unwrap_or(money_pence);
-                    let place = if item.grant == Grant::Harvester {
-                        "waiting at the south end of field 1"
-                    } else {
-                        "in the machinery park"
+                    let place = match item.grant {
+                        Grant::Harvester => "waiting at the south end of field 1",
+                        Grant::Header(_) => "waiting in field 1",
+                        _ => "in the machinery park",
                     };
                     self.status = format!("Leased {}: it is {place}", item.name);
                     return (ShopTick::Leased, next);
@@ -560,7 +621,7 @@ impl ShopUi {
                 return (ShopTick::None, money_pence);
             };
             let next = profile::try_spend(back.charge.paid_pence).unwrap_or(money_pence);
-            // A returned harvester leaves in `Machinery::sync_harvester`.
+            // A returned harvester or header leaves in `Machinery::sync_harvester`.
             if let Grant::Attachment(implement) = item.grant {
                 machinery.return_to_park(implement);
             }
@@ -666,7 +727,11 @@ impl ShopUi {
 
 fn apply_grant(machinery: &mut Machinery, grant: Grant) {
     match grant {
-        Grant::Seed(_) | Grant::Fertilizer | Grant::Attachment(_) | Grant::Harvester => {}
+        Grant::Seed(_)
+        | Grant::Fertilizer
+        | Grant::Attachment(_)
+        | Grant::Harvester
+        | Grant::Header(_) => {}
         Grant::Tractor(kind) => machinery.park_bought_tractor(kind),
     }
 }
@@ -679,19 +744,25 @@ pub fn board_box(screen: (u32, u32)) -> (f32, f32, f32, f32) {
     (x, y, w, h)
 }
 
-fn item_row_y(board_y: f32, i: usize) -> f32 {
-    board_y + 118.0 + i as f32 * 36.0
+/// Row spacing, tightened when a long catalog would reach the buttons.
+fn item_pitch(screen: (u32, u32), n: usize) -> f32 {
+    let (_, _, _, h) = board_box(screen);
+    ((h - 118.0 - 96.0) / n.max(1) as f32).min(36.0)
+}
+
+fn item_row_y(board_y: f32, pitch: f32, i: usize) -> f32 {
+    board_y + 118.0 + i as f32 * pitch
 }
 
 fn hit_item(screen: (u32, u32), n: usize, x: f32, y: f32) -> Option<usize> {
-    let (bx, by, bw, bh) = board_box(screen);
+    let (bx, by, bw, _) = board_box(screen);
+    let pitch = item_pitch(screen, n);
     if x < bx + 28.0 || x > bx + bw - 28.0 {
         return None;
     }
-    let _ = bh;
     for i in 0..n {
-        let iy = item_row_y(by, i);
-        if y >= iy - 6.0 && y <= iy + 28.0 {
+        let iy = item_row_y(by, pitch, i);
+        if y >= iy - 6.0 && y < iy - 6.0 + pitch.min(34.0) {
             return Some(i);
         }
     }
@@ -728,7 +799,7 @@ fn item_icon(grant: Grant) -> Icon {
         Grant::Attachment(ImplementKind::GrassTrailer | ImplementKind::GrassCollector) => {
             Icon::Cart
         }
-        Grant::Attachment(_) => Icon::Implement,
+        Grant::Attachment(_) | Grant::Header(_) => Icon::Implement,
         Grant::Harvester => Icon::Harvester,
     }
 }
@@ -796,15 +867,21 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
     let wallet = format!("Balance  {}", format_money(money_pence));
     theme::text_left(ui, true, 17.0, x + 62.0, y + 82.0, &wallet, theme::GOLD);
     let items = kind.items();
+    let pitch = item_pitch(screen, items.len());
     for (i, item) in items.iter().enumerate() {
         let state = State {
             selected: shop.selected == i,
             hover: shop.hover == Some(i),
             pressed: shop.pressed,
         };
-        let iy = item_row_y(y, i);
+        let iy = item_row_y(y, pitch, i);
         let cy = iy + 11.0;
-        theme::row(ui, (x + 28.0, iy - 5.0, w - 56.0, 33.0), 1.0, state);
+        theme::row(
+            ui,
+            (x + 28.0, iy - 5.0, w - 56.0, (pitch - 3.0).min(33.0)),
+            1.0,
+            state,
+        );
         theme::icon(ui, item_icon(item.grant), [x + 48.0, cy], 24.0);
         let name_x = x + 66.0;
         theme::text_left(ui, state.active(), 17.0, name_x, cy, item.name, state.ink());
@@ -850,7 +927,7 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
         }
     }
     if kind == ShopKind::Seeds {
-        let ly = item_row_y(y, items.len()) + 9.0;
+        let ly = item_row_y(y, pitch, items.len()) + 9.0;
         let legend = format!(
             "Jan–Dec: green sow (pale: late, less yield), gold harvest. Now: {}",
             voxel_time::month_short_name(month)
@@ -912,7 +989,10 @@ mod tests {
     fn catalogs_cover_the_three_shops() {
         assert_eq!(ShopKind::Seeds.items().len(), 7);
         assert_eq!(ShopKind::Tractors.items().len(), TractorKind::ALL.len());
-        assert_eq!(ShopKind::Attachments.items().len(), 7);
+        assert_eq!(
+            ShopKind::Attachments.items().len(),
+            IMPLEMENT_ITEMS.len() + HEADERS.len() - 1
+        );
         for kind in [ShopKind::Seeds, ShopKind::Tractors, ShopKind::Attachments] {
             assert!(!kind.title().is_empty());
             for item in kind.items() {

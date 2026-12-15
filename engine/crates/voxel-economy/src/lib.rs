@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 
 pub const GRASS_PENCE_PER_L: i64 = 30;
 pub const WHEAT_PENCE_PER_L: i64 = 80;
+pub const SUNFLOWER_PENCE_PER_L: i64 = 140;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Produce {
     Grass,
     Wheat,
+    Sunflower,
 }
 
 impl Produce {
@@ -23,6 +25,7 @@ impl Produce {
         match self {
             Self::Grass => GRASS_PENCE_PER_L,
             Self::Wheat => WHEAT_PENCE_PER_L,
+            Self::Sunflower => SUNFLOWER_PENCE_PER_L,
         }
     }
 }
@@ -75,6 +78,57 @@ pub enum Equipment {
     MidCompact,
     MidPro,
     Titan,
+    /// A combine header (not in [`Self::ALL`]).
+    Header(HeaderLease),
+}
+
+/// A header on the ledger. The header table lives in `voxel-vehicle`, so the
+/// ledger keeps the id and price. Equal when the ids are.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct HeaderLease {
+    pub id: ItemId,
+    pub buy_pence: i64,
+}
+
+impl PartialEq for HeaderLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for HeaderLease {}
+
+/// A short catalog id, saved as a string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemId([u8; Self::LEN]);
+
+impl ItemId {
+    pub const LEN: usize = 24;
+
+    /// `None` when `id` is longer than [`Self::LEN`] bytes.
+    pub fn new(id: &str) -> Option<Self> {
+        let mut out = [0; Self::LEN];
+        out.get_mut(..id.len())?.copy_from_slice(id.as_bytes());
+        Some(Self(out))
+    }
+
+    pub fn as_str(&self) -> &str {
+        let end = self.0.iter().position(|&b| b == 0).unwrap_or(Self::LEN);
+        std::str::from_utf8(&self.0[..end]).unwrap_or_default()
+    }
+}
+
+impl Serialize for ItemId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ItemId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::new(&id).ok_or_else(|| serde::de::Error::custom("item id too long"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +167,7 @@ impl Equipment {
             Self::MidCompact => MID_COMPACT_BUY_PENCE,
             Self::MidPro => MID_PRO_BUY_PENCE,
             Self::Titan => TITAN_BUY_PENCE,
+            Self::Header(header) => header.buy_pence,
         }
     }
 

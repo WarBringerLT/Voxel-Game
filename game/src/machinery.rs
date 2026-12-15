@@ -20,7 +20,7 @@ use voxel_vehicle::{
 };
 use voxel_walkable_map::SpawnPose;
 
-use crate::combine::Combine;
+use crate::combine::{Combine, WorldHeader};
 use crate::drive::Tractor;
 use crate::settings::{BindAction, ControlBinds};
 
@@ -124,6 +124,8 @@ pub struct Machinery {
     pub uses_supplies: bool,
     /// The farm's combine, while owned or leased.
     pub combine: Option<Combine>,
+    /// Combine headers standing in the world.
+    pub headers: Vec<WorldHeader>,
 }
 
 /// Implement status for the HUD.
@@ -180,6 +182,7 @@ impl Machinery {
             locked: Vec::new(),
             uses_supplies: false,
             combine: None,
+            headers: Vec::new(),
         }
     }
 
@@ -324,7 +327,7 @@ impl Machinery {
                 removed += 1;
             }
         }
-        removed
+        removed + self.despawn_dev_combine()
     }
 
     /// Number of developer-spawned machines in the world.
@@ -332,6 +335,7 @@ impl Machinery {
         self.dev_tractors.len()
             + usize::from(self.active_is_dev)
             + self.implements.iter().filter(|i| i.dev_spawned).count()
+            + self.dev_combine_count()
     }
 
     /// Developer menu: puts the farm tractor upright and stopped at `pos`
@@ -542,6 +546,7 @@ impl Machinery {
         if let Some(c) = &self.combine {
             out.extend(c.h.boxes());
         }
+        out.extend(self.headers.iter().flat_map(|w| w.header.boxes()));
         out
     }
 
@@ -576,16 +581,6 @@ impl Machinery {
         match self.combine.as_mut().filter(|c| c.occupied) {
             Some(c) => c.h.state.fuel_l = next,
             None => self.tractor.state.fuel_l = next,
-        }
-    }
-
-    /// Delivers the combine when it is owned or leased and removes it when
-    /// it no longer is.
-    pub fn sync_harvester(&mut self, has: bool, world: &BrickMap) {
-        match &self.combine {
-            None if has => self.combine = Some(Combine::delivered(world)),
-            Some(c) if !has && !c.occupied => self.combine = None,
-            _ => {}
         }
     }
 
@@ -755,33 +750,53 @@ impl Machinery {
         Some((bags, crop))
     }
 
-    /// Combine: drive, cut ripe wheat into the tank, and pour into a trailer
-    /// parked under the open auger.
+    /// Combine: drive, header and auger keys, cut the header's crop into the
+    /// tank, and pour into a trailer parked under the open auger. Returns the
+    /// prompt for the driver.
     fn tick_combine(
         &mut self,
         controls: Option<(&StepContext<'_>, &ControlBinds, f32)>,
         world: &BrickMap,
         fields: &mut FieldMap,
         dt: f32,
-    ) {
-        let Some(mut c) = self.combine.take() else {
-            return;
+    ) -> Option<String> {
+        let mut c = self.combine.take()?;
+        if let Some((step, binds, _)) = controls.filter(|_| c.occupied)
+            && step.input.key_pressed(binds.key(BindAction::Hitch))
+        {
+            let note = self.hitch_header(&mut c, world);
+            self.notice(note);
+        }
+        if let Some(note) = c.tick(controls, world, dt) {
+            self.notice(note);
+        }
+        c.h.harvest(|prev, cur, yaw, room, crops| {
+            let report = fields.harvest_bar(prev, cur, yaw, room, crops);
+            report.crop.map(|crop| (crop, report.liters))
+        });
+        let produce = match c.h.tank_crop() {
+            Some(voxel_field::CropKind::Sunflower) => Produce::Sunflower,
+            _ => Produce::Wheat,
         };
-        c.tick(controls, world, dt);
-        c.h.harvest(|prev, cur, yaw, room| fields.harvest_bar(prev, cur, yaw, room).1);
+        let mut blocked = false;
         if let Some(trailer) = self
             .farm_unit(ImplementKind::GrassTrailer)
             .map(|t| t.state.clone())
         {
-            // Room is zero for grass or bags aboard, so nothing mixes.
-            let room = self.trailer_room(Produce::Wheat);
+            // Room is zero for another produce or bags aboard, so nothing mixes.
+            let room = self.trailer_room(produce);
+            blocked = c.h.dumping && c.h.spout_over(&trailer) && room <= 0.0;
             let moved = c.h.unload(&trailer, room, dt);
             if moved > 0.0 {
-                let taken = self.load_trailer(Produce::Wheat, moved);
+                let taken = self.load_trailer(produce, moved);
                 c.h.tank_l += moved - taken;
             }
         }
+        let prompt = controls
+            .filter(|_| c.occupied)
+            .and_then(|(_, binds, _)| self.combine_prompt(&c, binds, blocked));
         self.combine = Some(c);
+        prompt
     }
 
     pub(crate) fn notice(&mut self, text: impl Into<String>) {
@@ -1075,8 +1090,7 @@ impl Machinery {
         }
         gauge(Gauge::ActiveImplements, working);
         self.transfer_to_trailer(dt);
-        self.tick_combine(controls, world, fields, dt);
-        prompt
+        self.tick_combine(controls, world, fields, dt).or(prompt)
     }
 
     fn detach_target(&self) -> Option<usize> {

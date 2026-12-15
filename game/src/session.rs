@@ -89,6 +89,8 @@ struct PlaySnapshot {
     field: Option<crate::field_hud::FieldHud>,
     /// The harvester and its beacon phase.
     combine: Option<(voxel_vehicle::Harvester, f32)>,
+    /// Headers standing in the world.
+    headers: Vec<voxel_vehicle::DetachedHeader>,
     /// Set while driving the harvester.
     combine_hud: Option<crate::combine::CombineHud>,
     /// Grandpa's feet, facing and pose.
@@ -761,7 +763,10 @@ impl Simulation for BootSim {
                             .story
                             .leases
                             .is_leased(voxel_economy::Equipment::Harvester);
-                    play.machinery.sync_harvester(has_harvester, &play.world);
+                    let headers =
+                        crate::shop::farm_headers(&play.shop.inventory, &play.story.leases);
+                    play.machinery
+                        .sync_harvester(has_harvester, &headers, &play.world);
                     play.story.tick(
                         &mut play.machinery,
                         &play.fields,
@@ -974,6 +979,7 @@ impl Simulation for BootSim {
                         .combine
                         .as_ref()
                         .map(|c| (c.h.clone(), c.beacon_phase())),
+                    headers: play.machinery.headers.iter().map(|w| w.header).collect(),
                     combine_hud: play
                         .machinery
                         .driven_combine()
@@ -1146,9 +1152,11 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 if let Some((a, _)) = prev.as_ref().and_then(|p| p.combine.as_ref()) {
                     h.state = lerp_state(&a.state, &h.state, alpha);
                     h.auger = a.auger + (h.auger - a.auger) * alpha;
+                    h.lower = a.lower + (h.lower - a.lower) * alpha;
                 }
                 instances.extend(self.walkable.harvester_instances(&h, *beacon));
             }
+            instances.extend(self.walkable.detached_header_instances(&play.headers));
             let (npc_feet, npc_yaw, npc_pose) = play.npc;
             self.walkable
                 .set_npc(frame.target.device, 2, npc_feet, npc_yaw, npc_pose);
@@ -1636,6 +1644,7 @@ mod tests {
             field: None,
             combine: None,
             combine_hud: None,
+            headers: Vec::new(),
             npc: ([0.0; 3], 0.0, CharacterBody::new(2).pose()),
             farm_panel: None,
             compass: Vec::new(),
