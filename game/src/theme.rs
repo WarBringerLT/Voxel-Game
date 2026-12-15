@@ -1,0 +1,522 @@
+//! Shared UI look: palette, spacing, panels, buttons, progress bars and
+//! icons. Everything is drawn in code on [`UiDraw`]; there are no art assets.
+
+use crate::ui_draw::UiDraw;
+
+pub type Color = [f32; 4];
+/// `(x, y, width, height)` in screen pixels.
+pub type Rect = (f32, f32, f32, f32);
+
+/// sRGB bytes to the linear values the sRGB surface expects (close to
+/// gamma 2.2, but usable in constants).
+pub const fn rgb(r: u8, g: u8, b: u8, a: f32) -> Color {
+    const fn lin(v: u8) -> f32 {
+        let c = v as f32 / 255.0;
+        c * c * (0.78 + 0.22 * c)
+    }
+    [lin(r), lin(g), lin(b), a]
+}
+
+pub const INK: Color = rgb(244, 241, 232, 1.0);
+pub const MUTED: Color = rgb(170, 180, 178, 1.0);
+pub const GOLD: Color = rgb(255, 205, 92, 1.0);
+pub const GOOD: Color = rgb(110, 214, 122, 1.0);
+pub const WARN: Color = rgb(255, 170, 56, 1.0);
+pub const BAD: Color = rgb(240, 92, 76, 1.0);
+pub const INFO: Color = rgb(96, 180, 240, 1.0);
+pub const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
+const DARK: Color = rgb(22, 26, 28, 1.0);
+const BORDER: Color = rgb(150, 132, 88, 0.85);
+const PANEL_TOP: Color = rgb(48, 62, 66, 0.97);
+const PANEL_BOTTOM: Color = rgb(24, 31, 36, 0.98);
+const CARD_TOP: Color = rgb(36, 48, 52, 0.86);
+const CARD_BOTTOM: Color = rgb(16, 22, 26, 0.88);
+pub const WELL: Color = rgb(8, 12, 14, 0.75);
+
+/// Inner padding and corner radius at scale 1.
+pub const PAD: f32 = 14.0;
+pub const RADIUS: f32 = 12.0;
+
+/// HUD scale for a window.
+pub fn scale(screen: (u32, u32)) -> f32 {
+    (screen.1 as f32 / 1080.0).clamp(0.6, 2.0)
+}
+
+/// `color` with its alpha multiplied by `a`.
+pub fn fade(color: Color, a: f32) -> Color {
+    [color[0], color[1], color[2], color[3] * a.clamp(0.0, 1.0)]
+}
+
+/// Darkens the whole screen behind a dialog.
+pub fn scrim(ui: &mut UiDraw, screen: (u32, u32), alpha: f32) {
+    ui.rect(
+        0.0,
+        0.0,
+        screen.0 as f32,
+        screen.1 as f32,
+        [0.0, 0.004, 0.006, alpha],
+    );
+}
+
+fn shadow(ui: &mut UiDraw, (x, y, w, h): Rect, radius: f32, k: f32) {
+    for i in 1..=3 {
+        let g = i as f32 * 3.0 * k;
+        ui.rounded_rect(
+            x - g,
+            y - g + 5.0 * k,
+            w + g * 2.0,
+            h + g * 2.0,
+            radius + g,
+            [0.0, 0.0, 0.0, 0.11],
+        );
+    }
+}
+
+fn surface(ui: &mut UiDraw, r: Rect, k: f32, top: Color, bottom: Color, border: Color) {
+    let (x, y, w, h) = r;
+    let radius = RADIUS * k;
+    shadow(ui, r, radius, k);
+    ui.rounded_rect(x, y, w, h, radius, border);
+    let b = (1.5 * k).max(1.0);
+    ui.rounded_gradient(
+        (x + b, y + b, w - b * 2.0, h - b * 2.0),
+        radius - b,
+        top,
+        bottom,
+    );
+    ui.rect(
+        x + radius,
+        y + b,
+        w - radius * 2.0,
+        1.0,
+        [1.0, 1.0, 1.0, 0.09],
+    );
+}
+
+/// Window / dialog panel.
+pub fn panel(ui: &mut UiDraw, r: Rect, k: f32) {
+    surface(ui, r, k, PANEL_TOP, PANEL_BOTTOM, BORDER);
+}
+
+/// Translucent in-play HUD card.
+pub fn card(ui: &mut UiDraw, r: Rect, k: f32) {
+    surface(ui, r, k, CARD_TOP, CARD_BOTTOM, fade(BORDER, 0.6));
+}
+
+/// Gold accent bar along the top of a panel or card.
+pub fn accent(ui: &mut UiDraw, (x, y, w, _): Rect, k: f32, color: Color) {
+    let inset = RADIUS * k;
+    ui.rounded_rect(x + inset, y, w - inset * 2.0, 4.0 * k, 2.0 * k, color);
+}
+
+/// Accent bar, icon, title and divider at the top of a panel. The header
+/// is `height` pixels tall.
+pub fn header(ui: &mut UiDraw, r: Rect, k: f32, height: f32, mark: Icon, title: &str) {
+    let (x, y, w, _) = r;
+    accent(ui, r, k, GOLD);
+    let cy = y + height * 0.5 + 2.0 * k;
+    let pad = PAD * k;
+    let mark_size = (height * 0.56).min(34.0 * k.max(1.0));
+    icon(ui, mark, [x + pad + mark_size * 0.5, cy], mark_size);
+    let tx = x + pad * 2.0 + mark_size;
+    let size = height * 0.44;
+    let title = fit(ui, true, size, title, x + w - pad - tx);
+    text_left(ui, true, size, tx, cy, &title, GOLD);
+    ui.rect(x + pad, y + height, w - pad * 2.0, 1.0, fade(BORDER, 0.6));
+}
+
+/// Text with its capitals centred on `cy`.
+pub fn text_left(
+    ui: &mut UiDraw,
+    bold: bool,
+    size: f32,
+    x: f32,
+    cy: f32,
+    text: &str,
+    color: Color,
+) {
+    ui.text(bold, size, x, cy - size * 0.64, text, color);
+}
+
+/// Text centred on `(cx, cy)`.
+pub fn text_center(
+    ui: &mut UiDraw,
+    bold: bool,
+    size: f32,
+    [cx, cy]: [f32; 2],
+    text: &str,
+    color: Color,
+) {
+    let w = ui.text_width(bold, size, text);
+    text_left(ui, bold, size, cx - w * 0.5, cy, text, color);
+}
+
+/// Text ending at `right`, centred on `cy`.
+pub fn text_right(
+    ui: &mut UiDraw,
+    bold: bool,
+    size: f32,
+    right: f32,
+    cy: f32,
+    text: &str,
+    color: Color,
+) {
+    let w = ui.text_width(bold, size, text);
+    text_left(ui, bold, size, right - w, cy, text, color);
+}
+
+/// `text`, cut with an ellipsis when wider than `max`.
+pub fn fit(ui: &mut UiDraw, bold: bool, size: f32, text: &str, max: f32) -> String {
+    if ui.text_width(bold, size, text) <= max {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    while out.pop().is_some() {
+        let cut = format!("{}…", out.trim_end());
+        if ui.text_width(bold, size, &cut) <= max {
+            return cut;
+        }
+    }
+    String::new()
+}
+
+/// Greedy word wrap to `max` pixels.
+pub fn wrap(ui: &mut UiDraw, bold: bool, size: f32, text: &str, max: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let joined = match lines.last() {
+            Some(last) => format!("{last} {word}"),
+            None => word.to_string(),
+        };
+        match lines.last_mut() {
+            Some(last) if ui.text_width(bold, size, &joined) <= max => *last = joined,
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct State {
+    pub selected: bool,
+    pub hover: bool,
+    pub pressed: bool,
+}
+
+impl State {
+    pub fn active(self) -> bool {
+        self.selected || self.hover
+    }
+
+    pub fn down(self) -> bool {
+        self.pressed && self.active()
+    }
+
+    /// Label colour on a button or row in this state.
+    pub fn ink(self) -> Color {
+        if self.down() {
+            WHITE
+        } else if self.active() {
+            GOLD
+        } else {
+            INK
+        }
+    }
+}
+
+/// List row background; only draws when hovered or selected.
+pub fn row(ui: &mut UiDraw, (x, y, w, h): Rect, k: f32, state: State) {
+    if !state.active() {
+        return;
+    }
+    let radius = (7.0 * k).min(h * 0.4);
+    let fill = if state.down() {
+        rgb(120, 92, 36, 0.75)
+    } else {
+        rgb(92, 116, 110, 0.55)
+    };
+    ui.rounded_rect(x, y, w, h, radius, fill);
+    ui.rounded_rect(
+        x + 2.0,
+        y + h * 0.18,
+        (3.0 * k).max(2.0),
+        h * 0.64,
+        1.5,
+        GOLD,
+    );
+}
+
+/// Raised button with hover, selected and pressed looks. The label is
+/// centred; an icon sits at the left.
+pub fn button(
+    ui: &mut UiDraw,
+    r: Rect,
+    k: f32,
+    mark: Option<Icon>,
+    label: &str,
+    size: f32,
+    state: State,
+) {
+    let (x, y, w, h) = r;
+    let radius = (10.0 * k).min(h * 0.4);
+    let sink = if state.down() { 1.5 } else { 0.0 };
+    ui.rounded_rect(x, y + 3.0, w, h, radius, [0.0, 0.0, 0.0, 0.35]);
+    let border = if state.active() {
+        GOLD
+    } else {
+        fade(BORDER, 0.55)
+    };
+    ui.rounded_rect(x, y + sink, w, h, radius, border);
+    let (top, bottom) = if state.down() {
+        (rgb(104, 80, 32, 1.0), rgb(134, 104, 42, 1.0))
+    } else if state.active() {
+        (rgb(84, 112, 104, 1.0), rgb(44, 66, 66, 1.0))
+    } else {
+        (rgb(62, 76, 80, 1.0), rgb(36, 46, 52, 1.0))
+    };
+    let b = if state.active() { 2.0 } else { 1.0 };
+    ui.rounded_gradient(
+        (x + b, y + b + sink, w - b * 2.0, h - b * 2.0),
+        radius - b,
+        top,
+        bottom,
+    );
+    let cy = y + h * 0.5 + sink;
+    let mut room = w - PAD;
+    if let Some(mark) = mark {
+        let s = (h * 0.62).min(size * 1.35);
+        icon(ui, mark, [x + h * 0.55, cy], s);
+        room = w - h * 2.2;
+    }
+    let label = fit(ui, true, size, label, room);
+    text_center(ui, true, size, [x + w * 0.5, cy], &label, state.ink());
+}
+
+/// Rounded progress bar. `time` runs a soft shine along the filled part.
+pub fn progress(ui: &mut UiDraw, r: Rect, frac: f32, color: Color, time: Option<f32>) {
+    let (x, y, w, h) = r;
+    let radius = h * 0.5;
+    ui.rounded_rect(x, y, w, h, radius, WELL);
+    let fill = w * frac.clamp(0.0, 1.0);
+    if fill < 1.0 {
+        return;
+    }
+    let fill = fill.max(h.min(w));
+    let dark = [color[0] * 0.55, color[1] * 0.55, color[2] * 0.55, color[3]];
+    ui.rounded_gradient((x, y, fill, h), radius, color, dark);
+    ui.rect(
+        x + radius,
+        y + h * 0.18,
+        fill - radius * 2.0,
+        (h * 0.16).max(1.0),
+        [1.0, 1.0, 1.0, 0.22],
+    );
+    if let Some(time) = time {
+        let band = h * 2.5;
+        let at = x + (time * 0.45).fract() * (fill + band) - band;
+        let from = at.max(x + radius);
+        let to = (at + band).min(x + fill - radius);
+        if to > from {
+            ui.rect(from, y, to - from, h, [1.0, 1.0, 1.0, 0.14]);
+        }
+    }
+}
+
+/// Code-drawn colour icons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Coin,
+    Wheat,
+    Tractor,
+    Harvester,
+    Implement,
+    SeedBag,
+    FertilizerBag,
+    Check,
+    Lock,
+    Flag,
+    Clock,
+    Gear,
+    Home,
+    Play,
+    Plus,
+    Disk,
+    People,
+    Power,
+    Cart,
+    Warning,
+    Info,
+    Map,
+}
+
+/// Draws `which` inside a `size` square centred on `c`.
+pub fn icon(ui: &mut UiDraw, which: Icon, c: [f32; 2], size: f32) {
+    let u = size / 24.0;
+    let p = |x: f32, y: f32| [c[0] + x * u, c[1] + y * u];
+    let tau = std::f32::consts::TAU;
+    let pi = std::f32::consts::PI;
+    let disc = |ui: &mut UiDraw, x: f32, y: f32, r: f32, col: Color| {
+        ui.arc(p(x, y), 0.0, r * u, 0.0, tau, 18, col);
+    };
+    let block = |ui: &mut UiDraw, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color| {
+        let at = p(x, y);
+        ui.rounded_rect(at[0], at[1], w * u, h * u, r * u, col);
+    };
+    let stroke = |ui: &mut UiDraw, a: [f32; 2], b: [f32; 2], w: f32, col: Color| {
+        ui.line(p(a[0], a[1]), p(b[0], b[1]), w * u, col);
+    };
+    let tri = |ui: &mut UiDraw, a: [f32; 2], b: [f32; 2], d: [f32; 2], col: Color| {
+        ui.tri(p(a[0], a[1]), p(b[0], b[1]), p(d[0], d[1]), col);
+    };
+    let red = rgb(214, 66, 48, 1.0);
+    let green = rgb(92, 178, 74, 1.0);
+    let tan = rgb(206, 164, 104, 1.0);
+    let steel = rgb(176, 188, 196, 1.0);
+    let glass = rgb(150, 214, 240, 1.0);
+    let wheel = |ui: &mut UiDraw, x: f32, y: f32, r: f32| {
+        disc(ui, x, y, r, DARK);
+        disc(ui, x, y, r * 0.55, GOLD);
+        disc(ui, x, y, r * 0.2, DARK);
+    };
+    match which {
+        Icon::Coin => {
+            disc(ui, 0.0, 0.0, 11.0, rgb(188, 126, 26, 1.0));
+            disc(ui, 0.0, -0.5, 9.5, GOLD);
+            ui.arc(p(0.0, -0.5), 6.8 * u, 7.8 * u, 0.0, tau, 18, tan);
+            text_center(ui, true, 13.0 * u, p(0.0, -0.3), "£", rgb(122, 76, 8, 1.0));
+        }
+        Icon::Wheat => {
+            stroke(ui, [0.0, 11.0], [0.0, -6.0], 1.8, tan);
+            stroke(ui, [0.0, 9.0], [-7.0, 2.0], 2.2, green);
+            for y in [-5.0, -0.5, 4.0] {
+                stroke(ui, [0.0, y + 1.0], [-4.5, y - 3.0], 3.4, GOLD);
+                stroke(ui, [0.0, y + 1.0], [4.5, y - 3.0], 3.4, GOLD);
+            }
+            stroke(ui, [0.0, -5.0], [0.0, -11.0], 3.4, GOLD);
+        }
+        Icon::Tractor => {
+            block(ui, -4.0, -10.0, 9.0, 10.0, 1.5, red);
+            block(ui, -2.5, -8.5, 6.0, 5.0, 0.5, glass);
+            block(ui, -9.0, -2.0, 19.0, 7.0, 2.0, red);
+            block(ui, 7.0, -9.0, 2.0, 7.0, 0.5, steel);
+            wheel(ui, -5.0, 4.0, 7.0);
+            wheel(ui, 7.5, 6.0, 4.5);
+        }
+        Icon::Harvester => {
+            block(ui, -6.0, -8.0, 16.0, 12.0, 2.5, green);
+            block(ui, -3.0, -6.0, 6.0, 5.0, 0.5, glass);
+            block(ui, -12.0, 2.0, 7.0, 6.0, 1.0, GOLD);
+            stroke(ui, [-12.0, 8.0], [-5.0, 2.0], 1.4, DARK);
+            wheel(ui, -1.0, 5.0, 5.0);
+            wheel(ui, 8.0, 6.0, 4.0);
+        }
+        Icon::Implement => {
+            stroke(ui, [-10.0, -8.0], [3.0, -1.0], 2.4, steel);
+            block(ui, -9.0, -2.0, 19.0, 4.0, 1.0, red);
+            for x in [-7.0, -1.0, 5.0] {
+                tri(ui, [x, 1.0], [x + 5.0, 1.0], [x + 1.0, 11.0], steel);
+            }
+        }
+        Icon::SeedBag | Icon::FertilizerBag => {
+            let body = if which == Icon::SeedBag { tan } else { INFO };
+            block(ui, -8.0, -6.0, 16.0, 17.0, 4.0, body);
+            tri(ui, [-6.0, -11.0], [0.0, -5.0], [-6.0, -5.0], body);
+            tri(ui, [6.0, -11.0], [6.0, -5.0], [0.0, -5.0], body);
+            block(ui, -6.0, -6.5, 12.0, 2.0, 0.5, DARK);
+            disc(ui, 0.0, 3.0, 4.6, INK);
+            if which == Icon::SeedBag {
+                tri(ui, [-3.0, 4.0], [3.0, 0.0], [1.0, 5.0], green);
+                stroke(ui, [-2.0, 6.0], [1.0, 3.0], 1.2, green);
+            } else {
+                for (x, y) in [(-1.8, 2.0), (1.8, 2.5), (0.0, 5.0)] {
+                    disc(ui, x, y, 1.3, green);
+                }
+            }
+        }
+        Icon::Check => {
+            disc(ui, 0.0, 0.0, 10.0, green);
+            stroke(ui, [-5.0, 0.0], [-1.0, 4.0], 2.8, WHITE);
+            stroke(ui, [-1.6, 3.8], [5.5, -3.5], 2.8, WHITE);
+        }
+        Icon::Lock => {
+            ui.arc(p(0.0, -3.0), 4.0 * u, 6.5 * u, pi, tau, 12, steel);
+            block(ui, -8.0, -3.0, 16.0, 13.0, 3.0, rgb(132, 142, 150, 1.0));
+            disc(ui, 0.0, 2.0, 2.2, DARK);
+            block(ui, -1.0, 2.0, 2.0, 4.5, 0.5, DARK);
+        }
+        Icon::Flag => {
+            stroke(ui, [-7.0, -10.0], [-7.0, 11.0], 2.2, steel);
+            tri(ui, [-6.0, -10.0], [10.0, -5.0], [-6.0, 1.0], GOLD);
+            disc(ui, -7.0, -10.5, 1.8, red);
+        }
+        Icon::Clock => {
+            disc(ui, 0.0, 0.0, 11.0, INFO);
+            disc(ui, 0.0, 0.0, 8.5, INK);
+            stroke(ui, [0.0, 0.5], [0.0, -6.0], 2.0, DARK);
+            stroke(ui, [0.0, 0.0], [4.5, 2.0], 2.0, DARK);
+        }
+        Icon::Gear => {
+            for i in 0..8 {
+                let (s, co) = (i as f32 / 8.0 * tau).sin_cos();
+                stroke(ui, [0.0, 0.0], [co * 11.0, s * 11.0], 4.0, steel);
+            }
+            disc(ui, 0.0, 0.0, 7.5, steel);
+            disc(ui, 0.0, 0.0, 3.2, DARK);
+        }
+        Icon::Home => {
+            block(ui, -7.0, -1.0, 14.0, 11.0, 1.0, tan);
+            tri(ui, [-11.0, 0.0], [0.0, -10.0], [11.0, 0.0], red);
+            block(ui, -2.5, 3.0, 5.0, 7.0, 1.0, DARK);
+        }
+        Icon::Play => {
+            disc(ui, 0.0, 0.0, 11.0, green);
+            tri(ui, [-3.5, -6.0], [6.5, 0.0], [-3.5, 6.0], WHITE);
+        }
+        Icon::Plus => {
+            disc(ui, 0.0, 0.0, 11.0, GOLD);
+            block(ui, -6.0, -1.8, 12.0, 3.6, 1.0, DARK);
+            block(ui, -1.8, -6.0, 3.6, 12.0, 1.0, DARK);
+        }
+        Icon::Disk => {
+            block(ui, -10.0, -10.0, 20.0, 20.0, 3.0, INFO);
+            block(ui, -5.0, -10.0, 10.0, 7.0, 1.0, DARK);
+            block(ui, -6.5, 1.0, 13.0, 9.0, 1.0, INK);
+        }
+        Icon::People => {
+            disc(ui, 5.0, -4.0, 4.0, INFO);
+            block(ui, 0.0, 1.0, 11.0, 8.0, 4.0, INFO);
+            disc(ui, -4.0, -3.0, 4.8, GOLD);
+            block(ui, -11.0, 2.0, 14.0, 9.0, 4.5, GOLD);
+        }
+        Icon::Power => {
+            ui.arc(p(0.0, 1.0), 6.5 * u, 9.5 * u, -1.0, pi + 1.0, 20, red);
+            block(ui, -1.6, -11.0, 3.2, 11.0, 1.0, red);
+        }
+        Icon::Cart => {
+            stroke(ui, [-11.0, -8.0], [-7.0, -7.0], 2.0, steel);
+            tri(ui, [-8.0, -6.0], [11.0, -6.0], [7.0, 4.0], GOLD);
+            tri(ui, [-8.0, -6.0], [7.0, 4.0], [-5.0, 4.0], GOLD);
+            disc(ui, -4.0, 8.0, 2.6, steel);
+            disc(ui, 6.0, 8.0, 2.6, steel);
+        }
+        Icon::Warning => {
+            tri(ui, [0.0, -11.0], [11.0, 9.0], [-11.0, 9.0], WARN);
+            block(ui, -1.4, -4.0, 2.8, 7.5, 1.0, DARK);
+            disc(ui, 0.0, 6.0, 1.6, DARK);
+        }
+        Icon::Info => {
+            disc(ui, 0.0, 0.0, 10.5, INFO);
+            disc(ui, 0.0, -5.0, 1.8, WHITE);
+            block(ui, -1.5, -1.5, 3.0, 8.0, 1.0, WHITE);
+        }
+        Icon::Map => {
+            tri(ui, [-11.0, -8.0], [-4.0, -10.0], [-4.0, 9.0], tan);
+            tri(ui, [-11.0, -8.0], [-4.0, 9.0], [-11.0, 11.0], tan);
+            tri(ui, [-4.0, -10.0], [4.0, -7.0], [4.0, 11.0], green);
+            tri(ui, [-4.0, -10.0], [4.0, 11.0], [-4.0, 9.0], green);
+            tri(ui, [4.0, -7.0], [11.0, -10.0], [11.0, 8.0], tan);
+            tri(ui, [4.0, -7.0], [11.0, 8.0], [4.0, 11.0], tan);
+            disc(ui, 1.0, -2.0, 3.0, red);
+        }
+    }
+}

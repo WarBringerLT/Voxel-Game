@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use voxel_bricks::BrickMap;
 use voxel_field::FieldMap;
 use voxel_march::{BrickStreamer, BrickUploadBatch, UPLOAD_CHUNK_BRICKS, batch_brick_positions};
-use voxel_perf_hud::{TextBlock, TextLine};
 use voxel_player::PlayerController;
 use voxel_walkable_map::{
     BuildStage, MapRegion, OverviewImage, SpawnPose, WalkableMap, build_walkable_map_region,
@@ -18,6 +17,8 @@ use voxel_walkable_map::{
 use crate::map_ui::MapData;
 
 use crate::menu::MenuAction;
+use crate::theme::{self, Icon};
+use crate::ui_draw::UiDraw;
 
 /// GPU window kept around the camera. The 30% larger farm is more bricks
 /// than this window, so play streams the nearest ~2.6 M bricks (~1.6 GB
@@ -429,67 +430,79 @@ impl LoadingSnapshot {
         (before + here).clamp(0.0, 1.0)
     }
 
-    /// Panel for a `width × height` target (font scale fits the window).
-    pub fn text_block(&self, width: u32, height: u32) -> TextBlock {
-        const SPIN: [&str; 4] = ["|", "/", "-", "\\"];
-        let gold = [0.98, 0.86, 0.35, 1.0];
-        let done = [0.62, 0.78, 0.48, 1.0];
-        let todo = [0.50, 0.52, 0.46, 1.0];
+    /// Loading panel over the current background.
+    pub fn draw(&self, ui: &mut UiDraw, width: u32, height: u32) {
+        const W: f32 = 560.0;
+        const H: f32 = 500.0;
+        const LINE: f32 = 28.0;
+        let (sw, sh) = (width as f32, height as f32);
+        let k = (sh / 900.0)
+            .clamp(0.8, 2.0)
+            .min((sw - 32.0) / W)
+            .min((sh - 24.0) / H);
+        let (w, h) = (W * k, H * k);
+        let (x, y) = ((sw - w) * 0.5, (sh - h) * 0.5);
+        let pad = 28.0 * k;
+        theme::scrim(ui, (width, height), 0.35);
+        theme::panel(ui, (x, y, w, h), k);
         let title = if self.new_game {
-            "NEW FARM"
+            "Voxel-Game · New farm"
         } else {
-            "CONTINUE"
+            "Voxel-Game · Continue"
         };
+        theme::header(ui, (x, y, w, h), k, 62.0 * k, Icon::Wheat, title);
+        let time = self.ticks as f32 / 60.0;
         let overall = self.overall();
-        let filled = ((overall * 28.0).round() as usize).min(28);
-        let spin = SPIN[(self.ticks / 6) as usize % 4];
-        let mut lines = vec![
-            TextLine::new(format!("VOXEL-GAME  {title}"), [0.98, 0.90, 0.55, 1.0]),
-            TextLine::new("", todo),
-            TextLine::new(
-                format!(
-                    "[{}{}] {:>3}%",
-                    "#".repeat(filled),
-                    ".".repeat(28 - filled),
-                    (overall * 100.0) as u32
-                ),
-                gold,
-            ),
-            TextLine::new("", todo),
-        ];
+        let bar = (x + pad, y + 80.0 * k, w - pad * 2.0 - 58.0 * k, 16.0 * k);
+        theme::progress(ui, bar, overall, theme::GOOD, Some(time));
+        let pct = format!("{}%", (overall * 100.0) as u32);
+        theme::text_right(
+            ui,
+            true,
+            18.0 * k,
+            x + w - pad,
+            y + 88.0 * k,
+            &pct,
+            theme::GOLD,
+        );
+        let mut cy = y + 122.0 * k;
         for (i, label) in STEPS.iter().enumerate() {
             let label = if i == 0 && self.new_game {
                 "Creating a new farm"
             } else {
                 label
             };
-            let line = if i < self.step {
-                TextLine::new(format!("  [x] {label}"), done)
+            let mark = [x + pad + 10.0 * k, cy];
+            let color = if i < self.step {
+                theme::icon(ui, Icon::Check, mark, 20.0 * k);
+                theme::MUTED
             } else if i == self.step {
-                TextLine::new(format!("  [{spin}] {label}..."), gold)
+                let row = (x + pad - 8.0 * k, cy - 13.0 * k, w - pad * 2.0 + 16.0 * k);
+                let state = theme::State {
+                    selected: true,
+                    ..Default::default()
+                };
+                theme::row(ui, (row.0, row.1, row.2, 26.0 * k), k, state);
+                let a = time * 6.0;
+                ui.arc(mark, 5.0 * k, 8.0 * k, a, a + 4.4, 16, theme::GOLD);
+                theme::GOLD
             } else {
-                TextLine::new(format!("  [ ] {label}"), todo)
+                let tau = std::f32::consts::TAU;
+                ui.arc(mark, 0.0, 3.5 * k, 0.0, tau, 12, theme::WELL);
+                theme::fade(theme::MUTED, 0.6)
             };
-            lines.push(line);
+            let tx = x + pad + 28.0 * k;
+            theme::text_left(ui, i == self.step, 16.0 * k, tx, cy, label, color);
+            cy += LINE * k;
         }
-        lines.push(TextLine::new("", todo));
-        lines.push(TextLine::new(
+        theme::text_center(
+            ui,
+            false,
+            14.0 * k,
+            [x + w * 0.5, y + h - 24.0 * k],
             "Tip: wheat and long grass are walk-through",
-            todo,
-        ));
-        TextBlock {
-            lines,
-            // ~50 columns × 6 px glyphs, ~16 rows × 10 px.
-            scale: (width.saturating_sub(80) / 300)
-                .min(height.saturating_sub(60) / 170)
-                .clamp(1, 4),
-            pad: 28,
-            origin: (0, 0),
-            centered: true,
-            panel_bg: Some([0.05, 0.07, 0.04, 0.86]),
-            glyph_mul: 1.0,
-            panel_border: None,
-        }
+            theme::MUTED,
+        );
     }
 }
 
@@ -511,8 +524,6 @@ mod tests {
                 let o = snap.overall();
                 assert!(o >= last, "step {step} f {f}: {o} < {last}");
                 last = o;
-                assert!(!snap.text_block(1920, 1080).lines.is_empty());
-                assert_eq!(snap.text_block(960, 540).scale, 2);
             }
         }
         assert!(last > 0.95);

@@ -283,7 +283,10 @@ pub fn is_back(category: SettingsCategory, row: usize) -> bool {
 
 pub fn settings_box(surface: (u32, u32)) -> (f32, f32, f32, f32) {
     let w = (surface.0 as f32 * 0.62).clamp(560.0, 860.0);
-    let h = (surface.1 as f32 * 0.78).clamp(460.0, 760.0);
+    // Tall enough for every video row where the window allows it.
+    let h = (surface.1 as f32 * 0.78)
+        .clamp(460.0, 760.0)
+        .max((surface.1 as f32 - 16.0).min(540.0));
     let x = (surface.0 as f32 - w) * 0.5;
     let y = (surface.1 as f32 - h) * 0.5;
     (x, y, w, h)

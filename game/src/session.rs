@@ -68,7 +68,7 @@ struct PlaySnapshot {
     extra_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
     implements: Vec<voxel_vehicle::ImplementState>,
     implement_hud: Option<crate::machinery::ImplementHud>,
-    notice: Option<String>,
+    notice: Option<(String, f32)>,
     /// The player's character (CHARACTERS.md P3): the first-person body.
     character: CharacterBody,
     /// Where the player's feet are (world space) — the body's anchor.
@@ -83,7 +83,6 @@ struct PlaySnapshot {
     /// Seconds in play (map pulse).
     time: f32,
     nickname: String,
-    money: String,
     money_pence: i64,
     shop: crate::shop::ShopUi,
     story: crate::story::StoryHud,
@@ -97,6 +96,8 @@ struct PlaySnapshot {
     /// Set while the Farm panel is open.
     farm_panel: Option<([voxel_quest::FieldStatus; 2], [crate::story::FieldCrop; 2])>,
     compass: Vec<crate::field_hud::CompassMark>,
+    /// The quest log is open.
+    quest_menu: bool,
     /// Game clock this tick (lighting + HUD date / time).
     clock: voxel_time::GameClock,
     /// Weather this tick (light rig, sky, surfaces, precipitation, HUD).
@@ -154,6 +155,7 @@ struct WalkablePlay {
     story: crate::story::Story,
     grandpa: crate::farm::Grandpa,
     farm_panel: bool,
+    quest_menu: bool,
     /// Days until wheat is ripe, re-read about once a second on the porch.
     ripe_wait: Option<f32>,
     ripe_scan_timer: f32,
@@ -294,6 +296,7 @@ impl Simulation for BootSim {
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
                         grandpa,
                         farm_panel: false,
+                        quest_menu: false,
                         ripe_wait: None,
                         ripe_scan_timer: 0.0,
                         world: loaded.world,
@@ -506,6 +509,22 @@ impl Simulation for BootSim {
                     && step.input.key_pressed(binds.key(BindAction::FarmPanel))
                 {
                     play.farm_panel = !play.farm_panel;
+                    play.quest_menu = false;
+                }
+                // Quest log: opens over play; its key or Esc closes it.
+                let mut quest_consumed_esc = false;
+                if play.map_view.open || play.shop.open.is_some() || play.dev.open {
+                    play.quest_menu = false;
+                } else if !modal && !play.pause.open {
+                    if step.input.key_pressed(binds.key(BindAction::QuestLog)) {
+                        play.quest_menu = !play.quest_menu;
+                        play.farm_panel = false;
+                    } else if play.quest_menu
+                        && step.input.key_pressed(binds.key(BindAction::Pause))
+                    {
+                        play.quest_menu = false;
+                        quest_consumed_esc = true;
+                    }
                 }
                 handle_debug_toggles(
                     step,
@@ -528,6 +547,7 @@ impl Simulation for BootSim {
                     if !modal
                         && !map_consumed_esc
                         && !dev_consumed_esc
+                        && !quest_consumed_esc
                         && !play.dev.open
                         && play.shop.open.is_none()
                     {
@@ -966,7 +986,7 @@ impl Simulation for BootSim {
                     farm_panel: play
                         .farm_panel
                         .then_some((play.story.fields, play.story.crops)),
-                    notice: play.machinery.notice.as_ref().map(|n| n.0.clone()),
+                    notice: play.machinery.notice.clone(),
                     character: play.character.clone(),
                     player_feet: Vec3::from(feet),
                     camera_look: (pose.yaw, pose.pitch),
@@ -983,7 +1003,6 @@ impl Simulation for BootSim {
                     prompt: play.prompt.clone(),
                     time: play.time,
                     nickname: play.nickname.clone(),
-                    money: crate::profile::format_money(play.money_pence),
                     money_pence: play.money_pence,
                     shop: play.shop.clone(),
                     story: play.story.hud(),
@@ -1013,6 +1032,7 @@ impl Simulation for BootSim {
                             &implements,
                         )
                     },
+                    quest_menu: play.quest_menu,
                     clock: play.clock,
                     weather: play.weather.sample(&play.clock),
                     dev: play.dev.clone(),
@@ -1040,6 +1060,8 @@ struct BootRenderer {
     walkable: MarchOverlayRenderer,
     map: MapRenderer,
     ui: UiDraw,
+    /// Money, toast and quest bar animation.
+    fx: crate::ui_fx::UiFx,
     gpu_resident: Arc<AtomicU32>,
     settings: Arc<Mutex<GameSettings>>,
 }
@@ -1057,6 +1079,9 @@ impl Renderer<SessionSnapshot> for BootRenderer {
         if let Ok(settings) = self.settings.lock() {
             self.walkable.apply_settings(&settings);
         }
+        if !in_play {
+            self.fx.reset();
+        }
         let menu_snap = match frame.sim.current.as_ref() {
             SessionSnapshot::Menu(snap) => Some((**snap).clone()),
             SessionSnapshot::CharacterSelect(snap) => {
@@ -1065,8 +1090,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 return;
             }
             SessionSnapshot::Loading(snap) => {
-                let block = snap.text_block(frame.target.width, frame.target.height);
-                self.menu.draw_block_on_frame(frame, &block);
+                let snap = snap.clone();
+                self.menu.draw_loading_on_frame(frame, &snap);
                 let resident = self.walkable.poll_uploads(&frame.target);
                 self.gpu_resident.store(resident, Ordering::Relaxed);
                 return;
@@ -1181,6 +1206,21 @@ impl Renderer<SessionSnapshot> for BootRenderer {
             self.map
                 .ensure_uploaded(frame.target.device, frame.target.queue, &play.map_data);
             self.ui.begin();
+            // Effects hold still under the pause menu.
+            let fx_dt = if play.pause.open {
+                0.0
+            } else {
+                frame.dt.as_secs_f32()
+            };
+            self.fx.update(
+                fx_dt,
+                play.money_pence,
+                play.notice.as_ref(),
+                &play.shop.status,
+                &play.story.quest,
+            );
+            let quest_key =
+                crate::settings::key_label(play.settings.binds.key(BindAction::QuestLog));
             if play.map_view.open {
                 let t = play.map_view.transform(&play.map_data, screen);
                 self.map.draw(
@@ -1216,11 +1256,16 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 } else {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
                 }
-                if let Some(n) = &play.notice {
-                    crate::hud::draw_notice(&mut self.ui, screen, n);
-                }
-                crate::story::draw_quest_hud(&mut self.ui, screen, &play.story);
-                crate::hud::draw_identity(&mut self.ui, screen, &play.nickname, &play.money);
+                crate::story::draw_quest_hud(
+                    &mut self.ui,
+                    screen,
+                    &play.story,
+                    self.fx.quest_bar(),
+                    self.fx.time(),
+                    &quest_key,
+                );
+                let money = crate::profile::format_money(self.fx.money_shown());
+                crate::hud::draw_identity(&mut self.ui, screen, &play.nickname, &money);
                 let (time, date) = crate::clock::hud_lines(play.clock.date());
                 let clock_x = crate::hud::draw_clock(
                     &mut self.ui,
@@ -1248,22 +1293,41 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 if let Some(text) = play.prompt {
                     crate::hud::draw_prompt(&mut self.ui, screen, &text);
                 }
+                if let Some((fields, crops)) = &play.farm_panel {
+                    crate::farm::draw_farm_panel(&mut self.ui, screen, fields, crops);
+                }
+                if play.quest_menu {
+                    crate::story::draw_quest_menu(
+                        &mut self.ui,
+                        screen,
+                        &play.story.quest,
+                        self.fx.quest_bar(),
+                        self.fx.time(),
+                        &quest_key,
+                    );
+                }
                 if play.shop.open.is_some() {
                     crate::shop::draw_shop(
                         &mut self.ui,
                         screen,
                         &play.shop,
-                        play.money_pence,
+                        self.fx.money_shown(),
                         play.clock.date().month,
                     );
                 }
-                if let Some((fields, crops)) = &play.farm_panel {
-                    crate::farm::draw_farm_panel(&mut self.ui, screen, fields, crops);
-                }
                 dev_menu::draw_dev_menu(&mut self.ui, screen, &play.dev);
+                let board = play.shop.open.map(|_| crate::shop::board_box(screen));
+                self.fx.draw_floaters(&mut self.ui, screen, board);
                 if play.story.modal {
                     crate::story::draw_alpha_modal(&mut self.ui, screen, play.story.ok_hover);
                 }
+            }
+            if !play.pause.open && !play.story.modal {
+                let window_open = play.shop.open.is_some()
+                    || play.quest_menu
+                    || play.farm_panel.is_some()
+                    || play.dev.open;
+                self.fx.draw_toasts(&mut self.ui, screen, window_open);
             }
             if play.pause.open {
                 let settings_snap = play.pause.settings_open.then(|| {
@@ -1401,6 +1465,7 @@ pub fn run_boot(
                     shadow,
                 ),
                 ui: UiDraw::new(surface.device, surface.queue, surface.format),
+                fx: crate::ui_fx::UiFx::default(),
                 map: MapRenderer::new(surface.device, surface.format),
                 gpu_resident: Arc::clone(&gpu_resident_render),
                 settings: settings_for_render,
@@ -1557,7 +1622,6 @@ mod tests {
             prompt: None,
             time: 0.0,
             nickname: "Farmer".into(),
-            money: "£0.00".into(),
             money_pence: 0,
             shop: crate::shop::ShopUi {
                 inventory: crate::shop::Inventory::default(),
@@ -1575,6 +1639,7 @@ mod tests {
             npc: ([0.0; 3], 0.0, CharacterBody::new(2).pose()),
             farm_panel: None,
             compass: Vec::new(),
+            quest_menu: false,
             clock: voxel_time::GameClock::default(),
             weather: voxel_weather::WeatherSample::default(),
             dev: dev_menu::DevMenu::default(),

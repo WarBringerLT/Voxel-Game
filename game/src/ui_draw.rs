@@ -80,6 +80,8 @@ pub struct UiDraw {
     bg_h: u32,
     verts: Vec<Vertex>,
     image_verts: Vec<Vertex>,
+    /// Alpha multiplier for what is drawn next (fades).
+    opacity: f32,
 }
 
 impl UiDraw {
@@ -275,15 +277,31 @@ impl UiDraw {
             bg_h,
             verts: Vec::new(),
             image_verts: Vec::new(),
+            opacity: 1.0,
         }
     }
 
     pub fn begin(&mut self) {
         self.verts.clear();
         self.image_verts.clear();
+        self.opacity = 1.0;
+    }
+
+    /// Fades everything drawn until the next call (1 = opaque).
+    pub fn set_opacity(&mut self, opacity: f32) {
+        self.opacity = opacity.clamp(0.0, 1.0);
+    }
+
+    fn tint(&self, c: [f32; 4]) -> [f32; 4] {
+        [c[0], c[1], c[2], c[3] * self.opacity]
     }
 
     pub fn draw_menu_background(&mut self, width: u32, height: u32) {
+        self.draw_menu_background_tinted(width, height, 1.0);
+    }
+
+    /// The menu photo at `brightness` (1 = as is).
+    pub fn draw_menu_background_tinted(&mut self, width: u32, height: u32, brightness: f32) {
         let uv = cover_uv(
             self.bg_w as f32,
             self.bg_h as f32,
@@ -297,11 +315,12 @@ impl UiDraw {
             width as f32,
             height as f32,
             uv,
-            [1.0, 1.0, 1.0, 1.0],
+            [brightness, brightness, brightness, 1.0],
         );
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+        let color = self.tint(color);
         push_solid(&mut self.verts, x, y, w, h, color);
     }
 
@@ -315,7 +334,7 @@ impl UiDraw {
         self.rect(x + r, y, w - 2.0 * r, h, color);
         self.rect(x, y + r, r, h - 2.0 * r, color);
         self.rect(x + w - r, y + r, r, h - 2.0 * r, color);
-        let segs = 8;
+        let segs = (r as usize / 2).clamp(3, 8);
         let pi = std::f32::consts::PI;
         self.arc([x + r, y + r], 0.0, r, pi, pi * 1.5, segs, color);
         self.arc([x + w - r, y + r], 0.0, r, pi * 1.5, pi * 2.0, segs, color);
@@ -323,9 +342,54 @@ impl UiDraw {
         self.arc([x + r, y + h - r], 0.0, r, pi * 0.5, pi, segs, color);
     }
 
+    /// Rounded rectangle shaded from `top` to `bottom`.
+    pub fn rounded_gradient(
+        &mut self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radius: f32,
+        top: [f32; 4],
+        bottom: [f32; 4],
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let r = radius.max(0.0).min(w * 0.5).min(h * 0.5);
+        let segs = (r as usize / 2).clamp(2, 8);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let corners = [
+            ([x + r, y + r], 2.0),
+            ([x + w - r, y + r], 3.0),
+            ([x + w - r, y + h - r], 0.0),
+            ([x + r, y + h - r], 1.0),
+        ];
+        let mut edge = Vec::with_capacity(4 * (segs + 1));
+        for (c, turn) in corners {
+            for i in 0..=segs {
+                let a = (turn + i as f32 / segs as f32) * quarter;
+                edge.push([c[0] + a.cos() * r, c[1] + a.sin() * r]);
+            }
+        }
+        // Colour is linear in y, so interpolating across a fan is exact.
+        let (top, bottom) = (self.tint(top), self.tint(bottom));
+        let vertex = |p: [f32; 2]| {
+            let t = ((p[1] - y) / h).clamp(0.0, 1.0);
+            Vertex {
+                pos_uv: [p[0], p[1], -1.0, -1.0],
+                color: std::array::from_fn(|i| top[i] + (bottom[i] - top[i]) * t),
+            }
+        };
+        let centre = vertex([x + w * 0.5, y + h * 0.5]);
+        for i in 0..edge.len() {
+            let next = edge[(i + 1) % edge.len()];
+            self.verts
+                .extend_from_slice(&[centre, vertex(edge[i]), vertex(next)]);
+        }
+    }
+
     /// Solid triangle (gauge needles, map markers).
     pub fn tri(&mut self, a: [f32; 2], b: [f32; 2], c: [f32; 2], color: [f32; 4]) {
         let u = -1.0;
+        let color = self.tint(color);
         for p in [a, b, c] {
             self.verts.push(Vertex {
                 pos_uv: [p[0], p[1], u, u],
@@ -370,24 +434,9 @@ impl UiDraw {
         }
     }
 
+    /// The standard window panel ([`crate::theme::panel`]).
     pub fn notice_board(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        self.rect(x + 8.0, y + 10.0, w, h, [0.05, 0.03, 0.02, 0.45]);
-        self.rect(x, y, w, h, [0.28, 0.16, 0.08, 0.96]);
-        self.rect(
-            x + 6.0,
-            y + 6.0,
-            w - 12.0,
-            h - 12.0,
-            [0.42, 0.25, 0.12, 0.97],
-        );
-        self.rect(
-            x + 14.0,
-            y + 14.0,
-            w - 28.0,
-            h - 28.0,
-            [0.50, 0.31, 0.16, 0.96],
-        );
-        self.rect(x + 18.0, y + 18.0, w - 36.0, 3.0, [0.72, 0.52, 0.28, 0.55]);
+        crate::theme::panel(self, (x, y, w, h), 1.0);
     }
 
     pub fn text(
@@ -401,6 +450,7 @@ impl UiDraw {
     ) -> f32 {
         let face = if face_bold { Face::Bold } else { Face::Sans };
         let px = size.round().max(8.0) as u32;
+        let color = self.tint(color);
         let mut cursor = x;
         for ch in text.chars() {
             let glyph = self.glyph(face, px, ch);

@@ -33,8 +33,10 @@ mod settings_ui;
 mod shop;
 mod shots;
 mod story;
+mod theme;
 mod tractor_shots;
 mod ui_draw;
+mod ui_fx;
 mod weather;
 
 use std::process::ExitCode;
@@ -143,7 +145,7 @@ Settings: Video, LOD, Audio, and Controls. Sliders apply on release. Keys rebind
 
 Walkable controls: after the map loads the window focuses and the mouse locks.
 WASD move, Shift sprint, Space jump, mouse look, M full map (wheel zoom,
-drag pan, click a plot), F3 toggles the perf overlay (on by default), F4
+drag pan, click a plot), J opens the quest log, F3 toggles the perf overlay (on by default), F4
 toggles the ray-step heatmap, F5 cycles shadows. F8 opens the developer menu
 (time skips, spawn vehicles, teleport, money; see docs/ux/DEV_MENU.md).
 Tractor: look at it up close and press F. W/S throttle / brake then reverse,

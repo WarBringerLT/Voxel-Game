@@ -7,13 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use voxel_engine::app::{ClearRenderer, Frame, Renderer, Simulation, StepContext, SurfaceInfo};
 use voxel_engine::input::{KeyCode, MouseButton};
-use voxel_perf_hud::{PanelRenderer, TextBlock, TextLine};
 
+use crate::loading::LoadingSnapshot;
 use crate::settings::{BindAction, GameSettings, SettingsCategory, key_label};
 use crate::settings_ui::{
     SettingsUi, SettingsUiOutcome, controls_chip_rect, controls_look_row, controls_row_rect,
     controls_sensitivity_row, settings_box, slider_fraction, slider_track,
 };
+use crate::theme::{self, Icon, State};
 use crate::ui_draw::UiDraw;
 
 /// What the menu asks the boot session to do.
@@ -78,6 +79,17 @@ impl Entry {
             Entry::Multiplayer => "Multiplayer",
             Entry::Settings => "Settings",
             Entry::Quit => "Quit",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Entry::NewGame => Icon::Plus,
+            Entry::Continue => Icon::Play,
+            Entry::LoadSave => Icon::Disk,
+            Entry::Multiplayer => Icon::People,
+            Entry::Settings => Icon::Gear,
+            Entry::Quit => Icon::Power,
         }
     }
 
@@ -381,7 +393,6 @@ impl Simulation for MenuSim {
 
 pub struct MenuRenderer {
     clear: ClearRenderer,
-    text: PanelRenderer,
     ui: UiDraw,
     surface_size: Arc<Mutex<(u32, u32)>>,
 }
@@ -393,35 +404,8 @@ impl MenuRenderer {
         }
         Self {
             clear: ClearRenderer::new(surface),
-            text: PanelRenderer::new(surface.device, surface.queue, surface.format),
             ui: UiDraw::new(surface.device, surface.queue, surface.format),
             surface_size,
-        }
-    }
-
-    fn splash_block(progress: f32) -> TextBlock {
-        let bar_filled = ((progress * 20.0).round() as usize).min(20);
-        let bar = format!(
-            "[{}{}]",
-            "#".repeat(bar_filled),
-            "-".repeat(20 - bar_filled)
-        );
-        TextBlock {
-            lines: vec![
-                TextLine::new("VOXEL-GAME", [0.98, 0.90, 0.55, 1.0]),
-                TextLine::new("", [1.0, 1.0, 1.0, 1.0]),
-                TextLine::new("Starting...", [0.85, 0.86, 0.80, 1.0]),
-                TextLine::new(bar, [0.75, 0.78, 0.55, 1.0]),
-                TextLine::new("", [1.0, 1.0, 1.0, 1.0]),
-                TextLine::new("Press Enter to skip", [0.55, 0.58, 0.50, 1.0]),
-            ],
-            scale: 4,
-            pad: 32,
-            origin: (0, 0),
-            centered: true,
-            panel_bg: Some([0.06, 0.08, 0.05, 0.78]),
-            glyph_mul: 1.0,
-            panel_border: None,
         }
     }
 
@@ -432,13 +416,15 @@ impl MenuRenderer {
         self.clear.render(frame);
         match snap.phase {
             Phase::Splash => {
-                let block = Self::splash_block(snap.splash_progress);
-                self.text.encode_text_block(
+                let size = (frame.target.width, frame.target.height);
+                self.ui.begin();
+                self.ui.draw_menu_background_tinted(size.0, size.1, 0.6);
+                draw_splash(&mut self.ui, size.0, size.1, snap.splash_progress);
+                self.ui.encode(
                     frame.target.queue,
                     frame.target.encoder,
                     frame.target.view,
-                    (frame.target.width, frame.target.height),
-                    &block,
+                    size,
                 );
             }
             Phase::MainMenu | Phase::Settings => {
@@ -453,7 +439,7 @@ impl MenuRenderer {
         self.ui.begin();
         self.ui.draw_menu_background(w, h);
         self.ui
-            .rect(0.0, 0.0, w as f32, h as f32, [0.08, 0.05, 0.02, 0.18]);
+            .rect(0.0, 0.0, w as f32, h as f32, [0.0, 0.006, 0.008, 0.25]);
         if snap.phase == Phase::MainMenu {
             draw_main_board(&mut self.ui, w, h, snap);
         } else {
@@ -467,27 +453,47 @@ impl MenuRenderer {
         );
     }
 
-    pub fn draw_block_on_frame<S>(&mut self, frame: &mut Frame<'_, S>, block: &TextBlock) {
+    pub fn draw_loading_on_frame<S>(
+        &mut self,
+        frame: &mut Frame<'_, S>,
+        loading: &LoadingSnapshot,
+    ) {
         self.clear.render(frame);
-        let target = &mut frame.target;
-        self.text.encode_text_block(
-            target.queue,
-            target.encoder,
-            target.view,
-            (target.width, target.height),
-            block,
+        let size = (frame.target.width, frame.target.height);
+        self.ui.begin();
+        self.ui.draw_menu_background_tinted(size.0, size.1, 0.6);
+        loading.draw(&mut self.ui, size.0, size.1);
+        self.ui.encode(
+            frame.target.queue,
+            frame.target.encoder,
+            frame.target.view,
+            size,
         );
     }
 }
 
+fn draw_splash(ui: &mut UiDraw, width: u32, height: u32, progress: f32) {
+    let w = 440.0f32.min(width as f32 - 32.0);
+    let h = 190.0;
+    let x = (width as f32 - w) * 0.5;
+    let y = (height as f32 - h) * 0.5;
+    theme::panel(ui, (x, y, w, h), 1.0);
+    theme::header(ui, (x, y, w, h), 1.0, 66.0, Icon::Wheat, "VOXEL-GAME");
+    let mid = x + w * 0.5;
+    theme::text_center(ui, false, 18.0, [mid, y + 96.0], "Starting…", theme::INK);
+    let bar = (x + 32.0, y + 118.0, w - 64.0, 14.0);
+    theme::progress(ui, bar, progress, theme::GOOD, None);
+    let skip = "Press Enter to skip";
+    theme::text_center(ui, false, 13.0, [mid, y + 164.0], skip, theme::MUTED);
+}
+
 fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
-    if pressed && (selected || hover) {
-        [0.72, 0.48, 0.18, 1.0]
-    } else if hover || selected {
-        [0.99, 0.88, 0.42, 1.0]
-    } else {
-        [0.96, 0.90, 0.74, 1.0]
+    State {
+        selected,
+        hover,
+        pressed,
     }
+    .ink()
 }
 
 fn draw_main_board(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapshot) {
@@ -496,51 +502,32 @@ fn draw_main_board(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapshot
     let x = (width as f32 - w) * 0.5;
     let y = (height as f32 - h) * 0.5;
     ui.notice_board(x, y, w, h);
+    theme::accent(ui, (x, y, w, h), 1.0, theme::GOLD);
     let title = "VOXEL-GAME";
     let tw = ui.text_width(true, 36.0, title);
-    ui.text(
-        true,
-        36.0,
-        x + (w - tw) * 0.5,
-        y + 48.0,
-        title,
-        [0.99, 0.90, 0.55, 1.0],
-    );
-    let sub = "Farmstead";
-    let sw = ui.text_width(false, 18.0, sub);
-    ui.text(
-        false,
-        18.0,
-        x + (w - sw) * 0.5,
-        y + 96.0,
-        sub,
-        [0.90, 0.78, 0.52, 1.0],
-    );
+    let mid = x + w * 0.5;
+    theme::text_center(ui, true, 36.0, [mid, y + 72.0], title, theme::GOLD);
+    for side in [-1.0, 1.0] {
+        let at = [mid + side * (tw * 0.5 + 28.0), y + 72.0];
+        theme::icon(ui, Icon::Wheat, at, 38.0);
+    }
+    theme::text_center(ui, false, 18.0, [mid, y + 112.0], "Farmstead", theme::MUTED);
     for (i, entry) in Entry::ALL.iter().enumerate() {
-        let hover = snap.hover == Some(i) || snap.selected == i;
-        let color = item_color(snap.selected == i, snap.hover == Some(i), snap.pressed);
-        let label = entry.label();
-        let lw = ui.text_width(hover, 26.0, label);
+        let state = State {
+            selected: snap.selected == i,
+            hover: snap.hover == Some(i),
+            pressed: snap.pressed,
+        };
         let iy = y + 150.0 + i as f32 * 42.0;
-        if hover {
-            ui.rect(x + 36.0, iy - 4.0, w - 72.0, 36.0, [0.22, 0.12, 0.06, 0.45]);
-        }
-        ui.text(hover, 26.0, x + (w - lw) * 0.5, iy, label, color);
+        let r = (x + 36.0, iy - 2.0, w - 72.0, 37.0);
+        theme::button(ui, r, 1.0, Some(entry.icon()), entry.label(), 22.0, state);
     }
     let status = if snap.status.is_empty() {
         "Enter or click to choose"
     } else {
         snap.status.as_str()
     };
-    let stw = ui.text_width(false, 15.0, status);
-    ui.text(
-        false,
-        15.0,
-        x + (w - stw) * 0.5,
-        y + h - 48.0,
-        status,
-        [0.86, 0.74, 0.52, 1.0],
-    );
+    theme::text_center(ui, false, 14.0, [mid, y + h - 13.0], status, theme::MUTED);
 }
 
 pub fn draw_settings_board(
@@ -552,21 +539,7 @@ pub fn draw_settings_board(
 ) {
     let (x, y, w, h) = settings_box((width, height));
     ui.notice_board(x, y, w, h);
-    ui.rect(
-        x + 22.0,
-        y + 22.0,
-        w - 44.0,
-        h - 44.0,
-        [0.36, 0.21, 0.10, 0.35],
-    );
-    ui.text(
-        true,
-        30.0,
-        x + 36.0,
-        y + 36.0,
-        "Settings",
-        [0.99, 0.90, 0.55, 1.0],
-    );
+    theme::header(ui, (x, y, w, h), 1.0, 60.0, Icon::Gear, "Settings");
     let tabs = crate::settings_ui::TAB_X;
     draw_tab(
         ui,
@@ -617,7 +590,7 @@ pub fn draw_settings_board(
                 x + 40.0,
                 y + 118.0,
                 "Compare looks and FPS (F3). The tint shows the LOD of each pixel.",
-                [0.86, 0.74, 0.52, 1.0],
+                theme::MUTED,
             );
             draw_value_rows(
                 ui,
@@ -636,7 +609,7 @@ pub fn draw_settings_board(
                 x + 40.0,
                 y + 118.0,
                 "Audio is not playing yet. Levels are saved.",
-                [0.86, 0.74, 0.52, 1.0],
+                theme::MUTED,
             );
             draw_value_rows(
                 ui,
@@ -655,7 +628,7 @@ pub fn draw_settings_board(
                 x + 40.0,
                 y + 110.0,
                 "Look uses the mouse. Click a key to rebind it.",
-                [0.86, 0.74, 0.52, 1.0],
+                theme::MUTED,
             );
             draw_controls_rows(ui, (width, height), snap);
         }
@@ -665,24 +638,47 @@ pub fn draw_settings_board(
     } else {
         "Esc returns to the main menu"
     };
-    ui.text(
+    theme::text_right(
+        ui,
         false,
         14.0,
-        x + 36.0,
-        y + h - 42.0,
+        x + w - 32.0,
+        y + h - 24.0,
         hint,
-        [0.86, 0.74, 0.52, 1.0],
+        theme::MUTED,
     );
     draw_bind_chrome(ui, width, height, snap);
 }
 
 fn draw_tab(ui: &mut UiDraw, x: f32, y: f32, label: &str, on: bool, pressed: bool) {
     let color = item_color(on, on, pressed && on);
+    let tw = ui.text_width(true, 18.0, label);
+    let fill = if on {
+        theme::rgb(92, 116, 110, 0.7)
+    } else {
+        theme::WELL
+    };
+    ui.rounded_rect(x - 8.0, y - 5.0, tw + 16.0, 30.0, 9.0, fill);
     if on {
-        let tw = ui.text_width(true, 18.0, label);
-        ui.rect(x - 6.0, y - 4.0, tw + 12.0, 26.0, [0.22, 0.12, 0.06, 0.45]);
+        ui.rounded_rect(x, y + 22.0, tw, 3.0, 1.5, theme::GOLD);
     }
     ui.text(on, 18.0, x, y, label, color);
+}
+
+/// On / off pill switch.
+fn draw_switch(ui: &mut UiDraw, x: f32, cy: f32, on: bool) {
+    let fill = if on { theme::GOOD } else { theme::WELL };
+    ui.rounded_rect(x, cy - 9.0, 36.0, 18.0, 9.0, fill);
+    let knob = if on { x + 27.0 } else { x + 9.0 };
+    ui.arc(
+        [knob, cy],
+        0.0,
+        7.0,
+        0.0,
+        std::f32::consts::TAU,
+        16,
+        theme::INK,
+    );
 }
 
 fn draw_value_rows(
@@ -695,31 +691,38 @@ fn draw_value_rows(
     _scroll: f32,
 ) {
     let (x, _y, w, _h) = settings_box(surface);
+    let size = if row_h < 32.0 { 18.0 } else { 20.0 };
     for (i, (label, value)) in rows.iter().enumerate() {
         let iy = top + i as f32 * row_h;
-        let selected = snap.settings_row == i;
-        let hover = snap.hover == Some(i);
-        if selected || hover {
-            ui.rect(
-                x + 28.0,
-                iy - 4.0,
-                w - 56.0,
-                row_h - 6.0,
-                [0.22, 0.12, 0.06, 0.40],
-            );
-        }
-        let color = item_color(selected, hover, snap.pressed);
-        ui.text(selected || hover, 20.0, x + 40.0, iy, label, color);
-        if let Some(frac) = slider_fraction(snap.category, i, &snap.settings) {
-            if let Some((sx, sy, sw)) = slider_track(surface, snap.category, i) {
-                ui.rect(sx, sy + 8.0, sw, 8.0, [0.18, 0.10, 0.05, 0.9]);
-                ui.rect(sx, sy + 8.0, sw * frac, 8.0, [0.78, 0.58, 0.28, 0.95]);
-                ui.rect(sx + sw * frac - 5.0, sy + 4.0, 10.0, 16.0, color);
-            }
+        let cy = iy + row_h * 0.5 - 3.0;
+        let state = State {
+            selected: snap.settings_row == i,
+            hover: snap.hover == Some(i),
+            pressed: snap.pressed,
+        };
+        theme::row(ui, (x + 28.0, iy - 3.0, w - 56.0, row_h - 2.0), 1.0, state);
+        let color = state.ink();
+        let slider = slider_fraction(snap.category, i, &snap.settings).zip(slider_track(
+            surface,
+            snap.category,
+            i,
+        ));
+        let room = slider.map_or(w - 190.0, |(_, (sx, _, _))| sx - x - 50.0);
+        let label = theme::fit(ui, state.active(), size, label, room);
+        theme::text_left(ui, state.active(), size, x + 40.0, cy, &label, color);
+        if let Some((frac, (sx, _, sw))) = slider {
+            theme::progress(ui, (sx, cy - 4.0, sw, 8.0), frac, theme::GOLD, None);
+            let knob = [sx + sw * frac, cy];
+            let tau = std::f32::consts::TAU;
+            ui.arc(knob, 0.0, 9.0, 0.0, tau, 18, theme::GOLD);
+            ui.arc(knob, 0.0, 6.0, 0.0, tau, 16, color);
         }
         if !value.is_empty() {
-            let vw = ui.text_width(false, 20.0, value);
-            ui.text(false, 20.0, x + w - 48.0 - vw, iy, value, color);
+            let vw = ui.text_width(false, size, value);
+            theme::text_right(ui, false, size, x + w - 48.0, cy, value, color);
+            if value == "On" || value == "Off" {
+                draw_switch(ui, x + w - 96.0 - vw, cy, value == "On");
+            }
         }
     }
 }
@@ -754,11 +757,13 @@ fn draw_controls_rows(ui: &mut UiDraw, surface: (u32, u32), snap: &MenuSnapshot)
         let selected = snap.settings_row == i;
         let hover = snap.hover == Some(i);
         let listening = snap.listening == BindAction::ALL.get(i).copied();
-        ui.rect(rx, ry + 1.0, rw, rh - 2.0, [0.24, 0.14, 0.07, 0.28]);
-        if selected || hover || listening {
-            ui.rect(rx, ry + 1.0, rw, rh - 2.0, [0.18, 0.10, 0.05, 0.55]);
-            ui.rect(rx, ry + 1.0, 3.0, rh - 2.0, [0.86, 0.66, 0.32, 0.95]);
-        }
+        ui.rounded_rect(rx, ry + 1.0, rw, rh - 2.0, 5.0, [1.0, 1.0, 1.0, 0.03]);
+        let state = State {
+            selected: selected || listening,
+            hover,
+            pressed: snap.pressed && hover,
+        };
+        theme::row(ui, (rx, ry + 1.0, rw, rh - 2.0), 1.0, state);
         let color = item_color(selected || listening, hover, snap.pressed && hover);
         let text_size = 16.0;
         let label_y = ry + (rh - text_size) * 0.5;
@@ -787,24 +792,12 @@ fn draw_controls_rows(ui: &mut UiDraw, surface: (u32, u32), snap: &MenuSnapshot)
                 && let Some((sx, _, sw)) = slider_track(surface, snap.category, i)
             {
                 let track_y = ry + rh * 0.5 - 3.0;
-                ui.rect(sx, track_y, sw, 6.0, [0.16, 0.09, 0.04, 0.95]);
-                ui.rect(sx, track_y - 4.0, 2.0, 14.0, [0.72, 0.54, 0.30, 0.8]);
-                ui.rect(
-                    sx + sw - 2.0,
-                    track_y - 4.0,
-                    2.0,
-                    14.0,
-                    [0.72, 0.54, 0.30, 0.8],
-                );
+                ui.rect(sx, track_y, sw, 6.0, theme::WELL);
+                ui.rect(sx, track_y - 4.0, 2.0, 14.0, theme::MUTED);
+                ui.rect(sx + sw - 2.0, track_y - 4.0, 2.0, 14.0, theme::MUTED);
                 let mid = sx + sw * ((1.0 - -3.0) / 6.0);
-                ui.rect(
-                    mid - 1.0,
-                    track_y - 5.0,
-                    2.0,
-                    16.0,
-                    [0.94, 0.84, 0.55, 0.95],
-                );
-                ui.rect(sx, track_y, sw * frac, 6.0, [0.80, 0.60, 0.30, 0.98]);
+                ui.rect(mid - 1.0, track_y - 5.0, 2.0, 16.0, theme::INK);
+                ui.rect(sx, track_y, sw * frac, 6.0, theme::GOLD);
                 ui.rect(sx + sw * frac - 6.0, ry + rh * 0.5 - 8.0, 12.0, 16.0, color);
             }
             let vw = ui.text_width(false, text_size, value);
@@ -813,14 +806,14 @@ fn draw_controls_rows(ui: &mut UiDraw, surface: (u32, u32), snap: &MenuSnapshot)
         }
         if let Some((cx, cy, cw, ch)) = controls_chip_rect(surface, i, snap.scroll) {
             let chip = if listening {
-                [0.46, 0.30, 0.12, 0.98]
+                theme::rgb(150, 112, 40, 1.0)
             } else if hover && snap.hover_bind.is_some() {
-                [0.34, 0.21, 0.09, 0.96]
+                theme::rgb(84, 112, 104, 1.0)
             } else {
-                [0.18, 0.10, 0.05, 0.92]
+                theme::WELL
             };
-            ui.rect(cx, cy, cw, ch, chip);
-            ui.rect(cx, cy, cw, 1.0, [0.62, 0.44, 0.22, 0.55]);
+            ui.rounded_rect(cx, cy, cw, ch, 5.0, chip);
+            ui.rect(cx + 5.0, cy, cw - 10.0, 1.0, theme::fade(theme::GOLD, 0.5));
             let vw = ui.text_width(true, 14.0, value);
             ui.text(
                 true,
@@ -828,7 +821,7 @@ fn draw_controls_rows(ui: &mut UiDraw, surface: (u32, u32), snap: &MenuSnapshot)
                 cx + (cw - vw) * 0.5,
                 cy + (ch - 14.0) * 0.5,
                 value,
-                [0.98, 0.90, 0.68, 1.0],
+                theme::INK,
             );
         }
         let _ = controls_look_row;
@@ -842,7 +835,7 @@ fn draw_bind_chrome(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapsho
             0.0,
             width as f32,
             height as f32,
-            [0.02, 0.01, 0.01, 0.62],
+            [0.0, 0.004, 0.006, 0.75],
         );
         let line1 = "Please press any key on your keyboard";
         let line2 = "(Press ESC to Cancel)";
@@ -859,8 +852,8 @@ fn draw_bind_chrome(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapsho
         let x2 = (width as f32 - (r2 - l2)) * 0.5 - l2;
         let y1 = block_top - t1;
         let y2 = block_top + ink_h1 + gap - t2;
-        ui.text(true, size1, x1, y1, line1, [0.98, 0.92, 0.78, 1.0]);
-        ui.text(false, size2, x2, y2, line2, [0.90, 0.78, 0.55, 1.0]);
+        ui.text(true, size1, x1, y1, line1, theme::GOLD);
+        ui.text(false, size2, x2, y2, line2, theme::MUTED);
         return;
     }
     if snap.hover_bind.is_some()
@@ -885,16 +878,14 @@ fn draw_bind_chrome(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapsho
         }
         bx = bx.max(8.0);
         by = by.max(8.0);
-        ui.rect(bx + 2.0, by + 3.0, box_w, box_h, [0.02, 0.01, 0.01, 0.45]);
-        ui.rect(bx, by, box_w, box_h, [0.12, 0.07, 0.03, 0.96]);
-        ui.rect(bx, by, box_w, 1.0, [0.72, 0.52, 0.26, 0.7]);
+        theme::card(ui, (bx, by, box_w, box_h), 0.6);
         ui.text(
             false,
             size,
             bx + pad_x - left,
             by + pad_y - top,
             tip,
-            [0.98, 0.92, 0.76, 1.0],
+            theme::INK,
         );
     }
 }
@@ -1005,7 +996,7 @@ pub fn draw_pause_overlay(
     pressed: bool,
     settings_open: Option<&MenuSnapshot>,
 ) {
-    ui.rect(0.0, 0.0, width as f32, height as f32, [0.0, 0.0, 0.0, 0.30]);
+    theme::scrim(ui, (width, height), 0.35);
     if let Some(snap) = settings_open {
         draw_settings_board(ui, width, height, snap, true);
         return;
@@ -1015,26 +1006,22 @@ pub fn draw_pause_overlay(
     let x = (width as f32 - w) * 0.5;
     let y = (height as f32 - h) * 0.5;
     ui.notice_board(x, y, w, h);
-    let title = "Paused";
-    let tw = ui.text_width(true, 30.0, title);
-    ui.text(
-        true,
-        30.0,
-        x + (w - tw) * 0.5,
-        y + 40.0,
-        title,
-        [0.99, 0.90, 0.55, 1.0],
-    );
-    const ITEMS: [&str; 4] = ["Resume", "Settings", "Main Menu", "Quit"];
-    for (i, label) in ITEMS.iter().enumerate() {
+    theme::header(ui, (x, y, w, h), 1.0, 72.0, Icon::Clock, "Paused");
+    const ITEMS: [(&str, Icon); 4] = [
+        ("Resume", Icon::Play),
+        ("Settings", Icon::Gear),
+        ("Main Menu", Icon::Home),
+        ("Quit", Icon::Power),
+    ];
+    for (i, (label, mark)) in ITEMS.into_iter().enumerate() {
         let iy = y + 110.0 + i as f32 * 46.0;
-        let is_hover = hover == Some(i) || selected == i;
-        if is_hover {
-            ui.rect(x + 32.0, iy - 6.0, w - 64.0, 38.0, [0.22, 0.12, 0.06, 0.45]);
-        }
-        let color = item_color(selected == i, hover == Some(i), pressed);
-        let lw = ui.text_width(is_hover, 24.0, label);
-        ui.text(is_hover, 24.0, x + (w - lw) * 0.5, iy, label, color);
+        let state = State {
+            selected: selected == i,
+            hover: hover == Some(i),
+            pressed,
+        };
+        let r = (x + 32.0, iy - 6.0, w - 64.0, 39.0);
+        theme::button(ui, r, 1.0, Some(mark), label, 22.0, state);
     }
 }
 

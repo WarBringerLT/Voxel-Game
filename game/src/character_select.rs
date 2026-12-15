@@ -7,10 +7,11 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use voxel_engine::app::{ClearRenderer, Frame, Renderer, Simulation, StepContext};
+use voxel_engine::app::{ClearRenderer, Frame, RenderTarget, Renderer, Simulation, StepContext};
 use voxel_engine::input::{KeyCode, MouseButton};
 use voxel_march::{CameraSnapshot, SceneLighting};
 
+use crate::theme::{self, Icon, State};
 use crate::ui_draw::UiDraw;
 
 /// Outcome of the select screen, polled by the boot session.
@@ -150,6 +151,8 @@ impl Simulation for CharacterSelectSim {
 pub struct CharacterSelectRenderer {
     clear: ClearRenderer,
     ui: UiDraw,
+    /// Behind the 3D preview (its own buffers, encoded first).
+    backdrop: UiDraw,
     /// All eight catalog bodies, uploaded once at start-up.
     preview: voxel_character::CharacterPreview,
     /// Depth for the preview pass, rebuilt when the surface resizes.
@@ -166,6 +169,7 @@ impl CharacterSelectRenderer {
         Self {
             clear: ClearRenderer,
             ui: UiDraw::new(device, &device.queue(), format),
+            backdrop: UiDraw::new(device, &device.queue(), format),
             preview: voxel_character::CharacterPreview::new(device, format),
             depth: None,
             surface_size,
@@ -212,11 +216,35 @@ impl CharacterSelectRenderer {
             *guard = (frame.target.width.max(1), frame.target.height.max(1));
         }
         self.clear.render(frame);
-        let (width, height) = (frame.target.width, frame.target.height);
-        // 3D preview first: the highlighted farmer walks in place and turns
+        self.draw(&mut frame.target, snap);
+    }
+
+    fn draw(&mut self, target: &mut RenderTarget<'_>, snap: &CharacterSelectSnapshot) {
+        let (width, height) = (target.width, target.height);
+        self.backdrop.begin();
+        draw_backdrop(&mut self.backdrop, width, height);
+        self.backdrop
+            .encode(target.queue, target.encoder, target.view, (width, height));
+        // 3D preview next: the highlighted farmer walks in place and turns
         // slowly. The camera sits left of the body so it lands in the
         // right-hand panel (screen right is +X at yaw 0).
-        let depth = self.ensure_depth(frame.target.device, width, height);
+        let depth = self.ensure_depth(target.device, width, height);
+        // Reversed-Z: clear to the far plane, or earlier frames clip the body.
+        target
+            .encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("character-select-depth-clear"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
         if let Some(entry) = self.preview.entry(snap.selected) {
             let camera = CameraSnapshot::from_pose([-48.0, 44.0, -130.0], 0.0, -0.06);
             let pose = voxel_character::CharacterPose {
@@ -234,9 +262,9 @@ impl CharacterSelectRenderer {
                 &pose,
                 false,
             );
-            let color = frame.target.view;
+            let color = target.view;
             self.preview.drawer().draw(
-                &mut frame.target,
+                target,
                 color,
                 (width, height),
                 &depth,
@@ -248,107 +276,80 @@ impl CharacterSelectRenderer {
         }
         // 2D UI on top.
         self.ui.begin();
-        let (cells, preview) = layout(width, height);
-        let title = "CHOOSE YOUR FARMER";
-        let title_size = (height as f32 * 0.06).max(18.0);
-        let title_w = self.ui.text_width(true, title_size, title);
-        self.ui.text(
-            true,
-            title_size,
-            (width as f32 - title_w) / 2.0,
-            height as f32 * 0.06,
-            title,
-            [0.98, 0.90, 0.55, 1.0],
-        );
-        for (i, cell) in cells.iter().enumerate() {
-            let def = &voxel_character::CharacterCatalog::all()[i];
-            let selected = i == snap.selected;
-            // Border, then fill: the highlight is a golden frame.
-            let border = if selected {
-                [0.98, 0.82, 0.35, 0.95]
-            } else {
-                [0.45, 0.40, 0.28, 0.6]
-            };
-            self.ui
-                .rounded_rect(cell[0], cell[1], cell[2], cell[3], 10.0, border);
-            let fill = if selected {
-                [0.18, 0.15, 0.08, 0.9]
-            } else {
-                [0.06, 0.08, 0.05, 0.82]
-            };
-            self.ui.rounded_rect(
-                cell[0] + 3.0,
-                cell[1] + 3.0,
-                cell[2] - 6.0,
-                cell[3] - 6.0,
-                8.0,
-                fill,
-            );
-            let name_size = (cell[3] * 0.3).min(cell[2] * 0.17).max(12.0);
-            let name_w = self.ui.text_width(true, name_size, def.name);
-            let ink = if selected {
-                [1.0, 0.95, 0.75, 1.0]
-            } else {
-                [0.85, 0.86, 0.80, 1.0]
-            };
-            self.ui.text(
-                true,
-                name_size,
-                cell[0] + (cell[2] - name_w) / 2.0,
-                cell[1] + cell[3] * 0.3,
-                def.name,
-                ink,
-            );
-            let sex = match def.sex {
-                voxel_character::Sex::Male => "Male",
-                voxel_character::Sex::Female => "Female",
-            };
-            let sex_size = name_size * 0.66;
-            let sex_w = self.ui.text_width(false, sex_size, sex);
-            self.ui.text(
-                false,
-                sex_size,
-                cell[0] + (cell[2] - sex_w) / 2.0,
-                cell[1] + cell[3] * 0.62,
-                sex,
-                [0.62, 0.64, 0.58, 1.0],
-            );
-        }
-        // Preview panel frame (translucent so the 3D shows through).
-        self.ui.rounded_rect(
-            preview[0],
-            preview[1],
-            preview[2],
-            preview[3],
-            12.0,
-            [0.78, 0.58, 0.28, 0.9],
-        );
-        self.ui.rounded_rect(
-            preview[0] + 3.0,
-            preview[1] + 3.0,
-            preview[2] - 6.0,
-            preview[3] - 6.0,
-            10.0,
-            [0.04, 0.05, 0.03, 0.25],
-        );
-        let hint = "Arrows select    Enter confirm    Esc back    Click select / confirm";
-        let hint_size = (height as f32 * 0.028).max(12.0);
-        let hint_w = self.ui.text_width(false, hint_size, hint);
-        self.ui.text(
-            false,
-            hint_size,
-            (width as f32 - hint_w) / 2.0,
-            height as f32 * 0.9,
-            hint,
-            [0.72, 0.74, 0.66, 1.0],
-        );
-        self.ui.encode(
-            frame.target.queue,
-            frame.target.encoder,
-            frame.target.view,
-            (width, height),
-        );
+        draw_grid(&mut self.ui, width, height, snap.selected);
+        self.ui
+            .encode(target.queue, target.encoder, target.view, (width, height));
     }
+}
+
+/// Dimmed farm photo and the panel the 3D preview stands in.
+fn draw_backdrop(ui: &mut UiDraw, width: u32, height: u32) {
+    ui.draw_menu_background_tinted(width, height, 0.45);
+    let [x, y, w, h] = layout(width, height).1;
+    theme::panel(ui, (x, y, w, h), theme::scale((width, height)));
+}
+
+/// Title, the eight farmer cards and the key hints.
+fn draw_grid(ui: &mut UiDraw, width: u32, height: u32, selected: usize) {
+    let (cells, preview) = layout(width, height);
+    let k = theme::scale((width, height));
+    let (sw, sh) = (width as f32, height as f32);
+    let title = "CHOOSE YOUR FARMER";
+    let title_size = (sh * 0.052).max(18.0);
+    let title_w = ui.text_width(true, title_size, title);
+    let banner_w = title_w + title_size * 4.0;
+    let banner = ((sw - banner_w) * 0.5, sh * 0.05, banner_w, title_size * 1.9);
+    theme::card(ui, banner, k);
+    theme::accent(ui, banner, k, theme::GOLD);
+    let mid = [sw * 0.5, banner.1 + banner.3 * 0.5];
+    theme::text_center(ui, true, title_size, mid, title, theme::GOLD);
+    for side in [-1.0, 1.0] {
+        let at = [mid[0] + side * (title_w * 0.5 + title_size), mid[1]];
+        theme::icon(ui, Icon::Wheat, at, title_size * 1.1);
+    }
+    for (i, cell) in cells.iter().enumerate() {
+        let def = &voxel_character::CharacterCatalog::all()[i];
+        let state = State {
+            selected: i == selected,
+            ..State::default()
+        };
+        let [x, y, w, h] = *cell;
+        theme::button(ui, (x, y, w, h), k, None, "", 12.0, state);
+        let name_size = (h * 0.16).min(w * 0.19).max(12.0);
+        let cx = x + w * 0.5;
+        theme::text_center(
+            ui,
+            true,
+            name_size,
+            [cx, y + h * 0.44],
+            def.name,
+            state.ink(),
+        );
+        let (sex, tone) = match def.sex {
+            voxel_character::Sex::Male => ("Male", theme::INFO),
+            voxel_character::Sex::Female => ("Female", theme::WARN),
+        };
+        let sex_size = (name_size * 0.66).max(10.0);
+        theme::text_center(ui, false, sex_size, [cx, y + h * 0.62], sex, tone);
+        if i == selected {
+            let mark = (w * 0.2).min(26.0 * k.max(1.0));
+            theme::icon(ui, Icon::Check, [x + w - mark * 0.7, y + mark * 0.7], mark);
+        }
+    }
+    let def = &voxel_character::CharacterCatalog::all()[selected];
+    let name_at = [preview[0] + preview[2] * 0.5, preview[1] + 30.0 * k];
+    theme::text_center(ui, true, 24.0 * k, name_at, def.name, theme::GOLD);
+    let hint = "Arrows select    Enter confirm    Esc back    Click select / confirm";
+    let hint_size = (sh * 0.026).max(12.0);
+    let hint_w = ui.text_width(false, hint_size, hint);
+    let hint_card = (
+        (sw - hint_w) * 0.5 - 18.0 * k,
+        sh * 0.9 - hint_size,
+        hint_w + 36.0 * k,
+        hint_size * 2.0,
+    );
+    theme::card(ui, hint_card, k);
+    theme::text_center(ui, false, hint_size, [sw * 0.5, sh * 0.9], hint, theme::INK);
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use voxel_walkable_map::starter_field_rects;
 
 use crate::character::CharacterBody;
 use crate::story::FieldCrop;
+use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
 
 /// Farmhouse porch step (matches `build_farmhouse` in the map generator).
@@ -97,56 +98,82 @@ pub fn draw_farm_panel(
     fields: &[FieldStatus; 2],
     crops: &[FieldCrop; 2],
 ) {
-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
-    let w = 520.0 * k;
-    let line = 24.0 * k;
+    let k = theme::scale(screen).max(0.75);
+    let w = 560.0 * k;
+    let line = 32.0 * k;
     let pad = 16.0 * k;
-    let h = pad * 2.0 + line * 8.0;
+    let head = 56.0 * k;
+    let h = head + line * 7.0 + pad;
     let x = (screen.0 as f32 - w) * 0.5;
     let y = (screen.1 as f32 - h) * 0.5;
-    ui.rect(x, y, w, h, [0.04, 0.035, 0.03, 0.86]);
-    let ink = [0.96, 0.94, 0.88, 1.0];
-    let gold = [0.99, 0.90, 0.55, 1.0];
-    let columns = [x + pad, x + 150.0 * k, x + 335.0 * k];
-    let mut ty = y + pad;
-    ui.text(true, 19.0 * k, columns[0], ty, "Farm", gold);
-    ui.text(true, 17.0 * k, columns[1], ty, "Field 1", gold);
-    ui.text(true, 17.0 * k, columns[2], ty, "Field 2", gold);
-    ty += line + 6.0 * k;
+    theme::panel(ui, (x, y, w, h), k);
+    theme::header(ui, (x, y, w, h), k, head, Icon::Wheat, "Farm");
+    let columns = [x + pad, x + 160.0 * k, x + 360.0 * k];
+    let col_w = 180.0 * k;
+    let mut cy = y + head + line * 0.6;
+    theme::text_left(ui, true, 16.0 * k, columns[1], cy, "Field 1", theme::GOLD);
+    theme::text_left(ui, true, 16.0 * k, columns[2], cy, "Field 2", theme::GOLD);
+    cy += line;
     // Rounded down so a field never reads done early.
     let pct = |v: f32| format!("{} %", (v.clamp(0.0, 1.0) * 100.0) as u32);
-    let both = |f: &dyn Fn(usize) -> String| [f(0), f(1)];
+    // Text and, for percentages, the bar under it.
+    let both = |f: &dyn Fn(usize) -> (String, Option<f32>)| [f(0), f(1)];
+    let share = |v: f32| (pct(v), Some(v));
     let rows = [
-        ("Mowed", both(&|i| pct(fields[i].mowed))),
-        ("Ploughed", both(&|i| pct(fields[i].ploughed))),
+        ("Mowed", both(&|i| share(fields[i].mowed))),
+        ("Ploughed", both(&|i| share(fields[i].ploughed))),
         (
             "Sown",
             both(&|i| match crops[i].crop {
-                Some(c) => format!("{} {}", c.label(), pct(crops[i].sown)),
-                None => "No".to_string(),
+                Some(c) => (
+                    format!("{} {}", c.label(), pct(crops[i].sown)),
+                    Some(crops[i].sown),
+                ),
+                None => ("No".to_string(), None),
             }),
         ),
         (
             "Growth",
             both(&|i| match crops[i].growth {
-                Some((stage, stages, _)) => format!("Stage {stage} of {stages}"),
-                None => "-".to_string(),
+                Some((stage, stages, _)) => (
+                    format!("Stage {stage} of {stages}"),
+                    Some(f32::from(stage) / f32::from(stages.max(1))),
+                ),
+                None => ("-".to_string(), None),
             }),
         ),
         (
             "Ripe in",
             both(&|i| match crops[i].growth {
-                Some((_, _, Some(month))) => voxel_time::month_short_name(month).to_string(),
-                _ => "-".to_string(),
+                Some((_, _, Some(month))) => {
+                    (voxel_time::month_short_name(month).to_string(), None)
+                }
+                _ => ("-".to_string(), None),
             }),
         ),
-        ("Harvested", both(&|i| pct(fields[i].wheat_harvested))),
+        ("Harvested", both(&|i| share(fields[i].wheat_harvested))),
     ];
-    for (name, values) in rows {
-        ui.text(false, 15.0 * k, columns[0], ty, name, ink);
-        for (i, value) in values.iter().enumerate() {
-            ui.text(false, 15.0 * k, columns[i + 1], ty, value, ink);
+    for (n, (name, values)) in rows.into_iter().enumerate() {
+        if n % 2 == 0 {
+            ui.rounded_rect(
+                x + pad * 0.5,
+                cy - line * 0.5,
+                w - pad,
+                line,
+                6.0 * k,
+                [1.0, 1.0, 1.0, 0.035],
+            );
         }
-        ty += line;
+        theme::text_left(ui, false, 15.0 * k, columns[0], cy, name, theme::MUTED);
+        for (i, (value, bar)) in values.into_iter().enumerate() {
+            let cx = columns[i + 1];
+            let lift = if bar.is_some() { 4.0 * k } else { 0.0 };
+            theme::text_left(ui, false, 15.0 * k, cx, cy - lift, &value, theme::INK);
+            if let Some(frac) = bar {
+                let r = (cx, cy + 7.0 * k, col_w, 5.0 * k);
+                theme::progress(ui, r, frac, theme::GOOD, None);
+            }
+        }
+        cy += line;
     }
 }

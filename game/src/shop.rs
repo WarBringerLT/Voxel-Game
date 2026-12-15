@@ -18,6 +18,7 @@ use voxel_walkable_map::{ShopStand, shop_stand, shop_stands};
 use crate::machinery::Machinery;
 use crate::profile::{self, format_money};
 use crate::settings::{BindAction, ControlBinds};
+use crate::theme::{self, Icon, State};
 use crate::ui_draw::UiDraw;
 
 /// How close the player must stand to a shop door (cubes, ≈ 7 m).
@@ -718,13 +719,17 @@ fn hit_confirm(screen: (u32, u32), n: usize, x: f32, y: f32) -> Option<usize> {
         .position(|r| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3)
 }
 
-fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
-    if pressed && (selected || hover) {
-        [0.72, 0.48, 0.18, 1.0]
-    } else if hover || selected {
-        [0.99, 0.88, 0.42, 1.0]
-    } else {
-        [0.96, 0.90, 0.74, 1.0]
+fn item_icon(grant: Grant) -> Icon {
+    match grant {
+        Grant::Seed(CropKind::Wheat | CropKind::Hay) => Icon::Wheat,
+        Grant::Seed(_) => Icon::SeedBag,
+        Grant::Fertilizer => Icon::FertilizerBag,
+        Grant::Tractor(_) => Icon::Tractor,
+        Grant::Attachment(ImplementKind::GrassTrailer | ImplementKind::GrassCollector) => {
+            Icon::Cart
+        }
+        Grant::Attachment(_) => Icon::Implement,
+        Grant::Harvester => Icon::Harvester,
     }
 }
 
@@ -732,8 +737,8 @@ fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
 const STRIP_SOW: [f32; 4] = [0.36, 0.74, 0.30, 1.0];
 const STRIP_LATE: [f32; 4] = [0.62, 0.80, 0.46, 0.85];
 const STRIP_HARVEST: [f32; 4] = [0.95, 0.72, 0.20, 1.0];
-const STRIP_EMPTY: [f32; 4] = [0.30, 0.20, 0.12, 0.55];
-const STRIP_NOW: [f32; 4] = [0.99, 0.95, 0.80, 1.0];
+const STRIP_EMPTY: [f32; 4] = theme::rgb(12, 17, 20, 1.0);
+const STRIP_NOW: [f32; 4] = theme::INK;
 
 /// One month cell of the strip: (sow colour, harvest colour).
 pub fn strip_cell(crop: CropKind, month: u8) -> ([f32; 4], [f32; 4]) {
@@ -777,133 +782,125 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
     let Some(kind) = shop.open else {
         return;
     };
-    ui.rect(
-        0.0,
-        0.0,
-        screen.0 as f32,
-        screen.1 as f32,
-        [0.04, 0.03, 0.02, 0.30],
-    );
-    let (x, y, w, h) = board_box(screen);
-    ui.notice_board(x, y, w, h);
-    ui.text(
-        true,
-        28.0,
-        x + 32.0,
-        y + 32.0,
-        kind.title(),
-        [0.99, 0.90, 0.55, 1.0],
-    );
+    theme::scrim(ui, screen, 0.35);
+    let board = board_box(screen);
+    let (x, y, w, h) = board;
+    theme::panel(ui, board, 1.0);
+    let mark = match kind {
+        ShopKind::Seeds => Icon::SeedBag,
+        ShopKind::Tractors => Icon::Tractor,
+        ShopKind::Attachments => Icon::Implement,
+    };
+    theme::header(ui, board, 1.0, 58.0, mark, kind.title());
+    theme::icon(ui, Icon::Coin, [x + 42.0, y + 82.0], 24.0);
     let wallet = format!("Balance  {}", format_money(money_pence));
-    ui.text(
-        false,
-        16.0,
-        x + 32.0,
-        y + 70.0,
-        &wallet,
-        [0.99, 0.78, 0.28, 1.0],
-    );
+    theme::text_left(ui, true, 17.0, x + 62.0, y + 82.0, &wallet, theme::GOLD);
     let items = kind.items();
     for (i, item) in items.iter().enumerate() {
-        let hover = shop.hover == Some(i) || shop.selected == i;
-        let color = item_color(shop.selected == i, shop.hover == Some(i), shop.pressed);
+        let state = State {
+            selected: shop.selected == i,
+            hover: shop.hover == Some(i),
+            pressed: shop.pressed,
+        };
         let iy = item_row_y(y, i);
-        if hover {
-            ui.rect(x + 28.0, iy - 6.0, w - 56.0, 32.0, [0.22, 0.12, 0.06, 0.45]);
-        }
-        ui.text(hover, 18.0, x + 36.0, iy, item.name, color);
+        let cy = iy + 11.0;
+        theme::row(ui, (x + 28.0, iy - 5.0, w - 56.0, 33.0), 1.0, state);
+        theme::icon(ui, item_icon(item.grant), [x + 48.0, cy], 24.0);
+        let name_x = x + 66.0;
+        theme::text_left(ui, state.active(), 17.0, name_x, cy, item.name, state.ink());
         let price = format_money(item.price_pence);
         let pw = ui.text_width(false, 16.0, &price);
-        ui.text(
-            false,
-            16.0,
-            x + w - 36.0 - pw,
-            iy + 1.0,
-            &price,
-            [0.99, 0.78, 0.28, 1.0],
-        );
+        let price_color = if money_pence >= item.price_pence {
+            theme::GOLD
+        } else {
+            theme::MUTED
+        };
+        theme::text_right(ui, false, 16.0, x + w - 36.0, cy, &price, price_color);
         let owned = shop.inventory.owned_count(item);
         if let Grant::Seed(crop) = item.grant {
             // Month strip + "sow now" between the name and the price.
-            let left = x + 196.0;
-            let room = (w - 196.0 - 36.0 - pw - 86.0).max(96.0);
+            let left = x + 224.0;
+            let room = (w - 224.0 - 36.0 - pw - 70.0).max(96.0);
             let cell = (room / 12.0).clamp(8.0, 16.0);
-            draw_strip(ui, left, iy + 2.0, cell, 16.0, crop, month);
+            draw_strip(ui, left, iy + 3.0, cell, 16.0, crop, month);
             let (tag, tag_color) = if can_sow(crop, month) {
                 ("Sow now", STRIP_SOW)
             } else {
-                ("Not now", [0.70, 0.60, 0.48, 1.0])
+                ("Not now", theme::MUTED)
             };
-            ui.text(
+            theme::text_left(
+                ui,
                 false,
                 13.0,
                 left + cell * 12.0 + 8.0,
-                iy + 3.0,
+                cy,
                 tag,
                 tag_color,
             );
             if owned > 0 {
                 let tag = format!("x{owned}");
-                let tw = ui.text_width(false, 13.0, &tag);
-                ui.text(
-                    false,
-                    13.0,
-                    x + 188.0 - tw,
-                    iy + 3.0,
-                    &tag,
-                    [0.86, 0.74, 0.52, 1.0],
-                );
+                theme::text_right(ui, false, 13.0, left - 6.0, cy, &tag, theme::INFO);
             }
             continue;
         }
         if owned > 0 {
             let tag = format!("Owned {owned}");
-            ui.text(
-                false,
-                13.0,
-                x + 220.0,
-                iy + 3.0,
-                &tag,
-                [0.86, 0.74, 0.52, 1.0],
-            );
+            let after = name_x + ui.text_width(true, 17.0, item.name) + 12.0;
+            theme::text_left(ui, false, 13.0, after, cy, &tag, theme::INFO);
         }
     }
     if kind == ShopKind::Seeds {
-        let ly = item_row_y(y, items.len()) + 2.0;
+        let ly = item_row_y(y, items.len()) + 9.0;
         let legend = format!(
-            "Calendar Jan–Dec: green = sow (pale: late, lower yield), gold = harvest. Now: {}",
+            "Jan–Dec: green sow (pale: late, less yield), gold harvest. Now: {}",
             voxel_time::month_short_name(month)
         );
-        ui.text(false, 13.0, x + 36.0, ly, &legend, [0.86, 0.74, 0.52, 1.0]);
+        let legend = theme::fit(ui, false, 13.0, &legend, w - 56.0);
+        theme::text_left(ui, false, 13.0, x + 36.0, ly, &legend, theme::MUTED);
     }
     let status = if shop.status.is_empty() {
         "Enter or click to buy · Escape closes"
     } else {
         shop.status.as_str()
     };
-    ui.text(
-        false,
-        15.0,
-        x + 32.0,
-        y + h - 108.0,
-        status,
-        [0.86, 0.74, 0.52, 1.0],
-    );
     if shop.confirm.is_some() {
-        let buttons = confirm_buttons(screen, shop.choices.len());
-        for (choice, r) in shop.choices.iter().zip(buttons) {
-            ui.rect(r.0, r.1, r.2, r.3, [0.22, 0.12, 0.06, 0.65]);
-            let label = choice.label();
-            let tw = ui.text_width(true, 18.0, label);
-            ui.text(
-                true,
-                18.0,
-                r.0 + (r.2 - tw) * 0.5,
-                r.1 + 8.0,
-                label,
-                [0.99, 0.88, 0.42, 1.0],
-            );
-        }
+        draw_confirm(ui, screen, shop, status);
+    } else {
+        let status = theme::fit(ui, false, 15.0, status, w - 64.0);
+        theme::text_left(
+            ui,
+            false,
+            15.0,
+            x + 32.0,
+            y + h - 34.0,
+            &status,
+            theme::MUTED,
+        );
+    }
+}
+
+/// Confirm dialog over the shop. Its buttons sit where [`hit_confirm`] looks.
+fn draw_confirm(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, question: &str) {
+    let (x, y, w, h) = board_box(screen);
+    theme::scrim(ui, screen, 0.45);
+    let dw = (w - 16.0).min(540.0);
+    let dialog = (x + (w - dw) * 0.5, y + h - 204.0, dw, 190.0);
+    theme::panel(ui, dialog, 1.0);
+    theme::header(ui, dialog, 1.0, 46.0, Icon::Coin, "Please confirm");
+    let rows = theme::wrap(ui, false, 17.0, question, dw - 40.0);
+    for (i, row) in rows.iter().take(2).enumerate() {
+        let cy = dialog.1 + 70.0 + i as f32 * 23.0;
+        theme::text_center(ui, false, 17.0, [x + w * 0.5, cy], row, theme::INK);
+    }
+    let buttons = confirm_buttons(screen, shop.choices.len());
+    for (i, (choice, r)) in shop.choices.iter().zip(buttons).enumerate() {
+        // The first button is what Enter does.
+        let state = State {
+            selected: i == 0,
+            hover: false,
+            pressed: false,
+        };
+        theme::button(ui, r, 1.0, None, choice.label(), 18.0, state);
     }
 }
 

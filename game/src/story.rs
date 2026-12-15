@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use voxel_economy::{LeaseLedger, Produce, refuel, sale_payout_pence, tractor_fuel};
 use voxel_field::{CropKind, FieldMap};
 use voxel_quest::{
-    ALPHA_MODAL_TEXT, FieldStatus, QuestEvent, QuestLog, QuestOutput, QuestView, WorldStatus,
+    ALPHA_MODAL_TEXT, FieldStatus, QuestEvent, QuestId, QuestLog, QuestOutput, QuestView,
+    WorldStatus,
 };
 use voxel_time::GameClock;
 use voxel_vehicle::{HARVESTER_TANK_L, ImplementKind};
@@ -22,6 +23,7 @@ use crate::combine::{Combine, CombineSave};
 use crate::machinery::{Cargo, Machinery};
 use crate::profile::{self, format_money};
 use crate::shop::{Inventory, equipment_of};
+use crate::theme::{self, Icon, Rect, State};
 use crate::ui_draw::UiDraw;
 
 /// Depth (cubes) of the field strip read each tick. A whole field is millions
@@ -558,73 +560,181 @@ fn load_bags(machinery: &mut Machinery, inventory: &mut Inventory) -> Option<Str
     ))
 }
 
-/// Greedy word wrap to `max` pixels.
-fn wrap(ui: &mut UiDraw, bold: bool, size: f32, text: &str, max: f32) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        let joined = match lines.last() {
-            Some(last) => format!("{last} {word}"),
-            None => word.to_string(),
-        };
-        match lines.last_mut() {
-            Some(last) if ui.text_width(bold, size, &joined) <= max => *last = joined,
-            _ => lines.push(word.to_string()),
-        }
-    }
-    lines
-}
-
 /// Persistent quest panel, right side under the clock.
-pub fn draw_quest_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &StoryHud) {
-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+pub fn draw_quest_hud(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    hud: &StoryHud,
+    shown: f32,
+    time: f32,
+    key: &str,
+) {
+    let k = theme::scale(screen);
     let q = &hud.quest;
     let w = 330.0 * k;
-    let pad = 12.0 * k;
+    let pad = theme::PAD * k;
     let line = 20.0 * k;
     let size = 14.0 * k;
-    let body = wrap(ui, false, size, q.objective, w - pad * 2.0);
+    let body = theme::wrap(ui, false, size, q.objective, w - pad * 2.0);
     let mut extra = Vec::new();
     if !q.label.is_empty() {
-        extra.push((q.label.clone(), [1.0, 0.70, 0.12, 1.0]));
+        extra.push((q.label.clone(), theme::GOLD));
     }
     if hud.owed_pence > 0 {
         let text = format!("Unpaid rent {}", format_money(hud.owed_pence));
-        extra.push((text, [0.95, 0.22, 0.14, 1.0]));
+        extra.push((text, theme::BAD));
     }
-    let h = pad * 2.0 + line * (1 + body.len() + extra.len()) as f32 + 10.0 * k;
+    let head = 38.0 * k;
+    let h = head + line * (body.len() + extra.len()) as f32 + 52.0 * k;
     let x = screen.0 as f32 - 18.0 * k - w;
     let y = 82.0 * k;
-    ui.rect(x, y, w, h, [0.04, 0.035, 0.03, 0.72]);
-    let mut ty = y + pad;
-    ui.text(
-        true,
-        17.0 * k,
-        x + pad,
-        ty,
-        q.title,
-        [0.99, 0.90, 0.55, 1.0],
-    );
-    ty += line + 4.0 * k;
+    theme::card(ui, (x, y, w, h), k);
+    theme::header(ui, (x, y, w, h), k, head, Icon::Flag, q.title);
+    let mut cy = y + head + 8.0 * k + line * 0.5;
     for row in &body {
-        ui.text(false, size, x + pad, ty, row, [0.96, 0.94, 0.88, 1.0]);
-        ty += line;
+        theme::text_left(ui, false, size, x + pad, cy, row, theme::INK);
+        cy += line;
     }
     for (row, color) in &extra {
-        ui.text(false, size, x + pad, ty, row, *color);
-        ty += line;
+        theme::text_left(ui, true, size, x + pad, cy, row, *color);
+        cy += line;
     }
-    let bar = w - pad * 2.0;
-    ui.rect(x + pad, ty + 2.0 * k, bar, 4.0 * k, [1.0, 1.0, 1.0, 0.15]);
-    ui.rect(
-        x + pad,
-        ty + 2.0 * k,
-        bar * q.progress.clamp(0.0, 1.0),
-        4.0 * k,
-        [0.40, 0.86, 0.42, 1.0],
+    let bar = (x + pad, cy - 4.0 * k, w - pad * 2.0, 10.0 * k);
+    theme::progress(ui, bar, shown, theme::GOOD, Some(time));
+    let hint = format!("{key}  quest log");
+    theme::text_right(
+        ui,
+        false,
+        12.0 * k,
+        x + w - pad,
+        y + h - 12.0 * k,
+        &hint,
+        theme::MUTED,
     );
 }
 
-type Rect = (f32, f32, f32, f32);
+/// The whole quest chain: done, current and locked.
+pub fn draw_quest_menu(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    quest: &QuestView,
+    shown: f32,
+    time: f32,
+    key: &str,
+) {
+    const W: f32 = 760.0;
+    const H: f32 = 580.0;
+    /// Rows in the left column (prologue and chapter 1).
+    const SPLIT: usize = 10;
+    let (sw, sh) = (screen.0 as f32, screen.1 as f32);
+    // Readable on small windows, never larger than the window.
+    let k = theme::scale(screen)
+        .max(0.8)
+        .min((sw - 32.0) / W)
+        .min((sh - 32.0) / H);
+    let (w, h) = (W * k, H * k);
+    let (x, y) = ((sw - w) * 0.5, (sh - h) * 0.5);
+    let pad = theme::PAD * k;
+    theme::scrim(ui, screen, 0.35);
+    theme::panel(ui, (x, y, w, h), k);
+    theme::header(ui, (x, y, w, h), k, 58.0 * k, Icon::Flag, "Quest log");
+    let active = QuestId::ALL
+        .iter()
+        .position(|&id| id == quest.id)
+        .unwrap_or(0);
+    let hint = format!("{active} of {} done", QuestId::ALL.len() - 1);
+    theme::text_right(
+        ui,
+        true,
+        15.0 * k,
+        x + w - pad * 1.5,
+        y + 31.0 * k,
+        &hint,
+        theme::MUTED,
+    );
+    let col_w = (w - pad * 3.0) * 0.5;
+    let top = y + 72.0 * k;
+    for (col, title) in ["Prologue and chapter 1", "Chapter 2 and beyond"]
+        .iter()
+        .enumerate()
+    {
+        let cx = x + pad + col as f32 * (col_w + pad);
+        theme::text_left(ui, true, 13.0 * k, cx, top, title, theme::MUTED);
+    }
+    let row_h = 34.0 * k;
+    for (i, id) in QuestId::ALL.into_iter().enumerate() {
+        let (col, n) = if i < SPLIT { (0, i) } else { (1, i - SPLIT) };
+        let rx = x + pad + col as f32 * (col_w + pad);
+        let ry = top + 14.0 * k + n as f32 * row_h;
+        let current = i == active;
+        let (mark, color) = if i < active {
+            (Icon::Check, theme::INK)
+        } else if current {
+            (Icon::Flag, theme::GOLD)
+        } else {
+            (Icon::Lock, theme::fade(theme::MUTED, 0.65))
+        };
+        let state = State {
+            selected: current,
+            ..State::default()
+        };
+        theme::row(ui, (rx, ry, col_w, row_h - 3.0 * k), k, state);
+        let cy = ry + (row_h - 3.0 * k) * 0.5;
+        theme::icon(ui, mark, [rx + 20.0 * k, cy], 20.0 * k);
+        let name = theme::fit(ui, current, 16.0 * k, id.title(), col_w - 46.0 * k);
+        theme::text_left(ui, current, 16.0 * k, rx + 38.0 * k, cy, &name, color);
+    }
+    // The current quest in full.
+    let fy = y + h - 128.0 * k;
+    let foot = (x + pad, fy, w - pad * 2.0, 96.0 * k);
+    ui.rounded_rect(foot.0, foot.1, foot.2, foot.3, 8.0 * k, theme::WELL);
+    let inner = foot.2 - pad * 2.0;
+    let tx = foot.0 + pad;
+    theme::text_left(
+        ui,
+        true,
+        17.0 * k,
+        tx,
+        fy + 18.0 * k,
+        quest.title,
+        theme::GOLD,
+    );
+    let objective = theme::fit(ui, false, 14.0 * k, quest.objective, inner);
+    theme::text_left(
+        ui,
+        false,
+        14.0 * k,
+        tx,
+        fy + 42.0 * k,
+        &objective,
+        theme::INK,
+    );
+    theme::progress(
+        ui,
+        (tx, fy + 58.0 * k, inner, 12.0 * k),
+        shown,
+        theme::GOOD,
+        Some(time),
+    );
+    theme::text_left(
+        ui,
+        false,
+        13.0 * k,
+        tx,
+        fy + 83.0 * k,
+        &quest.label,
+        theme::MUTED,
+    );
+    let close = format!("{key} or Esc closes");
+    theme::text_center(
+        ui,
+        false,
+        12.0 * k,
+        [x + w * 0.5, y + h - 16.0 * k],
+        &close,
+        theme::MUTED,
+    );
+}
 
 fn modal_box(screen: (u32, u32)) -> Rect {
     let w = 560.0f32.min(screen.0 as f32 - 40.0);
@@ -649,30 +759,20 @@ pub fn hit_ok(screen: (u32, u32), x: f32, y: f32) -> bool {
 
 /// The one-time alpha welcome.
 pub fn draw_alpha_modal(ui: &mut UiDraw, screen: (u32, u32), hover: bool) {
-    ui.rect(
-        0.0,
-        0.0,
-        screen.0 as f32,
-        screen.1 as f32,
-        [0.0, 0.0, 0.0, 0.45],
-    );
-    let (x, y, w, h) = modal_box(screen);
-    ui.notice_board(x, y, w, h);
-    let mut ty = y + 40.0;
-    for row in wrap(ui, false, 19.0, ALPHA_MODAL_TEXT, w - 72.0) {
-        ui.text(false, 19.0, x + 36.0, ty, &row, [0.96, 0.90, 0.74, 1.0]);
-        ty += 28.0;
+    theme::scrim(ui, screen, 0.55);
+    let r = modal_box(screen);
+    let (x, y, w, _) = r;
+    theme::panel(ui, r, 1.0);
+    theme::header(ui, r, 1.0, 58.0, Icon::Wheat, "Alpha test build");
+    let mut cy = y + 82.0;
+    for row in theme::wrap(ui, false, 19.0, ALPHA_MODAL_TEXT, w - 72.0) {
+        theme::text_left(ui, false, 19.0, x + 36.0, cy, &row, theme::INK);
+        cy += 27.0;
     }
-    let (bx, by, bw, bh) = ok_button(screen);
-    let fill = if hover { 0.95 } else { 0.70 };
-    ui.rect(bx, by, bw, bh, [0.22, 0.12, 0.06, fill]);
-    let tw = ui.text_width(true, 20.0, "OK");
-    ui.text(
-        true,
-        20.0,
-        bx + (bw - tw) * 0.5,
-        by + 9.0,
-        "OK",
-        [0.99, 0.88, 0.42, 1.0],
-    );
+    let state = State {
+        hover,
+        selected: false,
+        pressed: false,
+    };
+    theme::button(ui, ok_button(screen), 1.0, None, "OK", 20.0, state);
 }
