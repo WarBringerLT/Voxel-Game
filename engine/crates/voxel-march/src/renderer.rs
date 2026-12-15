@@ -8,7 +8,9 @@ use voxel_engine::app::{Frame, RenderTarget, Renderer, SimView, SurfaceInfo};
 
 use crate::camera::{CameraSnapshot, MarchView};
 use crate::cpu_trace::MAX_TRACE_STEPS;
+use crate::fx::VisualFx;
 use crate::lod::LodConfig;
+use crate::post::PostPass;
 use crate::shadow::{ShadowQuality, ShadowTechnique};
 use crate::skip::SkipFlags;
 use crate::staging::StagedWrites;
@@ -26,7 +28,7 @@ pub const MARCH_DEPTH_NEAR: f32 = 1.0;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 368;
+const UNIFORM_SIZE: u64 = 352;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -87,10 +89,8 @@ struct FrameUniforms {
     weather: [f32; 4],
     /// xy cloud-layer drift (sky units), z seconds (wraps hourly), w reserved.
     weather_anim: [f32; 4],
-    /// Backdrop forest: map rectangle `(x0, z0, x1, z1)` in cubes.
-    forest_rect: [f32; 4],
-    /// x = 1 when the backdrop forest is drawn.
-    forest: [f32; 4],
+    /// x cloud shadow strength, yzw reserved.
+    clouds: [f32; 4],
 }
 
 /// Pixel footprint (cubes per pixel) where whole bricks become one box.
@@ -287,7 +287,13 @@ pub struct MarchRenderer {
     render_scale: f32,
     /// Reduced-resolution colour target while `render_scale < 1`.
     scene: Option<SceneTarget>,
-    upscale: Upscaler,
+    post: PostPass,
+    fx: VisualFx,
+    /// This frame's sun for the post pass: UV position and ray strength.
+    frame_sun: ([f32; 2], f32),
+    frame_aspect: f32,
+    /// Cloud drift and cover of the last frame (for prop lighting).
+    cloud_drift: [f32; 2],
     format: wgpu::TextureFormat,
     weather: SceneWeather,
     /// Map rectangle the backdrop forest surrounds; `None` = no forest.
@@ -317,131 +323,6 @@ struct SceneTarget {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
     size: (u32, u32),
-    bind: wgpu::BindGroup,
-}
-
-/// Bilinear upscale with a light unsharp mask (scene → swapchain).
-struct Upscaler {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    uniforms: wgpu::Buffer,
-}
-
-const UPSCALE_SHADER: &str = r#"
-struct U { texel: vec4<f32>, }
-@group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var<uniform> u: U;
-struct V { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, }
-@vertex fn vs_main(@builtin(vertex_index) i: u32) -> V {
-    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-    var o: V;
-    o.pos = vec4<f32>(p[i], 0.0, 1.0);
-    o.uv = vec2<f32>(p[i].x * 0.5 + 0.5, 0.5 - p[i].y * 0.5);
-    return o;
-}
-@fragment fn fs_main(in: V) -> @location(0) vec4<f32> {
-    let t = u.texel.xy;
-    let c = textureSampleLevel(src, samp, in.uv, 0.0).rgb;
-    let n = textureSampleLevel(src, samp, in.uv + vec2<f32>(0.0, -t.y), 0.0).rgb
-        + textureSampleLevel(src, samp, in.uv + vec2<f32>(0.0, t.y), 0.0).rgb
-        + textureSampleLevel(src, samp, in.uv + vec2<f32>(-t.x, 0.0), 0.0).rgb
-        + textureSampleLevel(src, samp, in.uv + vec2<f32>(t.x, 0.0), 0.0).rgb;
-    // Unsharp mask restores some of the detail the upscale softens.
-    let sharp = c + (c - n * 0.25) * u.texel.z;
-    return vec4<f32>(clamp(sharp, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-}
-"#;
-
-impl Upscaler {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("voxel_march_upscale"),
-            source: wgpu::ShaderSource::Wgsl(UPSCALE_SHADER.into()),
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("voxel_march_upscale_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("voxel_march_upscale_pl"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("voxel_march_upscale"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("voxel_march_upscale_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("voxel_march_upscale_uniforms"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        Self {
-            pipeline,
-            layout,
-            sampler,
-            uniforms,
-        }
-    }
 }
 
 impl MarchRenderer {
@@ -622,7 +503,11 @@ impl MarchRenderer {
             depth: None,
             render_scale: 1.0,
             scene: None,
-            upscale: Upscaler::new(device, surface.format),
+            post: PostPass::new(device, surface.format),
+            fx: VisualFx::OFF,
+            frame_sun: ([0.5, 0.5], 0.0),
+            frame_aspect: 1.0,
+            cloud_drift: [0.0, 0.0],
             format: surface.format,
             weather: SceneWeather::default(),
             forest: None,
@@ -641,9 +526,37 @@ impl MarchRenderer {
         }
     }
 
-    /// Traces at `scale` × the target resolution (0.5..=1) and upscales.
+    pub fn set_visual_fx(&mut self, fx: VisualFx) {
+        self.fx = fx;
+    }
+
+    /// Cloud cover drawn: the weather's, or the fair-weather minimum.
+    fn cloud_cover(&self) -> f32 {
+        self.weather.cloud.max(self.fx.fair_clouds).clamp(0.0, 1.0)
+    }
+
+    /// Light rig for raster props (vehicles, characters): dimmed when a cloud
+    /// shadows the ground around `eye`.
+    pub fn prop_lighting(&self, eye: [f32; 3]) -> SceneLighting {
+        let mut light = self.lighting;
+        light.sun_color *= crate::fx::cloud_light(
+            eye,
+            light.sun_dir.normalize_or(Vec3::Y),
+            self.cloud_cover(),
+            self.cloud_drift,
+            self.fx.cloud_shadows,
+        );
+        light
+    }
+
+    fn offscreen(&self) -> bool {
+        self.fx.post || (self.render_scale - 1.0).abs() > 0.001
+    }
+
+    /// Traces at `scale` × the target resolution. Below 1 is faster; above 1
+    /// supersamples (smoother edges, much more GPU work).
     pub fn set_render_scale(&mut self, scale: f32) {
-        self.render_scale = scale.clamp(0.5, 1.0);
+        self.render_scale = scale.clamp(0.5, 1.5);
     }
 
     pub fn render_scale(&self) -> f32 {
@@ -652,17 +565,12 @@ impl MarchRenderer {
 
     /// Size the march traces at for a `width × height` target.
     pub fn scene_size(&self, width: u32, height: u32) -> (u32, u32) {
-        if self.render_scale >= 0.999 {
-            return (width.max(1), height.max(1));
-        }
-        (
-            ((width as f32 * self.render_scale).round() as u32).max(1),
-            ((height as f32 * self.render_scale).round() as u32).max(1),
-        )
+        let scaled = |v: u32| ((v as f32 * self.render_scale).round() as u32).clamp(1, 8192);
+        (scaled(width), scaled(height))
     }
 
-    /// Reduced-resolution colour target of the last draw (`None` at full
-    /// resolution: passes then draw straight into the frame).
+    /// Offscreen colour target of the last draw (`None` when neither scaling
+    /// nor effects are on: passes then draw straight into the frame).
     pub fn scene_view(&self) -> Option<&wgpu::TextureView> {
         self.scene.as_ref().map(|s| &s.view)
     }
@@ -687,66 +595,35 @@ impl MarchRenderer {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("voxel_march_upscale_bg"),
-            layout: &self.upscale.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.upscale.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.upscale.uniforms.as_entire_binding(),
-                },
-            ],
-        });
         self.scene = Some(SceneTarget {
             _texture: texture,
             view,
             size,
-            bind,
         });
     }
 
-    /// Upscales the reduced-resolution scene into the frame (no-op at full
-    /// resolution). Call after every pass that draws into
-    /// [`Self::scene_view`].
+    /// Runs the final pass (scaling and effects) from the offscreen scene into
+    /// the frame; no-op when there is none. Call after every pass that draws
+    /// into [`Self::scene_view`].
     pub fn present(&self, target: &mut RenderTarget<'_>) {
-        let Some(scene) = &self.scene else {
+        let (Some(scene), Some(depth)) = (&self.scene, self.depth_view()) else {
             return;
         };
-        let texel = [
-            1.0 / scene.size.0 as f32,
-            1.0 / scene.size.1 as f32,
-            ((1.0 - self.render_scale) * 1.6).clamp(0.0, 0.6),
-            0.0,
-        ];
-        target
-            .queue
-            .write_buffer(&self.upscale.uniforms, 0, bytemuck::cast_slice(&texel));
-        let mut pass = target
-            .encoder
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("voxel_march_upscale"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        pass.set_pipeline(&self.upscale.pipeline);
-        pass.set_bind_group(0, &scene.bind, &[]);
-        pass.draw(0..3, 0..1);
+        self.post.draw(
+            target,
+            crate::post::PostFrame {
+                scene: &scene.view,
+                depth,
+                size: scene.size,
+                fx: &self.fx,
+                render_scale: self.render_scale,
+                sun_uv: self.frame_sun.0,
+                sun_strength: self.frame_sun.1,
+                sun_color: self.lighting.sun_color,
+                aspect: self.frame_aspect,
+                encode_srgb: self.encode_srgb,
+            },
+        );
     }
 
     /// Reverse-Z depth written by the last [`Self::draw`] (same size as its
@@ -772,7 +649,7 @@ impl MarchRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: MARCH_DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -1190,7 +1067,7 @@ impl MarchRenderer {
     pub fn draw(&mut self, target: &mut RenderTarget<'_>, camera: CameraSnapshot, aspect: f32) {
         let size = self.scene_size(target.width, target.height);
         self.ensure_depth(target.device, size.0, size.1);
-        if size != (target.width.max(1), target.height.max(1)) {
+        if self.offscreen() {
             self.ensure_scene(target.device, size);
         } else {
             self.scene = None;
@@ -1215,6 +1092,14 @@ impl MarchRenderer {
         } else {
             1.0
         };
+
+        let cover = self.cloud_cover();
+        self.frame_sun = crate::fx::sun_on_screen(camera, &light, cover, tan_half, aspect);
+        self.frame_aspect = aspect;
+        // Clouds drift with the wind.
+        let seconds = self.started.elapsed().as_secs_f64();
+        let drift = |w: f32| ((w as f64 * 0.004 * seconds).rem_euclid(1000.0)) as f32;
+        self.cloud_drift = [drift(self.weather.wind[0]), drift(self.weather.wind[1])];
 
         let uniforms = FrameUniforms {
             cam_forward: [forward.x, forward.y, forward.z, 0.0],
@@ -1269,20 +1154,16 @@ impl MarchRenderer {
             weather: [
                 self.weather.snow_cover.clamp(0.0, 1.0),
                 self.weather.wetness.clamp(0.0, 1.0),
-                self.weather.cloud.clamp(0.0, 1.0),
+                cover,
                 self.weather.rain.clamp(0.0, 1.0),
             ],
-            weather_anim: {
-                // Clouds drift with the wind (slowly; the layer is far).
-                let t = self.started.elapsed().as_secs_f64();
-                let drift = |w: f32| ((w as f64 * 0.004 * t).rem_euclid(1000.0)) as f32;
-                [
-                    drift(self.weather.wind[0]),
-                    drift(self.weather.wind[1]),
-                    (t % 3600.0) as f32,
-                    if self.residue_visible { 1.0 } else { 0.0 },
-                ]
-            },
+            weather_anim: [
+                self.cloud_drift[0],
+                self.cloud_drift[1],
+                (seconds % 3600.0) as f32,
+                if self.residue_visible { 1.0 } else { 0.0 },
+            ],
+            clouds: [self.fx.cloud_shadows.clamp(0.0, 1.0), 0.0, 0.0, 0.0],
             world_max_y: self.world_max_y,
             page_mask: (self.page_len - 1) as u32,
             tiles_x: grid.tiles_x,

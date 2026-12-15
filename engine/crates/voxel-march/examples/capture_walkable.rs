@@ -23,8 +23,8 @@ use voxel_blocks::BlockTable;
 use voxel_engine::app::{RenderTarget, SurfaceInfo};
 use voxel_engine::gpu::{GpuConfig, GpuContext};
 use voxel_march::{
-    CameraSnapshot, MarchRenderer, ShadowTechnique, UPLOAD_CHUNK_BRICKS, batch_brick_positions,
-    batch_residency_delta, nearest_brick_positions, upload_channel,
+    CameraSnapshot, MarchRenderer, SceneWeather, ShadowTechnique, UPLOAD_CHUNK_BRICKS, VisualFx,
+    batch_brick_positions, batch_residency_delta, nearest_brick_positions, upload_channel,
 };
 use voxel_walkable_map::{
     MapRegion, WalkableMap, apply_garage_door, build_walkable_map, build_walkable_map_region,
@@ -196,6 +196,38 @@ fn main() {
         renderer.set_heatmap_enabled(true);
     }
 
+    // `CAPTURE_FX=1`: the game's default effects, so stills match play.
+    if std::env::var("CAPTURE_FX").is_ok_and(|v| v == "1") {
+        renderer.set_visual_fx(VisualFx {
+            post: true,
+            fxaa: true,
+            sharpness: 0.4,
+            warmth: 0.5,
+            saturation: 1.2,
+            contrast: 1.08,
+            vignette: 0.35,
+            bloom: 0.3,
+            ray_samples: 32,
+            ray_strength: 0.6,
+            fair_clouds: 0.40,
+            cloud_shadows: std::env::var("CAPTURE_CLOUD_SHADOWS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.55),
+        });
+    }
+
+    // `CAPTURE_RAIN=1`: overcast rain over the same light.
+    if std::env::var("CAPTURE_RAIN").is_ok_and(|v| v == "1") {
+        renderer.set_weather(SceneWeather {
+            cloud: 0.85,
+            rain: 0.8,
+            wetness: 0.8,
+            wind: [3.0, 1.0],
+            ..SceneWeather::default()
+        });
+    }
+
     let bench: u32 = std::env::var("CAPTURE_BENCH")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -336,6 +368,27 @@ fn main() {
             camera,
             width as f32 / height as f32,
         );
+        renderer.draw_precipitation(
+            &mut RenderTarget {
+                device,
+                queue,
+                encoder: &mut encoder,
+                view: &view,
+                format: FORMAT,
+                width,
+                height,
+            },
+            camera,
+        );
+        renderer.present(&mut RenderTarget {
+            device,
+            queue,
+            encoder: &mut encoder,
+            view: &view,
+            format: FORMAT,
+            width,
+            height,
+        });
         queue.submit(Some(encoder.finish()));
         let path = out_dir.join(format!("{name}.png"));
         save_png(device, queue, &texture, width, height, &path);

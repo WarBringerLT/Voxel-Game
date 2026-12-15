@@ -698,3 +698,14 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Starter fields are ~0.17–0.19 ha (were 0.2). The tutorial mower parks outside by the tractor.
 - Generator version 30 (stored farms rebuild once).
 - Branch: `feat/homestead-forest`
+## 2026-12-15 — Visual effects (`feat/visual-effects`)
+
+- Final pass (`voxel-march/src/post.rs`, `shaders/post.wgsl`): FXAA, adaptive sharpen, sun rays, bloom, warm grade, vignette. Replaces the upscaler; render scale now goes to 150% (supersampling).
+- Clouds are a world-space layer: ground cloud shadows match the sky, rain clouds are darker with curtains on the horizon, fair days keep some cloud.
+- New Settings tab "Effects" (`EffectsSettings` in `game/src/settings.rs`); `--ui-screen settings-effects`; `CAPTURE_FX=1` / `CAPTURE_RAIN=1` for stills.
+- Checked with lavapipe stills and the menu under Xvfb. **Not yet played or timed on the RTX 3060.**
+## 2026-12-15 — First-person body pulled back for chest framing
+
+- Owner report: the in-game first-person body sits wrong against the camera — the eye is directly above the body origin, so the framing reads as "camera too far back / body too far forward". The drawn body is now pulled back along its facing by `FP_BODY_BACK` (4 voxels, tunable) in `game/src/overlay.rs`, so a downward look frames the chest. Only the first-person body (`hide_head`) is offset; the ambient NPC is not.
+- New helper `body_world_matrix(feet, yaw, hide_head)` + two unit tests (pull-back direction at yaw 0 and π/2; NPC not offset). fmt / clippy (-D warnings) / workspace tests / voxelize / server all green.
+- Branch: `fix/playback-camera-offset` — PR #108.

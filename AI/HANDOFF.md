@@ -43,6 +43,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| OpenCode session `qwen4` | First-person body camera offset | **PR #108** (branch `fix/playback-camera-offset` off `origin/main` `488ccea`): drawn first-person body pulled back along its facing (`FP_BODY_BACK` = 4 voxels, `game/src/overlay.rs` `body_world_matrix`) so a downward look frames the chest; NPC not offset. Suite green; owner in-game check pending |
 | OpenCode session `qwen4` | F3 gated collection | **Merged** via PR #101 (`53570f`): timing collection (prof markers, GPU stamps, sampler, spike log) gated on F3 visibility; full suite green; owner in-game check pending |
 | OpenCode session `qwen4` | WP-D02 story & progression docs | **Merged** via PR #100 (`94af3a9`): `docs/gameplay/STORY_AND_PROGRESSION.md` + locked-doc reconciliation (owner-approved 2026-12-14) |
 | OpenCode session `qwen4` | WP-CH01..04 (P0–P4) | **Merged** via PR #99 (`140386b`); owner-feedback fixes (374f144 chest tip, 04879c7 select-preview depth clear) live on origin/feat/wp-ch-player-characters — follow-up PR pending owner decision |

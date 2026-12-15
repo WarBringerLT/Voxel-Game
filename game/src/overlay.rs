@@ -90,6 +90,28 @@ struct CharacterPending {
     hide_head: bool,
 }
 
+/// First-person body pull-back in voxels (CHARACTERS.md P3). The eye sits
+/// directly above the body origin, so a level torso only shows the flat top of
+/// the shoulders and looking down shows the spine. Pulling the body back along
+/// its facing puts the camera slightly ahead of it, so a downward look frames
+/// the chest. Tunable: raise for more, lower for less.
+const FP_BODY_BACK: f32 = 4.0;
+
+/// World matrix for one character body: feet anchor `feet`, facing `yaw`.
+///
+/// The first-person body (`hide_head`) is pulled back along its facing by
+/// [`FP_BODY_BACK`] so the camera frames the chest when looking down; other
+/// bodies (the ambient NPC) are not offset.
+fn body_world_matrix(feet: [f32; 3], yaw: f32, hide_head: bool) -> glam::Mat4 {
+    let world =
+        glam::Mat4::from_translation(glam::Vec3::from(feet)) * glam::Mat4::from_rotation_y(yaw);
+    if hide_head {
+        world * glam::Mat4::from_translation(glam::Vec3::Z * -FP_BODY_BACK)
+    } else {
+        world
+    }
+}
+
 /// March pass + vehicles + WP-E12 perf overlay composited on top.
 pub struct MarchOverlayRenderer {
     march: MarchRenderer,
@@ -529,6 +551,7 @@ impl MarchOverlayRenderer {
         self.march.set_shadow_technique(settings.shadow_technique());
         self.march.set_shadow_quality(settings.shadow_quality());
         self.march.set_render_scale(settings.render_scale);
+        self.march.set_visual_fx(settings.effects.visual_fx());
         self.march
             .set_shadow_distance_scale(settings.shadow_distance);
         self.march.set_hq_shadow_level(settings.hq_close_shadow);
@@ -580,7 +603,7 @@ where
                 depth,
                 camera,
                 self.march.fov_y_radians(),
-                &self.march.lighting(),
+                &self.march.prop_lighting(camera.eye),
                 &self.pending_vehicles,
             );
         }
@@ -600,8 +623,7 @@ where
             .take()
             .zip(self.npc_model.as_ref().map(|(m, r)| (m, r)));
         for (pc, (meshes, rig)) in player.into_iter().chain(npc) {
-            let world = glam::Mat4::from_translation(glam::Vec3::from(pc.feet))
-                * glam::Mat4::from_rotation_y(pc.yaw);
+            let world = body_world_matrix(pc.feet, pc.yaw, pc.hide_head);
             bodies.extend(voxel_character::character_instances(
                 meshes,
                 world,
@@ -624,7 +646,7 @@ where
                 depth,
                 camera,
                 self.march.fov_y_radians(),
-                &self.march.lighting(),
+                &self.march.prop_lighting(camera.eye),
                 &bodies,
             );
         }
@@ -708,5 +730,31 @@ mod tests {
         assert!(apply_f3_toggle(&flag, true));
         assert!(flag.load(Ordering::SeqCst));
         assert!(apply_f3_toggle(&flag, false));
+    }
+
+    #[test]
+    fn first_person_body_is_pulled_back_along_its_facing() {
+        let feet = [10.0, 20.0, 30.0];
+        // Facing north (yaw 0): forward is +Z, so the body pulls back toward
+        // -Z. The feet anchor moves back by FP_BODY_BACK, x/y unchanged.
+        let origin = body_world_matrix(feet, 0.0, true).transform_point3(glam::Vec3::ZERO);
+        assert!((origin.x - feet[0]).abs() < 1e-4);
+        assert!((origin.y - feet[1]).abs() < 1e-4);
+        assert!((origin.z - (feet[2] - FP_BODY_BACK)).abs() < 1e-4);
+        // Facing east (yaw π/2): forward is +X, so the body pulls back toward
+        // -X.
+        let east = body_world_matrix(feet, std::f32::consts::FRAC_PI_2, true)
+            .transform_point3(glam::Vec3::ZERO);
+        assert!((east.x - (feet[0] - FP_BODY_BACK)).abs() < 1e-4);
+        assert!((east.z - feet[2]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn npc_body_is_not_offset() {
+        let feet = [10.0, 20.0, 30.0];
+        // hide_head = false (the ambient NPC) keeps the feet anchor exactly.
+        let origin = body_world_matrix(feet, 0.7, false).transform_point3(glam::Vec3::ZERO);
+        let expected = glam::Vec3::from(feet);
+        assert!((origin - expected).length() < 1e-4);
     }
 }
