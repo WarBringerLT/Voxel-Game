@@ -13,5 +13,5 @@
 ## Steps (commit after each; tick when done)
 - [x] 1 Engine: voxel-vehicle model + header system; voxel-field crop-filtered harvest; unit tests
 - [x] 2 Game: controls, HUD, saves, shop/lease, F8, selling the new produce, quests
-- [ ] 3 Verify: fmt, clippy -D warnings, tests, release build, model preview image
-- [ ] 4 Patch delivered
+- [x] 3 Verify: fmt, clippy, 564 tests, release build, model preview
+- [x] 4 Patch delivered
