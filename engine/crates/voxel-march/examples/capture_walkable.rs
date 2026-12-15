@@ -82,10 +82,10 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
             "expanded",
             CameraSnapshot::new([0.0, 900.0, -200.0], 0.35, -0.85),
         ),
-        // Standing eye (~1.6 m) at spawn, looking at the barn and farmhouse.
+        // Standing eye (~1.6 m) at spawn in the farmyard, looking north.
         (
             "standing",
-            CameraSnapshot::new([3820.0, 87.0, -1610.0], -0.98, 0.02),
+            CameraSnapshot::new([2990.0, 87.0, -2090.0], 0.0, -0.04),
         ),
         (
             "silo",
@@ -112,7 +112,7 @@ fn views() -> Vec<(&'static str, CameraSnapshot)> {
         // Third-person over the yard toward the house and barn.
         (
             "farmyard",
-            CameraSnapshot::new([3900.0, 420.0, -2350.0], -0.62, -0.42),
+            CameraSnapshot::new([2640.0, 300.0, -1940.0], 2.35, -0.35),
         ),
         // Low along the main road, west.
         (
@@ -170,13 +170,6 @@ fn main() {
         height,
     };
     let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
-    let forest = std::env::var_os("CAPTURE_NO_FOREST").is_none();
-    renderer.set_backdrop_forest(forest.then_some([
-        voxel_walkable_map::MAP_BOUNDS_MIN[0] as f32,
-        voxel_walkable_map::MAP_BOUNDS_MIN[2] as f32,
-        voxel_walkable_map::MAP_BOUNDS_MAX[0] as f32,
-        voxel_walkable_map::MAP_BOUNDS_MAX[2] as f32,
-    ]));
     let mut resident: Vec<voxel_bricks::BrickPos> = Vec::new();
     let mut uploaded = false;
     if std::env::var("CAPTURE_SHADOWS").is_ok_and(|v| v == "off") {

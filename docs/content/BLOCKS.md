@@ -71,14 +71,6 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 52 | field_residue | `#C4B15A` | — | 40 | 0 | Crop residue slab (walk-through; height from the residue amount) |
 | 53 | crop_cane_leaf | `#86B83C` | S C G P | 30 | 1 | Sugarcane blade |
 | 54 | crop_cane_joint | `#7C5A38` | S C G P | 70 | 1 | Cane joint ring |
-| 55 | barn_red | `#94302A` | S | 900 | 0 | Painted red boards |
-| 56 | paint_white | `#E4DFD4` | S | 900 | 0 | White trim |
-| 57 | roof_slate | `#363C48` | S | 1100 | 0 | Dark slate roof |
-| 58 | roof_zinc | `#8E9396` | S | 1100 | 0 | Weathered metal roof |
-| 59 | brick_red | `#87473A` | S | 1700 | 0 | Brick base and chimney |
-| 60 | window_glass | `#2B3D52` | S | 800 | 0 | Window pane |
-| 61 | wood_light | `#B48456` | S | 700 | 0 | Fresh timber |
-| 62 | straw_bale | `#C9A650` | S | 200 | 0 | Straw bale |
 
 IDs 53–255 free for Stage 2–4; 256+ per DATA.md. Fog tint `#D6C78F` is a **lighting** constant, not a block.
 
