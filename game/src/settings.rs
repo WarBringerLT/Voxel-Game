@@ -26,6 +26,28 @@ pub enum SettingsCategory {
     Lod,
     Audio,
     Controls,
+    Controller,
+    SteeringWheel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransmissionMode {
+    #[default]
+    Automatic,
+    Sequential,
+    HShifter,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WheelSettings {
+    pub accelerator: voxel_input::bindings::PedalConfig,
+    pub brake: voxel_input::bindings::PedalConfig,
+    pub clutch: voxel_input::bindings::PedalConfig,
+    pub steering: voxel_input::bindings::SteerConfig,
+    pub transmission: TransmissionMode,
+    pub ffb: voxel_input::ffb::FfbSettings,
 }
 
 /// One rebindable action shown on the Controls tab.
@@ -699,6 +721,10 @@ impl EffectsSettings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
+    #[serde(default)]
+    pub wheel: WheelSettings,
+    #[serde(default = "default_one")]
+    pub controller_sensitivity: f32,
     pub vsync: bool,
     pub fullscreen: bool,
     /// Vertical FOV in degrees. Clamped to [`DEFAULT_FOV`]..=[`MAX_FOV`].
@@ -771,6 +797,8 @@ fn default_compass() -> bool {
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
+            wheel: WheelSettings::default(),
+            controller_sensitivity: 1.0,
             vsync: true,
             fullscreen: false,
             fov: DEFAULT_FOV,
@@ -801,6 +829,18 @@ impl Default for GameSettings {
 
 impl GameSettings {
     pub fn clamp(&mut self) {
+        self.controller_sensitivity = self.controller_sensitivity.clamp(0.2, 2.0);
+        for pedal in [
+            &mut self.wheel.accelerator,
+            &mut self.wheel.brake,
+            &mut self.wheel.clutch,
+        ] {
+            pedal.range_pct = pedal.range_pct.clamp(10.0, 100.0);
+            pedal.rest_deadzone = pedal.rest_deadzone.clamp(0.0, 0.3);
+        }
+        self.wheel.steering.max_angle_deg = self.wheel.steering.max_angle_deg.clamp(180.0, 1080.0);
+        self.wheel.steering.sensitivity = self.wheel.steering.sensitivity.clamp(0.2, 2.0);
+        self.wheel.ffb.strength = self.wheel.ffb.strength.clamp(0.0, 1.0);
         self.fov = self.fov.clamp(DEFAULT_FOV, MAX_FOV);
         self.render_distance = self.render_distance.clamp(0.50, 2.00);
         self.far_lod_distance = snap_step(self.far_lod_distance, 0.50, 2.00, 0.05);

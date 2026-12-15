@@ -263,7 +263,9 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
         SettingsCategory::Effects => SettingsCategory::Lod,
         SettingsCategory::Lod => SettingsCategory::Audio,
         SettingsCategory::Audio => SettingsCategory::Controls,
-        SettingsCategory::Controls => SettingsCategory::Video,
+        SettingsCategory::Controls => SettingsCategory::Controller,
+        SettingsCategory::Controller => SettingsCategory::SteeringWheel,
+        SettingsCategory::SteeringWheel => SettingsCategory::Video,
     }
 }
 
@@ -277,6 +279,8 @@ pub fn row_count(category: SettingsCategory) -> usize {
         SettingsCategory::Audio => 5,
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
+        SettingsCategory::Controller => 2,
+        SettingsCategory::SteeringWheel => 14,
     }
 }
 
@@ -297,7 +301,7 @@ pub fn settings_box(surface: (u32, u32)) -> (f32, f32, f32, f32) {
 
 /// Left edge of each settings tab label (Video, Effects, LOD, Audio, Controls),
 /// relative to the board. Shared by the hit test and the drawing.
-pub const TAB_X: [f32; 5] = [28.0, 108.0, 200.0, 260.0, 340.0];
+pub const TAB_X: [f32; 7] = [24.0, 97.0, 176.0, 225.0, 288.0, 370.0, 470.0];
 
 pub fn hit_tab(surface: (u32, u32), x: f32, y: f32) -> Option<SettingsCategory> {
     let (bx, by, _, _) = settings_box(surface);
@@ -305,13 +309,15 @@ pub fn hit_tab(surface: (u32, u32), x: f32, y: f32) -> Option<SettingsCategory> 
         return None;
     }
     // The last tab (Controls) has the long label.
-    let right = bx + TAB_X[4] + 260.0;
+    let right = bx + TAB_X[6] + 110.0;
     let tabs = [
         SettingsCategory::Video,
         SettingsCategory::Effects,
         SettingsCategory::Lod,
         SettingsCategory::Audio,
         SettingsCategory::Controls,
+        SettingsCategory::Controller,
+        SettingsCategory::SteeringWheel,
     ];
     tabs.iter().enumerate().find_map(|(i, &tab)| {
         let from = bx + TAB_X[i] - if i == 0 { 0.0 } else { 6.0 };
@@ -326,6 +332,7 @@ fn row_top(category: SettingsCategory, by: f32) -> f32 {
         SettingsCategory::Lod => by + 150.0,
         SettingsCategory::Audio => by + 150.0,
         SettingsCategory::Controls => by + 128.0,
+        SettingsCategory::Controller | SettingsCategory::SteeringWheel => by + 150.0,
     }
 }
 
@@ -337,6 +344,8 @@ pub fn row_height(category: SettingsCategory) -> f32 {
         SettingsCategory::Effects => 27.0,
         SettingsCategory::Lod => 40.0,
         SettingsCategory::Audio => 40.0,
+        SettingsCategory::Controller => 40.0,
+        SettingsCategory::SteeringWheel => 28.0,
     }
 }
 
@@ -572,6 +581,39 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
             max: 3.0,
             step: 0.2,
         }),
+        SettingsCategory::Controller if row == 0 => Some(SliderSpec {
+            min: 0.2,
+            max: 2.0,
+            step: 0.1,
+        }),
+        SettingsCategory::SteeringWheel => match row {
+            0 | 3 | 6 => Some(SliderSpec {
+                min: 10.0,
+                max: 100.0,
+                step: 5.0,
+            }),
+            2 | 5 | 8 => Some(SliderSpec {
+                min: 0.0,
+                max: 0.3,
+                step: 0.01,
+            }),
+            10 => Some(SliderSpec {
+                min: 180.0,
+                max: 1080.0,
+                step: 30.0,
+            }),
+            11 => Some(SliderSpec {
+                min: 0.2,
+                max: 2.0,
+                step: 0.1,
+            }),
+            12 => Some(SliderSpec {
+                min: 0.0,
+                max: 1.0,
+                step: 0.05,
+            }),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -620,6 +662,19 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
             _ => 0.0,
         },
         SettingsCategory::Controls => settings.mouse_sensitivity,
+        SettingsCategory::Controller => settings.controller_sensitivity,
+        SettingsCategory::SteeringWheel => match row {
+            0 => settings.wheel.accelerator.range_pct,
+            2 => settings.wheel.accelerator.rest_deadzone,
+            3 => settings.wheel.brake.range_pct,
+            5 => settings.wheel.brake.rest_deadzone,
+            6 => settings.wheel.clutch.range_pct,
+            8 => settings.wheel.clutch.rest_deadzone,
+            10 => settings.wheel.steering.max_angle_deg,
+            11 => settings.wheel.steering.sensitivity,
+            12 => settings.wheel.ffb.strength,
+            _ => 0.0,
+        },
     }
 }
 
@@ -687,6 +742,19 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
             _ => {}
         },
         SettingsCategory::Controls => settings.mouse_sensitivity = snapped,
+        SettingsCategory::Controller => settings.controller_sensitivity = snapped,
+        SettingsCategory::SteeringWheel => match row {
+            0 => settings.wheel.accelerator.range_pct = snapped,
+            2 => settings.wheel.accelerator.rest_deadzone = snapped,
+            3 => settings.wheel.brake.range_pct = snapped,
+            5 => settings.wheel.brake.rest_deadzone = snapped,
+            6 => settings.wheel.clutch.range_pct = snapped,
+            8 => settings.wheel.clutch.rest_deadzone = snapped,
+            10 => settings.wheel.steering.max_angle_deg = snapped,
+            11 => settings.wheel.steering.sensitivity = snapped,
+            12 => settings.wheel.ffb.strength = snapped,
+            _ => {}
+        },
     }
 }
 
@@ -736,6 +804,26 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
         },
         SettingsCategory::Audio => {}
         SettingsCategory::Controls => {}
+        SettingsCategory::Controller => {}
+        SettingsCategory::SteeringWheel => match row {
+            1 => settings.wheel.accelerator.invert = !settings.wheel.accelerator.invert,
+            4 => settings.wheel.brake.invert = !settings.wheel.brake.invert,
+            7 => settings.wheel.clutch.invert = !settings.wheel.clutch.invert,
+            9 => {
+                settings.wheel.transmission = match settings.wheel.transmission {
+                    crate::settings::TransmissionMode::Automatic => {
+                        crate::settings::TransmissionMode::Sequential
+                    }
+                    crate::settings::TransmissionMode::Sequential => {
+                        crate::settings::TransmissionMode::HShifter
+                    }
+                    crate::settings::TransmissionMode::HShifter => {
+                        crate::settings::TransmissionMode::Automatic
+                    }
+                };
+            }
+            _ => {}
+        },
     }
     settings.clamp();
     settings.save();
@@ -755,6 +843,21 @@ pub fn slider_fraction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_and_controller_tabs_persist_calibration_values() {
+        let mut s = GameSettings::default();
+        apply_slider(&mut s, SettingsCategory::SteeringWheel, 0, 60.0);
+        s.wheel.accelerator.invert = true;
+        apply_slider(&mut s, SettingsCategory::Controller, 0, 1.5);
+        assert_eq!(s.wheel.accelerator.range_pct, 60.0);
+        assert!(s.wheel.accelerator.invert);
+        assert_eq!(s.controller_sensitivity, 1.5);
+        let restored: GameSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(restored.wheel, s.wheel);
+        assert_eq!(restored.controller_sensitivity, 1.5);
+    }
 
     #[test]
     fn slider_release_snaps_sensitivity() {

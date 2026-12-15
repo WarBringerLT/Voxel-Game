@@ -45,6 +45,7 @@ impl<S: Simulation> SimThread<S> {
         let dt = step.as_secs_f32();
         let mut tick: u64 = 0;
         let mut last = Instant::now();
+        let mut controllers = voxel_input::InputManager::new();
 
         while !shared.stop.load(Ordering::Acquire) {
             let now = Instant::now();
@@ -76,7 +77,17 @@ impl<S: Simulation> SimThread<S> {
                     handle.request_exit();
                 }
 
-                let input = lock(&shared.input).take_tick();
+                controllers.poll();
+                let input = {
+                    let mut collector = lock(&shared.input);
+                    let snapshot = if collector.is_focused() {
+                        controllers.primary()
+                    } else {
+                        Default::default()
+                    };
+                    collector.device(snapshot);
+                    collector.take_tick()
+                };
 
                 let started = Instant::now();
                 simulation.fixed_update(&StepContext {

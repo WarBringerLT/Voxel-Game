@@ -400,11 +400,17 @@ impl Simulation for BootSim {
                     step.app.capture_next_frame(path.clone());
                     log::info!("Developer menu capture ({}) → {path}", play.dev.tab.id());
                 }
-                let (binds, sensitivity) = self
+                let (binds, sensitivity, controller_sensitivity) = self
                     .settings
                     .lock()
-                    .map(|s| (s.binds.clone(), s.mouse_sensitivity))
-                    .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0));
+                    .map(|s| {
+                        (
+                            s.binds.clone(),
+                            s.mouse_sensitivity,
+                            s.controller_sensitivity,
+                        )
+                    })
+                    .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0, 1.0));
                 play.time += step.dt;
                 let menus = scope(Probe::Menus);
                 // The welcome modal takes all input until OK.
@@ -624,7 +630,7 @@ impl Simulation for BootSim {
                             step.app.set_cursor_captured(true);
                         }
                     }
-                    let mut input = player_input_from_step(step, &binds);
+                    let mut input = player_input_from_step(step, &binds, controller_sensitivity);
                     if modal || play.map_view.open || play.shop.open.is_some() || play.dev.open {
                         input = voxel_player::PlayerInput::default();
                     }

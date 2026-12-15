@@ -2,6 +2,8 @@
 
 ## Current
 
+- **Input branch `feat/input-gamepad-wheel` (GPT-6 Sol, in progress):** Windows gilrs controller slice + analog vehicle physics, controller/wheel settings tabs, and truthful status docs; hardware verification pending. Claims: `engine/crates/voxel-input/`, `engine/src/input.rs`, `engine/src/app/sim_thread.rs`, `engine/crates/voxel-vehicle/src/sim.rs`, `game/src/{drive,overlay,session,settings,settings_ui,menu}.rs`, `docs/{architecture/INPUT,ux/CONTROLLER,ux/STEERING_WHEEL,ux/SETTINGS}.md`. Wheel hardware, FFB output, controller rebinding and manual shifting **not implemented**; see `docs/architecture/INPUT.md`. Do not conflate the preference UI with working hardware.
+
 - **`feat/story-progression`: NOT compiled or tested.** Harvester, sleep / wait-until-ripe, Farm panel, grandpa and seed-bag drill are written (`game/src/combine.rs`, `farm.rs`). Next: `cargo build`, `cargo test`, clippy, then an in-game pass (harvester delivery spot, porch and grandpa positions, header/auger/unload, Controls tab layout).
 - **`main`** tip includes wider sunflower heads and solid field stalks (#82). This branch tilts grown sunflower heads 45 degrees toward the sunrise, thickens the seed center, and makes the heads a little smaller. Barn size, farm envelope, shop buying, jump, and the compass stay as on `main`.
 - **Memory rule:** the full farm needs several GB of RAM. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`. The 2.6 M brick GPU window streams; the larger farm does not stay fully resident on the RTX 3060.

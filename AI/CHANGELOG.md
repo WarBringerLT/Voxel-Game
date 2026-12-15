@@ -719,3 +719,4 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Fixed mowing quests stuck at 0 % (field scan started at z = 0; home fields have negative z).
 - Grandpa's field is now the one beside the yard; owned fields have a 2 px cyan border on the map and minimap.
 - Checks: fmt, clippy, WGSL validation. Tests and renders were not run.
+2026-12-15 — `feat/input-gamepad-wheel`: Windows controller poller and analog accelerator/brake path; separate Controller and Steering Wheel preference tabs, with hardware limitations documented in `docs/architecture/INPUT.md`, `docs/ux/CONTROLLER.md` and `docs/ux/STEERING_WHEEL.md`. Wheel/FFB backend pending; no hardware verified.

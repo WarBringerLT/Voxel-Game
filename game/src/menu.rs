@@ -555,7 +555,9 @@ pub fn draw_settings_board(
         ("Effects", SettingsCategory::Effects),
         ("LOD", SettingsCategory::Lod),
         ("Audio", SettingsCategory::Audio),
-        ("Controls (Mouse&Keyboard)", SettingsCategory::Controls),
+        ("Controls", SettingsCategory::Controls),
+        ("Controller", SettingsCategory::Controller),
+        ("Steering Wheel", SettingsCategory::SteeringWheel),
     ];
     for (i, (label, category)) in others.into_iter().enumerate() {
         draw_tab(
@@ -635,6 +637,99 @@ pub fn draw_settings_board(
             );
             draw_controls_rows(ui, (width, height), snap);
         }
+        SettingsCategory::Controller => {
+            ui.text(
+                false,
+                15.0,
+                x + 40.0,
+                y + 118.0,
+                "Windows gamepad: left stick move / steer, right stick look; LT brake, RT gas.",
+                theme::MUTED,
+            );
+            draw_value_rows(
+                ui,
+                (width, height),
+                snap,
+                vec![
+                    (
+                        "Stick sensitivity".into(),
+                        format!("{:.1}x", snap.settings.controller_sensitivity),
+                    ),
+                    ("Back".into(), String::new()),
+                ],
+                y + 150.0,
+                40.0,
+                0.0,
+            );
+        }
+        SettingsCategory::SteeringWheel => {
+            let s = &snap.settings.wheel;
+            ui.text(
+                false,
+                14.0,
+                x + 40.0,
+                y + 118.0,
+                "Wheel hardware / FFB / shifting not connected yet; options are saved only.",
+                theme::MUTED,
+            );
+            draw_value_rows(
+                ui,
+                (width, height),
+                snap,
+                vec![
+                    (
+                        "Accelerator full travel".into(),
+                        format!("{:.0}%", s.accelerator.range_pct),
+                    ),
+                    (
+                        "Accelerator invert".into(),
+                        s.accelerator.invert.to_string(),
+                    ),
+                    (
+                        "Accelerator deadzone".into(),
+                        format!("{:.0}%", s.accelerator.rest_deadzone * 100.0),
+                    ),
+                    (
+                        "Brake full travel".into(),
+                        format!("{:.0}%", s.brake.range_pct),
+                    ),
+                    ("Brake invert".into(), s.brake.invert.to_string()),
+                    (
+                        "Brake deadzone".into(),
+                        format!("{:.0}%", s.brake.rest_deadzone * 100.0),
+                    ),
+                    (
+                        "Clutch full travel".into(),
+                        format!("{:.0}%", s.clutch.range_pct),
+                    ),
+                    ("Clutch invert".into(), s.clutch.invert.to_string()),
+                    (
+                        "Clutch deadzone".into(),
+                        format!("{:.0}%", s.clutch.rest_deadzone * 100.0),
+                    ),
+                    (
+                        "Transmission (gearbox pending)".into(),
+                        format!("{:?}", s.transmission),
+                    ),
+                    (
+                        "Steering angle".into(),
+                        format!("{:.0}°", s.steering.max_angle_deg),
+                    ),
+                    (
+                        "Steering sensitivity".into(),
+                        format!("{:.1}x", s.steering.sensitivity),
+                    ),
+                    (
+                        "FFB strength (not active)".into(),
+                        format!("{:.0}%", s.ffb.strength * 100.0),
+                    ),
+                    ("Back".into(), String::new()),
+                ],
+                y + 150.0,
+                28.0,
+                0.0,
+            );
+        }
     }
     let hint = if from_pause {
         "Esc returns to pause"
@@ -655,7 +750,7 @@ pub fn draw_settings_board(
 
 fn draw_tab(ui: &mut UiDraw, x: f32, y: f32, label: &str, on: bool, pressed: bool) {
     let color = item_color(on, on, pressed && on);
-    let tw = ui.text_width(true, 18.0, label);
+    let tw = ui.text_width(true, 14.0, label);
     let fill = if on {
         theme::rgb(92, 116, 110, 0.7)
     } else {
@@ -665,7 +760,7 @@ fn draw_tab(ui: &mut UiDraw, x: f32, y: f32, label: &str, on: bool, pressed: boo
     if on {
         ui.rounded_rect(x, y + 22.0, tw, 3.0, 1.5, theme::GOLD);
     }
-    ui.text(on, 18.0, x, y, label, color);
+    ui.text(on, 14.0, x, y, label, color);
 }
 
 /// On / off pill switch.
