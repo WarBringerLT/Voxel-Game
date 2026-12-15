@@ -9,7 +9,7 @@ use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
 
 const FLOAT_SECONDS: f32 = 1.8;
-const TOAST_SECONDS: f32 = 4.0;
+const TOAST_SECONDS: f32 = 3.0;
 const MAX_TOASTS: usize = 3;
 const MAX_FLOATERS: usize = 4;
 

@@ -203,6 +203,9 @@ impl VehicleCamera {
 pub(crate) fn drive_input(step: &StepContext<'_>, binds: &ControlBinds) -> DriveInput {
     let key = |a: BindAction| step.input.key_down(binds.key(a));
     DriveInput {
+        // A joystick or wheel/pedal set fills these two.
+        pedal: None,
+        wheel: None,
         forward: key(BindAction::MoveForward),
         back: key(BindAction::MoveBack),
         left: key(BindAction::MoveLeft),
