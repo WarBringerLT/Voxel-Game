@@ -43,7 +43,7 @@ pub const HARVESTER_NAME: &str = "Harvester";
 /// Grain tank capacity of the starter combine (litres).
 pub const HARVESTER_TANK_L: f32 = 5000.0;
 /// Auger pour rate (litres per second).
-pub const HARVESTER_UNLOAD_LPS: f32 = 100.0;
+pub const HARVESTER_UNLOAD_LPS: f32 = 25.0;
 /// Speed cap while cutting (km/h).
 pub const HARVESTER_CUT_KMH: f32 = 8.0;
 /// Extra engine load while the header runs (share of the rev range).
@@ -473,8 +473,9 @@ impl Harvester {
             .matrix()
             .inverse()
             .transform_point3(Vec3::from(self.spout_world()));
-        p.x.abs() <= (TRAILER_HALF - 3) as f32
-            && (-74.0..=68.0).contains(&p.z)
+        // A little slack past the rim: the mouth is wider than a point.
+        p.x.abs() <= (TRAILER_HALF + 8) as f32
+            && (-86.0..=80.0).contains(&p.z)
             && (60.0..=150.0).contains(&p.y)
     }
 

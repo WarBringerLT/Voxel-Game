@@ -66,5 +66,5 @@ pub const fn liters_per_column(crop: CropKind) -> Option<f32> {
 
 /// Collector hopper capacity (liters).
 pub const COLLECTOR_CAPACITY_L: f32 = 800.0;
-/// Grass trailer capacity (liters).
-pub const TRAILER_CAPACITY_L: f32 = 3500.0;
+/// Trailer capacity (liters).
+pub const TRAILER_CAPACITY_L: f32 = 20_000.0;

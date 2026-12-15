@@ -109,7 +109,7 @@ impl QuestId {
             Q04 => "Mow grandpa's field",
             Q05 => "Mow field 2",
             Q06 => "Return the mower head to the barn",
-            Q07 => "Lease a grass collector and a grass trailer at the attachment store",
+            Q07 => "Lease a grass collector and a trailer at the attachment store",
             Q08 => "Mow and collect grass, then empty the hopper into the trailer until full",
             Q09 => "Haul the trailer to the silo and dump it",
             Q10 => "Keep selling grass until you have £2,500",
@@ -314,7 +314,8 @@ impl QuestLog {
             flags.ripe |= field.ripe();
             flags.harvested |= field.wheat_harvested >= FIELD_DONE;
         }
-        self.trailer_filled_with_grass |= full(w.trailer_grass_l, w.trailer_capacity_l);
+        self.trailer_filled_with_grass |=
+            full(w.trailer_grass_l, w.trailer_capacity_l.min(QUEST_LOAD_L));
         self.wallet_target_reached |= w.wallet_pence >= WHEAT_CHAPTER_WALLET_PENCE;
         self.seed_bought |= w.wheat_seed_aboard;
         // Loaded once the tank has been emptied into it, or it can take no more.
@@ -399,7 +400,7 @@ impl QuestLog {
                 let n = u8::from(w.has_grass_collector) + u8::from(w.has_grass_trailer);
                 (f32::from(n) / 2.0, format!("{n} of 2 leased"))
             }
-            Q08 => litres(w.trailer_grass_l, w.trailer_capacity_l),
+            Q08 => litres(w.trailer_grass_l, w.trailer_capacity_l.min(QUEST_LOAD_L)),
             Q10 => (
                 ratio(w.wallet_pence as f32, WHEAT_CHAPTER_WALLET_PENCE as f32),
                 format!(
@@ -447,6 +448,10 @@ fn ratio(value: f32, target: f32) -> f32 {
         0.0
     }
 }
+
+/// A delivery worth quest credit. The trailer holds far more than the two
+/// starter fields yield, so quests ask for this much, not a full box.
+pub const QUEST_LOAD_L: f32 = 3_500.0;
 
 fn full(litres: f32, capacity: f32) -> bool {
     capacity > 0.0 && litres >= capacity * FULL

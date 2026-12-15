@@ -14,6 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use voxel_bricks::{BrickMap, VOXEL_SIZE_M};
+use voxel_economy::Produce;
 use voxel_engine::app::StepContext;
 use voxel_field::CropKind;
 use voxel_march::CameraSnapshot;
@@ -74,6 +75,8 @@ pub struct WorldHeader {
 /// Header, auger and tank readout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CombineHud {
+    /// The trailer under the open auger.
+    pub trailer: Option<TrailerHud>,
     /// Fitted header's name.
     pub header: Option<&'static str>,
     pub fuel_l: f32,
@@ -89,11 +92,23 @@ pub struct CombineHud {
     pub keys: [String; 2],
 }
 
+/// What the trailer under the auger holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailerHud {
+    pub produce: Option<Produce>,
+    pub litres: f32,
+    pub capacity_l: f32,
+    pub bags: u32,
+    pub status: &'static str,
+}
+
 /// The farm's harvester and who is driving it.
 #[derive(Debug, Clone)]
 pub struct Combine {
     pub h: Harvester,
     pub occupied: bool,
+    /// Set while a trailer is under the open auger.
+    pub trailer: Option<TrailerHud>,
     /// Sampled fuel use and the age of the sample.
     l_per_km: f32,
     fuel_age: f32,
@@ -108,10 +123,24 @@ pub struct Combine {
 }
 
 impl Combine {
+    /// Parked, engine on, auger out and pouring.
+    #[cfg(test)]
+    pub(crate) fn test_dumping(tank_l: f32) -> Self {
+        let mut h = Harvester::parked([0.0; 3], 0.0);
+        h.state.engine_on = true;
+        h.tank_l = tank_l;
+        h.crop = Some(CropKind::Wheat);
+        h.toggle_auger();
+        h.auger = 1.0;
+        h.dumping = true;
+        Self::new(h)
+    }
+
     fn new(h: Harvester) -> Self {
         Self {
             h,
             occupied: false,
+            trailer: None,
             l_per_km: 0.0,
             fuel_age: 0.0,
             dev: false,
@@ -277,6 +306,7 @@ impl Combine {
     pub fn hud(&self, binds: &ControlBinds) -> CombineHud {
         let key = |a| key_label(binds.key(a));
         CombineHud {
+            trailer: self.trailer,
             header: self.h.header().map(|s| s.name),
             fuel_l: self.h.state.fuel_l,
             fuel_capacity_l: harvester_spec().fuel_capacity_l,

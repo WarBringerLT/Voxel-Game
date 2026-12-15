@@ -203,7 +203,8 @@ fn dumps_only_extended_switched_on_and_over_a_trailer() {
     assert_eq!(h.unload(&under, 3500.0, 1.0), 0.0);
     h.state.engine_on = true;
     assert_eq!(h.unload(&under, 20.0, 1.0), 20.0);
-    assert_eq!(h.unload(&under, 3500.0, 1.0), 30.0);
+    h.tank_l = 10.0;
+    assert_eq!(h.unload(&under, 3500.0, 1.0), 10.0);
     assert_eq!(h.tank_l, 0.0);
     wait(&mut h, 1);
     assert!(!h.dumping, "stops when empty");
