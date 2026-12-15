@@ -37,6 +37,7 @@ mod theme;
 mod tractor_shots;
 mod ui_draw;
 mod ui_fx;
+mod walls;
 mod weather;
 
 use std::process::ExitCode;

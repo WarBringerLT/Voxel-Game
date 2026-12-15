@@ -849,65 +849,75 @@ fn garden(w: &mut BrickMap, p: &Palette, y0: i32) {
         }
     }
     let gate = ((x0 + x1) / 2 - 40, (x0 + x1) / 2 + 40);
-    for y in [y0 + 18, y0 + 34] {
-        bx(w, [x0, y, z0], [x1, y + 3, z0 + 3], p.board);
-        bx(w, [x0, y, z1], [gate.0, y + 3, z1 + 3], p.board);
-        bx(w, [gate.1, y, z1], [x1, y + 3, z1 + 3], p.board);
-        bx(w, [x0, y, z0], [x0 + 3, y + 3, z1], p.board);
-        bx(w, [x1 - 3, y, z0], [x1, y + 3, z1], p.board);
-    }
-    for x in (x0..=x1).step_by(42) {
-        bx(
-            w,
-            [x - 2, y0 + 1, z0 - 1],
-            [x + 3, y0 + 44, z0 + 4],
-            p.plank,
-        );
-        if x < gate.0 || x > gate.1 {
-            bx(
-                w,
-                [x - 2, y0 + 1, z1 - 1],
-                [x + 3, y0 + 44, z1 + 4],
-                p.plank,
-            );
-        }
-    }
-    for z in (z0..=z1).step_by(43) {
-        bx(
-            w,
-            [x0 - 1, y0 + 1, z - 2],
-            [x0 + 4, y0 + 44, z + 3],
-            p.plank,
-        );
-        bx(
-            w,
-            [x1 - 4, y0 + 1, z - 2],
-            [x1 + 1, y0 + 44, z + 3],
-            p.plank,
-        );
-    }
+    fence(
+        w,
+        p,
+        y0,
+        &[
+            [gate.1, z1],
+            [x1, z1],
+            [x1, z0],
+            [x0, z0],
+            [x0, z1],
+            [gate.0, z1],
+        ],
+        36,
+    );
 }
 
-/// Post-and-slanted-pole fence from `a` to `b` (axis aligned).
-fn skigard(w: &mut BrickMap, p: &Palette, y0: i32, a: [i32; 2], b: [i32; 2]) {
-    let along_x = a[1] == b[1];
-    let (from, to) = if along_x { (a[0], b[0]) } else { (a[1], b[1]) };
-    let at = |u: i32, y: i32| {
-        if along_x { [u, y, a[1]] } else { [a[0], y, u] }
+/// Post-and-rail fence along `path` (axis-aligned legs): white posts with
+/// slate caps and two or three rails that run post centre to post centre, so
+/// every bay and corner joins. A path that does not close on itself gets a
+/// taller gate post at each end.
+fn fence(w: &mut BrickMap, p: &Palette, y0: i32, path: &[[i32; 2]], height: i32) {
+    const BAY: i32 = 64;
+    // Post centred on (x, z): `half` wide each side, with an overhanging cap.
+    let post = |w: &mut BrickMap, [x, z]: [i32; 2], half: i32, tall: i32| {
+        bx(
+            w,
+            [x - half, y0 + 1, z - half],
+            [x + half, y0 + tall, z + half],
+            p.trim,
+        );
+        bx(
+            w,
+            [x - half - 1, y0 + tall, z - half - 1],
+            [x + half + 1, y0 + tall + 3, z + half + 1],
+            p.slate,
+        );
+        bx(
+            w,
+            [x - 2, y0 + tall + 3, z - 2],
+            [x + 2, y0 + tall + 6, z + 2],
+            p.slate,
+        );
     };
-    let mut u = from;
-    while u + 22 <= to {
-        branch(w, at(u, y0 + 3), at((u + 62).min(to), y0 + 40), 3, p.fence);
-        u += 22;
+    let rails = [height / 4, height / 2 + 1, height * 3 / 4 + 2];
+    for leg in path.windows(2) {
+        let (a, b) = (leg[0], leg[1]);
+        for y in rails {
+            bx(
+                w,
+                [a[0].min(b[0]) - 1, y0 + y, a[1].min(b[1]) - 1],
+                [a[0].max(b[0]) + 2, y0 + y + 4, a[1].max(b[1]) + 2],
+                p.trim,
+            );
+        }
+        let len = (b[0] - a[0]).abs() + (b[1] - a[1]).abs();
+        let bays = ((len + BAY / 2) / BAY).max(1);
+        for i in 0..=bays {
+            let at = [
+                a[0] + (b[0] - a[0]) * i / bays,
+                a[1] + (b[1] - a[1]) * i / bays,
+            ];
+            post(w, at, 4, height);
+        }
     }
-    for u in (from..=to).step_by(88) {
-        for side in [-3, 3] {
-            let c = if along_x {
-                [u, y0 + 1, a[1] + side]
-            } else {
-                [a[0] + side, y0 + 1, u]
-            };
-            bx(w, c, [c[0] + 4, y0 + 50, c[2] + 4], p.plank);
+    if let (Some(&first), Some(&last)) = (path.first(), path.last())
+        && first != last
+    {
+        for end in [first, last] {
+            post(w, end, 6, height + 12);
         }
     }
 }
@@ -1000,13 +1010,16 @@ fn yard_details(w: &mut BrickMap, p: &Palette, y0: i32) {
         }
     }
 
-    // Fences along the property's edges, open at the gates.
-    skigard(w, p, y0, [2250, -2082], [2900, -2082]);
-    skigard(w, p, y0, [3000, -2082], [3960, -2082]);
-    skigard(w, p, y0, [3966, -2070], [3966, -1840]);
-    skigard(w, p, y0, [3966, -1070], [3966, -790]);
-    skigard(w, p, y0, [2250, -2060], [2250, -650]);
-    skigard(w, p, y0, [2270, -636], [3800, -636]);
+    // The property fence, one line round the corners, open at three gates.
+    fence(w, p, y0, &[[3000, -2082], [3966, -2082], [3966, -1840]], 46);
+    fence(w, p, y0, &[[3966, -1070], [3966, -790]], 46);
+    fence(
+        w,
+        p,
+        y0,
+        &[[3800, -636], [2250, -636], [2250, -2082], [2900, -2082]],
+        46,
+    );
 
     for (kind, x, z, scale) in [
         (TreeKind::Oak, 2780, -780, 1.15),

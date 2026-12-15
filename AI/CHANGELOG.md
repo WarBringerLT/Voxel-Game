@@ -709,3 +709,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Owner report: the in-game first-person body sits wrong against the camera — the eye is directly above the body origin, so the framing reads as "camera too far back / body too far forward". The drawn body is now pulled back along its facing by `FP_BODY_BACK` (4 voxels, tunable) in `game/src/overlay.rs`, so a downward look frames the chest. Only the first-person body (`hide_head`) is offset; the ambient NPC is not.
 - New helper `body_world_matrix(feet, yaw, hide_head)` + two unit tests (pull-back direction at yaw 0 and π/2; NPC not offset). fmt / clippy (-D warnings) / workspace tests / voxelize / server all green.
 - Branch: `fix/playback-camera-offset` — PR #108.
+
+## 2026-12-15 — Fence, map edge, border trees, quest card, mowing progress
+
+- Home plot and garden fences rebuilt as joined post-and-rail runs with gate posts (generator 31).
+- Outside `MAP_BOUNDS` acts as a wall for the player, vehicles and implements (`game/src/walls.rs`); respawn only when below the map, far outside it or very high.
+- Border forest (shader only): smaller trees built from leaf voxels, spruce whorls and birch clumps, spikier far treeline.
+- Quest HUD: checkbox, tick → strike-through → fade → next quest; no progress bar on one-action quests.
+- Fixed mowing quests stuck at 0 % (field scan started at z = 0; home fields have negative z).
+- Grandpa's field is now the one beside the yard; owned fields have a 2 px cyan border on the map and minimap.
+- Checks: fmt, clippy, WGSL validation. Tests and renders were not run.

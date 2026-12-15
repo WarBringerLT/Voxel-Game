@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use voxel_engine::app::StepContext;
 use voxel_engine::input::MouseButton;
-use voxel_walkable_map::{OverviewImage, PlotInfo, PlotLayout, group_thousands};
+use voxel_walkable_map::{OverviewImage, PlotInfo, PlotLayout, group_thousands, home_field_rects};
 
 use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
@@ -49,6 +49,16 @@ impl MapData {
             return 0;
         }
         self.plots.ids[(r * self.plots.width + c) as usize]
+    }
+
+    /// Map numbers of the plots the player owns (0 = unused slot).
+    pub fn owned_ids(&self) -> [u16; 4] {
+        let mut out = [0; 4];
+        for (slot, [x0, z0, x1, z1]) in out.iter_mut().zip(home_field_rects()) {
+            let centre = world_to_map((x0 + x1) as f32 * 0.5, (z0 + z1) as f32 * 0.5);
+            *slot = self.plot_id_at(centre);
+        }
+        out
     }
 
     /// Total numbered field area (m²).
@@ -262,6 +272,8 @@ struct MapUniforms {
     params: [f32; 4],
     /// x map h, y outline strength.
     extra: [f32; 4],
+    /// Map numbers of the player's plots (0 = unused).
+    owned: [f32; 4],
 }
 
 /// Draws the map image quad (full map or minimap).
@@ -277,7 +289,7 @@ pub struct MapRenderer {
 }
 
 const MAP_SHADER: &str = r#"
-struct U { rect: vec4<f32>, screen: vec4<f32>, view: vec4<f32>, params: vec4<f32>, extra: vec4<f32>, }
+struct U { rect: vec4<f32>, screen: vec4<f32>, view: vec4<f32>, params: vec4<f32>, extra: vec4<f32>, owned: vec4<f32>, }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -310,6 +322,10 @@ fn plot_id(m: vec2<f32>) -> u32 {
     let size = vec2<f32>(u.params.w, u.extra.x);
     if (m.x < 0.0 || m.y < 0.0 || m.x >= size.x || m.y >= size.y) { return 0u; }
     return textureLoad(ids, vec2<i32>(m), 0).r;
+}
+
+fn is_owned(id: u32) -> bool {
+    return id != 0u && any(u.owned == vec4<f32>(f32(id)));
 }
 
 fn encode(c: vec3<f32>) -> vec3<f32> {
@@ -359,6 +375,14 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
             var e = vec3<f32>(0.92, 0.70, 0.0);
             if (id == sel) { e = vec3<f32>(1.0, 1.0, 1.0); }
             col = mix(col, e, u.extra.y);
+        }
+    }
+    // The player's own fields: a solid cyan border 2 screen pixels thick.
+    if (is_owned(id)) {
+        let two = u.view.z * 2.0;
+        if (plot_id(m + vec2<f32>(two, 0.0)) != id || plot_id(m - vec2<f32>(two, 0.0)) != id
+            || plot_id(m + vec2<f32>(0.0, two)) != id || plot_id(m - vec2<f32>(0.0, two)) != id) {
+            col = vec3<f32>(0.0, 1.0, 1.0);
         }
     }
     return vec4<f32>(encode(col), alpha);
@@ -617,6 +641,7 @@ impl MapRenderer {
                 0.0,
                 0.0,
             ],
+            owned: data.owned_ids().map(f32::from),
         };
         target
             .queue

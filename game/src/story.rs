@@ -25,6 +25,7 @@ use crate::profile::{self, format_money};
 use crate::shop::{Inventory, equipment_of};
 use crate::theme::{self, Icon, Rect, State};
 use crate::ui_draw::UiDraw;
+use crate::ui_fx::{QUEST_STRIKE, QUEST_TICK, QuestCard};
 
 /// Depth (cubes) of the field strip read each tick. A whole field is millions
 /// of columns, so both fields are refreshed over about a second.
@@ -76,7 +77,8 @@ pub fn reset_for_new_game() {
 /// Progress of one starter field, gathered strip by strip.
 #[derive(Debug, Clone, Default)]
 struct FieldPass {
-    next_z: i32,
+    /// Where the next strip starts; `None` = the field's near edge.
+    next_z: Option<i32>,
     columns: f64,
     mowed: f64,
     ploughed: f64,
@@ -107,7 +109,7 @@ impl FieldPass {
         fields: &FieldMap,
         [x0, z0, x1, z1]: [i32; 4],
     ) -> Option<(FieldStatus, FieldCrop)> {
-        let from = self.next_z.max(z0);
+        let from = self.next_z.unwrap_or(z0);
         let to = ((from.div_euclid(STRIP_DEPTH) + 1) * STRIP_DEPTH).min(z1);
         if let Some(p) = fields.field_progress([x0, from, x1, to]) {
             let n = p.columns as f64;
@@ -140,7 +142,7 @@ impl FieldPass {
                 }
             }
         }
-        self.next_z = to;
+        self.next_z = Some(to);
         if to < z1 {
             return None;
         }
@@ -578,22 +580,78 @@ fn load_bags(machinery: &mut Machinery, inventory: &mut Inventory) -> Option<Str
     ))
 }
 
-/// Persistent quest panel, right side under the clock.
+/// Whether a quest counts towards something. One-action quests (get in, attach,
+/// drop off) show no progress bar.
+fn has_progress(quest: &QuestView) -> bool {
+    !quest.label.is_empty() && quest.id != QuestId::Expansion
+}
+
+/// Checkbox at `(x, y)`; `tick` 0..1 fills it and draws the mark.
+fn checkbox(ui: &mut UiDraw, [x, y]: [f32; 2], size: f32, tick: f32, k: f32) {
+    // A small pop while the mark is drawn.
+    let pop = 1.0 + 0.3 * (tick * std::f32::consts::PI).sin();
+    let s = size * pop;
+    let (x, y) = (x - (s - size) * 0.5, y - (s - size) * 0.5);
+    let rim = if tick > 0.0 {
+        theme::GOOD
+    } else {
+        theme::MUTED
+    };
+    ui.rounded_rect(x, y, s, s, 4.0 * k, rim);
+    let b = 2.0 * k;
+    ui.rounded_rect(x + b, y + b, s - 2.0 * b, s - 2.0 * b, 3.0 * k, theme::WELL);
+    if tick > 0.0 {
+        let fill = theme::fade(theme::GOOD, tick);
+        ui.rounded_rect(x + b, y + b, s - 2.0 * b, s - 2.0 * b, 3.0 * k, fill);
+    }
+    // Short stroke down, then the long stroke up.
+    let at = |fx: f32, fy: f32| [x + s * fx, y + s * fy];
+    let (from, knee, to) = (at(0.22, 0.52), at(0.42, 0.72), at(0.80, 0.28));
+    let lerp =
+        |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let width = 2.6 * k * pop;
+    if tick > 0.0 {
+        ui.line(
+            from,
+            lerp(from, knee, (tick / 0.4).min(1.0)),
+            width,
+            theme::WHITE,
+        );
+    }
+    if tick > 0.4 {
+        ui.line(
+            knee,
+            lerp(knee, to, ((tick - 0.4) / 0.6).min(1.0)),
+            width,
+            theme::WHITE,
+        );
+    }
+}
+
+/// Persistent quest panel, right side under the clock. `card` is the quest
+/// being shown, which may still be the one just completed.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_quest_hud(
     ui: &mut UiDraw,
     screen: (u32, u32),
     hud: &StoryHud,
+    card: Option<&QuestCard>,
     shown: f32,
     time: f32,
     key: &str,
 ) {
     let k = theme::scale(screen);
-    let q = &hud.quest;
+    let q = card.map_or(&hud.quest, |c| &c.view);
+    let done = card.and_then(|c| c.done);
+    let tick = done.map_or(0.0, |t| (t / QUEST_TICK).clamp(0.0, 1.0));
+    let strike = done.map_or(0.0, |t| ((t - QUEST_TICK) / QUEST_STRIKE).clamp(0.0, 1.0));
     let w = 330.0 * k;
     let pad = theme::PAD * k;
     let line = 20.0 * k;
     let size = 14.0 * k;
-    let body = theme::wrap(ui, false, size, q.objective, w - pad * 2.0);
+    let tick_box = 18.0 * k;
+    let indent = tick_box + 10.0 * k;
+    let body = theme::wrap(ui, false, size, q.objective, w - pad * 2.0 - indent);
     let mut extra = Vec::new();
     if !q.label.is_empty() {
         extra.push((q.label.clone(), theme::GOLD));
@@ -602,23 +660,45 @@ pub fn draw_quest_hud(
         let text = format!("Unpaid rent {}", format_money(hud.owed_pence));
         extra.push((text, theme::BAD));
     }
+    let bar_h = if has_progress(q) { 22.0 * k } else { 0.0 };
     let head = 38.0 * k;
-    let h = head + line * (body.len() + extra.len()) as f32 + 52.0 * k;
+    let h = head + line * (body.len() + extra.len()) as f32 + bar_h + 34.0 * k;
     let x = screen.0 as f32 - 18.0 * k - w;
     let y = 82.0 * k;
+    ui.set_opacity(card.map_or(1.0, QuestCard::opacity));
     theme::card(ui, (x, y, w, h), k);
     theme::header(ui, (x, y, w, h), k, head, Icon::Flag, q.title);
     let mut cy = y + head + 8.0 * k + line * 0.5;
-    for row in &body {
-        theme::text_left(ui, false, size, x + pad, cy, row, theme::INK);
+    checkbox(ui, [x + pad, cy - tick_box * 0.5], tick_box, tick, k);
+    // The strike runs through the rows one after another.
+    let widths: Vec<f32> = body
+        .iter()
+        .map(|row| ui.text_width(false, size, row))
+        .collect();
+    let mut left = strike * widths.iter().sum::<f32>();
+    for (row, width) in body.iter().zip(widths) {
+        let tx = x + pad + indent;
+        let color = if strike > 0.0 {
+            theme::MUTED
+        } else {
+            theme::INK
+        };
+        theme::text_left(ui, false, size, tx, cy, row, color);
+        if left > 0.0 {
+            ui.rect(tx, cy - k, left.min(width), (2.0 * k).max(1.0), theme::INK);
+            left -= width;
+        }
         cy += line;
     }
     for (row, color) in &extra {
-        theme::text_left(ui, true, size, x + pad, cy, row, *color);
+        theme::text_left(ui, true, size, x + pad + indent, cy, row, *color);
         cy += line;
     }
-    let bar = (x + pad, cy - 4.0 * k, w - pad * 2.0, 10.0 * k);
-    theme::progress(ui, bar, shown, theme::GOOD, Some(time));
+    if has_progress(q) {
+        let bar = (x + pad, cy - 4.0 * k, w - pad * 2.0, 10.0 * k);
+        let frac = if done.is_some() { 1.0 } else { shown };
+        theme::progress(ui, bar, frac, theme::GOOD, Some(time));
+    }
     let hint = format!("{key}  quest log");
     theme::text_right(
         ui,
@@ -629,6 +709,7 @@ pub fn draw_quest_hud(
         &hint,
         theme::MUTED,
     );
+    ui.set_opacity(1.0);
 }
 
 /// The whole quest chain: done, current and locked.
@@ -727,13 +808,15 @@ pub fn draw_quest_menu(
         &objective,
         theme::INK,
     );
-    theme::progress(
-        ui,
-        (tx, fy + 58.0 * k, inner, 12.0 * k),
-        shown,
-        theme::GOOD,
-        Some(time),
-    );
+    if has_progress(quest) {
+        theme::progress(
+            ui,
+            (tx, fy + 58.0 * k, inner, 12.0 * k),
+            shown,
+            theme::GOOD,
+            Some(time),
+        );
+    }
     theme::text_left(
         ui,
         false,

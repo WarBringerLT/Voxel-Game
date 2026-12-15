@@ -687,7 +687,7 @@ impl Simulation for BootSim {
                         drop(timer);
                         let timer = scope(Probe::Player);
                         let solid = voxel_vehicle::WithVehicles {
-                            world: &play.world,
+                            world: &crate::walls::Walled(&play.world),
                             boxes: &boxes,
                         };
                         play.player.fixed_update(step.dt, &input, &solid);
@@ -784,13 +784,8 @@ impl Simulation for BootSim {
                         .machinery
                         .driven_state()
                         .map_or_else(|| play.player.feet_position(), |s| s.pos);
-                    let b = play.bounds;
                     let out = play.machinery.driven_state().is_none()
-                        && (feet[0] < b.min.x as f32
-                            || feet[0] >= b.max.x as f32
-                            || feet[2] < b.min.z as f32
-                            || feet[2] >= b.max.z as f32
-                            || feet[1] < b.min.y as f32);
+                        && crate::walls::is_lost(feet, play.bounds);
                     if out {
                         log::info!("left the map at {feet:?}: respawning");
                         play.player =
@@ -1233,6 +1228,13 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 &play.shop.status,
                 &play.story.quest,
             );
+            let card_visible = !play.pause.open
+                && !play.map_view.open
+                && !play.story.modal
+                && !play.quest_menu
+                && play.shop.open.is_none();
+            self.fx
+                .update_quest_card(frame.dt.as_secs_f32(), &play.story.quest, card_visible);
             let quest_key =
                 crate::settings::key_label(play.settings.binds.key(BindAction::QuestLog));
             if play.map_view.open {
@@ -1274,6 +1276,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     &mut self.ui,
                     screen,
                     &play.story,
+                    self.fx.quest_card(),
                     self.fx.quest_bar(),
                     self.fx.time(),
                     &quest_key,

@@ -1991,25 +1991,30 @@ fn heatmap_color(steps: u32) -> vec3<f32> {
 
 // ---------------------------------------------------------------------------
 // Backdrop forest: scenery past the map edge, traced procedurally. No cubes
-// are stored. Trees stand on a jittered grid in a ring round the map and are
-// stacks of boxes; an opaque treeline closes the ring, so every ray that
-// drops below it ends there.
+// are stored. Trees stand on a jittered, turned grid in a ring round the map;
+// each is a small voxel shape (spruce or birch) walked only where a ray
+// enters its bounds. A treeline closes the ring.
 // ---------------------------------------------------------------------------
 
-const FOREST_CELL: f32 = 175.0;
+const FOREST_CELL: f32 = 135.0;
 /// Depth of the ring of individual trees (cubes, ≈ 29 m).
 const FOREST_DEPTH: f32 = 1140.0;
-const FOREST_STEPS: u32 = 40u;
+const FOREST_STEPS: u32 = 48u;
 /// Tallest tree, and the canopy height seen from above beyond the ring.
-const FOREST_TOP: f32 = 1500.0;
-const FOREST_CANOPY: f32 = 520.0;
+const FOREST_TOP: f32 = 780.0;
+const FOREST_CANOPY: f32 = 300.0;
+/// The tree grid is turned (≈ 21°) so rows do not line up with the map edges.
+const FOREST_COS: f32 = 0.9336;
+const FOREST_SIN: f32 = 0.3584;
+/// Cube steps allowed through one tree.
+const TREE_STEPS: u32 = 40u;
 
 struct Woods {
     /// Ray distance, negative on a miss.
     t: f32,
     n: vec3<f32>,
     /// 0 floor, 1 trunk, 2 spruce, 3 birch crown, 4 treeline / far canopy,
-    /// 5 road through the woods.
+    /// 5 road through the woods, 6 birch bark.
     kind: u32,
     /// Per-tree random 0..1.
     seed: f32,
@@ -2080,78 +2085,139 @@ fn forest_box(o: vec3<f32>, inv: vec3<f32>, mn: vec3<f32>, mx: vec3<f32>, lo_t: 
     (*best).kind = kind;
 }
 
-/// The tree of one grid cell, clipped to the cell's span `lo_t..hi_t`.
+/// World XZ to the turned tree grid, and back.
+fn forest_to_grid(p: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(p.x * FOREST_COS + p.y * FOREST_SIN, p.y * FOREST_COS - p.x * FOREST_SIN);
+}
+
+fn forest_from_grid(p: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(p.x * FOREST_COS - p.y * FOREST_SIN, p.y * FOREST_COS + p.x * FOREST_SIN);
+}
+
+/// What fills the leaf cube centred `rel` from the trunk foot: 0 air, else a
+/// `Woods.kind`. `j` is the cube's random value, `size` its edge.
+fn tree_cube(rel: vec3<f32>, height: f32, radius: f32, birch: bool, j: f32, size: f32,
+    seed: vec3<i32>) -> u32 {
+    let h = rel.y;
+    if (h < 0.0 || h > height) {
+        return 0u;
+    }
+    let reach = length(rel.xz);
+    if (birch) {
+        // Slim pale trunk under a few ragged leaf clumps.
+        for (var i = 0; i < 4; i++) {
+            let a = hash31(seed + vec3<i32>(i * 13, 3, i));
+            let off = (vec2<f32>(a, fract(a * 7.3)) - 0.5) * radius * 0.9;
+            let centre = vec3<f32>(off.x, height * (0.48 + 0.14 * f32(i)), off.y);
+            let d = (rel - centre) * vec3<f32>(1.0, 1.25, 1.0);
+            let clump = radius * (0.78 - 0.09 * f32(i)) + (j - 0.5) * 22.0;
+            if (dot(d, d) < clump * clump && j > 0.14) {
+                return 3u;
+            }
+        }
+        if (h < height * 0.8 && reach < max(6.0, size * 0.75)) {
+            return 6u;
+        }
+        return 0u;
+    }
+    // Spruce: many thin whorls that flare and step back, ragged at the rim.
+    let skirt = height * 0.14;
+    if (h > skirt) {
+        let u = (h - skirt) / (height - skirt);
+        let whorl = 1.0 - 0.45 * fract((h - skirt) / 46.0);
+        let r = radius * (1.0 - u) * whorl + 5.0;
+        if (reach < r - 8.0 + j * 16.0 && (reach < r * 0.55 || j > 0.2)) {
+            return 2u;
+        }
+    }
+    if (h < height * 0.85 && reach < max(8.0, size * 0.75)) {
+        return 1u;
+    }
+    return 0u;
+}
+
+/// The tree of one grid cell, within the cell's span `lo_t..hi_t`.
 fn forest_tree(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, cell: vec2<i32>,
     lo_t: f32, hi_t: f32, best: ptr<function, Woods>) {
     let k = vec3<i32>(cell.x, 11, cell.y);
     let h0 = hash31(k);
     let h1 = hash31(k + vec3<i32>(31, 7, 5));
     let h2 = hash31(k + vec3<i32>(3, 29, 17));
-    let c = (vec2<f32>(cell) + 0.5 + (vec2<f32>(h0, fract(h1 * 9.7)) - 0.5) * 0.6) * FOREST_CELL;
+    let jitter = (vec2<f32>(h0, fract(h1 * 9.7)) - 0.5) * 0.36;
+    let c = forest_from_grid((vec2<f32>(cell) + 0.5 + jitter) * FOREST_CELL);
     let out = forest_outside(c);
-    if (out < 70.0 || forest_road(c.x, c.y) < 190.0) {
+    if (out < 70.0 || forest_road(c.x, c.y) < 125.0) {
         return;
     }
     let base = forest_ground(c.x, c.y) - 8.0;
     // Edge trees are a little lower; the wood rises behind them.
-    let grow = mix(0.82, 1.12, smoothstep(0.0, 500.0, out));
-    let height = (620.0 + 700.0 * h2 * h2 + 160.0 * h1) * grow;
-    let radius = 92.0 + 46.0 * h0;
-    // Whole-tree bounds first.
+    let grow = mix(0.85, 1.1, smoothstep(0.0, 500.0, out));
+    let birch = h1 < 0.2;
+    var height = (420.0 + 210.0 * h2 * h2 + 70.0 * h1) * grow;
+    var radius = 50.0 + 24.0 * h0;
+    if (birch) {
+        height *= 0.72;
+    }
+    let mn = vec3<f32>(c.x - radius - 8.0, base, c.y - radius - 8.0);
+    let mx = vec3<f32>(c.x + radius + 8.0, base + height, c.y + radius + 8.0);
     var probe = Woods(1e30, vec3<f32>(0.0), 0u, 0.0, 0.0, 0u);
-    forest_box(o, inv, vec3<f32>(c.x - radius, base, c.y - radius),
-        vec3<f32>(c.x + radius, base + height, c.y + radius), lo_t, 1u, &probe);
+    forest_box(o, inv, mn, mx, lo_t, 1u, &probe);
     if (probe.t > hi_t || probe.t >= (*best).t) {
         return;
     }
-    var tree = Woods(min((*best).t, hi_t), vec3<f32>(0.0), 9u, 0.0, 0.0, 0u);
-    let broad = h1 < 0.17;
-    let trunk_w = select(16.0, 11.0, broad);
-    forest_box(o, inv, vec3<f32>(c.x - trunk_w, base, c.y - trunk_w),
-        vec3<f32>(c.x + trunk_w, base + height * 0.6, c.y + trunk_w), lo_t, 1u, &tree);
-    if (broad) {
-        // Birch: a few offset leaf blocks.
-        for (var i = 0; i < 4; i++) {
-            let j = hash31(k + vec3<i32>(i * 13, 3, i));
-            let y = base + height * (0.40 + 0.13 * f32(i));
-            let r = radius * (0.95 - 0.16 * f32(i));
-            let off = (vec2<f32>(j, fract(j * 7.3)) - 0.5) * 60.0;
-            let m = c + off;
-            forest_box(o, inv, vec3<f32>(m.x - r, y, m.y - r),
-                vec3<f32>(m.x + r, y + height * 0.14, m.y + r), lo_t, 3u, &tree);
+    let leave = max((mn - o) * inv, (mx - o) * inv);
+    let tb = min(min(min(leave.x, leave.y), leave.z), min(hi_t, (*best).t));
+    // Coarser cubes once they would be only a few pixels wide.
+    let size = select(10.0, 20.0, probe.t * frame.grade.w > 4.0);
+    var t = probe.t;
+    var n = probe.n;
+    var v = vec3<i32>(floor((o + d * (t + 0.01)) / size));
+    let forward = inv > vec3<f32>(0.0);
+    let step = select(vec3<i32>(-1), vec3<i32>(1), forward);
+    var next = ((vec3<f32>(v) + select(vec3<f32>(0.0), vec3<f32>(1.0), forward)) * size - o) * inv;
+    let delta = abs(vec3<f32>(size) * inv);
+    for (var i = 0u; i < TREE_STEPS; i++) {
+        if (t > tb) {
+            break;
         }
-    } else {
-        // Spruce: stepped tiers, alternately square and cross shaped.
-        let skirt = base + height * 0.16;
-        let span = height * 0.84;
-        for (var i = 0; i < 7; i++) {
-            let f = f32(i) / 7.0;
-            let r = radius * (1.0 - f) + 12.0;
-            let y = skirt + span * f;
-            let top = y + span * 0.105;
-            forest_box(o, inv, vec3<f32>(c.x - r, y, c.y - r * 0.55),
-                vec3<f32>(c.x + r, top, c.y + r * 0.55), lo_t, 2u, &tree);
-            forest_box(o, inv, vec3<f32>(c.x - r * 0.55, y, c.y - r),
-                vec3<f32>(c.x + r * 0.55, top, c.y + r), lo_t, 2u, &tree);
-            let w = r * 0.55;
-            forest_box(o, inv, vec3<f32>(c.x - w, top, c.y - w),
-                vec3<f32>(c.x + w, y + span * 0.15, c.y + w), lo_t, 2u, &tree);
+        let rel = (vec3<f32>(v) + 0.5) * size - vec3<f32>(c.x, base, c.y);
+        let j = hash31(v);
+        let kind = tree_cube(rel, height, radius, birch, j, size, k);
+        if (kind != 0u) {
+            (*best).t = t;
+            (*best).n = n;
+            (*best).kind = kind;
+            (*best).seed = fract(h2 + 0.35 * j);
+            (*best).up = o.y + d.y * t - base;
+            return;
         }
-    }
-    if (tree.kind != 9u) {
-        (*best).t = tree.t;
-        (*best).n = tree.n;
-        (*best).kind = tree.kind;
-        (*best).seed = h2;
-        (*best).up = o.y + d.y * tree.t - base;
+        if (next.x < next.y && next.x < next.z) {
+            t = next.x;
+            next.x += delta.x;
+            v.x += step.x;
+            n = vec3<f32>(-f32(step.x), 0.0, 0.0);
+        } else if (next.y < next.z) {
+            t = next.y;
+            next.y += delta.y;
+            v.y += step.y;
+            n = vec3<f32>(0.0, -f32(step.y), 0.0);
+        } else {
+            t = next.z;
+            next.z += delta.z;
+            v.z += step.z;
+            n = vec3<f32>(0.0, 0.0, -f32(step.z));
+        }
     }
 }
 
-/// Height of the closing treeline at distance `u` along the ring.
+/// Height of the closing treeline at distance `u` along the ring: narrow,
+/// uneven spruce tips.
 fn treeline_top(u: f32) -> f32 {
-    let i = floor(u / 120.0);
-    let tri = 1.0 - abs(fract(u / 120.0) * 2.0 - 1.0);
-    return 560.0 + 330.0 * hash21(vec2<f32>(i, 5.0)) * tri + 90.0 * value_noise2(vec2<f32>(u / 900.0, 3.0));
+    let i = floor(u / 66.0);
+    let tri = 1.0 - abs(fract(u / 66.0) * 2.0 - 1.0);
+    let stepped = floor(tri * 8.0) / 8.0;
+    return 200.0 + 260.0 * (0.35 + 0.65 * hash21(vec2<f32>(i, 5.0))) * stepped
+        + 80.0 * value_noise2(vec2<f32>(u / 700.0, 3.0));
 }
 
 fn trace_forest(origin: vec3<f32>, dir: vec3<f32>, max_t: f32) -> Woods {
@@ -2190,11 +2256,14 @@ fn trace_forest(origin: vec3<f32>, dir: vec3<f32>, max_t: f32) -> Woods {
     let stop = min(min(t_end, floor_t), max_t);
 
     best.t = 1e30;
-    var cell = vec2<i32>(floor((origin.xz + dir.xz * (t0 + 0.01)) / FOREST_CELL));
-    let step = vec2<i32>(select(-1, 1, safe.x > 0.0), select(-1, 1, safe.z > 0.0));
-    let edge = (vec2<f32>(cell) + select(vec2<f32>(0.0), vec2<f32>(1.0), safe.xz > vec2<f32>(0.0))) * FOREST_CELL;
-    var next = (edge - origin.xz) * inv.xz;
-    let delta = abs(vec2<f32>(FOREST_CELL) * inv.xz);
+    let grid_o = forest_to_grid(origin.xz);
+    var grid_d = forest_to_grid(safe.xz);
+    grid_d = select(grid_d, vec2<f32>(1e-6), abs(grid_d) < vec2<f32>(1e-6));
+    var cell = vec2<i32>(floor((grid_o + grid_d * (t0 + 0.01)) / FOREST_CELL));
+    let step = vec2<i32>(select(-1, 1, grid_d.x > 0.0), select(-1, 1, grid_d.y > 0.0));
+    let edge = (vec2<f32>(cell) + select(vec2<f32>(0.0), vec2<f32>(1.0), grid_d > vec2<f32>(0.0))) * FOREST_CELL;
+    var next = (edge - grid_o) / grid_d;
+    let delta = abs(vec2<f32>(FOREST_CELL) / grid_d);
     var t = t0;
     for (var i = 0u; i < FOREST_STEPS; i++) {
         if (t > stop) {
@@ -2236,7 +2305,9 @@ fn trace_forest(origin: vec3<f32>, dir: vec3<f32>, max_t: f32) -> Woods {
             best.t = t_end;
             best.n = vec3<f32>(-sign(dir.x) * 0.5, 0.5, -sign(dir.z) * 0.5);
             best.kind = 4u;
-            best.seed = hash21(floor(vec2<f32>(along, up) / 40.0));
+            // One shade per tree column, broken up by leaf cubes.
+            best.seed = fract(hash21(vec2<f32>(floor(along / 66.0), 9.0)) * 0.7
+                + 0.3 * hash21(floor(vec2<f32>(along, up) / 14.0)));
             best.up = up;
             return best;
         }
@@ -2260,27 +2331,29 @@ fn trace_forest(origin: vec3<f32>, dir: vec3<f32>, max_t: f32) -> Woods {
 
 fn shade_forest(w: Woods, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let p = origin + dir * w.t;
-    // Leaf "cubes" 14 across, fading to flat colour with distance.
-    let cube = vec3<i32>(floor((p - w.n * 0.5) / 14.0));
+    // Leaf cubes 10 across, fading to flat colour with distance.
+    let cube = vec3<i32>(floor((p - w.n * 0.5) / 10.0));
     let fade = 1.0 - smoothstep(4.0, 14.0, w.t * frame.grade.w);
     let grain = (hash31(cube) - 0.5) * fade;
-    var albedo = vec3<f32>(0.026, 0.048, 0.014);
+    var albedo = vec3<f32>(0.040, 0.080, 0.020);
     if (w.kind == 1u) {
-        albedo = vec3<f32>(0.075, 0.045, 0.025);
+        albedo = vec3<f32>(0.095, 0.055, 0.030);
     } else if (w.kind == 2u) {
-        albedo = mix(vec3<f32>(0.006, 0.030, 0.018), vec3<f32>(0.026, 0.064, 0.018), w.seed);
+        albedo = mix(vec3<f32>(0.034, 0.080, 0.026), vec3<f32>(0.085, 0.155, 0.034), w.seed);
     } else if (w.kind == 3u) {
-        albedo = mix(vec3<f32>(0.040, 0.095, 0.016), vec3<f32>(0.085, 0.140, 0.022), w.seed);
+        albedo = mix(vec3<f32>(0.120, 0.200, 0.030), vec3<f32>(0.240, 0.320, 0.040), w.seed);
     } else if (w.kind == 4u) {
-        albedo = mix(vec3<f32>(0.005, 0.022, 0.014), vec3<f32>(0.020, 0.048, 0.018), w.seed);
+        albedo = mix(vec3<f32>(0.022, 0.052, 0.022), vec3<f32>(0.060, 0.112, 0.030), w.seed);
     } else if (w.kind == 5u) {
         albedo = vec3<f32>(0.043, 0.043, 0.050);
+    } else if (w.kind == 6u) {
+        albedo = vec3<f32>(0.600, 0.570, 0.500);
     }
     albedo = albedo * (1.0 + grain * 0.55);
     let snow = frame.weather.x * smoothstep(0.5, 0.9, w.n.y);
     albedo = mix(albedo, vec3<f32>(0.80, 0.83, 0.88), snow * select(0.85, 0.35, w.kind == 1u));
     // Darker low down, where the crowns shade each other.
-    let ao = mix(0.45, 1.0, smoothstep(0.0, 620.0, w.up));
+    let ao = mix(0.55, 1.0, smoothstep(0.0, 360.0, w.up));
     let ndl = max(dot(w.n, sun_dir()), 0.0);
     let direct = frame.sun_color.xyz * ndl * smoothstep(0.0, 0.03, sun_dir().y) * ao;
     return albedo * (direct + ambient(w.n) * ao);

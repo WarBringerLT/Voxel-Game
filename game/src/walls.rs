@@ -1,0 +1,43 @@
+//! The map edge as an invisible wall: everything past the playable rectangle
+//! counts as solid, so the player and vehicles stop there instead of walking
+//! into the void.
+
+use voxel_bricks::{Aabb, BrickMap, VoxelPos};
+use voxel_player::SolidWorld;
+use voxel_walkable_map::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN};
+
+/// How far (cubes) past an edge or above the sky counts as truly lost.
+const LOST_SIDE: f32 = 200.0;
+const LOST_ABOVE: f32 = 4_000.0;
+
+/// The brick world walled in at the map edges.
+pub(crate) struct Walled<'a>(pub &'a BrickMap);
+
+impl SolidWorld for Walled<'_> {
+    fn box_hits_solid(&self, aabb: Aabb) -> bool {
+        aabb.min[0] < MAP_BOUNDS_MIN[0] as f32
+            || aabb.max[0] > MAP_BOUNDS_MAX[0] as f32
+            || aabb.min[2] < MAP_BOUNDS_MIN[2] as f32
+            || aabb.max[2] > MAP_BOUNDS_MAX[2] as f32
+            || self.0.box_hits_solid(aabb)
+    }
+
+    fn is_solid_at(&self, pos: VoxelPos) -> bool {
+        pos.x < MAP_BOUNDS_MIN[0]
+            || pos.x >= MAP_BOUNDS_MAX[0]
+            || pos.z < MAP_BOUNDS_MIN[2]
+            || pos.z >= MAP_BOUNDS_MAX[2]
+            || self.0.is_solid_at(pos)
+    }
+}
+
+/// Whether `feet` is under the map, far outside it or far above it: only then
+/// is the player sent back to spawn.
+pub(crate) fn is_lost(feet: [f32; 3], bounds: voxel_bricks::VoxelBox) -> bool {
+    feet[0] < bounds.min.x as f32 - LOST_SIDE
+        || feet[0] > bounds.max.x as f32 + LOST_SIDE
+        || feet[2] < bounds.min.z as f32 - LOST_SIDE
+        || feet[2] > bounds.max.z as f32 + LOST_SIDE
+        || feet[1] < bounds.min.y as f32
+        || feet[1] > bounds.max.y as f32 + LOST_ABOVE
+}

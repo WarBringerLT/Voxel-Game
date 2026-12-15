@@ -447,13 +447,18 @@ const FARMSTEAD: Yard = Yard {
 };
 
 /// The three home fields as `(x0, x1, z0, z1, plot_id, crop)`, all grown.
-/// The first two are the story's starter fields: south-east and south-west.
+/// The first two are the story's starter fields: south-west and south-east.
 /// The third lies north-east, across the lane from the house.
 const HOME_FIELDS: [(i32, i32, i32, i32, u32, CropKind); 3] = [
-    (4180, 5920, -3940, -2290, 0x00A0_0001, CropKind::HayGrass),
-    (2300, 3930, -3940, -2290, 0x00A0_0002, CropKind::HayGrass),
+    (2300, 3930, -3940, -2290, 0x00A0_0001, CropKind::HayGrass),
+    (4180, 5920, -3940, -2290, 0x00A0_0002, CropKind::HayGrass),
     (4180, 5920, -2030, -1010, 0x00A0_0003, CropKind::Wheat),
 ];
+
+/// Every field on the player's own property as `[x0, z0, x1, z1]`.
+pub fn home_field_rects() -> [[i32; 4]; 3] {
+    HOME_FIELDS.map(|(x0, x1, z0, z1, ..)| [x0, z0, x1, z1])
+}
 
 /// The starter fields as `(plot_id, [x0, z0, x1, z1])`, max-exclusive cubes.
 pub fn starter_field_rects() -> [(u32, [i32; 4]); 2] {
