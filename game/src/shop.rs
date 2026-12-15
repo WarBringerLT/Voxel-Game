@@ -210,8 +210,8 @@ const IMPLEMENT_ITEMS: &[ShopItem] = &[
         grant: Grant::Attachment(ImplementKind::GrassCollector),
     },
     ShopItem {
-        name: "Grass trailer",
-        detail: "3 500 L",
+        name: "Trailer",
+        detail: "20 000 L",
         price_pence: 190_000,
         grant: Grant::Attachment(ImplementKind::GrassTrailer),
     },

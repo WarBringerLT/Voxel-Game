@@ -4,6 +4,7 @@
 use crate::drive::VehicleHud;
 use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
+use voxel_economy::Produce;
 
 const INK: [f32; 4] = theme::INK;
 const DIM: [f32; 4] = theme::MUTED;
@@ -459,6 +460,52 @@ pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combin
     );
     ui.text(true, 19.0 * k, x + pad + 30.0 * k, ty, "Harvester", INK);
     ty += line + 4.0 * k;
+    for (row, color) in &rows {
+        ui.text(false, 15.0 * k, x + pad, ty, row, *color);
+        ty += line;
+    }
+    if let Some(t) = &hud.trailer {
+        draw_trailer_box(ui, (x, y, w), k, t);
+    }
+}
+
+/// What the trailer under the auger holds, stacked above the harvester box
+/// whose `(left, top, width)` is `below`.
+fn draw_trailer_box(
+    ui: &mut UiDraw,
+    below: (f32, f32, f32),
+    k: f32,
+    t: &crate::combine::TrailerHud,
+) {
+    let line = 22.0 * k;
+    let pad = 12.0 * k;
+    let (x, top, w) = below;
+    let h = line * 4.0 + 22.0 * k;
+    let y = top - h - 8.0 * k;
+    let holds = match t.produce {
+        Some(Produce::Grass) => "Grass",
+        Some(Produce::Wheat) => "Wheat",
+        Some(Produce::Sunflower) => "Sunflower",
+        None if t.bags > 0 => "Bags",
+        None => "Empty",
+    };
+    let status = match t.status {
+        "Filling" => GREEN,
+        "Ready to fill" => INK,
+        _ => AMBER,
+    };
+    theme::card(ui, (x, y, w, h), k);
+    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
+    ui.text(true, 19.0 * k, x + pad, y + pad, "Trailer", INK);
+    let rows = [
+        (format!("Holds          {holds}"), INK),
+        (
+            format!("Load           {:.0} / {:.0} L", t.litres, t.capacity_l),
+            INK,
+        ),
+        (t.status.to_string(), status),
+    ];
+    let mut ty = y + pad + line + 4.0 * k;
     for (row, color) in &rows {
         ui.text(false, 15.0 * k, x + pad, ty, row, *color);
         ty += line;

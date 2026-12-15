@@ -7,7 +7,7 @@
 //! | Sprayer | Trailed field sprayer with a 2 500 L tank (liquid fertilizer) | 8.0 m | booms lift out of the transport cradles, swing out, lower (5 s) |
 //! | Front mower | Front-mounted disc mower on the tractor nose | 2.2 m | deck lifts for transport |
 //! | Grass collector | Trailed pickup that loads cut hay into an 800 L hopper | 2.0 m | pickup lowers to work |
-//! | Grass trailer | Trailed box the collector can fill (3 500 L) | — | hitch only |
+//! | Trailer | Trailed box for grass, grain and bags (20 000 L) | — | hitch only |
 //!
 //! Frame of every implement: origin on the ground under its axle (the
 //! no-slip point it is towed about), `x` right, `y` up, `z` forward to the
@@ -74,7 +74,7 @@ impl ImplementKind {
             Self::Sprayer => "Fertilizer sprayer",
             Self::FrontMower => "Front mower",
             Self::GrassCollector => "Grass collector",
-            Self::GrassTrailer => "Grass trailer",
+            Self::GrassTrailer => "Trailer",
         }
     }
 
@@ -1357,7 +1357,7 @@ fn grass_trailer() -> (Articulated, ImplementSpec) {
         height: 74.0,
         wheel_radius: 18.0,
         mount: HitchMount::Rear,
-        capacity_l: 3500.0,
+        capacity_l: 20_000.0,
         rear_hitch: None,
     };
     (a, spec)

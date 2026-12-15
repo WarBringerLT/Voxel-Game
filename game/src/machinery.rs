@@ -20,6 +20,7 @@ use voxel_vehicle::{
 };
 use voxel_walkable_map::SpawnPose;
 
+use crate::combine::TrailerHud;
 use crate::combine::{Combine, WorldHeader};
 use crate::drive::Tractor;
 use crate::settings::{BindAction, ControlBinds};
@@ -64,6 +65,16 @@ pub struct Cargo {
     pub seed_bags: u32,
     pub grass_bags: u32,
     pub fert_bags: u32,
+}
+
+/// Litres of `produce` trailer `t` can take: nothing while it holds another
+/// produce or any bags.
+fn room_for(t: &Implement, produce: Produce) -> f32 {
+    let other = t.cargo.produce.is_some_and(|p| p != produce) && t.hopper_l > 0.0;
+    if other || t.cargo.bags() > 0 {
+        return 0.0;
+    }
+    (t.spec.capacity_l - t.hopper_l).max(0.0)
 }
 
 impl Cargo {
@@ -655,14 +666,8 @@ impl Machinery {
         if self.locked.contains(&ImplementKind::GrassTrailer) {
             return 0.0;
         }
-        let Some(t) = self.farm_unit(ImplementKind::GrassTrailer) else {
-            return 0.0;
-        };
-        let other = t.cargo.produce.is_some_and(|p| p != produce) && t.hopper_l > 0.0;
-        if other || t.cargo.bags() > 0 {
-            return 0.0;
-        }
-        (t.spec.capacity_l - t.hopper_l).max(0.0)
+        self.farm_unit(ImplementKind::GrassTrailer)
+            .map_or(0.0, |t| room_for(t, produce))
     }
 
     /// Puts up to `litres` of `produce` in the farm trailer and returns what
@@ -676,6 +681,60 @@ impl Machinery {
             t.hopper_l += take;
         }
         take
+    }
+
+    /// Pours the combine's tank into whichever trailer is under the open
+    /// auger (the farm's or a developer-spawned one) and fills the HUD box
+    /// for it. Returns true when pouring is refused.
+    fn unload_combine(&mut self, c: &mut Combine, dt: f32) -> bool {
+        c.trailer = None;
+        if c.h.auger_target < 0.5 {
+            return false;
+        }
+        let Some(k) = self
+            .implements
+            .iter()
+            .position(|i| i.spec.kind == ImplementKind::GrassTrailer && c.h.spout_over(&i.state))
+        else {
+            return false;
+        };
+        let produce = match c.h.tank_crop() {
+            Some(voxel_field::CropKind::Sunflower) => Produce::Sunflower,
+            _ => Produce::Wheat,
+        };
+        let locked = self.is_locked(k);
+        let t = &mut self.implements[k];
+        let room = if locked { 0.0 } else { room_for(t, produce) };
+        let moved = c.h.unload(&t.state, room, dt);
+        if moved > 0.0 {
+            t.cargo.produce = Some(produce);
+            t.hopper_l += moved;
+        }
+        let held = t.cargo.produce.filter(|_| t.hopper_l > 0.0);
+        let mixing = c.h.tank_crop().is_some() && held.is_some_and(|p| p != produce);
+        let status = if locked {
+            "Not yours: lease or buy it first"
+        } else if t.cargo.bags() > 0 {
+            "Has seed or fertilizer bags aboard"
+        } else if mixing {
+            "Different crop: cannot mix"
+        } else if t.hopper_l >= t.spec.capacity_l - 0.5 {
+            "Trailer full"
+        } else if moved > 0.0 {
+            "Filling"
+        } else if c.h.tank_l <= 0.0 {
+            "Harvester tank is empty"
+        } else {
+            "Ready to fill"
+        };
+        c.trailer = Some(TrailerHud {
+            produce: held,
+            litres: t.hopper_l,
+            capacity_l: t.spec.capacity_l,
+            bags: t.cargo.bags(),
+            status,
+        });
+        c.h.dumping && room <= 0.0
     }
 
     /// Empties the farm trailer of its produce.
@@ -774,24 +833,7 @@ impl Machinery {
             let report = fields.harvest_bar(prev, cur, yaw, room, crops);
             report.crop.map(|crop| (crop, report.liters))
         });
-        let produce = match c.h.tank_crop() {
-            Some(voxel_field::CropKind::Sunflower) => Produce::Sunflower,
-            _ => Produce::Wheat,
-        };
-        let mut blocked = false;
-        if let Some(trailer) = self
-            .farm_unit(ImplementKind::GrassTrailer)
-            .map(|t| t.state.clone())
-        {
-            // Room is zero for another produce or bags aboard, so nothing mixes.
-            let room = self.trailer_room(produce);
-            blocked = c.h.dumping && c.h.spout_over(&trailer) && room <= 0.0;
-            let moved = c.h.unload(&trailer, room, dt);
-            if moved > 0.0 {
-                let taken = self.load_trailer(produce, moved);
-                c.h.tank_l += moved - taken;
-            }
-        }
+        let blocked = self.unload_combine(&mut c, dt);
         let prompt = controls
             .filter(|_| c.occupied)
             .and_then(|(_, binds, _)| self.combine_prompt(&c, binds, blocked));
@@ -1262,5 +1304,21 @@ mod tests {
         m.bring_implement(2, [70.0, 20.0, 80.0], 0.25);
         assert_eq!(m.implements[2].state.pos, [70.0, 20.0, 80.0]);
         m.bring_implement(99, [0.0; 3], 0.0);
+    }
+
+    #[test]
+    fn a_spawned_trailer_under_the_auger_fills_and_never_mixes() {
+        let mut m = farm();
+        let mut c = Combine::test_dumping(1_000.0);
+        let under = c.h.spout_world();
+        m.spawn_dev_implement(ImplementKind::GrassTrailer, [under[0], 0.0, under[2]], 0.0);
+        let k = m.implements.len() - 1;
+        m.implements[k].state.pos = [under[0], 0.0, under[2]];
+        m.unload_combine(&mut c, 1.0);
+        assert_eq!(m.implements[k].hopper_l, 25.0);
+        m.implements[k].cargo.produce = Some(Produce::Grass);
+        assert!(m.unload_combine(&mut c, 1.0), "refused");
+        assert_eq!(m.implements[k].hopper_l, 25.0);
+        assert_eq!(c.h.tank_l, 975.0);
     }
 }
