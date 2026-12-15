@@ -110,6 +110,11 @@ pub struct DriveInput {
     pub brake: bool,
     /// `E` edge: start / stop the engine.
     pub toggle_engine: bool,
+    /// Analog accelerator 0..1 (pedal, trigger). `None` = keys, full
+    /// throttle. Only read while `forward` or `back` is set.
+    pub pedal: Option<f32>,
+    /// Analog steering -1 (left) .. 1 (right). `None` = `left`/`right`.
+    pub wheel: Option<f32>,
 }
 
 /// Which way the drive is engaged (shown on the HUD).
@@ -288,6 +293,7 @@ impl VehicleState {
             }
         };
         let mut throttle = 0.0f32;
+        let pedal = input.pedal.map_or(1.0, |p| p.clamp(0.0, 1.0));
         let mut speed = v;
         if input.brake {
             speed = toward_zero(speed, spec.hard_brake_ms2 * brake_k);
@@ -295,12 +301,13 @@ impl VehicleState {
             if v < -0.15 {
                 speed = toward_zero(speed, spec.gentle_brake_ms2 * brake_k);
             } else if self.engine_on {
-                throttle = 1.0;
+                throttle = pedal;
+                let top = max_fwd * pedal;
                 let room = (1.0 - v / max_fwd).clamp(0.0, 1.0);
-                speed = v + accel * (0.25 + 0.75 * room) * dt;
-                if speed > max_fwd {
+                speed = v + accel * pedal * (0.25 + 0.75 * room) * dt;
+                if speed > top {
                     // Over the cap (just hitched / unfolded): ease down.
-                    speed = (v - spec.gentle_brake_ms2 * dt).max(max_fwd);
+                    speed = (v - spec.gentle_brake_ms2 * dt).max(top);
                 }
             } else {
                 speed = toward_zero(speed, spec.rolling_ms2);
@@ -309,10 +316,10 @@ impl VehicleState {
             if v > 0.15 {
                 speed = toward_zero(speed, spec.gentle_brake_ms2 * brake_k);
             } else if self.engine_on {
-                throttle = 0.7;
+                throttle = 0.7 * pedal;
                 let room = (1.0 + v / max_rev).clamp(0.0, 1.0);
-                speed = v - accel * 0.7 * (0.25 + 0.75 * room) * dt;
-                speed = speed.max(-max_rev);
+                speed = v - accel * 0.7 * pedal * (0.25 + 0.75 * room) * dt;
+                speed = speed.max(-max_rev * pedal);
             } else {
                 speed = toward_zero(speed, spec.rolling_ms2);
             }
@@ -328,7 +335,7 @@ impl VehicleState {
         // Working implements drag in the soil (a plough most of all).
         if load.draft_ms2 > 0.0 && speed > 0.0 {
             speed = toward_zero(speed, load.draft_ms2 * (0.3 + speed / max_fwd.max(0.1)));
-            throttle = throttle.max(if input.forward { 1.0 } else { 0.0 });
+            throttle = throttle.max(if input.forward { pedal } else { 0.0 });
         }
         // Slopes pull the vehicle (gravity along the pitch), except when
         // braking or stopped with no pedal (parking brake).
@@ -346,7 +353,8 @@ impl VehicleState {
         };
 
         // --- steering (less lock at speed) --------------------------------
-        let dir = f32::from(u8::from(input.right)) - f32::from(u8::from(input.left));
+        let keys = f32::from(u8::from(input.right)) - f32::from(u8::from(input.left));
+        let dir = input.wheel.map_or(keys, |w| w.clamp(-1.0, 1.0));
         let lock = spec.max_steer_rad / (1.0 + self.speed.abs() / 7.0);
         let target = dir * lock;
         let step = spec.steer_rate_rad_s * dt;

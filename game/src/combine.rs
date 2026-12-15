@@ -74,9 +74,11 @@ pub struct WorldHeader {
 /// Header, auger and tank readout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CombineHud {
-    /// Fitted header: name and the engine power it needs.
-    pub header: Option<(&'static str, f32)>,
-    pub engine_kw: f32,
+    /// Fitted header's name.
+    pub header: Option<&'static str>,
+    pub fuel_l: f32,
+    pub fuel_capacity_l: f32,
+    pub l_per_km: f32,
     pub lowered: bool,
     pub header_on: bool,
     pub auger_open: bool,
@@ -92,6 +94,9 @@ pub struct CombineHud {
 pub struct Combine {
     pub h: Harvester,
     pub occupied: bool,
+    /// Sampled fuel use and the age of the sample.
+    l_per_km: f32,
+    fuel_age: f32,
     /// Spawned from the F8 developer menu without owning one (never saved).
     pub dev: bool,
     /// The fitted header came from the developer menu.
@@ -107,6 +112,8 @@ impl Combine {
         Self {
             h,
             occupied: false,
+            l_per_km: 0.0,
+            fuel_age: 0.0,
             dev: false,
             header_dev: false,
             camera: VehicleCamera::Cab,
@@ -190,7 +197,9 @@ impl Combine {
             }
             if pressed(BindAction::Header) {
                 note = self.need_header();
-                self.h.toggle_header();
+                if !self.h.toggle_header() && note.is_none() {
+                    note = Some("Please lower the harvester attachment first".into());
+                }
             }
             if pressed(BindAction::LowerHeader) {
                 note = self.need_header();
@@ -214,6 +223,15 @@ impl Combine {
         self.h.step(&input, dt, world);
         if self.h.state.engine_on {
             self.beacon_t += dt;
+        }
+        // The fuel readout refreshes once a second; engine off zeroes it.
+        self.fuel_age += dt;
+        if !self.h.state.engine_on {
+            self.l_per_km = 0.0;
+            self.fuel_age = 1.0;
+        } else if self.fuel_age >= 1.0 {
+            self.fuel_age = 0.0;
+            self.l_per_km = self.h.litres_per_km();
         }
         note
     }
@@ -259,8 +277,10 @@ impl Combine {
     pub fn hud(&self, binds: &ControlBinds) -> CombineHud {
         let key = |a| key_label(binds.key(a));
         CombineHud {
-            header: self.h.header().map(|s| (s.name, s.required_kw)),
-            engine_kw: self.h.spec.engine_kw,
+            header: self.h.header().map(|s| s.name),
+            fuel_l: self.h.state.fuel_l,
+            fuel_capacity_l: harvester_spec().fuel_capacity_l,
+            l_per_km: self.l_per_km,
             lowered: self.h.header_down,
             header_on: self.h.header_on,
             auger_open: self.h.auger_target > 0.5,
@@ -269,16 +289,28 @@ impl Combine {
             capacity_l: self.h.spec.tank_l,
             crop: self.h.tank_crop().map(CropKind::label),
             keys: [
+                if self.h.header().is_some() {
+                    format!(
+                        "{} turn {}   {} {}   {} detach",
+                        key(BindAction::Header),
+                        if self.h.header_on { "off" } else { "on" },
+                        key(BindAction::LowerHeader),
+                        if self.h.header_down { "raise" } else { "lower" },
+                        key(BindAction::Hitch)
+                    )
+                } else {
+                    format!("{} attach", key(BindAction::Hitch))
+                },
                 format!(
-                    "{} on/off   {} lower   {} detach",
-                    key(BindAction::Header),
-                    key(BindAction::LowerHeader),
-                    key(BindAction::Hitch)
-                ),
-                format!(
-                    "{} auger   {} dump",
+                    "{} {} auger   {} {}",
                     key(BindAction::Auger),
-                    key(BindAction::Dump)
+                    if self.h.auger_target > 0.5 {
+                        "collapse"
+                    } else {
+                        "extend"
+                    },
+                    key(BindAction::Dump),
+                    if self.h.dumping { "stop dump" } else { "dump" }
                 ),
             ],
         }

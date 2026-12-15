@@ -126,9 +126,8 @@ fn detach_leaves_the_header_and_it_can_be_picked_up_again() {
 #[test]
 fn cuts_only_lowered_and_on_and_stops_at_a_full_tank() {
     let mut h = running("grain_5m");
-    h.toggle_header();
+    assert!(!h.toggle_header(), "raised");
     assert_eq!(drive(&mut h, 10.0), 0.0, "raised");
-    h.toggle_header();
     h.toggle_lower();
     assert_eq!(drive(&mut h, 10.0), 0.0, "off");
     assert!(h.lowered());
@@ -144,9 +143,9 @@ fn cuts_only_lowered_and_on_and_stops_at_a_full_tank() {
 #[test]
 fn a_tank_holds_one_crop() {
     let mut h = running("sunflower_4m");
-    h.toggle_header();
     h.toggle_lower();
     wait(&mut h, 90);
+    h.toggle_header();
     assert!(drive(&mut h, 1.0) > 0.0);
     assert_eq!(h.tank_crop(), Some(CropKind::Sunflower));
     h.crop = Some(CropKind::Wheat);
@@ -161,6 +160,8 @@ fn the_reel_spins_only_when_on() {
     let mut h = running("grain_3m");
     wait(&mut h, 30);
     assert_eq!(h.reel, 0.0);
+    h.toggle_lower();
+    wait(&mut h, 90);
     h.toggle_header();
     wait(&mut h, 30);
     assert!(h.reel > 0.0);
@@ -233,4 +234,34 @@ fn the_header_is_stopped_by_a_wall() {
     }
     assert!(bumped);
     assert!(h.state.pos[2] + 206.0 < 241.0, "{:?}", h.state.pos);
+}
+
+#[test]
+fn header_starts_only_lowered_and_stops_when_raised() {
+    let mut h = Harvester::parked([0.0; 3], 0.0);
+    h.fit_header(header_spec(STARTER_HEADER_ID).unwrap())
+        .unwrap();
+    assert!(!h.toggle_header() && !h.header_on);
+    h.toggle_lower();
+    h.lower = 1.0;
+    assert!(h.toggle_header() && h.header_on);
+    h.toggle_lower();
+    assert!(!h.header_on && !h.header_down);
+}
+
+#[test]
+fn faster_driving_uses_more_fuel_per_km() {
+    let spec = harvester_spec();
+    let per_km = |pedal: f32| {
+        let mut h = Harvester::parked([0.0; 3], 0.0);
+        h.state.engine_on = true;
+        let top = spec.max_forward_ms * pedal;
+        let load = pedal * (0.4 + 0.6 * pedal);
+        h.state.speed = top;
+        h.state.rpm = spec.idle_rpm + (spec.max_rpm - spec.idle_rpm) * load;
+        let before = h.state.clone();
+        h.burn_fuel(&before, &DriveInput::default(), 0.1);
+        h.litres_per_km()
+    };
+    assert!(per_km(1.0) > per_km(0.5));
 }

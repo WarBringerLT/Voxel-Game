@@ -16,6 +16,7 @@ mod spec;
 #[cfg(test)]
 mod tests;
 
+use crate::sim::FUEL_GAME_SCALE;
 use std::f32::consts::{PI, TAU};
 
 use glam::{Mat4, Vec3};
@@ -45,6 +46,8 @@ pub const HARVESTER_TANK_L: f32 = 5000.0;
 pub const HARVESTER_UNLOAD_LPS: f32 = 100.0;
 /// Speed cap while cutting (km/h).
 pub const HARVESTER_CUT_KMH: f32 = 8.0;
+/// Extra engine load while the header runs (share of the rev range).
+const HEADER_REV_LOAD: f32 = 0.25;
 
 /// Seconds for the auger to swing fully out or back.
 const AUGER_SECS: f32 = 2.5;
@@ -134,6 +137,8 @@ pub struct Harvester {
     pub crop: Option<CropKind>,
     header: Option<&'static HeaderSpec>,
     /// Header switched on; it spins while the engine also runs.
+    /// Tank drain right now, litres per real hour.
+    pub fuel_lph: f32,
     pub header_on: bool,
     /// Where the header is heading: down to cut, or up.
     pub header_down: bool,
@@ -161,6 +166,7 @@ impl Harvester {
             tank_l: 0.0,
             crop: None,
             header: None,
+            fuel_lph: 0.0,
             header_on: false,
             header_down: false,
             lower: 0.0,
@@ -233,8 +239,10 @@ impl Harvester {
     }
 
     /// Lowers or raises the fitted header.
+    /// Raising also switches it off.
     pub fn toggle_lower(&mut self) {
         self.header_down = self.header.is_some() && !self.header_down;
+        self.header_on &= self.header_down;
     }
 
     /// Fully down.
@@ -252,8 +260,12 @@ impl Harvester {
         self.header_running() && self.lowered()
     }
 
-    pub fn toggle_header(&mut self) {
-        self.header_on = self.header.is_some() && !self.header_on;
+    /// Switches the header. It only starts once fully lowered; returns
+    /// `false` when a start was refused.
+    pub fn toggle_header(&mut self) -> bool {
+        let start = !self.header_on;
+        self.header_on = start && self.header_down && self.lowered();
+        self.header_on == start
     }
 
     /// Extends or retracts the unloading auger.
@@ -327,6 +339,8 @@ impl Harvester {
             };
         }
 
+        self.burn_fuel(&before, input, dt);
+        self.header_on &= self.header_down;
         if self.header_running() {
             self.reel = (self.reel + REEL_RAD_S * dt).rem_euclid(TAU);
         }
@@ -334,6 +348,36 @@ impl Harvester {
         self.lower = approach(self.lower, down, dt / LIFT_SECS);
         self.auger = approach(self.auger, self.auger_target, dt / AUGER_SECS);
         self.dumping &= self.can_dump();
+    }
+
+    /// The combine's own fuel curve, replacing the shared linear one:
+    /// burn rises with the cube of engine speed, so fast driving costs more
+    /// per km as well as per hour.
+    fn burn_fuel(&mut self, before: &VehicleState, input: &DriveInput, dt: f32) {
+        let spec = harvester_spec();
+        let running = self.state.engine_on || (before.engine_on && !input.toggle_engine);
+        if !running {
+            self.fuel_lph = 0.0;
+            return;
+        }
+        let revs = (self.state.rpm - spec.idle_rpm) / (spec.max_rpm - spec.idle_rpm);
+        let header = if self.header_on { HEADER_REV_LOAD } else { 0.0 };
+        let load = (revs.clamp(0.0, 1.0) + header).min(1.0);
+        let lph = spec.fuel_idle_lph + (spec.fuel_full_lph - spec.fuel_idle_lph) * load.powi(3);
+        self.fuel_lph = lph * FUEL_GAME_SCALE;
+        self.state.fuel_l = (before.fuel_l - self.fuel_lph * dt / 3600.0).max(0.0);
+        self.state.engine_on = self.state.fuel_l > 0.0;
+    }
+
+    /// Tank litres drained per km at the present speed; 0 when the engine
+    /// is off or the combine is standing.
+    pub fn litres_per_km(&self) -> f32 {
+        let kmh = self.state.speed.abs() * 3.6;
+        if !self.state.engine_on || kmh < 1.0 {
+            0.0
+        } else {
+            self.fuel_lph / kmh
+        }
     }
 
     /// How far the header is off the ground (cubes).

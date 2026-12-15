@@ -397,36 +397,36 @@ pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combin
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
     let line = 22.0 * k;
     let pad = 12.0 * k;
-    let (name, power) = match hud.header {
-        Some((name, need_kw)) => (
-            name,
-            format!("Power          {need_kw:.0} of {:.0} kW", hud.engine_kw),
-        ),
-        None => (
-            "No header",
-            format!("Power          {:.0} kW engine", hud.engine_kw),
-        ),
-    };
+    let name = hud.header.unwrap_or("No header");
+    let fuel = format!(
+        "Fuel           {:.0}/{:.0} L ({:.1} L/km)",
+        hud.fuel_l, hud.fuel_capacity_l, hud.l_per_km
+    );
     let lowered = if hud.lowered { "lowered" } else { "raised" };
     let on = if hud.header_on { "on" } else { "off" };
-    let auger = if hud.auger_open { "out" } else { "folded" };
+    let auger = if hud.auger_open {
+        "extended"
+    } else {
+        "collapsed"
+    };
     let dumping = if hud.dumping { ", dumping" } else { "" };
     let tank = if hud.tank_l >= hud.capacity_l - 1.0 {
         AMBER
     } else {
         INK
     };
-    let mut rows = vec![
-        (name.to_string(), INK),
-        (power, INK),
-        (
+    let mut rows = vec![(name.to_string(), INK), (fuel, INK)];
+    if hud.header.is_some() {
+        rows.push((
             format!("Header         {lowered}, {on}"),
             if hud.header_on && hud.lowered {
                 GREEN
             } else {
                 INK
             },
-        ),
+        ));
+    }
+    rows.extend([
         (
             format!("Auger          {auger}{dumping}"),
             if hud.dumping { GREEN } else { INK },
@@ -439,7 +439,7 @@ pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combin
             format!("Crop           {}", hud.crop.unwrap_or("empty")),
             tank,
         ),
-    ];
+    ]);
     rows.extend(hud.keys.iter().map(|keys| (keys.clone(), DIM)));
     let widest = rows
         .iter()
