@@ -21,12 +21,16 @@
 //!   checked and nothing grows: the old stock behaviour.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use voxel_blocks::AIR;
 use voxel_bricks::{BrickMap, VoxelPos};
 use voxel_time::GameClock;
-use voxel_walkable_map::{CropLook, GrowthStage, MAX_FLORA_HEIGHT};
+use voxel_walkable_map::{
+    CropLook, GrowthStage, MAX_FLORA_HEIGHT, PlantRecipe, TALL_REACH, is_tall_crop, tall_cell,
+    tall_site, tall_wobble,
+};
 
 use crate::calendar::{
     CropState, RIPE_STEP, calendar, month_of_day, step_progress, stock_progress,
@@ -55,6 +59,16 @@ const NEAR_REACH: f32 = 1200.0;
 const NEAR_BUDGET: Duration = Duration::from_millis(3);
 /// Cap on near tiles per tick, so the GPU upload can follow.
 const NEAR_TILES: usize = 12;
+/// On foot, interior stalks are stamped this far round the player (about 10 m).
+pub const DETAIL_REACH: f32 = 400.0;
+/// Extra distance before they are taken out again.
+const DETAIL_MARGIN: f32 = 96.0;
+/// Time per tick for adding stalks.
+const DETAIL_BUDGET: Duration = Duration::from_millis(3);
+/// Tiles per tick that lose their stalks behind the player.
+const DETAIL_DROPS: usize = 8;
+/// Cubes of tall plant kept below the top of the stalk in a hollow tile.
+const TALL_COLLAR: i32 = 6;
 /// A plant with its stalk hollowed still shows this many cubes in one run.
 const ROOTLESS_RUN: i32 = 5;
 /// Cubes of stalk kept under the head of a hollow interior column.
@@ -138,6 +152,16 @@ pub(crate) struct Growth {
     last_new: Option<usize>,
     /// Tiles that may hold mown grass waiting to regrow.
     mown: BTreeSet<(i32, i32)>,
+    /// Where the player walks; stalks near it are never left out.
+    detail: Option<[f32; 2]>,
+    /// Interior tiles stamped as tops only.
+    pub(crate) hollowed: HashSet<(i32, i32)>,
+    /// Interior tiles given full stalks because the player is near.
+    pub(crate) detailed: HashSet<(i32, i32)>,
+    /// Tall-crop tiles beside worked ground, to drop overhangs left behind.
+    pub(crate) trim: BTreeSet<(i32, i32)>,
+    /// Tall plant shapes by (crop, step, variant, face).
+    shapes: HashMap<(u8, u8, u8, u8), Arc<PlantRecipe>>,
     /// Regrown columns whose plants are not stamped yet (in the dirty queue).
     pub(crate) regrown: HashSet<(i32, i32)>,
 }
@@ -167,6 +191,230 @@ impl FieldMap {
     /// Where the player is (cubes): stage re-stamps start nearest it.
     pub fn set_growth_focus(&mut self, x: f32, z: f32) {
         self.growth.focus = [x, z];
+    }
+
+    /// Feet of a player on foot (cubes), or `None` while driving. Interior
+    /// stalks are stamped within [`DETAIL_REACH`] of it and left out beyond.
+    pub fn set_detail_focus(&mut self, focus: Option<[f32; 2]>) {
+        self.growth.detail = focus;
+    }
+
+    fn near_detail(&self, key: (i32, i32), reach: f32) -> bool {
+        let Some([px, pz]) = self.growth.detail else {
+            return false;
+        };
+        let centre = |t: i32| (t * TILE + TILE / 2) as f32;
+        (centre(key.0) - px).hypot(centre(key.1) - pz) <= reach
+    }
+
+    /// Adds the stalks of hollow tiles the player has come near (nearest
+    /// first) and removes them again from tiles left behind.
+    pub(crate) fn update_stem_detail(&mut self, world: &mut BrickMap) {
+        let started = Instant::now();
+        if let Some([px, pz]) = self.growth.detail {
+            let at = (
+                (px.floor() as i32).div_euclid(TILE),
+                (pz.floor() as i32).div_euclid(TILE),
+            );
+            let rings = DETAIL_REACH as i32 / TILE + 1;
+            'fill: for ring in 0..=rings {
+                for dz in -ring..=ring {
+                    for dx in -ring..=ring {
+                        let key = (at.0 + dx, at.1 + dz);
+                        if dx.abs().max(dz.abs()) != ring
+                            || !self.growth.hollowed.contains(&key)
+                            || !self.near_detail(key, DETAIL_REACH)
+                        {
+                            continue;
+                        }
+                        self.set_lower_stems(world, key, true);
+                        self.growth.hollowed.remove(&key);
+                        self.growth.detailed.insert(key);
+                        if started.elapsed() >= DETAIL_BUDGET {
+                            break 'fill;
+                        }
+                    }
+                }
+            }
+        }
+        let far: Vec<(i32, i32)> = self
+            .growth
+            .detailed
+            .iter()
+            .copied()
+            .filter(|&k| !self.near_detail(k, DETAIL_REACH + DETAIL_MARGIN))
+            .take(DETAIL_DROPS)
+            .collect();
+        for key in far {
+            self.set_lower_stems(world, key, false);
+            self.growth.detailed.remove(&key);
+            self.growth.hollowed.insert(key);
+        }
+    }
+
+    /// Writes (`show`) or removes the stalks under the tops of tile `key`.
+    fn set_lower_stems(&mut self, world: &mut BrickMap, key: (i32, i32), show: bool) {
+        let Some(tile) = self.tiles.get(&key) else {
+            return;
+        };
+        let (meta, stage, sowing) = (tile.meta, tile.shown, tile.sowing);
+        if stage == 0 || stage == SHOWN_UNKNOWN || sowing == 0 {
+            return;
+        }
+        let fallback = self.growth.sowings[sowing as usize - 1].crop;
+        let mut tall = Vec::new();
+        for (i, &m) in meta.iter().enumerate() {
+            if m == 0 || (m >> 3) & 7 != Cover::Growing as u8 {
+                continue;
+            }
+            let crop = CropKind::from_u8(m & 7).unwrap_or(fallback);
+            if is_tall_crop(crop.map_crop()) {
+                if !tall.contains(&crop) {
+                    tall.push(crop);
+                }
+                continue;
+            }
+            let x = key.0 * TILE + i as i32 % TILE;
+            let z = key.1 * TILE + i as i32 / TILE;
+            let Some(top) = world.max_solid_y(x, z) else {
+                continue;
+            };
+            let look = column_look(&self.palette, x, z, crop, stage);
+            let below = (look.stem_h.max(1) - STEM_COLLAR).max(0);
+            // Only columns that hold a plant have a top to stand under.
+            let planted = self
+                .palette
+                .is_crop(world.get(VoxelPos::new(x, top + below + 1, z)));
+            if !look.hollow || !planted {
+                continue;
+            }
+            for y in 1..=below {
+                let id = if show { look.stem_at(y) } else { AIR };
+                world.set(VoxelPos::new(x, top + y, z), id);
+            }
+        }
+        for crop in tall {
+            self.stamp_tall(world, key, crop, stage, Stalks::Lower(show));
+        }
+    }
+
+    /// Stamps the parts of tall plants that fall on tile `key`'s standing
+    /// columns of `crop`, including plants rooted in neighbouring tiles.
+    fn stamp_tall(
+        &mut self,
+        world: &mut BrickMap,
+        key: (i32, i32),
+        crop: CropKind,
+        stage: u8,
+        stalks: Stalks,
+    ) -> usize {
+        let Some(tile) = self.tiles.get(&key) else {
+            return 0;
+        };
+        let meta = tile.meta;
+        let (x0, z0) = (key.0 * TILE, key.1 * TILE);
+        // Soil top of each column this stamp may write.
+        let mut tops = [None; TILE_COLS];
+        let mut cols = 0;
+        for (i, &m) in meta.iter().enumerate() {
+            let standing = m != 0 && (m >> 3) & 7 == Cover::Growing as u8;
+            if !standing || CropKind::from_u8(m & 7) != Some(crop) {
+                continue;
+            }
+            let (x, z) = (x0 + i as i32 % TILE, z0 + i as i32 / TILE);
+            let Some(mut top) = world.max_solid_y(x, z) else {
+                continue;
+            };
+            if !matches!(stalks, Stalks::Lower(_)) {
+                top = strip_worked_raise(world, &self.palette, x, z, top);
+                clear_flora(world, &self.palette, x, z, top);
+            }
+            tops[i] = Some(top);
+            cols += 1;
+        }
+        if cols == 0 {
+            return 0;
+        }
+        let kind = crop.map_crop();
+        let cell = tall_cell(kind);
+        let cells = |from: i32| {
+            (from - TALL_REACH).div_euclid(cell)..=(from + TILE - 1 + TALL_REACH).div_euclid(cell)
+        };
+        for cz in cells(z0) {
+            for cx in cells(x0) {
+                let site = tall_site(kind, cx, cz);
+                let rooted = self.cell(site.x, site.z).is_some_and(|c| {
+                    c.crop == crop && matches!(c.cover, Cover::Growing | Cover::Sown)
+                });
+                if !rooted {
+                    continue;
+                }
+                let shape = self.tall_shape(crop, stage, site.variant, site.face);
+                let below = (shape.stem_h - TALL_COLLAR).max(0);
+                for cube in &shape.cubes[..shape.len as usize] {
+                    let x = site.x + i32::from(cube.dx) - x0;
+                    let z = site.z + i32::from(cube.dz) - z0;
+                    if !(0..TILE).contains(&x) || !(0..TILE).contains(&z) {
+                        continue;
+                    }
+                    let Some(top) = tops[(z * TILE + x) as usize] else {
+                        continue;
+                    };
+                    let dy = i32::from(cube.dy);
+                    let low = shape.hollow && dy <= below;
+                    let pos = VoxelPos::new(x0 + x, top + dy, z0 + z);
+                    match stalks {
+                        Stalks::Full => {}
+                        Stalks::TopsOnly if low => continue,
+                        Stalks::TopsOnly => {}
+                        Stalks::Lower(_) if !low => continue,
+                        Stalks::Lower(false) => {
+                            if world.get(pos) == cube.id {
+                                world.set(pos, AIR);
+                            }
+                            continue;
+                        }
+                        Stalks::Lower(true) => {}
+                    }
+                    if world.get(pos) == AIR {
+                        world.set(pos, cube.id);
+                    }
+                }
+            }
+        }
+        cols
+    }
+
+    fn tall_shape(&mut self, crop: CropKind, step: u8, variant: u8, face: u8) -> Arc<PlantRecipe> {
+        let blocks = self.palette.stage_blocks;
+        self.growth
+            .shapes
+            .entry((crop as u8, step, variant, face))
+            .or_insert_with(|| {
+                let (kind, wobble, face) = (crop.map_crop(), tall_wobble(variant), u32::from(face));
+                Arc::new(if step >= RIPE_STEP {
+                    PlantRecipe::build(kind, GrowthStage::Ripe, blocks, wobble, face)
+                } else {
+                    PlantRecipe::growing_tall(kind, step_progress(step), blocks, wobble, face)
+                })
+            })
+            .clone()
+    }
+
+    /// Re-stamps a tall-crop tile beside worked ground, so no part of a cut
+    /// plant is left hanging in it.
+    pub(crate) fn trim_tall(&mut self, world: &mut BrickMap, key: (i32, i32)) {
+        let Some(tile) = self.tiles.get(&key) else {
+            return;
+        };
+        let (stage, sowing) = (tile.shown, tile.sowing);
+        if stage == 0 || stage == SHOWN_UNKNOWN || sowing == 0 {
+            return;
+        }
+        let crop = self.growth.sowings[sowing as usize - 1].crop;
+        if is_tall_crop(crop.map_crop()) {
+            self.stamp_tall(world, key, crop, stage, Stalks::Full);
+        }
     }
 
     pub fn sowings(&self) -> &[Sowing] {
@@ -512,7 +760,10 @@ impl FieldMap {
         }
         let s = self.growth.sowings[sowing as usize - 1];
         let stage = s.stage;
-        let hollow_ok = self.tile_interior(key) && !self.filled.contains(&key);
+        let interior = self.tile_interior(key) && !self.filled.contains(&key);
+        let near = self.near_detail(key, DETAIL_REACH);
+        let hollow_ok = interior && !near;
+        let mut tall = Vec::new();
         let mut cols = 0;
         let mut changed = false;
         for i in 0..TILE_COLS {
@@ -528,6 +779,12 @@ impl FieldMap {
                 // Emergence: the seedbed becomes a standing crop.
                 meta[i] = (m & (FERTILIZED | ROWS_ALONG_X)) | pack(s.crop, Cover::Growing);
                 changed = true;
+                if is_tall_crop(s.crop.map_crop()) {
+                    if !tall.contains(&s.crop) {
+                        tall.push(s.crop);
+                    }
+                    continue;
+                }
                 if let Some(top) = stamp_drilled_plant(
                     world,
                     &self.palette,
@@ -543,6 +800,12 @@ impl FieldMap {
                 cols += 1;
             } else if cover == Cover::Growing as u8 {
                 let crop = CropKind::from_u8(m & 7).unwrap_or(s.crop);
+                if is_tall_crop(crop.map_crop()) {
+                    if !tall.contains(&crop) {
+                        tall.push(crop);
+                    }
+                    continue;
+                }
                 let done = if s.stock {
                     restamp_plant(world, &self.palette, x, z, crop, stage, hollow_ok)
                 } else {
@@ -558,6 +821,24 @@ impl FieldMap {
             t.shown = stage;
             t.queued = false;
             t.touched |= changed;
+        }
+        // Covers are up to date now, so emerged columns count as standing.
+        let stalks = if hollow_ok {
+            Stalks::TopsOnly
+        } else {
+            Stalks::Full
+        };
+        for crop in tall {
+            cols += self.stamp_tall(world, key, crop, stage, stalks);
+        }
+        self.growth.hollowed.remove(&key);
+        self.growth.detailed.remove(&key);
+        if interior && stage != 0 {
+            if near {
+                self.growth.detailed.insert(key);
+            } else {
+                self.growth.hollowed.insert(key);
+            }
         }
         cols
     }
@@ -798,6 +1079,25 @@ fn stock_sowing(crop: CropKind, stage: u32, start: GrowthNow) -> Sowing {
     sowing
 }
 
+/// Which cubes of a tall plant a stamp writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stalks {
+    Full,
+    TopsOnly,
+    /// Add (`true`) or remove only what [`Stalks::TopsOnly`] leaves out.
+    Lower(bool),
+}
+
+/// The voxel column of a crop that is not planted in clumps.
+fn column_look(palette: &CropPalette, x: i32, z: i32, crop: CropKind, stage: u8) -> CropLook {
+    let (kind, blocks, wobble) = (crop.map_crop(), palette.stage_blocks, hash01(x, z, 20));
+    if stage >= RIPE_STEP {
+        CropLook::for_stage(kind, GrowthStage::Ripe, blocks, wobble)
+    } else {
+        CropLook::growing(kind, step_progress(stage), blocks, wobble)
+    }
+}
+
 /// Writes the stage look of `crop` on top of soil `top`.
 #[allow(clippy::too_many_arguments)]
 fn plant(
@@ -810,12 +1110,7 @@ fn plant(
     stage: u8,
     hollow_ok: bool,
 ) {
-    let (kind, blocks, wobble) = (crop.map_crop(), palette.stage_blocks, hash01(x, z, 20));
-    let look = if stage >= RIPE_STEP {
-        CropLook::for_stage(kind, GrowthStage::Ripe, blocks, wobble)
-    } else {
-        CropLook::growing(kind, step_progress(stage), blocks, wobble)
-    };
+    let look = column_look(palette, x, z, crop, stage);
     if look.stem == AIR || look.head == AIR {
         return;
     }

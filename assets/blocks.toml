@@ -69,4 +69,6 @@ blocks = [
   { id = 50, name = "flower_white",    base_color = "#F4F0E4", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
   { id = 51, name = "crop_sunflower_center", base_color = "#5A3418", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 50, sell_price = 4 },
   { id = 52, name = "field_residue", base_color = "#C4B15A", flags = [], mass_g = 40, sell_price = 0 },
+  { id = 53, name = "crop_cane_leaf",   base_color = "#86B83C", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 30, sell_price = 1 },
+  { id = 54, name = "crop_cane_joint",  base_color = "#7C5A38", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 70, sell_price = 1 },
 ]

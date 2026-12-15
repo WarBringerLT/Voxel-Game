@@ -18,7 +18,10 @@ use voxel_bricks::{
     AIR, BRICK_VOXELS, BlockId, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos,
 };
 
-use crate::crops::{CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, assign_plot};
+use crate::crops::{
+    CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, TALL_REACH, assign_plot,
+    is_tall_crop, tall_cell, tall_site, tall_wobble,
+};
 use crate::garage::{GarageDoorSpec, apply_garage_door};
 use crate::overview::{PlotLayout, PlotSample, build_plot_layout};
 use crate::region::{self, ClipGuard, MapRegion};
@@ -141,6 +144,8 @@ struct Palette {
     hay_ripe: u16,
     cane: u16,
     cane_ripe: u16,
+    cane_leaf: u16,
+    cane_joint: u16,
     sunflower_stem: u16,
     sunflower_head: u16,
     sunflower_center: u16,
@@ -187,6 +192,8 @@ impl Palette {
             hay_ripe: id("crop_hay_ripe"),
             cane: id("crop_cane"),
             cane_ripe: id("crop_cane_ripe"),
+            cane_leaf: id("crop_cane_leaf"),
+            cane_joint: id("crop_cane_joint"),
             sunflower_stem: id("crop_sunflower_stem"),
             sunflower_head: id("crop_sunflower_head"),
             sunflower_center: id("crop_sunflower_center"),
@@ -209,6 +216,8 @@ impl Palette {
             hay_ripe: self.hay_ripe,
             cane: self.cane,
             cane_ripe: self.cane_ripe,
+            cane_leaf: self.cane_leaf,
+            cane_joint: self.cane_joint,
             sunflower_stem: self.sunflower_stem,
             sunflower_head: self.sunflower_head,
             sunflower_center: self.sunflower_center,
@@ -218,7 +227,7 @@ impl Palette {
 
     /// Plants the player walks through (movement ignores them; they still
     /// render and are cuttable).
-    fn flora(&self) -> [u16; 24] {
+    fn flora(&self) -> [u16; 26] {
         [
             52,
             self.scrub,
@@ -239,6 +248,8 @@ impl Palette {
             self.hay_ripe,
             self.cane,
             self.cane_ripe,
+            self.cane_leaf,
+            self.cane_joint,
             self.sunflower_stem,
             self.sunflower_head,
             self.sunflower_center,
@@ -2154,10 +2165,12 @@ fn put_leaf(world: &mut BrickMap, x: i32, y: i32, z: i32, id: BlockId) {
 /// leaves and a head or root hint, with soil left visible between plants.
 fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
     let blocks = p.crops();
+    // Tall crops come in a few variants; build each shape once.
+    let mut tall = std::collections::HashMap::new();
     for &[x0, z0, x1, z1] in region.rects() {
         // Origins can sit one pitch outside the written rect and still
         // drop a leaf inside it, so the scan starts a little early.
-        let pad = 12;
+        let pad = TALL_REACH;
         for z in (z0 - pad)..(z1 + pad) {
             for x in (x0 - pad)..(x1 + pad) {
                 let Surface::Plot {
@@ -2170,12 +2183,31 @@ fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion
                 else {
                     continue;
                 };
-                if !scattered_site(f, x, z, crop, plot_id) {
-                    continue;
-                }
-                let wobble = hash01(x, 4, z, 80);
-                let face = (hash01(x, 5, z, 81) * 4.0) as u32;
-                let recipe = PlantRecipe::build(crop, stage, blocks, wobble, face);
+                let recipe = if is_tall_crop(crop) {
+                    let cell = tall_cell(crop);
+                    let site = tall_site(crop, x.div_euclid(cell), z.div_euclid(cell));
+                    if (site.x, site.z) != (x, z) {
+                        continue;
+                    }
+                    *tall
+                        .entry((crop, stage, site.variant, site.face))
+                        .or_insert_with(|| {
+                            PlantRecipe::build(
+                                crop,
+                                stage,
+                                blocks,
+                                tall_wobble(site.variant),
+                                u32::from(site.face),
+                            )
+                        })
+                } else {
+                    if !scattered_site(f, x, z, crop, plot_id) {
+                        continue;
+                    }
+                    let wobble = hash01(x, 4, z, 80);
+                    let face = (hash01(x, 5, z, 81) * 4.0) as u32;
+                    PlantRecipe::build(crop, stage, blocks, wobble, face)
+                };
                 // Scatter radii are tuned to this crop's previous plant count.
                 if !(recipe.density > 0.0 && recipe.density < 1.0) {
                     continue;
@@ -2187,7 +2219,7 @@ fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion
                     let dy = i32::from(cube.dy);
                     // Sunflower heads are wider than the old pitch. Keep the
                     // guard above that head so petals are not clipped.
-                    let reach = recipe.spacing.max(16);
+                    let reach = recipe.spacing.max(TALL_REACH);
                     if i32::from(cube.dx).abs().max(i32::from(cube.dz).abs()) > reach {
                         continue;
                     }

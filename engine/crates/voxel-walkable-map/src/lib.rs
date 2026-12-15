@@ -39,8 +39,9 @@ pub use cache::{
     save_world_cache,
 };
 pub use crops::{
-    CropBlocks, CropKind, CropLook, GrowthStage, MAX_FLORA_HEIGHT, PlotCrop, assign_plot,
-    start_stage, taller,
+    CropBlocks, CropKind, CropLook, GrowthStage, MAX_FLORA_HEIGHT, PlantRecipe, PlotCrop,
+    TALL_REACH, TALL_VARIANTS, TallSite, assign_plot, is_tall_crop, start_stage, tall_cell,
+    tall_site, tall_wobble, taller,
 };
 pub use garage::{GarageDoorSpec, apply_garage_door, spring_step};
 pub use generate::{

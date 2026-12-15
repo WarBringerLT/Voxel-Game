@@ -206,6 +206,8 @@ impl CropPalette {
             ("crop_hay_ripe", CropKind::Hay),
             ("crop_cane", CropKind::Sugarcane),
             ("crop_cane_ripe", CropKind::Sugarcane),
+            ("crop_cane_leaf", CropKind::Sugarcane),
+            ("crop_cane_joint", CropKind::Sugarcane),
             ("crop_sunflower_stem", CropKind::Sunflower),
             ("crop_sunflower_head", CropKind::Sunflower),
             ("crop_sunflower_center", CropKind::Sunflower),

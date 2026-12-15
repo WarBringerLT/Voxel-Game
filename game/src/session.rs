@@ -568,6 +568,12 @@ impl Simulation for BootSim {
                     let timer = scope(Probe::Clock);
                     play.clock.advance(step.dt as f64);
                     // Crops grow on elapsed game time (CROPS_AND_SEASONS.md).
+                    // Full stalks follow a walking player; drivers see tops.
+                    let detail = play.machinery.driven_state().is_none().then(|| {
+                        let feet = play.player.feet_position();
+                        [feet[0], feet[2]]
+                    });
+                    play.fields.set_detail_focus(detail);
                     let growth_focus = play
                         .machinery
                         .driven_state()
