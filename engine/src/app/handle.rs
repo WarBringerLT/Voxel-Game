@@ -56,6 +56,9 @@ pub(crate) struct Shared {
     /// Raw DirectInput telemetry, published without waiting on UI reads.
     pub wheels: Mutex<Vec<voxel_input::wheel::WheelState>>,
     pub wheel_profile: Mutex<voxel_input::wheel::WheelProfile>,
+    /// Force-feedback intent the sim publishes each tick; the DirectInput
+    /// worker consumes it. `None` keeps effects stopped.
+    pub ffb: voxel_input::ffb::FfbSlot,
     pub stats: Mutex<StatsCollector>,
     /// Scripted input drained by the sim thread. `None` when the run has no
     /// script (interactive play).
@@ -136,6 +139,14 @@ impl AppHandle {
     pub fn set_wheel_profile(&self, profile: voxel_input::wheel::WheelProfile) {
         if let Ok(mut current) = self.shared.wheel_profile.try_lock() {
             *current = profile;
+        }
+    }
+
+    /// Publishes one tick's force-feedback intent for the DirectInput worker.
+    /// Called from the simulation thread; never blocks.
+    pub fn set_ffb(&self, command: voxel_input::ffb::FfbCommand) {
+        if let Ok(mut slot) = self.shared.ffb.try_lock() {
+            *slot = Some(command);
         }
     }
     /// A handle that is not connected to a window, for tests of code that

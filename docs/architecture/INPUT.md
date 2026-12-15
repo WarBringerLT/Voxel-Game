@@ -32,9 +32,23 @@ proportional brake into `voxel-vehicle`; W/S/space behavior stays available.
 Clutch is ignored unless the saved transmission mode is HShifter; **no
 manual gearbox has been implemented**. Configured wheel buttons/POVs join
 gamepad actions (face, shoulder, Start/Select and D-pad); unbound controls
-remain inert. `ffb.rs` is a pure effect planner; no
-hardware FFB, vibration or torque is produced. Linux builds have neither
-gilrs nor DirectInput backend to avoid libudev build requirements.
+remain inert.
+
+Force feedback: while driving, `game/src/session.rs` publishes one
+`voxel_input::ffb::FfbCommand` per tick into a shared slot (`Shared::ffb`)
+carrying the engine/rpm, plowing and collision signals plus the user's
+`FfbSettings`. `ffb.rs::effect_plan` is a pure planner mapping those to
+normalized effect magnitudes. The DirectInput worker consumes the slot and
+`directinput_backend.rs::WheelEffects` drives the device: `DICONDITION`
+effects for spring, damper and friction (with **negative coefficients**, the
+documented convention so the wheel resists rather than accelerates its
+steering), `DIPERIODIC` for idle rumble and plow shake, and `DICONSTANTFORCE`
+for impact kicks, all scaled by `max_torque` and capability-checked with
+`GetEffectInfo`. Effects stop on focus loss (the sim ANDs `active` with window
+focus), device disconnect (`Device::drop`), and stale commands the simulation
+stopped publishing (`ffb::STALE_AFTER`). The whole path is **pending physical
+verification**, including the sign convention. Linux builds have neither gilrs
+nor DirectInput backend to avoid libudev build requirements.
 
 References: [Windows DirectInput](https://learn.microsoft.com/en-us/windows/win32/directx/directinput),
 [windows-rs DirectInput8Create signature](https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Devices/HumanInterfaceDevice/fn.DirectInput8Create.html),

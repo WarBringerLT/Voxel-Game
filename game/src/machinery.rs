@@ -574,6 +574,36 @@ impl Machinery {
         }
     }
 
+    /// Engine speed of the driven vehicle as a `0..1` fraction of its rev
+    /// range (idle..max), for force-feedback idle rumble. `0.0` when nobody
+    /// is driving.
+    pub fn driven_rpm_frac(&self) -> f32 {
+        let frac = |state: &voxel_vehicle::VehicleState, spec: &voxel_vehicle::DriveSpec| {
+            let span = spec.max_rpm - spec.idle_rpm;
+            if span > 0.0 {
+                ((state.rpm - spec.idle_rpm) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        match self.driven_combine() {
+            Some(c) => frac(&c.h.state, &voxel_vehicle::harvester_spec()),
+            None if self.tractor.occupied => frac(&self.tractor.state, &self.tractor.spec),
+            None => 0.0,
+        }
+    }
+
+    /// True while an attached implement is working the field (plough, till,
+    /// harvest) and the tractor moves — the shake signal for force feedback.
+    /// Mirrors the working counter in the field-work update.
+    pub fn working_active(&self) -> bool {
+        self.tractor.state.speed > 0.05
+            && self
+                .implements
+                .iter()
+                .any(|i| i.state.attached && i.state.working_pose())
+    }
+
     /// Fuel tank size and contents of the combine if driven, else the tractor.
     pub fn driven_tank(&self) -> (f32, f32) {
         match self.driven_combine() {

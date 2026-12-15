@@ -67,14 +67,17 @@ pub struct InputManager {
 }
 
 impl InputManager {
-    pub fn new(hwnd: Option<isize>) -> Self {
+    /// `ffb` is the command slot the simulation publishes force-feedback
+    /// intent into; the Windows DirectInput worker consumes it. On other
+    /// platforms the slot is accepted and ignored.
+    pub fn new(hwnd: Option<isize>, ffb: ffb::FfbSlot) -> Self {
         #[cfg(not(windows))]
-        let _ = hwnd;
+        let _ = (hwnd, ffb);
         Self {
             #[cfg(windows)]
             gilrs: gilrs_backend::GilrsBackend::new(),
             #[cfg(windows)]
-            wheels: hwnd.map(directinput_backend::DirectInputBackend::new),
+            wheels: hwnd.map(|hwnd| directinput_backend::DirectInputBackend::new(hwnd, ffb)),
             cached_wheels: Vec::new(),
         }
     }
@@ -106,6 +109,6 @@ impl InputManager {
 
 impl Default for InputManager {
     fn default() -> Self {
-        Self::new(None)
+        Self::new(None, std::sync::Arc::new(std::sync::Mutex::new(None)))
     }
 }

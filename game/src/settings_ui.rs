@@ -411,7 +411,7 @@ impl SettingsUi {
                     self.capturing_axis = Some(row);
                 }
             }
-            18 => {
+            25 => {
                 if self.selected_wheel(settings).is_some()
                     && settings.wheel.accelerator_axis.is_some()
                     && settings.wheel.brake_axis.is_some()
@@ -421,12 +421,12 @@ impl SettingsUi {
                     ));
                 }
             }
-            19..=30 => {
+            26..=37 => {
                 if let Some(wheel) = self.selected_wheel(settings).cloned() {
                     self.button_baseline = wheel.buttons;
                     self.pov_baseline = wheel.povs;
                     settings.wheel.selected_device = Some(wheel.id);
-                    self.capturing_button = Some(WHEEL_ACTIONS[row - 19].1);
+                    self.capturing_button = Some(WHEEL_ACTIONS[row - 26].1);
                 }
             }
             _ => return false,
@@ -515,7 +515,9 @@ pub fn row_count(category: SettingsCategory) -> usize {
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
         SettingsCategory::Controller => 2,
-        SettingsCategory::SteeringWheel => 19 + WHEEL_ACTIONS.len() + 1,
+        // Device, 4 axes, 12 pedal/steering/transmission rows, 8 force-feedback
+        // rows, calibrate, then the wheel button/POV actions and Back.
+        SettingsCategory::SteeringWheel => 26 + WHEEL_ACTIONS.len() + 1,
     }
 }
 
@@ -852,10 +854,16 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
                 max: 2.0,
                 step: 0.1,
             }),
-            17 => Some(SliderSpec {
+            // FFB strength, stiffness and damping (0..1) plus max torque (0..100%).
+            18..=20 => Some(SliderSpec {
                 min: 0.0,
                 max: 1.0,
                 step: 0.05,
+            }),
+            21 => Some(SliderSpec {
+                min: 0.0,
+                max: 100.0,
+                step: 5.0,
             }),
             _ => None,
         },
@@ -917,7 +925,10 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
             13 => settings.wheel.clutch.rest_deadzone,
             15 => settings.wheel.steering.max_angle_deg,
             16 => settings.wheel.steering.sensitivity,
-            17 => settings.wheel.ffb.strength,
+            18 => settings.wheel.ffb.strength,
+            19 => settings.wheel.ffb.stiffness,
+            20 => settings.wheel.ffb.damping,
+            21 => settings.wheel.ffb.max_torque,
             _ => 0.0,
         },
     }
@@ -997,7 +1008,10 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
             13 => settings.wheel.clutch.rest_deadzone = snapped,
             15 => settings.wheel.steering.max_angle_deg = snapped,
             16 => settings.wheel.steering.sensitivity = snapped,
-            17 => settings.wheel.ffb.strength = snapped,
+            18 => settings.wheel.ffb.strength = snapped,
+            19 => settings.wheel.ffb.stiffness = snapped,
+            20 => settings.wheel.ffb.damping = snapped,
+            21 => settings.wheel.ffb.max_torque = snapped,
             _ => {}
         },
     }
@@ -1067,6 +1081,10 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
                     }
                 };
             }
+            17 => settings.wheel.ffb.enabled = !settings.wheel.ffb.enabled,
+            22 => settings.wheel.ffb.idle_rumble = !settings.wheel.ffb.idle_rumble,
+            23 => settings.wheel.ffb.plow_shake = !settings.wheel.ffb.plow_shake,
+            24 => settings.wheel.ffb.impact_kick = !settings.wheel.ffb.impact_kick,
             _ => {}
         },
     }
@@ -1116,6 +1134,30 @@ mod tests {
             restored.wheel.profile().button_bindings,
             s.wheel.button_bindings
         );
+    }
+
+    #[test]
+    fn ffb_rows_round_trip_and_toggles_have_no_slider() {
+        let mut s = GameSettings::default();
+        // Sliders: strength, stiffness, damping, max torque.
+        apply_slider(&mut s, SettingsCategory::SteeringWheel, 18, 0.5);
+        apply_slider(&mut s, SettingsCategory::SteeringWheel, 19, 0.25);
+        apply_slider(&mut s, SettingsCategory::SteeringWheel, 20, 0.75);
+        apply_slider(&mut s, SettingsCategory::SteeringWheel, 21, 80.0);
+        assert!((s.wheel.ffb.strength - 0.5).abs() < 1e-4);
+        assert!((s.wheel.ffb.stiffness - 0.25).abs() < 1e-4);
+        assert!((s.wheel.ffb.damping - 0.75).abs() < 1e-4);
+        assert!((s.wheel.ffb.max_torque - 80.0).abs() < 1e-4);
+        // Toggle rows are flipped by nudge, so they carry no slider spec.
+        for row in [17, 22, 23, 24] {
+            assert!(slider_spec(SettingsCategory::SteeringWheel, row).is_none());
+        }
+        for row in [18, 19, 20, 21] {
+            assert!(slider_spec(SettingsCategory::SteeringWheel, row).is_some());
+        }
+        let restored: GameSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(restored.wheel.ffb, s.wheel.ffb);
     }
 
     #[test]
@@ -1204,6 +1246,6 @@ mod tests {
             Some(ui.row)
         );
         assert!(is_back(ui.category, ui.row));
-        assert_eq!(row_count(ui.category), 19 + WHEEL_ACTIONS.len() + 1);
+        assert_eq!(row_count(ui.category), 26 + WHEEL_ACTIONS.len() + 1);
     }
 }

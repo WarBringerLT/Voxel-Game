@@ -1,28 +1,27 @@
 # PROGRESS
 
 ## Goal
-Finish a focused Windows DirectInput wheel vertical slice on `feat/input-gamepad-wheel`, preserving gamepad/keyboard and no fake FFB claims.
+Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. FFB phase wiring is done; hardware verification pending.
 
 ## Decisions
-- `windows` crate 0.62 DirectInput8 on a dedicated `vx-wheel` thread. Only the worker enumerates/opens/polls devices, every ~3 seconds for hotplug and ~16 ms for readings. The sim consumes short snapshots; no DirectInput calls on render/sim/UI.
-- Stable HID path (fallback instance GUID), VID/PID from DirectInput product GUID, wheel classification by device type (and joystick class plus wheel-related name), XInput mirror path `IG_` excluded; no name-only pad dedup. Other WGI duplicate paths cannot yet be proved identical to gilrs and require hardware verification.
-- Unknown wheel pedal axes default unbound, never assume G923 X/Y/Z. Bind each from movement relative to rest; capture computes invert/rest before enabling vehicle propulsion. Pure mapping uses per-pedal shaping, steering offset/sensitivity, clutch only with H-shifter mode. FFB and manual gearbox remain absent.
+- Hybrid backends in `engine/crates/voxel-input`: gilrs 0.11 (Xbox-style pads) + DirectInput 8 via `windows` 0.62 (`#[cfg(windows)]`) for wheels/FFB. All DirectInput COM on the dedicated `vx-wheel` worker (3 s hotplug, ~16 ms poll); sim/render/UI only clone snapshots. Linux compiles clean (cfg gates).
+- FFB effects per wheel device: spring/damper/friction = `DICONDITION` with **negative coefficients** (MS convention: positive accelerates steering); idle rumble/plow shake = `DIPERIODIC`; impact = `DICONSTANTFORCE` (150 ms). Axis 0, `DIEFF_OBJECTOFFSETS`. Capability via `GetEffectInfo`; scale by `max_torque/100` × `DI_FFNOMINALMAX`.
+- FFB lifecycle: sim publishes `FfbCommand` each tick into `Shared::ffb`; sim ANDs `active` with window focus; worker stops on mismatch/disconnect/drop and expires commands older than `ffb::STALE_AFTER` (250 ms) so a stale `active` can't run in menus.
+- Pedals default unbound; capture records rest/invert before propulsion. No name-only dedup (`IG_` XInput mirrors excluded).
 
 ## Key code
-- `engine/crates/voxel-input/src/directinput_backend.rs`: worker, DirectInput8 enumeration, device path, data format, axes/buttons/POVs, live polling.
-- `engine/crates/voxel-input/src/wheel.rs`: pure profile and selected-wheel shaping.
-- `engine/src/app/sim_thread.rs`: merges pad + wheel + keyboard snapshot, neutral on focus loss.
-- `game/src/settings_ui.rs` and `game/src/menu.rs`: Wheel tab live device/axis selection, capture and pedal wizard UI.
-- `game/src/settings.rs::WheelSettings::profile`: persistent assignments and shaping config.
+- `engine/crates/voxel-input/src/ffb.rs`: `FfbCommand`/`FfbSlot`/`FfbState`/`FfbSettings`/`EffectPlan`/`effect_plan`/`STALE_AFTER` (pure, unit-tested).
+- `engine/crates/voxel-input/src/directinput_backend.rs`: `WheelEffects` engine (setup/update/stop_all, impact edge latch), worker consumes ffb slot, `open_device` creates effects, `read_device` sets `ffb` capability.
+- `engine/src/app/handle.rs`: `Shared::ffb` + `AppHandle::set_ffb`. `sim_thread.rs`: passes slot, focus-gates `active`.
+- `game/src/machinery.rs`: `driven_rpm_frac()`, `working_active()`. `game/src/session.rs`: publishes `FfbCommand` each tick in the play branch.
+- `game/src/settings_ui.rs` + `menu.rs`: Wheel tab FFB rows (enabled/strength/stiffness/damping/max torque/idle rumble/plow shake/impact kick); rows 17–24, calibrate 25, actions 26–37.
 
 ## Done
-- Audited prior slice 0c737c3; Context7 Windows DirectInput and winit docs consulted before API edits; verified installed windows-rs signatures and GLFW zlib reference for optional data format.
-- Windows `cargo check --workspace`, `cargo test --workspace`, fmt and clippy passed; Python voxelize (46) and server (36, one skipped) passed. Later focused wheel and UI tests and final fmt/clippy passed.
-- Added selected-wheel button/POV capture to gamepad-style actions, with persistence and a scroll-hit test; docs and AI memory updated. Unrelated pre-existing untracked artifacts untouched.
-- Committed this Windows wheel-input phase on `feat/input-gamepad-wheel`; no push or PR.
+- Commits `0c737c3` (gamepad analog driving + Controller tab) and `483cc60` (DirectInput wheel input + calibration). FFB phase committed as the third slice (see `git log` on this branch).
+- Gate green: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace` (incl. new `ffb_rows_round_trip_and_toggles_have_no_slider`). Docs `STEERING_WHEEL.md` + `INPUT.md` updated.
 
 ## Failed
-- First full Rust run failed one float-exact test (`0.9999999` vs `1.0`), fixed with tolerance. Clippy flagged a POV sentinel initializer, fixed. No physical wheel test yet.
+- windows-rs 0.62 structs use PascalCase fields (`lPositiveCoefficient`, `dwMagnitude`), not snake_case — fixed. Clippy flagged consecutive OR pattern `18 | 19 | 20` → range `18..=20`.
 
 ## Next
-- Test with a real wheel (axis order, optional DIJOYSTATE2 objects, acquire/hotplug and WGI aliases). FFB, manual shifting and verified hardware-specific profiles remain later work; Linux target was not installed locally.
+- Commit FFB phase. Then: controller rebinding phase; polish (hotplug edges, hardware verification notes); full pre-push gate incl. Python suites. Negative-coefficient sign + per-device torque need physical wheel verification.

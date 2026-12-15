@@ -47,7 +47,7 @@ impl<S: Simulation> SimThread<S> {
         let dt = step.as_secs_f32();
         let mut tick: u64 = 0;
         let mut last = Instant::now();
-        let mut controllers = voxel_input::InputManager::new(wheel_hwnd);
+        let mut controllers = voxel_input::InputManager::new(wheel_hwnd, Arc::clone(&shared.ffb));
 
         while !shared.stop.load(Ordering::Acquire) {
             let now = Instant::now();
@@ -106,13 +106,11 @@ impl<S: Simulation> SimThread<S> {
                         device.kind = wheel.kind;
                     }
                 }
+                let focused;
                 let input = {
                     let mut collector = lock(&shared.input);
-                    let snapshot = if collector.is_focused() {
-                        device
-                    } else {
-                        Default::default()
-                    };
+                    focused = collector.is_focused();
+                    let snapshot = if focused { device } else { Default::default() };
                     collector.device(snapshot);
                     collector.take_tick()
                 };
@@ -125,6 +123,13 @@ impl<S: Simulation> SimThread<S> {
                     app: &handle,
                     workers: &workers,
                 });
+                // Focus gating: force feedback must stop whenever the window
+                // loses focus, regardless of what the game logic requested.
+                if let Ok(mut slot) = shared.ffb.try_lock()
+                    && let Some(cmd) = slot.as_mut()
+                {
+                    cmd.active &= focused;
+                }
                 let finished = Instant::now();
 
                 tick += 1;

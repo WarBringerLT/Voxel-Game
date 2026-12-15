@@ -698,13 +698,14 @@ pub fn draw_settings_board(
                     })
                     .unwrap_or_else(|| "Click to bind".into())
             };
+            let on_off = |b: bool| if b { "On" } else { "Off" }.to_string();
             ui.text(
                 false,
                 14.0,
                 x + 40.0,
                 y + 118.0,
                 &selected.map_or_else(
-                    || "No DirectInput wheel. FFB and gearbox remain inactive.".into(),
+                    || "No DirectInput wheel detected. Gearbox remains inactive.".into(),
                     |w| {
                         format!(
                             "Buttons: {:?}  |  POVs: {:?}",
@@ -786,10 +787,23 @@ pub fn draw_settings_board(
                     "Steering sensitivity".into(),
                     format!("{:.1}x", s.steering.sensitivity),
                 ),
+                ("FFB enabled".into(), on_off(s.ffb.enabled)),
                 (
-                    "FFB strength (not active)".into(),
+                    "FFB strength".into(),
                     format!("{:.0}%", s.ffb.strength * 100.0),
                 ),
+                (
+                    "FFB stiffness".into(),
+                    format!("{:.0}%", s.ffb.stiffness * 100.0),
+                ),
+                (
+                    "FFB damping".into(),
+                    format!("{:.0}%", s.ffb.damping * 100.0),
+                ),
+                ("FFB max torque".into(), format!("{:.0}%", s.ffb.max_torque)),
+                ("Idle rumble".into(), on_off(s.ffb.idle_rumble)),
+                ("Plow shake".into(), on_off(s.ffb.plow_shake)),
+                ("Impact kick".into(), on_off(s.ffb.impact_kick)),
                 (
                     "Calibrate pedals".into(),
                     snap.calibration_step.map_or_else(

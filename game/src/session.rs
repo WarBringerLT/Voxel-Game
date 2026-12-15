@@ -771,6 +771,27 @@ impl Simulation for BootSim {
                             porch(play, step, &binds, interact);
                         }
                     }
+                    // Force feedback: publish this tick's intent for the
+                    // DirectInput worker (docs/ux/STEERING_WHEEL.md). Every
+                    // tick and every branch: a stale command would keep
+                    // effects running after the player steps out or returns
+                    // to the menu. The sim thread ANDs `active` with window
+                    // focus, and the worker expires commands it stops seeing.
+                    if let Ok(settings) = self.settings.lock() {
+                        let driven = play.machinery.driven_state();
+                        step.app.set_ffb(voxel_input::ffb::FfbCommand {
+                            device_id: settings.wheel.selected_device.clone().unwrap_or_default(),
+                            active: settings.wheel.ffb.enabled && driven.is_some(),
+                            state: voxel_input::ffb::FfbState {
+                                engine_on: driven.is_some_and(|s| s.engine_on),
+                                rpm_frac: play.machinery.driven_rpm_frac(),
+                                plowing_active: play.machinery.working_active(),
+                                impact_impulse: f32::from(driven.is_some_and(|s| s.bumped)),
+                            },
+                            settings: settings.wheel.ffb,
+                            published: std::time::Instant::now(),
+                        });
+                    }
                     let feet = play.player.feet_position();
                     if !crate::farm::at_porch(feet) {
                         play.ripe_scan_timer = 0.0;

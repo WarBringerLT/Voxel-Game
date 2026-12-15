@@ -71,6 +71,9 @@ pub struct WheelState {
     pub buttons: Vec<u8>,
     /// 0..7 by compass direction, None when centred or absent.
     pub povs: [Option<u8>; 4],
+    /// Whether the device reported force-feedback capability (at least one
+    /// effect could be created). False on platforms without a backend.
+    pub ffb: bool,
 }
 
 impl WheelState {
@@ -150,6 +153,7 @@ mod tests {
             ],
             buttons: vec![4],
             povs: [None; 4],
+            ffb: false,
         }
     }
     #[test]
