@@ -28,8 +28,9 @@ pub use draw::{
     MAX_VEHICLE_INSTANCES, MeshId, VehicleDrawer, VehicleInstance, articulated_instances,
 };
 pub use harvester::{
-    HARVESTER_CUT_KMH, HARVESTER_NAME, HARVESTER_TANK_L, HARVESTER_UNLOAD_LPS, Harvester,
-    harvester_parts, harvester_spec,
+    AttachError, CombineSpec, DetachedHeader, HARVESTER_CUT_KMH, HARVESTER_NAME, HARVESTER_TANK_L,
+    HARVESTER_UNLOAD_LPS, HEADERS, Harvester, HeaderSpec, HeaderStyle, STARTER_COMBINE,
+    STARTER_HEADER_ID, harvester_parts, harvester_spec, header_parts, header_spec,
 };
 pub use implements::{ImplementKind, ImplementSpec, ImplementState, ToolEffect, implement};
 pub use mesh::{FACE_NORMALS, MeshVertex, VoxelMesh, build_mesh};

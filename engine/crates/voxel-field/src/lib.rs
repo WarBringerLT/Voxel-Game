@@ -38,7 +38,7 @@ pub use residue::{
     residue_color, residue_effect, residue_kind, residue_kind_for, slab_height,
 };
 pub use stamp::{FURROW_WIDTH, SEED_ROW_SPACING, cover_surface, support_y};
-pub use work::{AttachmentKind, AttachmentSpec, DrivePose, WorkReport};
+pub use work::{AttachmentKind, AttachmentSpec, DrivePose, HarvestReport, WorkReport};
 
 /// Default plough working width (~3.0 m).
 pub const PLOUGH_WIDTH_M: f32 = 3.0;
@@ -48,6 +48,19 @@ pub const HARROW_WIDTH_M: f32 = 4.0;
 pub const HAY_LITERS_PER_COLUMN: f32 = 1.6;
 /// Grain liters from one ripe wheat column at full yield (≈1800 L per 0.2 ha).
 pub const WHEAT_LITERS_PER_COLUMN: f32 = 0.00058;
+/// Seed liters from one ripe sunflower column at full yield (≈1200 L per
+/// 0.2 ha: bulkier than it is heavy, but far less than wheat).
+pub const SUNFLOWER_LITERS_PER_COLUMN: f32 = 0.00039;
+
+/// Tank liters per ripe column for the crops a combine can take.
+pub const fn liters_per_column(crop: CropKind) -> Option<f32> {
+    match crop {
+        CropKind::Wheat => Some(WHEAT_LITERS_PER_COLUMN),
+        CropKind::Sunflower => Some(SUNFLOWER_LITERS_PER_COLUMN),
+        _ => None,
+    }
+}
+
 /// Collector hopper capacity (liters).
 pub const COLLECTOR_CAPACITY_L: f32 = 800.0;
 /// Grass trailer capacity (liters).

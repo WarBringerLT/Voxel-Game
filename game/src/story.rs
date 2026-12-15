@@ -16,10 +16,10 @@ use voxel_quest::{
     WorldStatus,
 };
 use voxel_time::GameClock;
-use voxel_vehicle::{HARVESTER_TANK_L, ImplementKind};
+use voxel_vehicle::ImplementKind;
 use voxel_walkable_map::{shop_stands, starter_field_rects};
 
-use crate::combine::{Combine, CombineSave};
+use crate::combine::{Combine, CombineSave, HeaderSave};
 use crate::machinery::{Cargo, Machinery};
 use crate::profile::{self, format_money};
 use crate::shop::{Inventory, equipment_of};
@@ -59,6 +59,8 @@ struct SaveFile {
     sprayer_l: f32,
     drill_l: [f32; 2],
     harvester: Option<CombineSave>,
+    /// Headers standing in the world.
+    headers: Vec<HeaderSave>,
 }
 
 /// Deletes the story, wallet and inventory of the previous game.
@@ -249,6 +251,7 @@ impl Story {
             d.seed_l = saved.drill_l;
         }
         machinery.combine = saved.harvester.map(Combine::restore);
+        machinery.restore_headers(&saved.headers);
         let status = WorldStatus::default();
         let story = Self {
             modal: interactive && !saved.quest.alpha_modal_shown(),
@@ -296,7 +299,12 @@ impl Story {
                 .farm_unit(ImplementKind::Seeder)
                 .map(|i| i.seed_l)
                 .unwrap_or_default(),
-            harvester: machinery.combine.as_ref().map(Combine::save),
+            harvester: machinery
+                .combine
+                .as_ref()
+                .filter(|c| !c.dev)
+                .map(Combine::save),
+            headers: machinery.saved_headers(),
         };
         let path = save_path();
         if let Some(dir) = path.parent() {
@@ -410,8 +418,13 @@ impl Story {
             trailer_wheat_l: litres(Produce::Wheat),
             trailer_capacity_l: trailer.map_or(0.0, |t| t.spec.capacity_l),
             wheat_seed_aboard: trailer.is_some_and(|t| t.cargo.seed_bags > 0),
-            harvester_tank_l: machinery.combine.as_ref().map_or(0.0, |c| c.h.tank_l),
-            harvester_capacity_l: machinery.combine.as_ref().map_or(0.0, |_| HARVESTER_TANK_L),
+            // The quests are about wheat: sunflower seed does not count.
+            harvester_tank_l: machinery
+                .combine
+                .as_ref()
+                .filter(|c| c.h.tank_crop() != Some(CropKind::Sunflower))
+                .map_or(0.0, |c| c.h.tank_l),
+            harvester_capacity_l: machinery.combine.as_ref().map_or(0.0, |c| c.h.spec.tank_l),
             wallet_pence: money_pence,
             fields: self.fields,
         }
@@ -484,11 +497,16 @@ impl Story {
                 };
                 let pay = sale_payout_pence(produce, litres);
                 *money_pence = profile::add_money(pay);
-                self.events.push(match produce {
-                    Produce::Grass => QuestEvent::GrassSold,
-                    Produce::Wheat => QuestEvent::WheatSold,
-                });
-                self.receipt = Some(format!("Sold {litres:.0} L for {}", format_money(pay)));
+                let (name, event) = match produce {
+                    Produce::Grass => ("grass", Some(QuestEvent::GrassSold)),
+                    Produce::Wheat => ("wheat", Some(QuestEvent::WheatSold)),
+                    Produce::Sunflower => ("sunflower seed", None),
+                };
+                self.events.extend(event);
+                self.receipt = Some(format!(
+                    "Sold {litres:.0} L of {name} for {}",
+                    format_money(pay)
+                ));
             }
             Action::RefillSprayer => {
                 let bags = machinery.refill_sprayer();

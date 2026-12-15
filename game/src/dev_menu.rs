@@ -146,6 +146,9 @@ pub enum DevAction {
     // Vehicles.
     SpawnTractor(TractorKind),
     SpawnImplement(ImplementKind),
+    SpawnCombine,
+    /// Row of `voxel_vehicle::HEADERS`.
+    SpawnHeader(usize),
     RecoverTractor,
     BringImplement(usize),
     DespawnSpawned,
@@ -1347,6 +1350,19 @@ fn vehicle_rows(play: &WalkablePlay) -> Vec<DevRow> {
                 .map(|&k| btn(k.name(), DevAction::SpawnImplement(k)))
                 .collect(),
         ),
+        DevRow::buttons("Combine", vec![btn("Harvester", DevAction::SpawnCombine)]),
+    ];
+    // Three per line, so new header rows keep fitting.
+    let headers: Vec<DevButton> = voxel_vehicle::HEADERS
+        .iter()
+        .enumerate()
+        .map(|(i, h)| btn(h.name.replace(" header", ""), DevAction::SpawnHeader(i)))
+        .collect();
+    for (i, line) in headers.chunks(3).enumerate() {
+        let label = if i == 0 { "Headers" } else { "" };
+        rows.push(DevRow::buttons(label, line.to_vec()));
+    }
+    rows.extend([
         DevRow::info("Spawned tractors are parked models; only the farm tractor drives."),
         DevRow::heading("Recover"),
         DevRow::buttons(
@@ -1368,7 +1384,7 @@ fn vehicle_rows(play: &WalkablePlay) -> Vec<DevRow> {
                 .map(|(k, name)| btn(name, DevAction::BringImplement(k)))
                 .collect(),
         ),
-    ];
+    ]);
     rows.push(DevRow::buttons(
         format!("Spawned  {spawned}"),
         vec![btn("Despawn all spawned", DevAction::DespawnSpawned)],
@@ -1607,6 +1623,18 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
                 format!("{} spawned", kind.name())
             }
             Err(e) => e,
+        },
+        DevAction::SpawnCombine => match place_ahead(play) {
+            Ok((pos, yaw)) => play.machinery.spawn_dev_combine(pos, yaw),
+            Err(e) => e,
+        },
+        DevAction::SpawnHeader(row) => match (voxel_vehicle::HEADERS.get(row), place_ahead(play)) {
+            (Some(spec), Ok((pos, yaw))) => {
+                play.machinery.spawn_dev_header(spec, pos, yaw);
+                format!("{} spawned", spec.name)
+            }
+            (_, Err(e)) => e,
+            (None, _) => "No such header".to_string(),
         },
         DevAction::RecoverTractor => {
             let placed = if play.machinery.tractor.occupied {

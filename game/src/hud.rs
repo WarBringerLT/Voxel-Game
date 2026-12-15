@@ -391,14 +391,62 @@ pub fn draw_implement_hud(
     }
 }
 
-/// Harvester: header, auger, grain tank and their keys (where the implement
-/// panel sits).
+/// Harvester: header and its power need, auger, tank and the keys (where the
+/// implement panel sits).
 pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combine::CombineHud) {
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
-    let w = 300.0 * k;
     let line = 22.0 * k;
     let pad = 12.0 * k;
-    let h = line * 5.0 + 22.0 * k;
+    let (name, power) = match hud.header {
+        Some((name, need_kw)) => (
+            name,
+            format!("Power          {need_kw:.0} of {:.0} kW", hud.engine_kw),
+        ),
+        None => (
+            "No header",
+            format!("Power          {:.0} kW engine", hud.engine_kw),
+        ),
+    };
+    let lowered = if hud.lowered { "lowered" } else { "raised" };
+    let on = if hud.header_on { "on" } else { "off" };
+    let auger = if hud.auger_open { "out" } else { "folded" };
+    let dumping = if hud.dumping { ", dumping" } else { "" };
+    let tank = if hud.tank_l >= hud.capacity_l - 1.0 {
+        AMBER
+    } else {
+        INK
+    };
+    let mut rows = vec![
+        (name.to_string(), INK),
+        (power, INK),
+        (
+            format!("Header         {lowered}, {on}"),
+            if hud.header_on && hud.lowered {
+                GREEN
+            } else {
+                INK
+            },
+        ),
+        (
+            format!("Auger          {auger}{dumping}"),
+            if hud.dumping { GREEN } else { INK },
+        ),
+        (
+            format!("Tank           {:.0} / {:.0} L", hud.tank_l, hud.capacity_l),
+            tank,
+        ),
+        (
+            format!("Crop           {}", hud.crop.unwrap_or("empty")),
+            tank,
+        ),
+    ];
+    rows.extend(hud.keys.iter().map(|keys| (keys.clone(), DIM)));
+    let widest = rows
+        .iter()
+        .map(|(row, _)| ui.text_width(false, 15.0 * k, row))
+        .fold(0.0, f32::max);
+    let w = (widest + 2.0 * pad).max(300.0 * k);
+    let h = line * (rows.len() + 1) as f32 + 22.0 * k;
     let (x, y) = side_panel_origin(screen, w, h);
     theme::card(ui, (x, y, w, h), k);
     theme::accent(ui, (x, y, w, h), k, theme::GOLD);
@@ -411,21 +459,6 @@ pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combin
     );
     ui.text(true, 19.0 * k, x + pad + 30.0 * k, ty, "Harvester", INK);
     ty += line + 4.0 * k;
-    let header = if hud.header_on { "on" } else { "off" };
-    let auger = if hud.auger_open { "out" } else { "folded" };
-    let rows = [
-        (format!("Header         {header}"), INK),
-        (format!("Auger          {auger}"), INK),
-        (
-            format!("Grain tank     {:.0} / {:.0} L", hud.tank_l, hud.capacity_l),
-            if hud.tank_l >= hud.capacity_l - 1.0 {
-                AMBER
-            } else {
-                INK
-            },
-        ),
-        (hud.keys.clone(), DIM),
-    ];
     for (row, color) in &rows {
         ui.text(false, 15.0 * k, x + pad, ty, row, *color);
         ty += line;

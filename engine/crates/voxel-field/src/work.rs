@@ -315,10 +315,12 @@ impl FieldMap {
         (report, taken)
     }
 
-    /// Combines ripe standing wheat along a header sweep, stopping before the
-    /// grain would exceed `room_l` liters. Other crops, unripe wheat and
-    /// worked ground are left alone. Returns the work report and the liters
-    /// taken; withered wheat is cut but gives none.
+    /// Combines ripe standing crops along a header sweep, stopping before the
+    /// tank would exceed `room_l` liters. Only `crops` (what the header
+    /// takes) are cut; unripe crops, other crops and worked ground are left
+    /// alone. A tank holds one crop, so after the first crop that yields
+    /// anything the rest of the sweep cuts only that one. Withered crops are
+    /// cut but give nothing.
     pub fn harvest_bar(
         &mut self,
         prev: [[f32; 2]; 2],
@@ -326,11 +328,11 @@ impl FieldMap {
         // Stubble keeps the sown row direction.
         _heading: f32,
         room_l: f32,
-    ) -> (WorkReport, f32) {
-        let mut report = WorkReport::default();
-        let mut taken = 0.0;
+        crops: &[CropKind],
+    ) -> HarvestReport {
+        let mut report = HarvestReport::default();
         let Some((quad, xs, zs)) = bar_sweep(prev, cur) else {
-            return (report, taken);
+            return report;
         };
         for iz in zs {
             for ix in xs.clone() {
@@ -338,27 +340,38 @@ impl FieldMap {
                 if !in_quad(&quad, p) && !near_segment(cur[0], cur[1], p, 0.75) {
                     continue;
                 }
-                report.touched += 1;
-                let ripe_wheat = self
-                    .cell(ix, iz)
-                    .is_some_and(|c| c.crop == CropKind::Wheat && c.cover == Cover::Growing)
-                    // Stock columns without a sowing count as ripe.
-                    && self.crop_status(ix, iz).is_none_or(|s| s.state.ripe);
-                if !ripe_wheat {
+                report.work.touched += 1;
+                let Some(cell) = self.cell(ix, iz) else {
+                    continue;
+                };
+                if cell.cover != Cover::Growing
+                    || !crops.contains(&cell.crop)
+                    || report.crop.is_some_and(|c| c != cell.crop)
+                {
+                    continue;
+                }
+                let Some(per_column) = crate::liters_per_column(cell.crop) else {
+                    continue;
+                };
+                // Stock columns without a sowing count as ripe.
+                if self.crop_status(ix, iz).is_some_and(|s| !s.state.ripe) {
                     continue;
                 }
                 // Read before the cut: the column stops growing after it.
-                let liters = crate::WHEAT_LITERS_PER_COLUMN * self.harvest_factor_at(ix, iz);
-                if taken + liters > room_l {
-                    return (report, taken);
+                let liters = per_column * self.harvest_factor_at(ix, iz);
+                if report.liters + liters > room_l {
+                    return report;
                 }
                 if self.harvest_column(ix, iz) {
-                    report.converted += 1;
-                    taken += liters;
+                    report.work.converted += 1;
+                    report.liters += liters;
+                    if liters > 0.0 {
+                        report.crop = Some(cell.crop);
+                    }
                 }
             }
         }
-        (report, taken)
+        report
     }
 
     /// Drive a straight pass covering `[x0, x1)` at `z`, useful for tests / demo.
@@ -382,6 +395,15 @@ impl FieldMap {
         };
         self.drive_work(from, to, spec)
     }
+}
+
+/// What one [`FieldMap::harvest_bar`] sweep took.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HarvestReport {
+    pub work: WorkReport,
+    /// The crop in `liters`; `None` when nothing went into the tank.
+    pub crop: Option<CropKind>,
+    pub liters: f32,
 }
 
 /// Ground swept by a tool bar: the quad and the column ranges around it.
@@ -532,16 +554,37 @@ mod tests {
         let prev = [[0.0, -1.0], [4.0, -1.0]];
         let cur = [[0.0, 1.0], [4.0, 1.0]];
         let room = crate::WHEAT_LITERS_PER_COLUMN * 1.5;
-        let (report, liters) = f.harvest_bar(prev, cur, 0.0, room);
-        assert_eq!(report.converted, 1);
-        assert!(liters <= room);
+        let r = f.harvest_bar(prev, cur, 0.0, room, &[CropKind::Wheat]);
+        assert_eq!(r.work.converted, 1);
+        assert_eq!(r.crop, Some(CropKind::Wheat));
+        assert!(r.liters <= room);
         assert_eq!(f.cover(3, 0), Some(Cover::Growing), "tank full");
-        let (report, _) = f.harvest_bar(prev, cur, 0.0, 10.0);
-        assert_eq!(report.converted, 1);
+        let r = f.harvest_bar(prev, cur, 0.0, 10.0, &[CropKind::Wheat]);
+        assert_eq!(r.work.converted, 1);
         assert_eq!(f.cover(1, 0), Some(Cover::Growing));
         assert_eq!(f.cover(2, 0), Some(Cover::Ploughed));
         let progress = f.field_progress([0, 0, 4, 1]).unwrap();
         assert_eq!(progress.harvested_pct, 50.0);
+    }
+
+    #[test]
+    fn header_takes_only_its_crops_one_at_a_time() {
+        let mut f = FieldMap::from_builtin();
+        f.register_column(0, 0, CropKind::Sunflower, Cover::Growing);
+        f.register_column(1, 0, CropKind::Wheat, Cover::Growing);
+        let prev = [[0.0, -1.0], [2.0, -1.0]];
+        let cur = [[0.0, 1.0], [2.0, 1.0]];
+        let r = f.harvest_bar(prev, cur, 0.0, 10.0, &[CropKind::Sunflower]);
+        assert_eq!((r.work.converted, r.crop), (1, Some(CropKind::Sunflower)));
+        assert!((r.liters - crate::SUNFLOWER_LITERS_PER_COLUMN).abs() < 1e-6);
+        assert_eq!(f.cover(1, 0), Some(Cover::Growing));
+        f.register_column(0, 5, CropKind::Sunflower, Cover::Growing);
+        f.register_column(1, 5, CropKind::Wheat, Cover::Growing);
+        let prev = [[0.0, 4.0], [2.0, 4.0]];
+        let cur = [[0.0, 6.0], [2.0, 6.0]];
+        let both = [CropKind::Wheat, CropKind::Sunflower];
+        let r = f.harvest_bar(prev, cur, 0.0, 10.0, &both);
+        assert_eq!(r.work.converted, 1, "one crop per sweep");
     }
 
     #[test]
