@@ -683,3 +683,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Crops grow in 32 height steps; ripe is a separate final form (wheat green → gold).
 - HUD / farm panel read "Ready to harvest" for a ripe crop, also with the swath in front cut.
 - Generator version 28 (mature wheat and grass no longer use ripe colours).
+
+## 2026-12-15 — Sugarcane and sunflower overhaul, stalks near the player
+
+- Cane is a clump of thick jointed stalks with arching blades; sunflowers have broad leaves and a head facing east at 45 degrees. New blocks 53 `crop_cane_leaf`, 54 `crop_cane_joint`. Generator version 29.
+- Generation and growth re-stamps share `tall_site`, so re-stamps keep the plant shapes instead of turning them into bare columns.
+- Hollow interior tiles get full stalks within 10 m (`DETAIL_REACH`) of a player on foot; drivers see tops only.
+- Not play-tested in 3D.

@@ -1806,7 +1806,7 @@ fn is_ground_block(id: u32) -> bool {
 /// Field crop cubes (`crop_*` rows in `assets/blocks.toml`): thin stems
 /// that coarse LOD rings draw as a canopy instead of dropping.
 fn is_crop_block(id: u32) -> bool {
-    return id == 12u || id == 13u || id == 20u || (id >= 33u && id <= 42u) || id == 51u;
+    return id == 12u || id == 13u || id == 20u || (id >= 33u && id <= 42u) || id == 51u || id == 53u || id == 54u;
 }
 
 /// Block id of one fine cube (0 when air / not resident).

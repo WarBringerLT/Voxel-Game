@@ -538,7 +538,9 @@ fn working_beside_a_hollow_crop_fills_its_stalks() {
                             .is_crop(map.world.get(VoxelPos::new(cx, top + dy, cz)))
                     })
                     .count();
-                if crop_cubes >= 4 {
+                // Cane blades arch out over bare soil; they are not stalks.
+                let lowest = map.world.get(VoxelPos::new(cx, top + gap + 1, cz));
+                if crop_cubes >= 4 && lowest != id("crop_cane_leaf") {
                     assert_eq!(gap, 0, "hollow stalk left at ({cx}, {cz})");
                     checked += 1;
                 }
@@ -571,4 +573,57 @@ fn seeding_sets_the_chosen_crop_so_one_field_can_mix_crops() {
     if let Some(next) = fields.cell(x + 1, z).filter(|c| c.cover == Cover::Sown) {
         assert_eq!(next.crop, before, "no seed choice keeps the column's crop");
     }
+}
+
+#[test]
+fn stalks_follow_a_walking_player_and_leave_with_them() {
+    use voxel_field::GrowthNow;
+    let soil = id("soil_tilled");
+    let stalk = id("crop_cane");
+    let mut world = BrickMap::new();
+    world.set_solid_table(voxel_walkable_map::walkable_solid_table());
+    let mut fields = FieldMap::from_builtin();
+    for z in 0..256 {
+        for x in 0..256 {
+            world.set(VoxelPos::new(x, 0, z), soil);
+            fields.register_column(x, z, CropKind::Sugarcane, Cover::Growing);
+        }
+    }
+    let now = GrowthNow {
+        elapsed_days: 0.0,
+        calendar_day: 15.0,
+    };
+    fields.seed_stock_growth(now, |_, _, _| Some(2));
+    fields.set_now(now);
+    // A day later the crop has grown a step, so every tile is re-stamped.
+    fields.set_now(GrowthNow {
+        elapsed_days: 1.0,
+        calendar_day: 16.0,
+    });
+    fields.update_growth();
+    fields.stamp_all(&mut world);
+    assert!(
+        (96..160).any(|x| (1..60).any(|y| world.get(VoxelPos::new(x, y, 128)) != 0 && y > 8)),
+        "no tops stamped"
+    );
+    // Stalk cubes low down in the middle of the field.
+    let low = |world: &BrickMap| {
+        (96..160)
+            .flat_map(|z| (96..160).map(move |x| (x, z)))
+            .filter(|&(x, z)| world.get(VoxelPos::new(x, 3, z)) == stalk)
+            .count()
+    };
+    assert_eq!(low(&world), 0, "the far interior shows tops only");
+    let settle = |fields: &mut FieldMap, world: &mut BrickMap| {
+        for _ in 0..600 {
+            fields.stamp_budgeted(world, StampBudget::default());
+        }
+    };
+    fields.set_detail_focus(Some([128.0, 128.0]));
+    settle(&mut fields, &mut world);
+    let near = low(&world);
+    assert!(near > 100, "no stalks round the player: {near}");
+    fields.set_detail_focus(None);
+    settle(&mut fields, &mut world);
+    assert_eq!(low(&world), 0, "stalks stay behind after leaving");
 }

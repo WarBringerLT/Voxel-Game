@@ -4,6 +4,7 @@ use std::collections::{HashMap, VecDeque};
 
 use voxel_blocks::{BlockId, BlockTable};
 use voxel_bricks::{BRICK_VOXELS, BrickMap, VoxelPos};
+use voxel_walkable_map::is_tall_crop;
 
 use crate::crop::{CropKind, CropPalette};
 use crate::stamp::stamp_column;
@@ -537,6 +538,7 @@ impl FieldMap {
         tile.touched = true;
         self.dirty.push_back((x, z));
         self.queue_fill_around(key);
+        self.queue_trim(key);
         true
     }
 
@@ -556,6 +558,7 @@ impl FieldMap {
         tile.touched = true;
         self.dirty.push_back((x, z));
         self.queue_fill_around(key);
+        self.queue_trim(key);
         true
     }
 
@@ -615,6 +618,15 @@ impl FieldMap {
         }
     }
 
+    /// Marks the tiles round worked ground for [`FieldMap::trim_tall`].
+    fn queue_trim(&mut self, key: (i32, i32)) {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.growth.trim.insert((key.0 + dx, key.1 + dz));
+            }
+        }
+    }
+
     /// Sets what seeding passes sow from now on (`None` keeps each
     /// column's own crop).
     pub fn set_seed_crop(&mut self, crop: Option<CropKind>) {
@@ -632,18 +644,29 @@ impl FieldMap {
 
     /// Fills the hollow stalks of every standing-crop column in tile `key`.
     /// Returns the cubes written.
-    fn fill_tile(&self, world: &mut BrickMap, key: (i32, i32)) -> usize {
+    fn fill_tile(&mut self, world: &mut BrickMap, key: (i32, i32)) -> usize {
         let Some(tile) = self.tiles.get(&key) else {
             return 0;
         };
+        self.growth.hollowed.remove(&key);
+        self.growth.detailed.remove(&key);
+        let meta = tile.meta;
         let mut written = 0;
-        for (i, &m) in tile.meta.iter().enumerate().take(TILE_COLS) {
+        let mut tall = false;
+        for (i, &m) in meta.iter().enumerate().take(TILE_COLS) {
             if m == 0 || (m >> 3) & 7 != Cover::Growing as u8 {
                 continue;
             }
             let x = key.0 * TILE + i as i32 % TILE;
             let z = key.1 * TILE + i as i32 / TILE;
+            if CropKind::from_u8(m & 7).is_some_and(|c| is_tall_crop(c.map_crop())) {
+                tall = true;
+                continue;
+            }
             written += crate::stamp::fill_hollow_stalk(world, &self.palette, x, z);
+        }
+        if tall {
+            self.trim_tall(world, key);
         }
         written
     }
@@ -699,6 +722,14 @@ impl FieldMap {
         let timer = (self.growth_pending() > 0).then(|| scope(Probe::FieldGrowth));
         stamped += self.stamp_growth_tiles(world, growth_tiles);
         stamped += self.stamp_near_growth(world);
+        // Two tiles a call keeps overhang clean-up off the frame time.
+        for _ in 0..2 {
+            let Some(key) = self.growth.trim.pop_first() else {
+                break;
+            };
+            self.trim_tall(world, key);
+        }
+        self.update_stem_detail(world);
         drop(timer);
         // Play restamps a few residue bricks per tick. A full drain (load,
         // capture) passes a large column budget and clears the queue.
