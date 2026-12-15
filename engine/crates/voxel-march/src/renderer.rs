@@ -28,7 +28,7 @@ pub const MARCH_DEPTH_NEAR: f32 = 1.0;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 352;
+const UNIFORM_SIZE: u64 = 384;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -89,6 +89,10 @@ struct FrameUniforms {
     weather: [f32; 4],
     /// xy cloud-layer drift (sky units), z seconds (wraps hourly), w reserved.
     weather_anim: [f32; 4],
+    /// Backdrop forest: the map rectangle `(x0, z0, x1, z1)` it surrounds.
+    forest_rect: [f32; 4],
+    /// x = 1 when the backdrop forest is drawn.
+    forest: [f32; 4],
     /// x cloud shadow strength, yzw reserved.
     clouds: [f32; 4],
 }
