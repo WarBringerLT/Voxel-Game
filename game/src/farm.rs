@@ -5,15 +5,13 @@
 use voxel_bricks::BrickMap;
 use voxel_field::{CropKind, FieldMap};
 use voxel_quest::FieldStatus;
-use voxel_walkable_map::starter_field_rects;
+use voxel_walkable_map::{PORCH_STEP, starter_field_rects};
 
 use crate::character::CharacterBody;
 use crate::story::FieldCrop;
 use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
 
-/// Farmhouse porch step (matches `build_farmhouse` in the map generator).
-const PORCH: [f32; 2] = [3103.0, -2115.0];
 /// How close to the porch the player can turn in (cubes, ≈ 2.3 m).
 const PORCH_REACH: f32 = 90.0;
 /// Sleeping ends at this hour.
@@ -22,14 +20,15 @@ pub const WAKE_HOUR: u8 = 6;
 const RIPE_SAMPLE: usize = 32;
 
 /// Grandpa's spot in the yard, east of the porch.
-const GRANDPA_XZ: [i32; 2] = [3200, -2080];
+const GRANDPA_XZ: [i32; 2] = [3650, -1075];
 /// Catalog farmer with the grey hair.
 const GRANDPA_ID: u8 = 2;
 /// He turns to watch a player this close (cubes, ≈ 7.6 m).
 const GRANDPA_LOOK: f32 = 300.0;
 
 pub fn at_porch(feet: [f32; 3]) -> bool {
-    (feet[0] - PORCH[0]).hypot(feet[2] - PORCH[1]) <= PORCH_REACH
+    let [x, z] = PORCH_STEP.map(|v| v as f32);
+    (feet[0] - x).hypot(feet[2] - z) <= PORCH_REACH
 }
 
 /// Game days until the next starter field with growing wheat is ripe all
