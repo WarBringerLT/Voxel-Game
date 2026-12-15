@@ -376,12 +376,28 @@ impl CropState {
         visual_stage(self.progress, self.ripe)
     }
 
-    /// HUD stage `n` of `stages` (1-based; `stages` when ripe).
+    /// What the field's plants look like now: 0 = seed rows,
+    /// 1 ..= [`GROWTH_STEPS`] growing a little taller each step,
+    /// [`RIPE_STEP`] the final ripe form.
+    pub fn visual_step(&self) -> u8 {
+        if self.ripe {
+            RIPE_STEP
+        } else if self.progress < EMERGE_PROGRESS {
+            0
+        } else {
+            let t = (self.progress - EMERGE_PROGRESS) / (1.0 - EMERGE_PROGRESS);
+            ((t * f32::from(GROWTH_STEPS)) as u8 + 1).min(GROWTH_STEPS)
+        }
+    }
+
+    /// HUD stage `n` of `stages` (1-based). The last stage means ripe, so a
+    /// crop still growing stops one short of it.
     pub fn hud_stage(&self, stages: u8) -> u8 {
         if self.ripe {
             stages
         } else {
-            ((self.progress * stages as f32).floor() as u8 + 1).clamp(1, stages.max(1))
+            ((self.progress * stages as f32).floor() as u8 + 1)
+                .clamp(1, stages.saturating_sub(1).max(1))
         }
     }
 
@@ -394,6 +410,17 @@ impl CropState {
             self.yield_factor * self.progress
         }
     }
+}
+
+/// Height steps a crop grows through between emerging and ripening.
+pub const GROWTH_STEPS: u8 = 32;
+/// [`CropState::visual_step`] of a ripe crop.
+pub const RIPE_STEP: u8 = GROWTH_STEPS + 1;
+
+/// Growth fraction a growing step (1 ..= [`GROWTH_STEPS`]) stands for.
+pub fn step_progress(step: u8) -> f32 {
+    let n = f32::from(step.clamp(1, GROWTH_STEPS) - 1);
+    EMERGE_PROGRESS + (1.0 - EMERGE_PROGRESS) * n / f32::from(GROWTH_STEPS)
 }
 
 /// Visual stage for a growth fraction (see [`CropState::visual_stage`]).

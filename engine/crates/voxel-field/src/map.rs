@@ -698,6 +698,7 @@ impl FieldMap {
         drop(timer);
         let timer = (self.growth_pending() > 0).then(|| scope(Probe::FieldGrowth));
         stamped += self.stamp_growth_tiles(world, growth_tiles);
+        stamped += self.stamp_near_growth(world);
         drop(timer);
         // Play restamps a few residue bricks per tick. A full drain (load,
         // capture) passes a large column budget and clears the queue.

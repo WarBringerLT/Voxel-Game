@@ -10,26 +10,32 @@
 //!   game days (`GameClock::game_days_elapsed`): time skips grow crops,
 //!   calendar jumps and backwards date sets do not un-grow them, and a
 //!   paused clock grows nothing.
-//! * When a sowing reaches a new visual stage its tiles queue for a
-//!   re-stamp, nearest the player first; [`FieldMap::stamp_budgeted`]
-//!   stamps a couple of tiles per tick.
+//! * Crops grow taller in [`GROWTH_STEPS`](crate::GROWTH_STEPS) small steps
+//!   and take their ripe form at the end. When a sowing reaches a new step
+//!   its tiles queue for a re-stamp. The tile nearest the player is always
+//!   next; [`FieldMap::stamp_budgeted`] stamps a couple per tick, more
+//!   while tiles near the player are waiting.
 //! * Mown grass regrows [`GRASS_REGROW_DAYS`] after the cut, outside
 //!   Nov–Mar, until the column is ploughed or harrowed (timer per tile).
 //! * Without a clock ([`FieldMap::set_clock`] never called) sowing is not
 //!   checked and nothing grows: the old stock behaviour.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use voxel_blocks::AIR;
 use voxel_bricks::{BrickMap, VoxelPos};
 use voxel_time::GameClock;
 use voxel_walkable_map::{CropLook, GrowthStage, MAX_FLORA_HEIGHT};
 
-use crate::calendar::{CropState, calendar, month_of_day, stock_progress};
+use crate::calendar::{
+    CropState, RIPE_STEP, calendar, month_of_day, step_progress, stock_progress,
+};
 use crate::crop::{CropKind, CropPalette};
 use crate::map::{
     Cover, FERTILIZED, FieldMap, NO_GROUND, ROWS_ALONG_X, TILE, TILE_COLS, hash01, pack, tile_key,
 };
+use crate::near_queue::NearQueue;
 use crate::stamp::{SEED_ROW_SPACING, clear_flora, strip_worked_raise};
 
 /// `Tile::shown` when the voxels may match no stage (forces a re-stamp).
@@ -42,6 +48,15 @@ const UPDATE_EVERY_DAYS: f64 = 1.0 / 96.0;
 pub const GRASS_REGROW_DAYS: f64 = 2.0;
 /// Hollow tall-crop interiors only this far (cubes) inside a field.
 const INTERIOR_REACH: i32 = 56;
+/// Growth tiles this close to the player (cubes, about 30 m) are caught up
+/// faster than the far ones.
+const NEAR_REACH: f32 = 1200.0;
+/// Extra time per tick for catching up those near tiles.
+const NEAR_BUDGET: Duration = Duration::from_millis(3);
+/// Cap on near tiles per tick, so the GPU upload can follow.
+const NEAR_TILES: usize = 12;
+/// A plant with its stalk hollowed still shows this many cubes in one run.
+const ROOTLESS_RUN: i32 = 5;
 /// Cubes of stalk kept under the head of a hollow interior column.
 const STEM_COLLAR: i32 = 4;
 
@@ -80,7 +95,7 @@ pub struct Sowing {
     pub factor: f32,
     /// Created for the stock map's pre-grown fields (keeps their plants).
     pub stock: bool,
-    /// Visual stage last computed (0 seed rows … 4 ripe).
+    /// [`CropState::visual_step`] last computed.
     pub(crate) stage: u8,
 }
 
@@ -115,7 +130,7 @@ pub(crate) struct Growth {
     sowings: Vec<Sowing>,
     /// Tiles that were given each sowing (may hold stale keys; filtered on use).
     tiles_of: Vec<Vec<(i32, i32)>>,
-    queue: VecDeque<(i32, i32)>,
+    queue: NearQueue,
     last_update: Option<f64>,
     force: bool,
     focus: [f32; 2],
@@ -280,7 +295,7 @@ impl FieldMap {
                 g.sowings.len() - 1
             });
             tile.sowing = idx as u32 + 1;
-            tile.shown = stage as u8 + 1;
+            tile.shown = g.sowings[idx].stage;
             g.tiles_of[idx].push(key);
             n += 1;
         }
@@ -306,10 +321,9 @@ impl FieldMap {
         let g = &mut self.growth;
         let force = std::mem::take(&mut g.force);
         g.last_update = Some(now.elapsed_days);
-        let focus = g.focus;
         let mut queued = 0;
         for idx in 0..g.sowings.len() {
-            let stage = g.sowings[idx].state(now).visual_stage();
+            let stage = g.sowings[idx].state(now).visual_step();
             if stage == g.sowings[idx].stage && !force {
                 continue;
             }
@@ -322,26 +336,15 @@ impl FieldMap {
                     .get(k)
                     .is_some_and(|t| t.sowing == idx as u32 + 1)
             });
-            let mut todo: Vec<(i32, i32)> = list
-                .iter()
-                .copied()
-                .filter(|k| {
-                    let t = &self.tiles[k];
-                    t.shown != stage && !t.queued
-                })
-                .collect();
-            let d2 = |k: &(i32, i32)| {
-                let dx = (k.0 * TILE + TILE / 2) as f32 - focus[0];
-                let dz = (k.1 * TILE + TILE / 2) as f32 - focus[1];
-                dx * dx + dz * dz
-            };
-            todo.sort_by(|a, b| d2(a).total_cmp(&d2(b)));
-            for k in todo {
-                if let Some(t) = self.tiles.get_mut(&k) {
+            for &k in &list {
+                if let Some(t) = self.tiles.get_mut(&k)
+                    && t.shown != stage
+                    && !t.queued
+                {
                     t.queued = true;
+                    g.queue.push(k);
+                    queued += 1;
                 }
-                g.queue.push_back(k);
-                queued += 1;
             }
             g.tiles_of[idx] = list;
         }
@@ -437,7 +440,16 @@ impl FieldMap {
 
     /// Puts the standing grass back on one regrown column.
     pub(crate) fn stamp_regrown(&mut self, world: &mut BrickMap, x: i32, z: i32, rows_x: bool) {
-        stamp_drilled_plant(world, &self.palette, x, z, CropKind::Hay, 4, rows_x, false);
+        stamp_drilled_plant(
+            world,
+            &self.palette,
+            x,
+            z,
+            CropKind::Hay,
+            RIPE_STEP,
+            rows_x,
+            false,
+        );
         self.set_ground(x, z, i32::MIN);
     }
 
@@ -445,10 +457,25 @@ impl FieldMap {
     pub fn stamp_growth_tiles(&mut self, world: &mut BrickMap, max_tiles: usize) -> usize {
         let mut cols = 0;
         for _ in 0..max_tiles {
-            let Some(key) = self.growth.queue.pop_front() else {
+            let Some(key) = self.growth.queue.pop(self.growth.focus) else {
                 break;
             };
             cols += self.stamp_growth_tile(world, key);
+        }
+        cols
+    }
+
+    /// Catches up the tiles around the player within a small time budget.
+    pub(crate) fn stamp_near_growth(&mut self, world: &mut BrickMap) -> usize {
+        let started = Instant::now();
+        let mut cols = 0;
+        for _ in 0..NEAR_TILES {
+            let focus = self.growth.focus;
+            if started.elapsed() >= NEAR_BUDGET || !self.growth.queue.any_within(focus, NEAR_REACH)
+            {
+                break;
+            }
+            cols += self.stamp_growth_tiles(world, 1);
         }
         cols
     }
@@ -759,14 +786,16 @@ fn stock_sowing(crop: CropKind, stage: u32, start: GrowthNow) -> Sowing {
         growth += 1e-3;
     }
     let span = cal.span_for_growth(start.calendar_day, growth);
-    Sowing {
+    let mut sowing = Sowing {
         crop,
         sown_elapsed: start.elapsed_days - span,
         sown_day: start.calendar_day - span,
         factor: 1.0,
         stock: true,
-        stage: stage as u8 + 1,
-    }
+        stage: 0,
+    };
+    sowing.stage = sowing.state(start).visual_step();
+    sowing
 }
 
 /// Writes the stage look of `crop` on top of soil `top`.
@@ -781,8 +810,12 @@ fn plant(
     stage: u8,
     hollow_ok: bool,
 ) {
-    let gs = GrowthStage::from_index(u32::from(stage.clamp(1, 4) - 1));
-    let look = CropLook::for_stage(crop.map_crop(), gs, palette.stage_blocks, hash01(x, z, 20));
+    let (kind, blocks, wobble) = (crop.map_crop(), palette.stage_blocks, hash01(x, z, 20));
+    let look = if stage >= RIPE_STEP {
+        CropLook::for_stage(kind, GrowthStage::Ripe, blocks, wobble)
+    } else {
+        CropLook::growing(kind, step_progress(stage), blocks, wobble)
+    };
     if look.stem == AIR || look.head == AIR {
         return;
     }
@@ -797,7 +830,7 @@ fn plant(
         world.set(VoxelPos::new(x, top + y, z), look.stem_at(y));
     }
     for y in 1..=head_h {
-        world.set(VoxelPos::new(x, top + stem_h + y, z), look.head);
+        world.set(VoxelPos::new(x, top + stem_h + y, z), look.head_at(y));
     }
 }
 
@@ -839,16 +872,25 @@ fn restamp_plant(
     let Some(top) = world.max_solid_y(x, z) else {
         return false;
     };
-    let mut has_plant = false;
+    let mut lowest = None;
     for y in (top + 1)..=(top + MAX_FLORA_HEIGHT) {
         let id = world.get(VoxelPos::new(x, y, z));
         if id != AIR {
-            has_plant = palette.is_crop(id);
+            lowest = palette.is_crop(id).then_some(y);
             break;
         }
     }
-    if !has_plant {
+    let Some(lowest) = lowest else {
         return false;
+    };
+    // A leaf or flower head hanging over from the next plant is not a plant
+    // of its own: clear it, or every heavy head becomes a second stalk.
+    let rooted = lowest == top + 1
+        || (lowest..lowest + ROOTLESS_RUN)
+            .all(|y| palette.is_crop(world.get(VoxelPos::new(x, y, z))));
+    if !rooted {
+        clear_flora(world, palette, x, z, top);
+        return true;
     }
     clear_flora(world, palette, x, z, top);
     plant(world, palette, x, z, top, crop, stage, hollow_ok);
@@ -1272,5 +1314,128 @@ mod tests {
     #[test]
     fn day_helper_matches_calendar() {
         assert_eq!(month_of_day(day_of(6)), 6);
+    }
+}
+
+#[cfg(test)]
+mod growth_look_tests {
+    use super::*;
+    use crate::calendar::GROWTH_STEPS;
+
+    /// Field soil at y = 0 under a `n` x `n` patch.
+    fn soil(n: i32) -> BrickMap {
+        let mut world = BrickMap::with_solid(voxel_walkable_map::walkable_solid_table());
+        let dirt = FieldMap::from_builtin().palette().dirt;
+        for z in 0..n {
+            for x in 0..n {
+                world.set(VoxelPos::new(x, 0, z), dirt);
+            }
+        }
+        world
+    }
+
+    fn height(world: &BrickMap, x: i32, z: i32) -> i32 {
+        (1..=MAX_FLORA_HEIGHT)
+            .filter(|&y| world.get(VoxelPos::new(x, y, z)) != AIR)
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn nearest_tile_is_restamped_first_after_a_time_skip() {
+        let mut f = FieldMap::from_builtin();
+        // A large far potato field, queued first, and wheat at the player.
+        for z in 0..64 {
+            for x in 0..640 {
+                f.register_column(x, z, CropKind::Potato, Cover::Growing);
+            }
+        }
+        for z in 0..16 {
+            for x in 4000..4016 {
+                f.register_column(x, z, CropKind::Wheat, Cover::Growing);
+            }
+        }
+        let start = GrowthNow::from_clock(&GameClock::default());
+        f.set_now(start);
+        f.seed_stock_growth(start, |_, _, _| Some(1));
+        let mut later = start;
+        later.elapsed_days += 30.0;
+        later.calendar_day += 30.0;
+        f.set_now(later);
+        f.set_growth_focus(4008.0, 8.0);
+        f.update_growth();
+        let before = f.growth_pending();
+        f.stamp_growth_tiles(&mut BrickMap::new(), 1);
+        assert_eq!(f.growth_pending(), before - 1);
+        assert!(!f.tiles[&(250, 0)].queued, "the player's tile still waits");
+        // Walking to the far field re-orders what is left.
+        f.set_growth_focus(8.0, 8.0);
+        f.stamp_growth_tiles(&mut BrickMap::new(), 1);
+        assert!(!f.tiles[&(0, 0)].queued);
+    }
+
+    #[test]
+    fn mature_wheat_rises_and_changes_when_it_ripens() {
+        let palette = FieldMap::from_builtin().palette().clone();
+        let mut world = soil(1);
+        let mut at = |step: u8| {
+            plant(&mut world, &palette, 0, 0, 0, CropKind::Wheat, step, false);
+            let h = height(&world, 0, 0);
+            let top = world.get(VoxelPos::new(0, h, 0));
+            (h, top, world.get(VoxelPos::new(0, 1, 0)))
+        };
+        let mut last = 0;
+        for step in 1..=GROWTH_STEPS {
+            let (h, top, foot) = at(step);
+            assert!(h >= last, "step {step} shrank from {last} to {h}");
+            assert_eq!(top, palette.stage_blocks.wheat_young, "green until ripe");
+            assert_eq!(foot, palette.stage_blocks.wheat_young);
+            last = h;
+        }
+        let (h, top, foot) = at(RIPE_STEP);
+        assert!(h >= last + 3, "ripe {h} barely above {last}");
+        assert_eq!(top, palette.stage_blocks.wheat_ripe);
+        assert_eq!(foot, palette.stage_blocks.wheat_stem);
+    }
+
+    #[test]
+    fn every_crop_grows_without_shrinking() {
+        let palette = FieldMap::from_builtin().palette().clone();
+        for kind in CropKind::SEEDS {
+            for wobble in [0.0, 0.5, 0.999] {
+                let mut last = 0;
+                for step in 1..=RIPE_STEP {
+                    let k = kind.map_crop();
+                    let look = if step == RIPE_STEP {
+                        let ripe = GrowthStage::Ripe;
+                        CropLook::for_stage(k, ripe, palette.stage_blocks, wobble)
+                    } else {
+                        let p = step_progress(step);
+                        CropLook::growing(k, p, palette.stage_blocks, wobble)
+                    };
+                    let h = look.stem_h + look.head_h;
+                    assert!(h >= last, "{kind:?} step {step}: {last} -> {h}");
+                    last = h;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restamp_does_not_turn_an_overhanging_head_into_a_stalk() {
+        let palette = FieldMap::from_builtin().palette().clone();
+        let mut world = soil(4);
+        let head = palette.stage_blocks.sunflower_head;
+        world.set(VoxelPos::new(2, 60, 2), head);
+        assert!(restamp_plant(
+            &mut world,
+            &palette,
+            2,
+            2,
+            CropKind::Sunflower,
+            10,
+            false
+        ));
+        assert_eq!(height(&world, 2, 2), 0);
     }
 }
