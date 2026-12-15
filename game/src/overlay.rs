@@ -544,6 +544,7 @@ impl MarchOverlayRenderer {
         self.march.set_shadow_technique(settings.shadow_technique());
         self.march.set_shadow_quality(settings.shadow_quality());
         self.march.set_render_scale(settings.render_scale);
+        self.march.set_visual_fx(settings.effects.visual_fx());
         self.march
             .set_shadow_distance_scale(settings.shadow_distance);
         self.march.set_hq_shadow_level(settings.hq_close_shadow);
@@ -595,7 +596,7 @@ where
                 depth,
                 camera,
                 self.march.fov_y_radians(),
-                &self.march.lighting(),
+                &self.march.prop_lighting(camera.eye),
                 &self.pending_vehicles,
             );
         }
@@ -638,7 +639,7 @@ where
                 depth,
                 camera,
                 self.march.fov_y_radians(),
-                &self.march.lighting(),
+                &self.march.prop_lighting(camera.eye),
                 &bodies,
             );
         }

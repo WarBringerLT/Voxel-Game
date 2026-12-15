@@ -259,7 +259,8 @@ impl SettingsUi {
 
 pub fn next_category(category: SettingsCategory) -> SettingsCategory {
     match category {
-        SettingsCategory::Video => SettingsCategory::Lod,
+        SettingsCategory::Video => SettingsCategory::Effects,
+        SettingsCategory::Effects => SettingsCategory::Lod,
         SettingsCategory::Lod => SettingsCategory::Audio,
         SettingsCategory::Audio => SettingsCategory::Controls,
         SettingsCategory::Controls => SettingsCategory::Video,
@@ -269,6 +270,8 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
         SettingsCategory::Video => 14,
+        // Twelve effect knobs, Reset, Back.
+        SettingsCategory::Effects => 14,
         // Brick boxes, field proxy, far LOD distance, debug tint, Back.
         SettingsCategory::Lod => 5,
         SettingsCategory::Audio => 5,
@@ -292,31 +295,34 @@ pub fn settings_box(surface: (u32, u32)) -> (f32, f32, f32, f32) {
     (x, y, w, h)
 }
 
-/// Left edge of each settings tab label (Video, LOD, Audio, Controls),
+/// Left edge of each settings tab label (Video, Effects, LOD, Audio, Controls),
 /// relative to the board. Shared by the hit test and the drawing.
-pub const TAB_X: [f32; 4] = [28.0, 108.0, 168.0, 248.0];
+pub const TAB_X: [f32; 5] = [28.0, 108.0, 200.0, 260.0, 340.0];
 
 pub fn hit_tab(surface: (u32, u32), x: f32, y: f32) -> Option<SettingsCategory> {
     let (bx, by, _, _) = settings_box(surface);
     if y < by + 70.0 || y > by + 112.0 {
         return None;
     }
-    if x >= bx + TAB_X[0] && x < bx + TAB_X[1] - 6.0 {
-        Some(SettingsCategory::Video)
-    } else if x >= bx + TAB_X[1] - 6.0 && x < bx + TAB_X[2] - 6.0 {
-        Some(SettingsCategory::Lod)
-    } else if x >= bx + TAB_X[2] - 6.0 && x < bx + TAB_X[3] - 6.0 {
-        Some(SettingsCategory::Audio)
-    } else if x >= bx + TAB_X[3] - 6.0 && x <= bx + 520.0 {
-        Some(SettingsCategory::Controls)
-    } else {
-        None
-    }
+    // The last tab (Controls) has the long label.
+    let right = bx + TAB_X[4] + 260.0;
+    let tabs = [
+        SettingsCategory::Video,
+        SettingsCategory::Effects,
+        SettingsCategory::Lod,
+        SettingsCategory::Audio,
+        SettingsCategory::Controls,
+    ];
+    tabs.iter().enumerate().find_map(|(i, &tab)| {
+        let from = bx + TAB_X[i] - if i == 0 { 0.0 } else { 6.0 };
+        let to = TAB_X.get(i + 1).map_or(right, |next| bx + next - 6.0);
+        (x >= from && x < to).then_some(tab)
+    })
 }
 
 fn row_top(category: SettingsCategory, by: f32) -> f32 {
     match category {
-        SettingsCategory::Video => by + 130.0,
+        SettingsCategory::Video | SettingsCategory::Effects => by + 130.0,
         SettingsCategory::Lod => by + 150.0,
         SettingsCategory::Audio => by + 150.0,
         SettingsCategory::Controls => by + 128.0,
@@ -328,6 +334,7 @@ pub fn row_height(category: SettingsCategory) -> f32 {
         SettingsCategory::Controls => 26.0,
         // Fourteen video rows need a tighter pitch so Back stays on the board.
         SettingsCategory::Video => 28.0,
+        SettingsCategory::Effects => 27.0,
         SettingsCategory::Lod => 40.0,
         SettingsCategory::Audio => 40.0,
     }
@@ -510,7 +517,7 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
             }),
             11 => Some(SliderSpec {
                 min: 0.50,
-                max: 1.00,
+                max: 1.50,
                 step: 0.05,
             }),
             5 => Some(SliderSpec {
@@ -530,6 +537,20 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
             }),
             _ => None,
         },
+        SettingsCategory::Effects => {
+            let (min, max) = match row {
+                2 | 3 | 6 | 7 | 9 | 11 => (0.0, 1.0),
+                4 => (0.50, 1.60),
+                5 => (0.80, 1.30),
+                10 => (0.0, 0.60),
+                _ => return None,
+            };
+            Some(SliderSpec {
+                min,
+                max,
+                step: 0.05,
+            })
+        }
         SettingsCategory::Lod => match row {
             2 => Some(SliderSpec {
                 min: 0.50,
@@ -572,6 +593,21 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
             7 => settings.hq_close_shadow as f32,
             _ => 0.0,
         },
+        SettingsCategory::Effects => {
+            let e = &settings.effects;
+            match row {
+                2 => e.sharpness,
+                3 => e.warmth,
+                4 => e.saturation,
+                5 => e.contrast,
+                6 => e.vignette,
+                7 => e.bloom,
+                9 => e.ray_strength,
+                10 => e.fair_clouds,
+                11 => e.cloud_shadows,
+                _ => 0.0,
+            }
+        }
         SettingsCategory::Lod => match row {
             2 => settings.far_lod_distance,
             _ => 0.0,
@@ -623,6 +659,21 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
             7 => settings.hq_close_shadow = snapped.round().clamp(0.0, 16.0) as u32,
             _ => {}
         },
+        SettingsCategory::Effects => {
+            let e = &mut settings.effects;
+            match row {
+                2 => e.sharpness = snapped,
+                3 => e.warmth = snapped,
+                4 => e.saturation = snapped,
+                5 => e.contrast = snapped,
+                6 => e.vignette = snapped,
+                7 => e.bloom = snapped,
+                9 => e.ray_strength = snapped,
+                10 => e.fair_clouds = snapped,
+                11 => e.cloud_shadows = snapped,
+                _ => {}
+            }
+        }
         SettingsCategory::Lod => {
             if row == 2 {
                 settings.far_lod_distance = snapped;
@@ -665,6 +716,18 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
             12 => settings.show_compass = !settings.show_compass,
             _ => {}
         },
+        SettingsCategory::Effects => match row {
+            0 => settings.effects.post_fx = !settings.effects.post_fx,
+            1 => settings.effects.fxaa = !settings.effects.fxaa,
+            8 => {
+                // Right goes up a level, left goes down, both wrap.
+                let levels = crate::settings::SUN_RAY_SAMPLES.len() as i32;
+                let next = (settings.effects.sun_rays as i32 + dir).rem_euclid(levels);
+                settings.effects.sun_rays = next as u32;
+            }
+            12 => settings.effects = Default::default(),
+            _ => {}
+        },
         SettingsCategory::Lod => match row {
             0 => settings.far_brick_lod = !settings.far_brick_lod,
             1 => settings.field_proxy = !settings.field_proxy,
@@ -703,6 +766,30 @@ mod tests {
             1.14,
         );
         assert!((settings.mouse_sensitivity - 1.2).abs() < 0.001);
+    }
+
+    #[test]
+    fn every_effects_row_fits_and_every_slider_round_trips() {
+        let surface = (1280, 720);
+        let (bx, by, _, bh) = settings_box(surface);
+        let category = SettingsCategory::Effects;
+        let last = row_count(category) - 1;
+        let y = row_top(category, by) + (last as f32 + 0.5) * row_height(category);
+        assert!(y < by + bh - 24.0, "Back stays on the board");
+        assert_eq!(hit_row(surface, category, 0.0, bx + 100.0, y), Some(last));
+        let mut settings = GameSettings::default();
+        for row in 0..row_count(category) {
+            if let Some(spec) = slider_spec(category, row) {
+                apply_slider(&mut settings, category, row, spec.max);
+                assert!((slider_raw(category, row, &settings) - spec.max).abs() < 1e-4);
+            }
+        }
+        let mut clamped = settings.clone();
+        clamped.clamp();
+        assert_eq!(
+            clamped.effects, settings.effects,
+            "sliders match the clamps"
+        );
     }
 
     #[test]

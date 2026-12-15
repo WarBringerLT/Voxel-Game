@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use voxel_engine::input::KeyCode;
-use voxel_march::{ShadowQuality, ShadowTechnique};
+use voxel_march::{ShadowQuality, ShadowTechnique, VisualFx};
 
 /// Default vertical FOV used by the marcher.
 pub const DEFAULT_FOV: f32 = 70.0;
@@ -20,6 +20,8 @@ pub const MAX_FOV: f32 = 84.0;
 pub enum SettingsCategory {
     #[default]
     Video,
+    /// Colour, anti-aliasing, sun rays and clouds.
+    Effects,
     /// Far LOD switches (brick boxes, field proxy, distance, debug tint).
     Lod,
     Audio,
@@ -611,6 +613,90 @@ fn default_hq_shadow() -> u32 {
     1
 }
 
+/// Sample counts for the sun-ray levels Off / Low / Medium / High.
+pub const SUN_RAY_SAMPLES: [u32; 4] = [0, 16, 32, 48];
+
+/// The "Effects" tab. Defaults are the warm look.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EffectsSettings {
+    /// Master switch for the final pass (not clouds).
+    pub post_fx: bool,
+    pub fxaa: bool,
+    /// 0..1.
+    pub sharpness: f32,
+    /// 0..1.
+    pub warmth: f32,
+    /// 0.5..1.6, 1 = unchanged.
+    pub saturation: f32,
+    /// 0.8..1.3, 1 = unchanged.
+    pub contrast: f32,
+    /// 0..1.
+    pub vignette: f32,
+    /// 0..1.
+    pub bloom: f32,
+    /// Index into [`SUN_RAY_SAMPLES`].
+    pub sun_rays: u32,
+    /// 0..1.
+    pub ray_strength: f32,
+    /// 0..0.6: clouds shown even in clear weather.
+    pub fair_clouds: f32,
+    /// 0..1: how dark cloud shadows are.
+    pub cloud_shadows: f32,
+}
+
+impl Default for EffectsSettings {
+    fn default() -> Self {
+        Self {
+            post_fx: true,
+            fxaa: true,
+            sharpness: 0.40,
+            warmth: 0.45,
+            saturation: 1.15,
+            contrast: 1.05,
+            vignette: 0.30,
+            bloom: 0.25,
+            sun_rays: 2,
+            ray_strength: 0.60,
+            fair_clouds: 0.40,
+            cloud_shadows: 0.55,
+        }
+    }
+}
+
+impl EffectsSettings {
+    pub fn clamp(&mut self) {
+        let unit = |v: f32| snap_step(v, 0.0, 1.0, 0.05);
+        self.sharpness = unit(self.sharpness);
+        self.warmth = unit(self.warmth);
+        self.saturation = snap_step(self.saturation, 0.50, 1.60, 0.05);
+        self.contrast = snap_step(self.contrast, 0.80, 1.30, 0.05);
+        self.vignette = unit(self.vignette);
+        self.bloom = unit(self.bloom);
+        self.sun_rays = self.sun_rays.min(SUN_RAY_SAMPLES.len() as u32 - 1);
+        self.ray_strength = unit(self.ray_strength);
+        self.fair_clouds = snap_step(self.fair_clouds, 0.0, 0.60, 0.05);
+        self.cloud_shadows = unit(self.cloud_shadows);
+    }
+
+    pub fn visual_fx(&self) -> VisualFx {
+        VisualFx {
+            post: self.post_fx,
+            fxaa: self.fxaa,
+            sharpness: self.sharpness,
+            warmth: self.warmth,
+            saturation: self.saturation,
+            contrast: self.contrast,
+            vignette: self.vignette,
+            bloom: self.bloom,
+            ray_samples: SUN_RAY_SAMPLES[self.sun_rays.min(3) as usize],
+            ray_strength: self.ray_strength,
+            fair_clouds: self.fair_clouds,
+            cloud_shadows: self.cloud_shadows,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
     pub vsync: bool,
@@ -642,9 +728,9 @@ pub struct GameSettings {
     pub mouse_sensitivity: f32,
     #[serde(default)]
     pub binds: ControlBinds,
-    /// 0.50–1.00: fraction of the window's resolution the ray marcher
-    /// renders at (upscaled with a sharpening filter). The biggest GPU
-    /// knob: 0.75 traces ~44% fewer rays.
+    /// 0.50–1.50: ray-marcher resolution relative to the window. Below 1
+    /// is upscaled with a sharpening filter (0.75 traces ~44% fewer rays);
+    /// above 1 supersamples (1.5 traces 2.25× the rays).
     #[serde(default = "default_render_scale")]
     pub render_scale: f32,
     /// Far LOD ring 3: distant bricks are drawn as one box each.
@@ -662,6 +748,8 @@ pub struct GameSettings {
     /// Top compass and nearby gear marks. On by default.
     #[serde(default = "default_compass")]
     pub show_compass: bool,
+    #[serde(default)]
+    pub effects: EffectsSettings,
 }
 
 fn default_render_scale() -> f32 {
@@ -706,6 +794,7 @@ impl Default for GameSettings {
             far_lod_distance: 1.0,
             lod_debug_tint: false,
             show_compass: true,
+            effects: EffectsSettings::default(),
         }
     }
 }
@@ -716,7 +805,8 @@ impl GameSettings {
         self.render_distance = self.render_distance.clamp(0.50, 2.00);
         self.far_lod_distance = snap_step(self.far_lod_distance, 0.50, 2.00, 0.05);
         self.lod_distance = self.lod_distance.clamp(0.50, 2.00);
-        self.render_scale = snap_step(self.render_scale, 0.50, 1.00, 0.05);
+        self.render_scale = snap_step(self.render_scale, 0.50, 1.50, 0.05);
+        self.effects.clamp();
         self.shadow_distance = snap_step(self.shadow_distance, 0.50, 2.00, 0.05);
         self.hq_close_shadow = self.hq_close_shadow.min(16);
         self.master_volume = self.master_volume.clamp(0.0, 1.0);
@@ -930,6 +1020,23 @@ mod tests {
         assert_eq!(s.binds.key(BindAction::Pause), KeyCode::Escape);
         assert!(s.far_brick_lod && s.field_proxy && !s.lod_debug_tint);
         assert_eq!(s.far_lod_distance, 1.0);
+    }
+
+    #[test]
+    fn effects_default_warm_and_survive_old_files() {
+        let mut old = serde_json::to_value(GameSettings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("effects");
+        let s: GameSettings = serde_json::from_value(old).unwrap();
+        assert_eq!(s.effects, EffectsSettings::default());
+        assert!(s.effects.warmth > 0.0 && s.effects.visual_fx().post);
+        let mut e = EffectsSettings {
+            sun_rays: 99,
+            saturation: 9.0,
+            fair_clouds: 1.0,
+            ..EffectsSettings::default()
+        };
+        e.clamp();
+        assert_eq!((e.sun_rays, e.saturation, e.fair_clouds), (3, 1.6, 0.6));
     }
 
     #[test]

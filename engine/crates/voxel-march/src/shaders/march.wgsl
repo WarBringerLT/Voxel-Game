@@ -7,7 +7,7 @@ const TILE_BRICKS: u32 = 8u;
 const CELLS_WORDS_PER_BRICK: u32 = 128u;
 const ATLAS_PART_SHIFT: u32 = 18u;
 
-// Layout must match Rust `FrameUniforms` (vec4-backed fields, 336 bytes).
+// Layout must match Rust `FrameUniforms` (vec4-backed fields, 352 bytes).
 // Colours are **linear** RGB (the swapchain is sRGB; `grade.z` asks the shader
 // to encode itself when the target is a plain UNORM format).
 // Primary rays use camera basis (not inv_view_proj) so NDC Y maps to look
@@ -76,7 +76,12 @@ struct FrameUniforms {
     /// xy = cloud layer drift (sky units), z = seconds (wraps),
     /// w = 1 when residue slabs are drawn (0 hides them; data stays).
     weather_anim: vec4<f32>,
+    /// x = cloud shadow strength 0..1, yzw reserved.
+    clouds: vec4<f32>,
 }
+
+/// Cloud layer height in cubes; must match `voxel_march::CLOUD_HEIGHT`.
+const CLOUD_HEIGHT: f32 = 3200.0;
 
 /// Must match `voxel_march::PROXY_SAFE_BIAS`: heightfield-safe columns store
 /// `min_solid_y - PROXY_SAFE_BIAS` as their min word.
@@ -1486,6 +1491,7 @@ fn sky_color(dir: vec3<f32>, with_disk: bool) -> vec3<f32> {
         let cloud = cloud_layer(dir);
         col += frame.sun_color.xyz * 6.0 * smoothstep(0.99955, 0.99975, mu) * (1.0 - cloud.x);
         col = mix(col, cloud_color(dir, cloud.y), cloud.x);
+        col *= 1.0 - 0.35 * rain_curtain(dir);
     }
     return col;
 }
@@ -1502,31 +1508,69 @@ fn value_noise2(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u2.x), mix(c, d, u2.x), u2.y);
 }
 
-/// Cloud layer toward `dir`: x = opacity 0..1, y = thickness 0..1. Cover
-/// comes from `weather.z`; a clear sky keeps a few wisps, overcast closes
-/// the whole dome. Sky pixels only (3 noise octaves).
-fn cloud_layer(dir: vec3<f32>) -> vec2<f32> {
+/// Where the ray from `pos` along `dir` meets the cloud layer, in noise
+/// units. The sky and the ground shadows use the same map, so a shadow lies
+/// under the cloud that casts it.
+fn cloud_uv(pos: vec3<f32>, dir: vec3<f32>) -> vec2<f32> {
+    let t = max(CLOUD_HEIGHT - pos.y, 0.0) / max(dir.y, 0.06);
+    return (pos.xz + dir.xz * t) * (1.8 / CLOUD_HEIGHT) + frame.weather_anim.xy;
+}
+
+/// x = opacity 0..1, y = thickness 0..1 at `uv` (3 noise octaves). Cover
+/// comes from `weather.z`.
+fn cloud_density(uv: vec2<f32>) -> vec2<f32> {
     let cover = frame.weather.z;
-    if (cover < 0.01 || dir.y <= 0.0) {
-        return vec2<f32>(0.0);
-    }
-    // Project onto a flat layer; the horizon squeezes the pattern.
-    let uv = dir.xz / max(dir.y, 0.06) * 0.9 + frame.weather_anim.xy;
     let n = value_noise2(uv) * 0.55 + value_noise2(uv * 2.3 + 17.0) * 0.30
         + value_noise2(uv * 5.1 - 9.0) * 0.15;
     let thr = 1.0 - cover * 1.15;
-    let opacity = smoothstep(thr - 0.12, thr + 0.22, n) * smoothstep(0.0, 0.10, dir.y);
+    let opacity = smoothstep(thr - 0.12, thr + 0.22, n);
     let thick = clamp((n - thr) * 1.6 + cover * 0.5, 0.0, 1.0);
     return vec2<f32>(opacity * min(cover * 4.0, 1.0), thick);
 }
 
-/// Cloud colour: lit by the sky fill and a little sun, darker underneath
-/// when thick (rain clouds).
+/// Cloud layer seen toward `dir` from the camera.
+fn cloud_layer(dir: vec3<f32>) -> vec2<f32> {
+    if (frame.weather.z < 0.01 || dir.y <= 0.0) {
+        return vec2<f32>(0.0);
+    }
+    let d = cloud_density(cloud_uv(frame.camera_pos.xyz, dir));
+    return vec2<f32>(d.x * smoothstep(0.0, 0.10, dir.y), d.y);
+}
+
+/// Share of the sun reaching `pos` through the clouds (1 = all of it).
+fn cloud_light(pos: vec3<f32>, sun: vec3<f32>) -> f32 {
+    let strength = frame.clouds.x;
+    if (strength <= 0.0 || frame.weather.z < 0.01 || sun.y <= 0.02) {
+        return 1.0;
+    }
+    // Firmer than the sky's soft edge, so the patches read on the ground.
+    return 1.0 - smoothstep(0.0, 0.45, cloud_density(cloud_uv(pos, sun)).x) * strength;
+}
+
+/// Cloud colour: lit by the sky fill and a little sun, bright rim on the sun
+/// side, darker underneath when thick and darker still when it rains.
 fn cloud_color(dir: vec3<f32>, thick: f32) -> vec3<f32> {
-    let mu = max(dot(dir, sun_dir()), 0.0);
-    let lit = frame.ambient_sky.xyz * 1.05 + frame.sky_horizon.xyz * 0.25
+    let sun = sun_dir();
+    let mu = max(dot(dir, sun), 0.0);
+    var lit = frame.ambient_sky.xyz * 1.05 + frame.sky_horizon.xyz * 0.25
         + frame.sun_color.xyz * (0.10 + 0.25 * pow(mu, 8.0));
-    return lit * mix(1.0, 0.55, thick);
+    // One sample toward the sun: thinner there means a lit edge.
+    let toward = cloud_density(cloud_uv(frame.camera_pos.xyz, dir) + normalize(sun.xz + vec2<f32>(0.001, 0.0)) * 0.22).y;
+    lit += frame.sun_color.xyz * 0.30 * clamp(thick - toward, 0.0, 1.0);
+    lit *= 1.0 - 0.22 * clamp(toward - thick + 0.3, 0.0, 1.0);
+    let rain = frame.weather.w;
+    return lit * mix(1.0, 0.55, thick) * mix(1.0, 0.62, rain * thick);
+}
+
+/// Grey rain curtains hanging from the clouds near the horizon.
+fn rain_curtain(dir: vec3<f32>) -> f32 {
+    let rain = frame.weather.w;
+    if (rain < 0.02 || dir.y > 0.3) {
+        return 0.0;
+    }
+    let ring = normalize(dir.xz + vec2<f32>(0.0001, 0.0)) * 11.0 + frame.weather_anim.xy * 3.0;
+    let n = value_noise2(ring) * 0.7 + value_noise2(ring * 2.7) * 0.3;
+    return smoothstep(0.45, 0.75, n) * rain * (1.0 - smoothstep(0.08, 0.3, dir.y)) * smoothstep(-0.02, 0.03, dir.y);
 }
 
 /// Aerial-perspective haze toward `dir`: horizon tint + sun forward scatter.
@@ -1669,6 +1713,9 @@ fn shade(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         vis = sun_visibility(pos, n, sun, tr.t, shadow_scale);
     } else if (ndl > 0.0) {
         vis = 1.0;
+    }
+    if (vis > 0.0) {
+        vis *= cloud_light(pos, sun);
     }
     // Weather on the surface: wet darkening, then snow on exposed tops.
     var albedo = surf.albedo;
