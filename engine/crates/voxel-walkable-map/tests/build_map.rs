@@ -65,8 +65,8 @@ fn landmarks_are_the_right_blocks() {
     let map = landmarks_map();
     let w = &map.world;
     let l = map.meta.landmarks;
-    assert_eq!(w.get(l.house_wall), id("paint_white"));
-    assert_eq!(w.get(l.barn_wall), id("barn_red"));
+    assert_eq!(w.get(l.house_wall), id("house_cream"));
+    assert_eq!(w.get(l.barn_wall), id("barn_plank"));
     // The tractor is a drivable vehicle now, not baked cubes.
     assert_eq!(w.get(l.tractor_body), AIR);
     assert_eq!(w.get(l.road_surface), id("asphalt"));
@@ -427,8 +427,8 @@ fn plots_get_crops_and_stages() {
 
 #[test]
 fn wildflowers_have_a_center_and_a_leaf() {
-    // Around the farm lanes, where the field margins hold blooms.
-    let map = build_walkable_map_region(0, MapRegion::around(4050, -2500, 420));
+    // A square north of the starter yard, where field margins hold blooms.
+    let map = build_walkable_map_region(0, MapRegion::around(3100, -1500, 420));
     let vine = id("vine_green");
     let leaves = id("leaves");
     let petals = [
@@ -441,8 +441,8 @@ fn wildflowers_have_a_center_and_a_leaf() {
     let mut with_center = 0;
     let mut with_leaf = 0;
     let mut heights = std::collections::BTreeSet::new();
-    for z in -2900..-2100 {
-        for x in 3650..4450 {
+    for z in -1900..-1100 {
+        for x in 2700..3500 {
             let Some(top) = map.world.max_solid_y(x, z) else {
                 continue;
             };
@@ -482,32 +482,33 @@ fn wildflowers_have_a_center_and_a_leaf() {
 #[test]
 fn spawn_barn_is_deep_with_open_gates() {
     let map = landmarks_map();
-    let (x0, x1, z0, z1) = (2320, 3040, -1640, -1060);
-    assert_eq!(map.world.get(map.meta.landmarks.barn_wall), id("barn_red"));
+    let plank = id("barn_plank");
+    let (x0, x1, z0, z1) = (3540, 4140, -2660, -2200);
+    assert_eq!(x1 - x0, 600, "barn depth should be 2.5× the old 240 cubes");
+    assert_eq!(map.world.get(map.meta.landmarks.barn_wall), plank);
     let y = 24 + 40;
     let mid_z = (z0 + z1) / 2;
-    // The east gate opening is air so a tractor can drive in.
+    // Gate opening is air so a tractor can drive in.
     assert_eq!(
-        map.world.get(VoxelPos::new(x1 - 3, y, mid_z)),
+        map.world.get(VoxelPos::new(x0, y, mid_z)),
         voxel_bricks::AIR
     );
-    // Deep inside is still barn air over concrete.
+    // Interior well past the old east wall is still barn air over concrete.
     assert_eq!(
-        map.world.get(VoxelPos::new(x0 + 200, y, mid_z)),
+        map.world.get(VoxelPos::new(4000, y, mid_z)),
         voxel_bricks::AIR
     );
     assert_eq!(
-        map.world.get(VoxelPos::new(x0 + 200, 24, mid_z)),
+        map.world.get(VoxelPos::new(4000, 24, mid_z)),
         id("concrete_silo")
     );
-    let inside = |x: f32, z: f32| {
-        (x0 as f32 + 8.0..x1 as f32 - 8.0).contains(&x)
-            && (z0 as f32 + 8.0..z1 as f32 - 8.0).contains(&z)
-    };
-    let mut indoors = 0;
     for pose in map.meta.tutorial_attachment_spawns {
         let [x, y, z] = pose.position_voxels;
-        indoors += usize::from(inside(x, z));
+        assert!(
+            (x0 as f32 + 8.0..x1 as f32 - 8.0).contains(&x)
+                && (z0 as f32 + 8.0..z1 as f32 - 8.0).contains(&z),
+            "tutorial bay {x},{z} is outside the barn"
+        );
         assert_eq!(
             map.world
                 .get(VoxelPos::new(x as i32, y as i32 + 20, z as i32)),
@@ -515,7 +516,6 @@ fn spawn_barn_is_deep_with_open_gates() {
             "tutorial bay should be open air"
         );
     }
-    assert_eq!(indoors, 2, "collector and trailer wait in the barn");
     for pose in map.meta.implement_spawns {
         let [x, _, z] = pose.position_voxels;
         let inside = (x0 as f32..x1 as f32).contains(&x) && (z0 as f32..z1 as f32).contains(&z);
@@ -528,7 +528,7 @@ fn spawn_barn_is_deep_with_open_gates() {
 
 #[test]
 fn two_grown_grass_fields_near_the_yard() {
-    let region = MapRegion::around(5050, -3115, 300).with(MapRegion::around(3100, -3115, 300));
+    let region = MapRegion::around(5052, -2548, 300).with(MapRegion::around(-1720, -2872, 300));
     let map = build_walkable_map_region(0, region);
     let hay = id("crop_hay_ripe");
     let mut grown = [0usize; 2];
@@ -603,6 +603,6 @@ fn roadside_shops_stand_on_their_aprons() {
         });
         assert!(found, "no asphalt apron beside shop wall {wall:?}");
     }
-    // Starter barn probe.
-    assert_eq!(map.world.get(l.barn_wall), id("barn_red"));
+    // Starter barn probe is unchanged.
+    assert_eq!(map.world.get(l.barn_wall), id("barn_plank"));
 }

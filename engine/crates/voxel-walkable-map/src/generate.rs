@@ -18,8 +18,6 @@ use voxel_bricks::{
     AIR, BRICK_VOXELS, BlockId, BrickMap, BrickPos, SolidTable, VoxelBox, VoxelPos,
 };
 
-mod farmstead;
-
 use crate::crops::{
     CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, TALL_REACH, assign_plot,
     is_tall_crop, tall_cell, tall_site, tall_wobble,
@@ -42,9 +40,6 @@ pub struct WalkableMap {
     pub world: BrickMap,
     pub meta: WalkableMapMeta,
 }
-
-/// The farmhouse porch step `(x, z)` in cubes: where the player turns in.
-pub const PORCH_STEP: [i32; 2] = farmstead::PORCH;
 
 /// Spawn pose and axis-aligned bounds in voxel units.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +131,7 @@ struct Palette {
     roof: u16,
     plank: u16,
     fence: u16,
+    glass: u16,
     metal: u16,
     asphalt: u16,
     concrete: u16,
@@ -156,14 +152,6 @@ struct Palette {
     bush: u16,
     grate: u16,
     wheat_young: u16,
-    red: u16,
-    trim: u16,
-    slate: u16,
-    zinc: u16,
-    brick: u16,
-    pane: u16,
-    board: u16,
-    straw: u16,
 }
 
 impl Palette {
@@ -191,6 +179,7 @@ impl Palette {
             roof: id("roof_tile_red"),
             plank: id("barn_plank"),
             fence: id("fence_wood"),
+            glass: id("metal_store"),
             metal: id("metal_gray"),
             asphalt: id("asphalt"),
             concrete: id("concrete_silo"),
@@ -211,14 +200,6 @@ impl Palette {
             bush: id("bush_leaf"),
             grate: id("silo_grate"),
             wheat_young: id("crop_wheat_young"),
-            red: id("barn_red"),
-            trim: id("paint_white"),
-            slate: id("roof_slate"),
-            zinc: id("roof_zinc"),
-            brick: id("brick_red"),
-            pane: id("window_glass"),
-            board: id("wood_light"),
-            straw: id("straw_bale"),
         }
     }
 
@@ -308,8 +289,9 @@ fn fill(world: &mut BrickMap, min: [i32; 3], size: [i32; 3], id: u16) {
 
 /// Woodland belt depth around the map edge (cubes).
 const BORDER: i32 = 220;
-/// Asphalt half-width: main roads are 5 m.
+/// Asphalt half-widths: main roads 5 m, farm driveway 4 m.
 const ROAD_HALF: u8 = 100;
+const DRIVE_HALF: u8 = 80;
 /// Gravel verge beyond the asphalt.
 const VERGE: u8 = 16;
 /// Dirt farm tracks: 3.5 m between grass verges (two wheel ruts ~1.8 m apart).
@@ -331,6 +313,9 @@ fn main_road_z(x: f32) -> f32 {
 fn north_road_x(z: f32) -> f32 {
     LAYOUT_SCALE * (520.0 + 150.0 * ((z / LAYOUT_SCALE) * 0.0014 - 0.3).sin())
 }
+fn drive_x(z: f32) -> f32 {
+    3400.0 + 30.0 * (z * 0.001).sin()
+}
 fn track_a_x(z: f32) -> f32 {
     LAYOUT_SCALE * (-950.0 + 90.0 * ((z / LAYOUT_SCALE) * 0.0016).sin())
 }
@@ -340,7 +325,7 @@ fn track_b_z(x: f32) -> f32 {
 fn track_c_x(z: f32) -> f32 {
     LAYOUT_SCALE * (-250.0 + 70.0 * ((z / LAYOUT_SCALE) * 0.002 + 0.5).sin())
 }
-/// Farm track across the middle south (west road → east road).
+/// Farm track just north of the starter yard (west road → drive).
 fn track_d_z(x: f32) -> f32 {
     -1880.0 + 40.0 * (x * 0.00075).sin()
 }
@@ -382,8 +367,6 @@ enum Surface {
         d: u8,
     },
     Yard,
-    /// Mown grass around the farmhouse.
-    Lawn,
     /// Grass / wildflower strip around plots.
     Margin,
     /// Inside a plot, `edge` cubes in from its margin; `rows_x` = furrows run
@@ -422,56 +405,54 @@ impl Yard {
     }
 }
 
-/// The player's own property in the south-east corner: owned for good and
-/// split in four by two dirt lanes. North-west is the farmstead, the other
-/// three quarters are fields. It runs to the map edge (no woodland belt
-/// inside it; the backdrop forest stands just beyond).
-const HOME: Yard = Yard {
-    x0: 2240,
-    x1: MAP_W / 2,
-    z0: -MAP_D / 2,
-    z1: -620,
+/// SE starter farmyard (house + barn + machine shed + tractor). Same real
+/// size as the previous farm; sits in the south-east of the larger map.
+const FARMYARD: Yard = Yard {
+    x0: 2840,
+    x1: 4320,
+    z0: -2760,
+    z1: -2040,
     y: 24,
 };
-/// Centre lines of the dirt lanes that split [`HOME`]. The north–south lane
-/// runs past the barn doors up to the main road.
-const LANE_X: f32 = 4050.0;
-const LANE_Z: f32 = -2160.0;
-/// North-west quarter: house, barn and yard.
-const FARMSTEAD: Yard = Yard {
-    x0: 2240,
-    x1: 3980,
-    z0: -2090,
-    z1: -620,
+/// Plough / drill / sprayer parking, west of the house. Moved off the
+/// east yard so the spawn barn can run deeper without covering those bays.
+const MACHINERY_PARK: Yard = Yard {
+    x0: 2360,
+    x1: 2820,
+    z0: -2680,
+    z1: -2280,
     y: 24,
 };
+/// Farmhouse / barn / machine-shed footprints `(x0, x1, z0, z1)`.
+const HOUSE: (i32, i32, i32, i32) = (2920, 3260, -2400, -2140);
+/// Spawn barn. West doors face the yard. Depth along X is 2.5× the old
+/// 240-cube barn so the tutorial attachments fit inside.
+const BARN: (i32, i32, i32, i32) = (3540, 4140, -2660, -2200);
+const SHED: (i32, i32, i32, i32) = (2920, 3440, -2740, -2520);
 
-/// The three home fields as `(x0, x1, z0, z1, plot_id, crop)`, all grown.
-/// The first two are the story's starter fields: south-east and south-west.
-/// The third lies north-east, across the lane from the house.
-const HOME_FIELDS: [(i32, i32, i32, i32, u32, CropKind); 3] = [
-    (4180, 5920, -3940, -2290, 0x00A0_0001, CropKind::HayGrass),
-    (2300, 3930, -3940, -2290, 0x00A0_0002, CropKind::HayGrass),
-    (4180, 5920, -2030, -1010, 0x00A0_0003, CropKind::Wheat),
+/// Two grown hay-grass tutorial fields of ~0.2 ha each, as
+/// `(x0, x1, z0, z1, plot_id)`: one east of the barn (south of `track_e`),
+/// one west of the yard beyond the east road (west of `track_c`). No road,
+/// track, pad or building lies inside either rectangle.
+const TUTORIAL_FIELDS: [(i32, i32, i32, i32, u32); 2] = [
+    (4400, 5704, -3720, -1376, 0x00A0_0001),
+    (-2640, -800, -3712, -2032, 0x00A0_0002),
 ];
 
 /// The starter fields as `(plot_id, [x0, z0, x1, z1])`, max-exclusive cubes.
 pub fn starter_field_rects() -> [(u32, [i32; 4]); 2] {
-    [0, 1].map(|i| {
-        let (x0, x1, z0, z1, id, _) = HOME_FIELDS[i];
-        (id, [x0, z0, x1, z1])
-    })
+    TUTORIAL_FIELDS.map(|(x0, x1, z0, z1, id)| (id, [x0, z0, x1, z1]))
 }
 
-fn home_field_at(x: i32, z: i32) -> Option<(i32, i32, i32, i32, u32, CropKind)> {
-    HOME_FIELDS
+fn tutorial_field_at(x: i32, z: i32) -> Option<(i32, i32, i32, i32, u32)> {
+    TUTORIAL_FIELDS
         .iter()
         .copied()
-        .find(|&(x0, x1, z0, z1, ..)| (x0..x1).contains(&x) && (z0..z1).contains(&z))
+        .find(|&(x0, x1, z0, z1, _)| (x0..x1).contains(&x) && (z0..z1).contains(&z))
 }
 
-fn home_margin(x: i32, z: i32) -> bool {
-    HOME_FIELDS.iter().any(|&(x0, x1, z0, z1, ..)| {
+fn tutorial_margin(x: i32, z: i32) -> bool {
+    TUTORIAL_FIELDS.iter().any(|&(x0, x1, z0, z1, _)| {
         let dx = (x0 - x).max(x - x1 + 1).max(0);
         let dz = (z0 - z).max(z - z1 + 1).max(0);
         let inside = (x0..x1).contains(&x) && (z0..z1).contains(&z);
@@ -479,13 +460,13 @@ fn home_margin(x: i32, z: i32) -> bool {
     })
 }
 
-/// Cubes outside the nearest home field, measured the same way as
-/// [`home_margin`] (square corners), so a plot's `edge` reaches 0 just
+/// Cubes outside the nearest tutorial rectangle, measured the same way as
+/// [`tutorial_margin`] (square corners), so a plot's `edge` reaches 0 just
 /// where that margin starts.
-fn fields_outside(x: i32, z: i32) -> f32 {
-    HOME_FIELDS
+fn tutorial_outside(x: i32, z: i32) -> f32 {
+    TUTORIAL_FIELDS
         .iter()
-        .map(|&(x0, x1, z0, z1, ..)| {
+        .map(|&(x0, x1, z0, z1, _)| {
             let dx = (x0 - x).max(x - x1 + 1).max(0);
             let dz = (z0 - z).max(z - z1 + 1).max(0);
             dx.max(dz) as f32
@@ -622,6 +603,7 @@ fn shop_outside(x: i32, z: i32) -> f32 {
 struct Fields {
     road_ew: Vec<u8>,
     road_ns: Vec<u8>,
+    drive: Vec<u8>,
     track: Vec<u8>,
     seed: u64,
     /// Layout key → the key of the physical field it belongs to (the
@@ -750,6 +732,16 @@ impl Fields {
         let road_ns_seeds = s;
 
         let mut s = vec![false; n];
+        let top = main_road_z(drive_x(0.0));
+        rasterise(
+            &mut s,
+            FARMYARD.z1 as f32 - 140.0,
+            top.max(FARMYARD.z1 as f32),
+            |z| (drive_x(z), z),
+        );
+        let drive_seeds = s;
+
+        let mut s = vec![false; n];
         rasterise(&mut s, main_road_z(track_a_x(0.0)), zb, |z| {
             (track_a_x(z), z)
         });
@@ -757,28 +749,32 @@ impl Fields {
         rasterise(&mut s, za, main_road_z(track_c_x(0.0)), |z| {
             (track_c_x(z), z)
         });
-        rasterise(&mut s, west_road_x(-1880.0), east_road_x(-1880.0), |x| {
+        rasterise(&mut s, west_road_x(-1880.0), drive_x(-1880.0), |x| {
             (x, track_d_z(x))
         });
-        rasterise(&mut s, xa, east_road_x(-1200.0), |x| (x, track_e_z(x)));
-        // The two lanes across the home property.
-        rasterise(&mut s, za, main_road_z(LANE_X), |z| (LANE_X, z));
-        rasterise(&mut s, east_road_x(LANE_Z), xb, |x| (x, LANE_Z));
+        rasterise(&mut s, xa, xb, |x| (x, track_e_z(x)));
         rasterise(&mut s, za, zb, |z| (track_f_x(z), z));
         rasterise(&mut s, xa, xb, |x| (x, track_g_z(x)));
         let track_seeds = s;
 
-        // The distance fields are independent: one thread each.
-        let (road_ew, road_ns, track) = std::thread::scope(|scope| {
+        // The four distance fields are independent: one thread each.
+        let (road_ew, road_ns, drive, track) = std::thread::scope(|scope| {
             let a = scope.spawn(|| chamfer(&road_ew_seeds));
             let b = scope.spawn(|| chamfer(&road_ns_seeds));
-            let c = chamfer(&track_seeds);
-            (a.join().expect("chamfer"), b.join().expect("chamfer"), c)
+            let c = scope.spawn(|| chamfer(&drive_seeds));
+            let d = chamfer(&track_seeds);
+            (
+                a.join().expect("chamfer"),
+                b.join().expect("chamfer"),
+                c.join().expect("chamfer"),
+                d,
+            )
         });
 
         let mut f = Self {
             road_ew,
             road_ns,
+            drive,
             track,
             seed,
             canon: Default::default(),
@@ -879,6 +875,10 @@ impl Fields {
         self.road_ew[i].min(self.road_ns[i])
     }
 
+    fn drive_d(&self, x: i32, z: i32) -> u8 {
+        self.drive[Self::idx(x, z)]
+    }
+
     fn track_d(&self, x: i32, z: i32) -> u8 {
         self.track[Self::idx(x, z)]
     }
@@ -893,7 +893,7 @@ impl Fields {
     }
 
     fn surface(&self, x: i32, z: i32) -> Surface {
-        if Self::border(x, z) < 0 && !HOME.contains(x, z) {
+        if Self::border(x, z) < 0 {
             return Surface::Wood;
         }
         let i = Self::idx(x, z);
@@ -906,21 +906,18 @@ impl Fields {
             };
             return Surface::Asphalt { paint };
         }
-        if ew.min(ns) <= ROAD_HALF + VERGE {
+        let drive = self.drive[i];
+        if drive <= DRIVE_HALF {
+            return Surface::Asphalt { paint: false };
+        }
+        if ew.min(ns) <= ROAD_HALF + VERGE || drive <= DRIVE_HALF + VERGE {
             return Surface::Verge;
         }
         let track = self.track[i];
         if track <= TRACK_HALF {
             return Surface::Track { d: track };
         }
-        if FARMSTEAD.contains(x, z) {
-            return if farmstead::on_gravel(x, z) || farmstead::under_roof(x, z) {
-                Surface::Yard
-            } else {
-                Surface::Lawn
-            };
-        }
-        if COMMERCIAL.contains(x, z) {
+        if FARMYARD.contains(x, z) || COMMERCIAL.contains(x, z) || MACHINERY_PARK.contains(x, z) {
             return Surface::Yard;
         }
         if SILO_PAD.contains(x, z) || INTAKE_PAD.contains(x, z) || on_shop_pad(x, z) {
@@ -929,34 +926,35 @@ impl Fields {
         // Cubes to the nearest road verge, track, yard, pad or woodland: the
         // ground that wins over a plot in the checks above.
         let open = (ew.min(ns) as i32 - (ROAD_HALF + VERGE) as i32)
+            .min(drive as i32 - (DRIVE_HALF + VERGE) as i32)
             .min(track as i32 - TRACK_HALF as i32)
             .min(Self::border(x, z))
-            .min(FARMSTEAD.outside(x, z) as i32)
+            .min(FARMYARD.outside(x, z) as i32)
+            .min(MACHINERY_PARK.outside(x, z) as i32)
             .min(COMMERCIAL.outside(x, z) as i32)
             .min(SILO_PAD.outside(x, z) as i32)
             .min(INTAKE_PAD.outside(x, z) as i32)
             .min(shop_outside(x, z) as i32);
-        if let Some((x0, x1, z0, z1, plot_id, crop)) = home_field_at(x, z) {
+        if let Some((x0, x1, z0, z1, plot_id)) = tutorial_field_at(x, z) {
             // Where a road or track verge is nearer than the rectangle,
             // it is the visible edge (see FAR_LOD.md "Field edges").
             let edge = (x - x0)
                 .min(x1 - 1 - x)
                 .min(z - z0)
                 .min(z1 - 1 - z)
-                .min(open.max(0) + if HOME.contains(x, z) { MARGIN } else { 0 });
+                .min(open);
             return Surface::Plot {
-                crop,
+                crop: CropKind::HayGrass,
                 stage: GrowthStage::Ripe,
                 edge,
                 rows_x: true,
                 plot_id,
             };
         }
-        // The rest of the property is grass verge, never another plot.
-        if home_margin(x, z) || HOME.contains(x, z) {
+        if tutorial_margin(x, z) {
             return Surface::Margin;
         }
-        let edge = open.min(fields_outside(x, z) as i32) - MARGIN;
+        let edge = open.min(tutorial_outside(x, z) as i32) - MARGIN;
         if edge < 0 {
             return Surface::Margin;
         }
@@ -985,16 +983,23 @@ impl Fields {
         let dip = -18.0 * (fx * 0.00022 - 0.4).cos() * (fz * 0.00026 + 0.8).sin();
         // Carriageways are dead level (no 1-cube steps to slice the asphalt);
         // the land eases back into its swells beyond the verge.
-        let near_road = self.road_d(x, z) as f32;
+        let near_road = self.road_d(x, z).min(self.drive_d(x, z)) as f32;
         let keep = smoothstep(118.0, 300.0, near_road);
         let h = 24.0 + (long + detail + dip) * keep;
-        // The whole home property is flat.
-        let t = smoothstep(0.0, 700.0, HOME.outside(x, z));
-        let mut y = HOME.y as f32 * (1.0 - t) + h * t;
+        // Starter campus, the two tutorial grass fields, and the beginner
+        // fields around them stay flat.
+        let starter = FARMYARD
+            .outside(x, z)
+            .min(MACHINERY_PARK.outside(x, z))
+            .min(tutorial_outside(x, z))
+            .min(((x - 2240).max(0) as f32).hypot((z + 1480).max(0) as f32));
+        let t = smoothstep(0.0, 700.0, starter);
+        let mut y = FARMYARD.y as f32 * (1.0 - t) + h * t;
         for pad in [
             COMMERCIAL,
             SILO_PAD,
             INTAKE_PAD,
+            MACHINERY_PARK,
             SEED_PAD,
             TRACTOR_PAD,
             ATTACH_PAD,
@@ -1038,9 +1043,7 @@ fn plot_at(x: i32, z: i32) -> u32 {
         | (u32::from(fz > track_b_z(fx)) << 7)
         | (u32::from(fx > track_c_x(fz)) << 8)
         | (u32::from(fz > track_d_z(fx)) << 9)
-        // The line of the old farm drive still splits the fields north of the
-        // main road (keeps their crop rolls).
-        | (u32::from(fx > 3400.0 + 30.0 * (fz * 0.001).sin()) << 10)
+        | (u32::from(fx > drive_x(fz)) << 10)
         | (u32::from(fz > track_e_z(fx)) << 11)
         | (u32::from(fx > track_f_x(fz)) << 12)
         | (u32::from(fz > track_g_z(fx)) << 13);
@@ -1155,14 +1158,6 @@ fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i
         }
         Surface::Yard => {
             c.surface = if h(3) < 0.88 { p.gravel } else { p.track };
-        }
-        Surface::Lawn => {
-            let r = h(19);
-            if r < 0.0015 {
-                c.flower(p, 2 + (h(20) * 3.0) as i32, h(21));
-            } else if r < 0.07 {
-                c.tuft(p.vine, 1);
-            }
         }
         Surface::Hub => {
             c.surface = p.asphalt;
@@ -1419,6 +1414,143 @@ fn shell(
     fill(world, [x0, y0, z1 - thick], [x1 - x0, h, thick], id);
     fill(world, [x0, y0, z0], [thick, h, z1 - z0], id);
     fill(world, [x1 - thick, y0, z0], [thick, h, z1 - z0], id);
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Window in a wall on the ±Z face at `face_z` (glass recessed, cream frame).
+fn window_z(
+    world: &mut BrickMap,
+    p: &Palette,
+    x: i32,
+    y: i32,
+    face_z: i32,
+    inward: i32,
+    w: i32,
+    h: i32,
+) {
+    fill(world, [x - 3, y - 3, face_z], [w + 6, h + 6, 1], p.house);
+    fill(world, [x, y, face_z], [w, h, 1], AIR);
+    fill(world, [x, y, face_z + inward], [w, h, 1], p.glass);
+    // Glazing bars.
+    fill(
+        world,
+        [x + w / 2 - 1, y, face_z + inward],
+        [2, h, 1],
+        p.house,
+    );
+    fill(
+        world,
+        [x, y + h / 2 - 1, face_z + inward],
+        [w, 2, 1],
+        p.house,
+    );
+    // Sill.
+    fill(
+        world,
+        [x - 5, y - 5, face_z - inward.signum()],
+        [w + 10, 3, 1],
+        p.house,
+    );
+}
+
+/// Two-storey cream farmhouse, red tile roof, windows, porch and chimney.
+fn build_farmhouse(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
+    let (x0, x1, z0, z1) = (HOUSE.0, HOUSE.1, HOUSE.2, HOUSE.3);
+    let h = 220;
+    fill(
+        world,
+        [x0 - 10, y0 - 6, z0 - 10],
+        [x1 - x0 + 20, 7, z1 - z0 + 20],
+        p.stone,
+    );
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.house);
+    // Storey band.
+    fill(
+        world,
+        [x0 - 1, y0 + 108, z0 - 1],
+        [x1 - x0 + 2, 4, z1 - z0 + 2],
+        p.house,
+    );
+    for &(face, inward) in &[(z0, 1), (z1 - 1, -1)] {
+        for i in 0..5 {
+            let wx = x0 + 30 + i * 66;
+            window_z(world, p, wx, y0 + 40, face, inward, 34, 50);
+            window_z(world, p, wx, y0 + 140, face, inward, 34, 50);
+        }
+    }
+    // Front door + porch roof (north side faces the yard).
+    let door_x = x0 + 165;
+    fill(world, [door_x - 4, y0 + 1, z1 - 1], [44, 96, 1], p.house);
+    fill(world, [door_x, y0 + 1, z1 - 4], [36, 88, 4], AIR);
+    fill(world, [door_x, y0 + 1, z1 - 4], [36, 88, 1], p.plank);
+    fill(world, [door_x - 30, y0 + 100, z1], [96, 5, 50], p.roof);
+    fill(world, [door_x - 28, y0 + 1, z1 + 44], [5, 100, 5], p.plank);
+    fill(world, [door_x + 59, y0 + 1, z1 + 44], [5, 100, 5], p.plank);
+    fill(world, [door_x - 30, y0 - 2, z1], [96, 3, 50], p.stone);
+    // Floor, roof, chimney.
+    fill(
+        world,
+        [x0 + 4, y0 + 1, z0 + 4],
+        [x1 - x0 - 8, 1, z1 - z0 - 8],
+        p.plank,
+    );
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 150, p.roof, p.house);
+    fill(
+        world,
+        [x1 - 80, y0 + 1 + h + 60, z0 + 70],
+        [26, 130, 26],
+        p.stone,
+    );
+    fill(
+        world,
+        [x1 - 84, y0 + 1 + h + 186, z0 + 66],
+        [34, 6, 34],
+        p.stone,
+    );
+    VoxelPos::new(x0, y0 + 50, z0 + 100)
+}
+
+/// Big plank barn with battens, open west gates and a red roof. Deeper
+/// than the first spawn barn so the tutorial attachments park inside.
+fn build_barn(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos {
+    let (x0, x1, z0, z1) = (BARN.0, BARN.1, BARN.2, BARN.3);
+    let h = 250;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    shell(world, x0, x1, z0, z1, y0 + 1, h, 4, p.plank);
+    for x in (x0 + 8..x1 - 8).step_by(16) {
+        fill(world, [x, y0 + 1, z0 - 1], [3, h, 1], p.fence);
+        fill(world, [x, y0 + 1, z1], [3, h, 1], p.fence);
+    }
+    for z in (z0 + 8..z1 - 8).step_by(16) {
+        fill(world, [x0 - 1, y0 + 1, z], [1, h, 3], p.fence);
+        fill(world, [x1, y0 + 1, z], [1, h, 3], p.fence);
+    }
+    // Big west gates facing the yard: cream trim, leaves swung open
+    // along the inner side walls so a tractor can drive in.
+    let (dz0, dz1) = (z0 + 120, z1 - 120);
+    let dh = 190;
+    fill(
+        world,
+        [x0 - 2, y0 + 1, dz0 - 6],
+        [3, dh + 6, dz1 - dz0 + 12],
+        p.house,
+    );
+    fill(world, [x0 - 2, y0 + 1, dz0], [8, dh, dz1 - dz0], AIR);
+    let mid = (dz0 + dz1) / 2;
+    let leaf = (dz1 - dz0) / 2;
+    // South leaf swung inward along the south jamb.
+    fill(world, [x0 + 4, y0 + 1, dz0], [leaf, dh, 3], p.plank);
+    fill(world, [x0 + 4, y0 + 1, dz0], [leaf, 4, 3], p.house);
+    fill(world, [x0 + 4, y0 + dh - 3, dz0], [leaf, 4, 3], p.house);
+    // North leaf swung inward along the north jamb.
+    fill(world, [x0 + 4, y0 + 1, dz1 - 3], [leaf, dh, 3], p.plank);
+    fill(world, [x0 + 4, y0 + 1, dz1 - 3], [leaf, 4, 3], p.house);
+    fill(world, [x0 + 4, y0 + dh - 3, dz1 - 3], [leaf, 4, 3], p.house);
+    // Hay-loft door + vent.
+    fill(world, [x0 - 1, y0 + 210, mid - 30], [2, 34, 60], p.house);
+    fill(world, [x0 - 1, y0 + 214, mid - 26], [2, 26, 52], p.fence);
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 170, p.roof, p.plank);
+    VoxelPos::new(x1 - 2, y0 + 60, z0 + 40)
 }
 
 // ---------------------------------------------------------------------------
@@ -1787,6 +1919,27 @@ fn plant_tree(
             }
         }
     }
+}
+
+/// Open-fronted machine shed (metal cladding, red roof, concrete floor).
+fn build_machine_shed(world: &mut BrickMap, p: &Palette, y0: i32) {
+    let (x0, x1, z0, z1) = SHED;
+    let h = 200;
+    fill(world, [x0, y0, z0], [x1 - x0, 1, z1 - z0], p.concrete);
+    // Back and side walls; the north face (toward the yard) stays open.
+    fill(world, [x0, y0 + 1, z0], [x1 - x0, h, 4], p.shed_metal);
+    fill(world, [x0, y0 + 1, z0], [4, h, z1 - z0], p.shed_metal);
+    fill(world, [x1 - 4, y0 + 1, z0], [4, h, z1 - z0], p.shed_metal);
+    // Cladding ribs.
+    for x in (x0 + 10..x1 - 10).step_by(14) {
+        fill(world, [x, y0 + 1, z0 - 1], [3, h, 1], p.metal);
+    }
+    // Front posts.
+    for x in (x0..x1).step_by(130) {
+        fill(world, [x, y0 + 1, z1 - 8], [8, h, 8], p.metal);
+    }
+    fill(world, [x1 - 8, y0 + 1, z1 - 8], [8, h, 8], p.metal);
+    gable_roof(world, x0, x1, z0, z1, y0 + 1 + h, 70, p.roof, p.shed_metal);
 }
 
 /// Small red-roof field shed on a plot.
@@ -2278,6 +2431,23 @@ fn scatter_verge_pebbles(world: &mut BrickMap, f: &Fields, p: &Palette, region: 
     }
 }
 
+/// A small woodpile beside the machine shed. Yard gravel and buildings stay.
+fn place_yard_woodpile(world: &mut BrickMap, p: &Palette, y0: i32) {
+    let x0 = SHED.0 - 28;
+    let z0 = SHED.2 + 18;
+    for row in 0..3 {
+        for col in 0..5 {
+            let h = 3 - row;
+            for dy in 0..h {
+                let pos = VoxelPos::new(x0 + col * 4, y0 + 1 + dy + row, z0 + row * 3);
+                if !world.is_solid_at(pos) {
+                    region::set(world, pos, p.log);
+                }
+            }
+        }
+    }
+}
+
 /// Sparse noclipped bushes on margins and woodland edges.
 fn plant_bushes(world: &mut BrickMap, f: &Fields, p: &Palette) {
     let step = 220;
@@ -2292,7 +2462,7 @@ fn plant_bushes(world: &mut BrickMap, f: &Fields, p: &Palette) {
             if !ok || hash01(x, 1, z, 122) > 0.18 {
                 continue;
             }
-            if f.road_d(x, z) < 140 || FARMSTEAD.outside(x, z) < 40.0 {
+            if f.road_d(x, z) < 140 || f.drive_d(x, z) < 120 {
                 continue;
             }
             let base = f.ground_top(x, z) + 1;
@@ -2328,7 +2498,11 @@ fn place_plot_buildings(world: &mut BrickMap, f: &Fields, p: &Palette) {
             if edge < 80 || seen.contains(&plot_id) {
                 continue;
             }
-            if HOME.outside(x, z) < 400.0 || shop_outside(x, z) < 200.0 {
+            if FARMYARD.outside(x, z) < 400.0
+                || MACHINERY_PARK.outside(x, z) < 400.0
+                || tutorial_outside(x, z) < 400.0
+                || shop_outside(x, z) < 200.0
+            {
                 continue;
             }
             seen.push(plot_id);
@@ -2352,8 +2526,11 @@ fn plant_trees(world: &mut BrickMap, f: &Fields, p: &Palette) -> VoxelPos {
     let mut any = None;
     let clear = |x: i32, z: i32, from_road: u8| {
         f.road_d(x, z) >= from_road
+            && f.drive_d(x, z) >= 120
             && f.track_d(x, z) >= 110
-            && HOME.outside(x, z) > 40.0
+            && FARMYARD.outside(x, z) > 150.0
+            && MACHINERY_PARK.outside(x, z) > 80.0
+            && tutorial_outside(x, z) > 80.0
             && COMMERCIAL.outside(x, z) > 80.0
             && SILO_PAD.outside(x, z) > 80.0
             && INTAKE_PAD.outside(x, z) > 80.0
@@ -2528,8 +2705,10 @@ fn build_region(
     });
 
     progress(BuildStage::Farmyard, 0.0);
-    let y0 = FARMSTEAD.y;
-    let (house_wall, barn_wall) = farmstead::build(&mut world, &p, y0);
+    let y0 = FARMYARD.y;
+    let house_wall = build_farmhouse(&mut world, &p, y0);
+    let barn_wall = build_barn(&mut world, &p, y0);
+    build_machine_shed(&mut world, &p, y0);
     place_plot_buildings(&mut world, &f, &p);
     let silo_grate = build_silo_tank(&mut world, &f, &p);
     let garage_door = build_garage(&mut world, &p, COMMERCIAL.y);
@@ -2538,28 +2717,33 @@ fn build_region(
     let attachment_shop_wall = build_attachment_shop(&mut world, &p, ATTACH_PAD.y);
     progress(BuildStage::Vehicles, 0.0);
     // The tractor is a drivable vehicle (`voxel-vehicle`), not baked
-    // cubes. It waits south of the barn gates, nose west, with the front
-    // mower parked just ahead of it for the first quest.
-    let parked = |x: f32, z: f32, yaw: f32| SpawnPose {
-        position_voxels: [x, (y0 + 1) as f32, z],
-        yaw_radians: yaw,
+    // cubes: record where it parks — in front of the barn doors, nose
+    // (+X) toward the barn, rear axle on the yard.
+    let tractor_spawn = SpawnPose {
+        position_voxels: [3340.0, (y0 + 1) as f32, -2430.0],
+        yaw_radians: std::f32::consts::FRAC_PI_2,
     };
-    let west = -std::f32::consts::FRAC_PI_2;
-    let east = std::f32::consts::FRAC_PI_2;
-    let tractor_spawn = parked(3420.0, -1720.0, west);
-    let tractor_body = VoxelPos::new(3400, y0 + 60, -1720);
-    // Plough, drill and sprayer in a row on the south gravel pad.
+    let tractor_body = VoxelPos::new(3420, y0 + 60, -2430);
+    let park = |x: f32, z: f32| SpawnPose {
+        position_voxels: [x, (y0 + 1) as f32, z],
+        yaw_radians: 0.0,
+    };
     let implement_spawns = [
-        parked(2380.0, -1885.0, east),
-        parked(2440.0, -2000.0, east),
-        parked(2880.0, -1945.0, east),
+        park(2480.0, -2560.0),
+        park(2610.0, -2470.0),
+        park(2740.0, -2460.0),
     ];
-    // Mower outside by the tractor; collector and trailer inside the barn,
-    // drawbars toward the gates.
+    // Tutorial attachments park inside the open barn, hitch toward the
+    // west gates. Poses stay empty until the mower / collector / trailer
+    // models land.
+    let barn_bay = |x: f32, z: f32| SpawnPose {
+        position_voxels: [x, (y0 + 1) as f32, z],
+        yaw_radians: -std::f32::consts::FRAC_PI_2,
+    };
     let tutorial_attachment_spawns = [
-        parked(3140.0, -1720.0, west),
-        parked(2620.0, -1545.0, east),
-        parked(2620.0, -1170.0, east),
+        barn_bay(3760.0, -2320.0),
+        barn_bay(3920.0, -2430.0),
+        barn_bay(4060.0, -2540.0),
     ];
     progress(BuildStage::Trees, 0.0);
     let tree_trunk = plant_trees(&mut world, &f, &p);
@@ -2567,6 +2751,7 @@ fn build_region(
     plant_crops(&mut world, &f, &p, &region);
     plant_flowers(&mut world, &f, &p, &region);
     scatter_verge_pebbles(&mut world, &f, &p, &region);
+    place_yard_woodpile(&mut world, &p, y0);
     progress(BuildStage::Trees, 1.0);
 
     // Probes for tests: the main road's carriageway (off the centre dashes)
@@ -2595,13 +2780,12 @@ fn build_region(
 
     // Spawn in the yard just north of the farmhouse, facing the road and
     // the fields beyond it.
-    // East side of the yard, looking north-west at the barn and the house.
-    let spawn_x = 3820;
-    let spawn_z = -1610;
+    let spawn_x = FARMYARD.x0 + 150;
+    let spawn_z = FARMYARD.z1 - 50;
     let spawn_y = f.ground_top(spawn_x, spawn_z) + 1;
     let spawn = SpawnPose {
         position_voxels: [spawn_x as f32 + 0.5, spawn_y as f32, spawn_z as f32 + 0.5],
-        yaw_radians: -0.98,
+        yaw_radians: 0.0,
     };
 
     // The stock map ships resident via `batch_all_bricks`; don't also replay
@@ -2682,7 +2866,10 @@ fn build_region(
                 && !seen.contains(&plot_id)
             {
                 seen.push(plot_id);
-                if HOME_FIELDS.iter().any(|f| f.4 == plot_id) {
+                if TUTORIAL_FIELDS
+                    .iter()
+                    .any(|&(_, _, _, _, key)| key == plot_id)
+                {
                     plot_crops.push(PlotCrop {
                         plot_id,
                         crop,
@@ -2694,11 +2881,11 @@ fn build_region(
             }
         }
     }
-    for &(_, _, _, _, plot_id, crop) in &HOME_FIELDS {
+    for &(_, _, _, _, plot_id) in &TUTORIAL_FIELDS {
         if !seen.contains(&plot_id) {
             plot_crops.push(PlotCrop {
                 plot_id,
-                crop,
+                crop: CropKind::HayGrass,
                 stage: GrowthStage::Ripe,
             });
         }
@@ -2723,11 +2910,11 @@ fn build_region(
 }
 
 impl MapRegion {
-    /// Adds the home fields and their margins.
-    fn with_home_fields(self) -> Self {
-        HOME_FIELDS
+    /// Adds both starter fields and their margins.
+    fn with_starter_fields(self) -> Self {
+        starter_field_rects()
             .into_iter()
-            .fold(self, |region, (x0, x1, z0, z1, ..)| {
+            .fold(self, |region, (_, [x0, z0, x1, z1])| {
                 region.with(MapRegion::rect(
                     x0 - MARGIN,
                     z0 - MARGIN,
@@ -2746,10 +2933,10 @@ impl MapRegion {
         let road_z = main_road_z(road_x as f32).round() as i32;
         let pad = |y: Yard, m: i32| MapRegion::rect(y.x0 - m, y.z0 - m, y.x1 + m, y.z1 + m);
         MapRegion::rect(
-            FARMSTEAD.x0 - 80,
-            FARMSTEAD.z0 - 200,
-            (LANE_X as i32) + 240,
-            FARMSTEAD.z1 + 320,
+            MACHINERY_PARK.x0 - 80,
+            FARMYARD.z0 - 80,
+            FARMYARD.x1 + 160,
+            FARMYARD.z1 + 1160,
         )
         .with(pad(COMMERCIAL, 120))
         .with(pad(SILO_PAD, 120))
@@ -2757,7 +2944,7 @@ impl MapRegion {
         .with(pad(TRACTOR_PAD, 80))
         .with(pad(ATTACH_PAD, 80))
         .with(MapRegion::around(road_x, road_z, 360))
-        .with_home_fields()
+        .with_starter_fields()
     }
 }
 
@@ -2811,14 +2998,14 @@ mod tests {
     }
 
     #[test]
-    fn starter_fields_are_about_a_fifth_of_a_hectare_and_clear() {
+    fn starter_fields_are_a_fifth_of_a_hectare_and_clear() {
         let f = Fields::build(0);
         // Short of the full margin: the distance fields are chamfered.
         const RING: i32 = MARGIN - 16;
         for (id, [x0, z0, x1, z1]) in starter_field_rects() {
             let m = voxel_bricks::VOXEL_SIZE_M;
             let ha = (x1 - x0) as f32 * m * (z1 - z0) as f32 * m / 10_000.0;
-            assert!((0.17..0.21).contains(&ha), "field {id:#x} is {ha} ha");
+            assert!((0.19..0.21).contains(&ha), "field {id:#x} is {ha} ha");
             for z in (z0 - RING..z1 + RING).step_by(4) {
                 for x in (x0 - RING..x1 + RING).step_by(4) {
                     let inside = (x0..x1).contains(&x) && (z0..z1).contains(&z);

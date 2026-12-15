@@ -76,10 +76,6 @@ struct FrameUniforms {
     /// xy = cloud layer drift (sky units), z = seconds (wraps),
     /// w = 1 when residue slabs are drawn (0 hides them; data stays).
     weather_anim: vec4<f32>,
-    /// Backdrop forest: the map rectangle `(x0, z0, x1, z1)` it surrounds.
-    forest_rect: vec4<f32>,
-    /// x = 1 when the backdrop forest is drawn.
-    forest: vec4<f32>,
     /// x = cloud shadow strength 0..1, yzw reserved.
     clouds: vec4<f32>,
 }
@@ -1495,9 +1491,6 @@ fn sky_color(dir: vec3<f32>, with_disk: bool) -> vec3<f32> {
         let cloud = cloud_layer(dir);
         col += frame.sun_color.xyz * 6.0 * smoothstep(0.99955, 0.99975, mu) * (1.0 - cloud.x);
         col = mix(col, cloud_color(dir, cloud.y), cloud.x);
-        if (frame.forest.x > 0.5) {
-            col = ridge_color(dir, col);
-        }
         col *= 1.0 - 0.35 * rain_curtain(dir);
     }
     return col;
@@ -1809,30 +1802,6 @@ fn near_surface(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> Surface {
     // Barn planks: merge the face the way the outer boards already read.
     // Neighbour hashes on the same wall plane replace the per-cube sparkle,
     // and a vertical board period continues across cube edges.
-    if (bid == 55u && n.y == 0.0) {
-        // Painted boards: flat colour with faint vertical seams.
-        let along = select(f32(hit_cell.x), f32(hit_cell.z), n.x != 0.0);
-        let board = abs(fract(along / 11.0) - 0.5);
-        albedo = albedo * (1.0 - 0.12 * smoothstep(0.38, 0.50, board) * jitter_fade);
-        jitter_amp = 0.07;
-    } else if (bid == 59u && jitter_fade > 0.0) {
-        // Brickwork: 5-cube courses, offset joints.
-        let along = select(hit_cell.x, hit_cell.z, n.x != 0.0);
-        let course = i32(floor(f32(hit_cell.y) / 5.0));
-        let u = f32(along + course * 5) / 11.0;
-        let brick_h = hash31(vec3<i32>(i32(floor(u)), course, 7));
-        let mortar = hit_cell.y - course * 5 == 0 || fract(u) < 0.09;
-        let shade_b = 1.0 + (brick_h - 0.5) * 0.35;
-        albedo = mix(albedo * shade_b, vec3<f32>(0.32, 0.28, 0.24), select(0.0, 0.8, mortar) * jitter_fade);
-        jitter_amp = 0.06;
-    } else if (bid == 57u || bid == 58u) {
-        // Roofing: shingle courses up the slope.
-        let course = fract(f32(hit_cell.y) / 6.0);
-        albedo = albedo * (1.0 - 0.14 * select(0.0, 1.0, course < 0.17) * jitter_fade);
-        jitter_amp = 0.1;
-    } else if (bid == 56u || bid == 60u) {
-        jitter_amp = 0.04;
-    }
     if (bid == 10u && n.y == 0.0 && wall_face_merged(hit_cell, ni)) {
         h1 = wall_hash(hit_cell, ni);
         h2 = wall_hash(hit_cell + vec3<i32>(3, 1, 5), ni);
@@ -1989,325 +1958,6 @@ fn heatmap_color(steps: u32) -> vec3<f32> {
     return mix(vec3<f32>(0.95, 0.85, 0.15), vec3<f32>(0.95, 0.15, 0.08), u);
 }
 
-// ---------------------------------------------------------------------------
-// Backdrop forest: scenery past the map edge, traced procedurally. No cubes
-// are stored. Trees stand on a jittered grid in a ring round the map and are
-// stacks of boxes; an opaque treeline closes the ring, so every ray that
-// drops below it ends there.
-// ---------------------------------------------------------------------------
-
-const FOREST_CELL: f32 = 175.0;
-/// Depth of the ring of individual trees (cubes, ≈ 29 m).
-const FOREST_DEPTH: f32 = 1140.0;
-const FOREST_STEPS: u32 = 40u;
-/// Tallest tree, and the canopy height seen from above beyond the ring.
-const FOREST_TOP: f32 = 1500.0;
-const FOREST_CANOPY: f32 = 520.0;
-
-struct Woods {
-    /// Ray distance, negative on a miss.
-    t: f32,
-    n: vec3<f32>,
-    /// 0 floor, 1 trunk, 2 spruce, 3 birch crown, 4 treeline / far canopy,
-    /// 5 road through the woods.
-    kind: u32,
-    /// Per-tree random 0..1.
-    seed: f32,
-    /// Height of the hit above the ground.
-    up: f32,
-    steps: u32,
-}
-
-/// The map's long ground swell (matches `Fields::terrain` away from roads).
-fn forest_ground(x: f32, z: f32) -> f32 {
-    let long = 36.0 * sin(x * 0.00028 + 0.7) * cos(z * 0.00038 - 0.4);
-    let detail = 14.0 * sin(x * 0.0007 - z * 0.00055 + 1.3) + 8.0 * cos(x * 0.00033 + z * 0.0010);
-    let dip = -18.0 * cos(x * 0.00022 - 0.4) * sin(z * 0.00026 + 0.8);
-    return 24.0 + long + detail + dip;
-}
-
-/// Public roads carry on into the woods (matches the map generator's
-/// centre lines): no trees stand on them.
-fn forest_road(x: f32, z: f32) -> f32 {
-    let main = abs(z - 2.0 * (-330.0 + 170.0 * sin(x * 0.00055 + 0.4)));
-    let belt = abs(z - (1800.0 + 80.0 * sin(x * 0.0005 + 0.7)));
-    let west = abs(x - (-2800.0 + 90.0 * sin(z * 0.0006)));
-    let east = abs(x - (2100.0 + 55.0 * sin(z * 0.00064 + 0.4)));
-    return min(min(main, belt), min(west, east));
-}
-
-/// Distance past the map rectangle (square corners); 0 or less inside.
-fn forest_outside(p: vec2<f32>) -> f32 {
-    let r = frame.forest_rect;
-    return max(max(r.x - p.x, p.x - r.z), max(r.y - p.y, p.y - r.w));
-}
-
-/// Entry and exit of the ray through the XZ rectangle `r`.
-fn forest_slab(o: vec3<f32>, inv: vec3<f32>, r: vec4<f32>) -> vec2<f32> {
-    let a = (r.xy - o.xz) * inv.xz;
-    let b = (r.zw - o.xz) * inv.xz;
-    let lo = min(a, b);
-    let hi = max(a, b);
-    return vec2<f32>(max(lo.x, lo.y), min(hi.x, hi.y));
-}
-
-/// Nearest box hit in `(lo_t, best.t)`.
-fn forest_box(o: vec3<f32>, inv: vec3<f32>, mn: vec3<f32>, mx: vec3<f32>, lo_t: f32,
-    kind: u32, best: ptr<function, Woods>) {
-    let a = (mn - o) * inv;
-    let b = (mx - o) * inv;
-    let near = min(a, b);
-    let far = max(a, b);
-    let t0 = max(max(near.x, near.y), near.z);
-    let t1 = min(min(far.x, far.y), far.z);
-    if (t1 < t0 || t1 < lo_t) {
-        return;
-    }
-    let t = max(t0, lo_t);
-    if (t >= (*best).t) {
-        return;
-    }
-    var n = vec3<f32>(0.0);
-    if (near.x >= near.y && near.x >= near.z) {
-        n.x = -sign(inv.x);
-    } else if (near.y >= near.z) {
-        n.y = -sign(inv.y);
-    } else {
-        n.z = -sign(inv.z);
-    }
-    (*best).t = t;
-    (*best).n = n;
-    (*best).kind = kind;
-}
-
-/// The tree of one grid cell, clipped to the cell's span `lo_t..hi_t`.
-fn forest_tree(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, cell: vec2<i32>,
-    lo_t: f32, hi_t: f32, best: ptr<function, Woods>) {
-    let k = vec3<i32>(cell.x, 11, cell.y);
-    let h0 = hash31(k);
-    let h1 = hash31(k + vec3<i32>(31, 7, 5));
-    let h2 = hash31(k + vec3<i32>(3, 29, 17));
-    let c = (vec2<f32>(cell) + 0.5 + (vec2<f32>(h0, fract(h1 * 9.7)) - 0.5) * 0.6) * FOREST_CELL;
-    let out = forest_outside(c);
-    if (out < 70.0 || forest_road(c.x, c.y) < 190.0) {
-        return;
-    }
-    let base = forest_ground(c.x, c.y) - 8.0;
-    // Edge trees are a little lower; the wood rises behind them.
-    let grow = mix(0.82, 1.12, smoothstep(0.0, 500.0, out));
-    let height = (620.0 + 700.0 * h2 * h2 + 160.0 * h1) * grow;
-    let radius = 92.0 + 46.0 * h0;
-    // Whole-tree bounds first.
-    var probe = Woods(1e30, vec3<f32>(0.0), 0u, 0.0, 0.0, 0u);
-    forest_box(o, inv, vec3<f32>(c.x - radius, base, c.y - radius),
-        vec3<f32>(c.x + radius, base + height, c.y + radius), lo_t, 1u, &probe);
-    if (probe.t > hi_t || probe.t >= (*best).t) {
-        return;
-    }
-    var tree = Woods(min((*best).t, hi_t), vec3<f32>(0.0), 9u, 0.0, 0.0, 0u);
-    let broad = h1 < 0.17;
-    let trunk_w = select(16.0, 11.0, broad);
-    forest_box(o, inv, vec3<f32>(c.x - trunk_w, base, c.y - trunk_w),
-        vec3<f32>(c.x + trunk_w, base + height * 0.6, c.y + trunk_w), lo_t, 1u, &tree);
-    if (broad) {
-        // Birch: a few offset leaf blocks.
-        for (var i = 0; i < 4; i++) {
-            let j = hash31(k + vec3<i32>(i * 13, 3, i));
-            let y = base + height * (0.40 + 0.13 * f32(i));
-            let r = radius * (0.95 - 0.16 * f32(i));
-            let off = (vec2<f32>(j, fract(j * 7.3)) - 0.5) * 60.0;
-            let m = c + off;
-            forest_box(o, inv, vec3<f32>(m.x - r, y, m.y - r),
-                vec3<f32>(m.x + r, y + height * 0.14, m.y + r), lo_t, 3u, &tree);
-        }
-    } else {
-        // Spruce: stepped tiers, alternately square and cross shaped.
-        let skirt = base + height * 0.16;
-        let span = height * 0.84;
-        for (var i = 0; i < 7; i++) {
-            let f = f32(i) / 7.0;
-            let r = radius * (1.0 - f) + 12.0;
-            let y = skirt + span * f;
-            let top = y + span * 0.105;
-            forest_box(o, inv, vec3<f32>(c.x - r, y, c.y - r * 0.55),
-                vec3<f32>(c.x + r, top, c.y + r * 0.55), lo_t, 2u, &tree);
-            forest_box(o, inv, vec3<f32>(c.x - r * 0.55, y, c.y - r),
-                vec3<f32>(c.x + r * 0.55, top, c.y + r), lo_t, 2u, &tree);
-            let w = r * 0.55;
-            forest_box(o, inv, vec3<f32>(c.x - w, top, c.y - w),
-                vec3<f32>(c.x + w, y + span * 0.15, c.y + w), lo_t, 2u, &tree);
-        }
-    }
-    if (tree.kind != 9u) {
-        (*best).t = tree.t;
-        (*best).n = tree.n;
-        (*best).kind = tree.kind;
-        (*best).seed = h2;
-        (*best).up = o.y + d.y * tree.t - base;
-    }
-}
-
-/// Height of the closing treeline at distance `u` along the ring.
-fn treeline_top(u: f32) -> f32 {
-    let i = floor(u / 120.0);
-    let tri = 1.0 - abs(fract(u / 120.0) * 2.0 - 1.0);
-    return 560.0 + 330.0 * hash21(vec2<f32>(i, 5.0)) * tri + 90.0 * value_noise2(vec2<f32>(u / 900.0, 3.0));
-}
-
-fn trace_forest(origin: vec3<f32>, dir: vec3<f32>, max_t: f32) -> Woods {
-    var best = Woods(-1.0, vec3<f32>(0.0, 1.0, 0.0), 0u, 0.0, 0.0, 0u);
-    if (frame.forest.x < 0.5) {
-        return best;
-    }
-    let safe = select(dir, vec3<f32>(1e-6), abs(dir) < vec3<f32>(1e-6));
-    let inv = 1.0 / safe;
-    let r = frame.forest_rect;
-    let inner = forest_slab(origin, inv, r);
-    // Start where the ray leaves the map (or here, if already outside).
-    var t0 = 0.0;
-    if (forest_outside(origin.xz) <= 0.0) {
-        t0 = max(inner.y, 0.0);
-    }
-    // Out of render range, or already over the tallest tree and climbing.
-    if (t0 > max_t || (dir.y >= 0.0 && origin.y + dir.y * t0 > FOREST_TOP)) {
-        return best;
-    }
-    let outer_rect = r + vec4<f32>(-FOREST_DEPTH, -FOREST_DEPTH, FOREST_DEPTH, FOREST_DEPTH);
-    let outer = forest_slab(origin, inv, outer_rect);
-    var t_end = outer.y;
-    if (t_end < t0) {
-        return best;
-    }
-    // Ground under the ring (two fixed-point steps follow the swell).
-    var floor_t = 1e30;
-    if (dir.y < -1e-5) {
-        var g = forest_ground(origin.x + dir.x * t0, origin.z + dir.z * t0);
-        floor_t = (g - origin.y) * inv.y;
-        let q = origin.xz + dir.xz * floor_t;
-        g = forest_ground(q.x, q.y);
-        floor_t = max((g - origin.y) * inv.y, t0);
-    }
-    let stop = min(min(t_end, floor_t), max_t);
-
-    best.t = 1e30;
-    var cell = vec2<i32>(floor((origin.xz + dir.xz * (t0 + 0.01)) / FOREST_CELL));
-    let step = vec2<i32>(select(-1, 1, safe.x > 0.0), select(-1, 1, safe.z > 0.0));
-    let edge = (vec2<f32>(cell) + select(vec2<f32>(0.0), vec2<f32>(1.0), safe.xz > vec2<f32>(0.0))) * FOREST_CELL;
-    var next = (edge - origin.xz) * inv.xz;
-    let delta = abs(vec2<f32>(FOREST_CELL) * inv.xz);
-    var t = t0;
-    for (var i = 0u; i < FOREST_STEPS; i++) {
-        if (t > stop) {
-            break;
-        }
-        best.steps = i + 1u;
-        let exit = min(next.x, next.y);
-        forest_tree(origin, dir, inv, cell, t, min(exit, stop) + 0.5, &best);
-        if (best.t < 1e29) {
-            break;
-        }
-        t = exit;
-        if (next.x < next.y) {
-            next.x += delta.x;
-            cell.x += step.x;
-        } else {
-            next.y += delta.y;
-            cell.y += step.y;
-        }
-    }
-    if (best.t < 1e29 && best.t <= stop + 0.5) {
-        return best;
-    }
-    // Forest floor.
-    let at_floor = origin.xz + dir.xz * floor_t;
-    if (floor_t <= min(t_end, max_t) && forest_outside(at_floor) > 0.0) {
-        best.t = floor_t;
-        best.n = vec3<f32>(0.0, 1.0, 0.0);
-        best.kind = select(0u, 5u, forest_road(at_floor.x, at_floor.y) < 100.0);
-        best.up = 0.0;
-        return best;
-    }
-    // The closing treeline on the far side of the ring, leaving outwards.
-    if (t_end <= max_t && t_end >= t0) {
-        let p = origin + dir * t_end;
-        let along = select(p.x, p.z, min(abs(p.x - outer_rect.x), abs(p.x - outer_rect.z)) < 1.0);
-        let up = p.y - forest_ground(p.x, p.z);
-        if (up < treeline_top(along) && up > -200.0) {
-            best.t = t_end;
-            best.n = vec3<f32>(-sign(dir.x) * 0.5, 0.5, -sign(dir.z) * 0.5);
-            best.kind = 4u;
-            best.seed = hash21(floor(vec2<f32>(along, up) / 40.0));
-            best.up = up;
-            return best;
-        }
-    }
-    // From above: an endless canopy beyond the ring.
-    if (dir.y < -1e-5) {
-        let tc = (FOREST_CANOPY - origin.y) * inv.y;
-        if (tc > t_end && tc <= max_t) {
-            let p = origin.xz + dir.xz * tc;
-            best.t = tc;
-            best.n = vec3<f32>(0.0, 1.0, 0.0);
-            best.kind = 4u;
-            best.seed = hash21(floor(p / 110.0));
-            best.up = FOREST_CANOPY;
-            return best;
-        }
-    }
-    best.t = -1.0;
-    return best;
-}
-
-fn shade_forest(w: Woods, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    let p = origin + dir * w.t;
-    // Leaf "cubes" 14 across, fading to flat colour with distance.
-    let cube = vec3<i32>(floor((p - w.n * 0.5) / 14.0));
-    let fade = 1.0 - smoothstep(4.0, 14.0, w.t * frame.grade.w);
-    let grain = (hash31(cube) - 0.5) * fade;
-    var albedo = vec3<f32>(0.026, 0.048, 0.014);
-    if (w.kind == 1u) {
-        albedo = vec3<f32>(0.075, 0.045, 0.025);
-    } else if (w.kind == 2u) {
-        albedo = mix(vec3<f32>(0.006, 0.030, 0.018), vec3<f32>(0.026, 0.064, 0.018), w.seed);
-    } else if (w.kind == 3u) {
-        albedo = mix(vec3<f32>(0.040, 0.095, 0.016), vec3<f32>(0.085, 0.140, 0.022), w.seed);
-    } else if (w.kind == 4u) {
-        albedo = mix(vec3<f32>(0.005, 0.022, 0.014), vec3<f32>(0.020, 0.048, 0.018), w.seed);
-    } else if (w.kind == 5u) {
-        albedo = vec3<f32>(0.043, 0.043, 0.050);
-    }
-    albedo = albedo * (1.0 + grain * 0.55);
-    let snow = frame.weather.x * smoothstep(0.5, 0.9, w.n.y);
-    albedo = mix(albedo, vec3<f32>(0.80, 0.83, 0.88), snow * select(0.85, 0.35, w.kind == 1u));
-    // Darker low down, where the crowns shade each other.
-    let ao = mix(0.45, 1.0, smoothstep(0.0, 620.0, w.up));
-    let ndl = max(dot(w.n, sun_dir()), 0.0);
-    let direct = frame.sun_color.xyz * ndl * smoothstep(0.0, 0.03, sun_dir().y) * ao;
-    return albedo * (direct + ambient(w.n) * ao);
-}
-
-/// Far wooded hills on the horizon, drawn into the sky.
-fn ridge_color(dir: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
-    let flat_len = length(dir.xz);
-    if (flat_len < 1e-4 || dir.y > 0.2) {
-        return sky;
-    }
-    let a = dir.xz / flat_len;
-    let elev = dir.y / flat_len;
-    var col = sky;
-    for (var i = 1; i >= 0; i--) {
-        let k = f32(i);
-        let q = a * (3.2 + 2.1 * k) + vec2<f32>(11.0 * k, 4.0);
-        let height = 0.035 + 0.030 * k + 0.075 * value_noise2(q) + 0.018 * value_noise2(q * 5.0)
-            + 0.004 * value_noise2(q * 42.0);
-        let cover = 1.0 - smoothstep(height - 0.002, height + 0.002, elev);
-        let green = vec3<f32>(0.030, 0.062, 0.040) * (frame.ambient_sky.xyz + frame.sun_color.xyz * 0.35);
-        let ridge = mix(green, mix(frame.fog_color.xyz, frame.sky_zenith.xyz, 0.45), 0.34 + 0.22 * k);
-        col = mix(col, ridge, cover);
-    }
-    return col;
-}
-
 /// Near plane (cube units) of the reverse-Z depth the march writes so later
 /// raster passes (vehicles, props) depth-test against the voxel world.
 /// Must match `voxel_march::MARCH_DEPTH_NEAR`.
@@ -2342,26 +1992,14 @@ fn march_color(in: VertexOut) -> vec4<f32> {
     );
     let origin = frame.camera_pos.xyz;
 
-    // The backdrop forest is intersected first: nothing of the map lies
-    // beyond it, so a ray that hits it stops the voxel march there.
-    let far_clip = max(frame.grade.y, 1.0);
-    let woods = trace_forest(origin, dir, far_clip);
-    let max_t = select(far_clip, min(far_clip, woods.t + 8.0), woods.t >= 0.0);
-    let traced = trace_world(origin, dir, frame.max_steps, max_t, 1, 0.0);
-    let in_woods = woods.t >= 0.0 && (traced.hit.w < 0.0 || woods.t < traced.t);
-    if (in_woods) {
-        let view_z = max(woods.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
-        march_depth = clamp(DEPTH_NEAR / view_z, 0.0, 1.0);
-    } else if (traced.hit.w >= 0.0) {
+    let traced = trace_world(origin, dir, frame.max_steps, max(frame.grade.y, 1.0), 1, 0.0);
+    if (traced.hit.w >= 0.0) {
         let view_z = max(traced.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
         march_depth = clamp(DEPTH_NEAR / view_z, 0.0, 1.0);
     }
     var color: vec3<f32>;
     if (frame.debug_mode == 1u) {
-        color = heatmap_color(traced.steps + woods.steps);
-    } else if (in_woods) {
-        color = apply_haze(shade_forest(woods, origin, dir), dir, woods.t * 0.5);
-        color = tonemap(grade(color));
+        color = heatmap_color(traced.steps);
     } else if (traced.hit.w < 0.0) {
         color = sky_color(dir, true);
         color = tonemap(grade(color));

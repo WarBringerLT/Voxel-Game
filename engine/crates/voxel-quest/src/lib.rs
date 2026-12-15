@@ -105,10 +105,10 @@ impl QuestId {
         match self {
             Q01 => "Read the welcome message and press OK",
             Q02 => "Get in grandpa's tractor",
-            Q03 => "Attach the mower head parked by the tractor",
+            Q03 => "Attach the mower head in the barn",
             Q04 => "Mow grandpa's field",
             Q05 => "Mow field 2",
-            Q06 => "Park the mower head back beside the barn",
+            Q06 => "Return the mower head to the barn",
             Q07 => "Lease a grass collector and a trailer at the attachment store",
             Q08 => "Mow and collect grass, then empty the hopper into the trailer until full",
             Q09 => "Haul the trailer to the silo and dump it",
@@ -165,7 +165,7 @@ impl FieldStatus {
 pub struct WorldStatus {
     pub seated_in_tractor: bool,
     pub front_mower_hitched: bool,
-    /// Detached and back on its spot beside the barn.
+    /// Detached and standing in the barn.
     pub front_mower_parked: bool,
     /// Leased or owned.
     pub has_grass_collector: bool,

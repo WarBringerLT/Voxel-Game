@@ -69,10 +69,10 @@ mows/sows/fertilizes/harvests for you, fills trailers, moves grain to private si
 |---|---|---|---|
 | Q01 | Welcome (alpha modal) | OK pressed | — |
 | Q02 | Get in grandpa's tractor | Seated | — |
-| Q03 | Attach the mower head parked by the tractor | Front mower hitched | — |
+| Q03 | Attach the mower head in the barn | Front mower hitched | — |
 | Q04 | Mow grandpa's field (field 1, free practice plot) | ≥95 % cut | — (grandpa's proud nod) |
 | Q05 | Mow field 2 (the owned field with growing grass) | ≥95 % cut | — |
-| Q06 | Park the mower head back beside the barn | Detached, parked | — |
+| Q06 | Return the mower head to the barn | Detached, parked | — |
 | Q07 | Lease a grass collector + grass trailer at the attachment store | Both leased | Teaches leasing |
 | Q08 | Collect grass: mow + collect into the 800 L hopper, empty into the 3 500 L trailer | Trailer full | — |
 | Q09 | Haul the trailer to the silo/depot and dump | Dumped | **Sell per litre** + first-delivery bonus **£250** |

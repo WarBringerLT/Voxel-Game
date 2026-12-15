@@ -7,7 +7,7 @@ use voxel_blocks::{BlockFlags, BlockId, BlockTable, Rgba8, AIR};
 
 /// Starter palette as locked on 2026-12-11. IDs and names are append-only:
 /// extend this list, never edit or reorder an existing line.
-const LOCKED: [(BlockId, &str, Option<&str>); 63] = [
+const LOCKED: [(BlockId, &str, Option<&str>); 55] = [
     (0, "air", None),
     (1, "dirt", Some("#6B4423")),
     (2, "grass_top", Some("#3F7D3A")),
@@ -63,14 +63,6 @@ const LOCKED: [(BlockId, &str, Option<&str>); 63] = [
     (52, "field_residue", Some("#C4B15A")),
     (53, "crop_cane_leaf", Some("#86B83C")),
     (54, "crop_cane_joint", Some("#7C5A38")),
-    (55, "barn_red", Some("#94302A")),
-    (56, "paint_white", Some("#E4DFD4")),
-    (57, "roof_slate", Some("#363C48")),
-    (58, "roof_zinc", Some("#8E9396")),
-    (59, "brick_red", Some("#87473A")),
-    (60, "window_glass", Some("#2B3D52")),
-    (61, "wood_light", Some("#B48456")),
-    (62, "straw_bale", Some("#C9A650")),
 ];
 
 /// One data row of the palette table in `docs/content/BLOCKS.md`.
