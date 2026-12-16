@@ -157,10 +157,14 @@ impl FieldMap {
         let mut keys = keys_in(&self.pending, rects);
         keys.retain(|k| self.tiles.contains_key(k));
         let mut restored = 0;
+        let mut with_residue = Vec::new();
         for key in keys {
             let Some(saved) = self.pending.remove(&key) else {
                 continue;
             };
+            if saved.residue.iter().any(|&b| b != 0) {
+                with_residue.push(key);
+            }
             let sowing = saved.sowing.map(|s| self.intern_sowing(s));
             let Some(tile) = self.tiles.get_mut(&key) else {
                 continue;
@@ -201,8 +205,11 @@ impl FieldMap {
             self.growth.fresh.push(key);
             restored += 1;
         }
-        if restored > 0 {
-            self.invalidate_residue_tiles();
+        if !with_residue.is_empty() {
+            self.bump_residue_generation();
+            for key in with_residue {
+                self.sync_residue_tile(key);
+            }
         }
         restored
     }
@@ -215,10 +222,17 @@ impl FieldMap {
         if keys.is_empty() {
             return 0;
         }
+        // Only tiles holding residue are in the residue snapshot; dropping
+        // others must not force its rebuild (that walks every field tile in
+        // the world: 150 ms hitches while driving).
+        let mut with_residue = Vec::new();
         for key in &keys {
             let Some(tile) = self.tiles.remove(key) else {
                 continue;
             };
+            if tile.residue.iter().any(|&b| b != 0) {
+                with_residue.push(*key);
+            }
             let columns = tile.meta.iter().filter(|&&m| m != 0).count();
             self.len = self.len.saturating_sub(columns);
             if tile.touched {
@@ -248,7 +262,12 @@ impl FieldMap {
         self.residue_dirty.retain(|c| !col_gone(c));
         self.growth.regrown.retain(|c| !col_gone(c));
         self.fill_queue.retain(|k| !gone.contains(k));
-        self.invalidate_residue_tiles();
+        if !with_residue.is_empty() {
+            self.bump_residue_generation();
+            for key in with_residue {
+                self.sync_residue_tile(key);
+            }
+        }
         keys.len()
     }
 
@@ -299,5 +318,33 @@ impl FieldMap {
     /// Saved tiles waiting for their chunk.
     pub fn pending_tiles(&self) -> usize {
         self.pending.len()
+    }
+}
+
+#[cfg(test)]
+mod residue_cache_tests {
+    use crate::{Cover, CropKind, FieldMap};
+
+    #[test]
+    fn dropping_land_keeps_the_residue_snapshot_and_patches_it() {
+        let mut f = FieldMap::from_builtin();
+        for z in 0..32 {
+            for x in 0..64 {
+                f.register_column(x, z, CropKind::Wheat, Cover::Growing);
+            }
+        }
+        assert!(f.set_residue(40, 5, 3));
+        let before = f.residue_tiles();
+        let generation = f.residue_generation();
+        assert_eq!(before.len(), 1);
+        // Land without residue: snapshot and generation untouched (no
+        // rebuild over every field tile).
+        assert_eq!(f.evict_region(&[[0, 0, 32, 32]]), 4);
+        assert_eq!(f.residue_generation(), generation);
+        assert!(std::sync::Arc::ptr_eq(&before, &f.residue_tiles()));
+        // Land with residue: the tile leaves the snapshot.
+        assert_eq!(f.evict_region(&[[32, 0, 64, 32]]), 4);
+        assert_ne!(f.residue_generation(), generation);
+        assert!(f.residue_tiles().is_empty());
     }
 }

@@ -36,7 +36,16 @@ pub const DROP_RADIUS: f32 = 5600.0;
 /// Half size (brick columns) of the GPU streamer's moving column grid.
 pub const STREAM_GRID_HALF: i32 = 1300;
 /// Seconds of travel the build focus leads the player by.
-const LEAD_SECONDS: f32 = 2.0;
+const LEAD_SECONDS: f32 = 2.5;
+/// Below this speed (m/s) chunks are built in a plain circle round the player.
+const DIRECTED_SPEED_MS: f32 = 3.0;
+/// While moving, a chunk to the side counts `1 + bias` times as far for
+/// building, and one behind `1 + 2 × bias` (so land ahead comes first and
+/// little is built behind).
+const LOAD_BIAS: f32 = 0.5;
+/// Same for dropping, milder than [`LOAD_BIAS`] so circling a field does not
+/// drop and rebuild the same chunks: behind the player chunks go at ~95 m.
+const DROP_BIAS: f32 = 0.25;
 /// Bricks inserted per sim tick at most (the GPU upload follows at its own
 /// budget).
 const INSERT_BRICKS_PER_TICK: usize = 12_000;
@@ -228,6 +237,62 @@ fn chunk_centre(key: ChunkKey) -> [f32; 2] {
     ]
 }
 
+/// Where chunks matter: round the player, stretched along the direction of
+/// travel while moving (see [`LOAD_BIAS`]).
+#[derive(Debug, Clone, Copy)]
+struct Focus {
+    here: [f32; 2],
+    /// Unit direction of travel, `None` when (nearly) standing still.
+    dir: Option<[f32; 2]>,
+    /// How far ahead chunks count as nearer (cubes).
+    lead: f32,
+}
+
+impl Focus {
+    fn new(here: [f32; 2], velocity: [f32; 2]) -> Self {
+        let speed = velocity[0].hypot(velocity[1]);
+        if speed * voxel_bricks::VOXEL_SIZE_M < DIRECTED_SPEED_MS {
+            return Self::still(here);
+        }
+        Self {
+            here,
+            dir: Some([velocity[0] / speed, velocity[1] / speed]),
+            lead: speed * LEAD_SECONDS,
+        }
+    }
+
+    fn still(here: [f32; 2]) -> Self {
+        Self {
+            here,
+            dir: None,
+            lead: 0.0,
+        }
+    }
+
+    /// Distance used to pick chunks to build and insert.
+    fn load_cost(&self, key: ChunkKey) -> f32 {
+        self.cost(key, LOAD_BIAS)
+    }
+
+    /// Distance compared with the drop radius.
+    fn drop_cost(&self, key: ChunkKey) -> f32 {
+        self.cost(key, DROP_BIAS)
+    }
+
+    fn cost(&self, key: ChunkKey, bias: f32) -> f32 {
+        let d = chunk_distance(key, self.here);
+        let Some(dir) = self.dir else {
+            return d;
+        };
+        if d < 1.0 {
+            return 0.0;
+        }
+        let c = chunk_centre(key);
+        let cos = ((c[0] - self.here[0]) * dir[0] + (c[1] - self.here[1]) * dir[1]) / d;
+        (d * (1.0 + bias * (1.0 - cos)) - self.lead * cos.max(0.0)).max(0.0)
+    }
+}
+
 fn chunk_distance(key: ChunkKey, here: [f32; 2]) -> f32 {
     let c = chunk_centre(key);
     (c[0] - here[0]).hypot(c[1] - here[1])
@@ -279,7 +344,7 @@ impl Inner {
         world: &mut BrickMap,
         fields: &mut FieldMap,
         streamer: &mut BrickStreamer,
-        here: [f32; 2],
+        focus: Focus,
         limits: TickLimits,
     ) {
         let started = Instant::now();
@@ -288,13 +353,13 @@ impl Inner {
         let mut spans: Vec<(i32, i32, i32, i32, u32)> = Vec::new();
         'chunks: while budget > 0 && !spent(deadline) {
             if self.inserting.is_none() {
-                // Nearest ready chunk (stale ones are discarded).
+                // Nearest ready chunk, ahead first (stale ones are discarded).
                 let dropping = self.dropping.as_ref().map(|d| d.key);
                 let drop_radius = self.drop_radius;
                 let loaded = &self.loaded;
                 let (keep, stale): (Vec<_>, Vec<_>) =
                     std::mem::take(&mut self.ready).into_iter().partition(|c| {
-                        !loaded.contains(&c.key) && chunk_distance(c.key, here) <= drop_radius
+                        !loaded.contains(&c.key) && focus.drop_cost(c.key) <= drop_radius
                     });
                 self.ready = keep;
                 if !stale.is_empty() {
@@ -309,7 +374,9 @@ impl Inner {
                     .enumerate()
                     .filter(|(_, c)| Some(c.key) != dropping)
                     .min_by(|a, b| {
-                        chunk_distance(a.1.key, here).total_cmp(&chunk_distance(b.1.key, here))
+                        focus
+                            .load_cost(a.1.key)
+                            .total_cmp(&focus.load_cost(b.1.key))
                     })
                     .map(|(i, _)| i);
                 let Some(i) = next else {
@@ -386,7 +453,7 @@ impl Inner {
         world: &mut BrickMap,
         fields: &mut FieldMap,
         streamer: &mut BrickStreamer,
-        here: [f32; 2],
+        focus: Focus,
         limits: TickLimits,
     ) {
         let started = Instant::now();
@@ -399,7 +466,7 @@ impl Inner {
                 let far = self
                     .loaded
                     .iter()
-                    .map(|&k| (chunk_distance(k, here), k))
+                    .map(|&k| (focus.drop_cost(k), k))
                     .filter(|(d, _)| *d > drop_radius)
                     .max_by(|a, b| a.0.total_cmp(&b.0));
                 let Some((_, key)) = far else {
@@ -621,11 +688,7 @@ impl FrontierStream {
         limits: TickLimits,
     ) {
         let mut inner = self.lock();
-        let lead = [
-            pos[0] + velocity[0] * LEAD_SECONDS,
-            pos[2] + velocity[1] * LEAD_SECONDS,
-        ];
-        let here = [pos[0], pos[2]];
+        let focus = Focus::new([pos[0], pos[2]], velocity);
         while let Ok(built) = inner.done.try_recv() {
             inner.in_flight.remove(&built.key);
             inner.ready.push(built);
@@ -638,7 +701,7 @@ impl FrontierStream {
         let far = inner
             .loaded
             .iter()
-            .filter(|&&k| chunk_distance(k, here) > drop_radius)
+            .filter(|&&k| focus.drop_cost(k) > drop_radius)
             .count()
             + usize::from(inner.dropping.is_some());
         let limits = TickLimits {
@@ -647,8 +710,8 @@ impl FrontierStream {
             ..limits
         };
         // Drops first (they free memory and GPU room), then inserts.
-        inner.drop_step(world, fields, streamer, here, limits);
-        inner.insert_step(world, fields, streamer, here, limits);
+        inner.drop_step(world, fields, streamer, focus, limits);
+        inner.insert_step(world, fields, streamer, focus, limits);
         // Inserts and drops went to the streamer directly; the caller ran
         // `enqueue_dirty` just before, so every dirty mark now is ours.
         if world.dirty_count() > 0 {
@@ -663,9 +726,13 @@ impl FrontierStream {
         let mut busy: HashSet<ChunkKey> = inner.ready.iter().map(|c| c.key).collect();
         busy.extend(inner.inserting.as_ref().map(|c| c.key));
         busy.extend(inner.dropping.as_ref().map(|d| d.key));
-        let mut wanted = chunks_within(lead, inner.load_radius);
-        // Also cover the player's own spot when the lead runs ahead.
-        wanted.extend(chunks_within(here, inner.load_radius * 0.6));
+        // Ahead of a moving player first; little to the sides and behind.
+        let load_radius = inner.load_radius;
+        let mut wanted: Vec<(f32, ChunkKey)> = chunks_within(focus.here, load_radius + focus.lead)
+            .into_iter()
+            .map(|(_, k)| (focus.load_cost(k), k))
+            .filter(|&(cost, _)| cost <= load_radius)
+            .collect();
         wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut sent = 0;
         for (_, key) in wanted {
@@ -708,6 +775,38 @@ mod tests {
             p(0.95),
             mean
         );
+    }
+
+    #[test]
+    fn moving_focus_prefers_land_ahead_and_frees_land_behind() {
+        let c = FRONTIER_CHUNK as f32;
+        // Driving +X at ~11 m/s (40 km/h).
+        let v = 11.0 / voxel_bricks::VOXEL_SIZE_M;
+        let here = [0.5 * c, 0.5 * c];
+        let moving = Focus::new(here, [v, 0.0]);
+        let still = Focus::new(here, [0.0, 0.0]);
+        let ahead = (6, 0);
+        let side = (0, 6);
+        let behind = (-6, 0);
+        // Standing still: a plain circle.
+        assert_eq!(still.load_cost(ahead), still.load_cost(behind));
+        // Moving: ahead < side < behind, for building and for dropping.
+        assert!(moving.load_cost(ahead) < moving.load_cost(side));
+        assert!(moving.load_cost(side) < moving.load_cost(behind));
+        assert!(moving.load_cost(ahead) < still.load_cost(ahead));
+        assert!(moving.drop_cost(behind) > still.drop_cost(behind));
+        // A chunk loaded while standing still is not dropped just because
+        // the player drives off sideways (no churn when circling a field).
+        for key in chunks_within(here, LOAD_RADIUS) {
+            let key = key.1;
+            let (dx, _) = (key.0 as f32 * c + 0.5 * c - here[0], 0.0);
+            if dx >= 0.0 {
+                assert!(moving.drop_cost(key) <= DROP_RADIUS, "{key:?}");
+            }
+        }
+        // Slow creeping stays a circle.
+        let creep = Focus::new(here, [1.0 / voxel_bricks::VOXEL_SIZE_M, 0.0]);
+        assert!(creep.dir.is_none());
     }
 
     const SEED: u64 = 0x5eed_f00d_1234_5678;
@@ -804,7 +903,7 @@ mod tests {
         inner.ready = chunks;
         let mut ticks = 0;
         while !inner.ready.is_empty() || inner.inserting.is_some() {
-            inner.insert_step(world, fields, streamer, [0.0, 0.0], limits);
+            inner.insert_step(world, fields, streamer, Focus::still([0.0, 0.0]), limits);
             ticks += 1;
             assert!(ticks < 100_000);
         }
@@ -958,7 +1057,7 @@ mod tests {
             inner.drop_radius = DROP_RADIUS;
             let mut ticks = 0;
             while !inner.loaded.is_empty() || inner.dropping.is_some() {
-                inner.drop_step(w, f, s, far, lim);
+                inner.drop_step(w, f, s, Focus::still(far), lim);
                 ticks += 1;
             }
             assert!(ticks >= 1);
