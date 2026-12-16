@@ -95,7 +95,11 @@ impl Profiler {
         };
         let gpu: f32 = self.rows(Group::Gpu).iter().map(|r| r.avg).sum();
         let cpu: f32 = self.rows(Group::Render).iter().map(|r| r.avg).sum();
-        let text = if frame_ms < 17.5 {
+        let cap = LEVELS[Gauge::FpsCap as usize].load(Ordering::Relaxed);
+        let cap_sleep = self.row(Probe::FrameCap).avg;
+        let text = if cap > 0 && cap_sleep >= frame_ms * 0.4 {
+            format!("FPS cap - Max FPS is {cap} (Video settings)")
+        } else if frame_ms < 17.5 {
             "nothing, 60 FPS or better".to_string()
         } else if gpu >= cpu && gpu >= frame_ms * 0.6 {
             let name = top(Group::Gpu).map_or("", |r| r.name);
