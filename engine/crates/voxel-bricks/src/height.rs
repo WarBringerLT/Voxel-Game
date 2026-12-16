@@ -243,6 +243,55 @@ impl HeightMap {
             .raise(column.local_bit(), y);
     }
 
+    /// Raises the 64 cube columns of brick column `(bx, bz)` at once:
+    /// `tops[bit]` (bit = lx + 8·lz), `i32::MIN` = leave alone. One map
+    /// lookup instead of one per cube column.
+    pub(crate) fn raise_brick_column(&mut self, bx: i32, bz: i32, tops: &[i32; 64]) {
+        if tops.iter().all(|&y| y == i32::MIN) {
+            return;
+        }
+        let tile = self
+            .tiles
+            .entry(TileKey::new(bx, bz))
+            .or_insert_with(HeightTile::empty);
+        for (bit, &y) in tops.iter().enumerate() {
+            if y != i32::MIN {
+                tile.raise(bit, y);
+            }
+        }
+    }
+
+    /// Stored tops of brick column `(bx, bz)` (`None` = empty cube column).
+    pub(crate) fn brick_column_tops(&self, bx: i32, bz: i32) -> Option<[Option<i32>; 64]> {
+        let tile = self.tiles.get(&TileKey::new(bx, bz))?;
+        Some(std::array::from_fn(|bit| tile.get(bit)))
+    }
+
+    /// Writes cube-column tops of brick column `(bx, bz)` in one lookup:
+    /// `(bit, max)` pairs, `None` = now empty. Drops the tile when empty.
+    pub(crate) fn set_brick_column(&mut self, bx: i32, bz: i32, updates: &[(usize, Option<i32>)]) {
+        if updates.is_empty() {
+            return;
+        }
+        let Entry::Occupied(mut slot) = self.tiles.entry(TileKey::new(bx, bz)) else {
+            // Only raises can create a tile.
+            let mut tile = HeightTile::empty();
+            for &(bit, y) in updates {
+                tile.set(bit, y);
+            }
+            if !tile.is_empty() {
+                self.tiles.insert(TileKey::new(bx, bz), tile);
+            }
+            return;
+        };
+        for &(bit, y) in updates {
+            slot.get_mut().set(bit, y);
+        }
+        if slot.get().is_empty() {
+            slot.remove();
+        }
+    }
+
     /// Raises every column in the half-open XZ rectangle to at least `y`.
     /// Used by solid [`BrickMap::fill`](crate::BrickMap::fill).
     pub(crate) fn raise_rect(&mut self, min_x: i32, max_x: i32, min_z: i32, max_z: i32, y: i32) {

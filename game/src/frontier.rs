@@ -49,14 +49,18 @@ const DROP_BIAS: f32 = 0.25;
 /// Bricks inserted per sim tick at most (the GPU upload follows at its own
 /// budget).
 const INSERT_BRICKS_PER_TICK: usize = 12_000;
-/// Sim-thread time per tick for inserting finished chunks.
-const INSERT_TIME_PER_TICK: Duration = Duration::from_micros(1_500);
+/// Sim-thread time per tick for inserting finished chunks. A chunk costs
+/// ~13 ms to insert and ~9 ms to drop (release, `chunk_costs`), and driving
+/// at 40–50 km/h cycles 9–12 chunks a second: ~4 ms of work per tick, so the
+/// base slices cover it without catch-up (records are built off this thread
+/// now, which freed the room).
+const INSERT_TIME_PER_TICK: Duration = Duration::from_micros(3_000);
 /// Sim-thread time per tick for dropping far chunks.
-const DROP_TIME_PER_TICK: Duration = Duration::from_micros(500);
+const DROP_TIME_PER_TICK: Duration = Duration::from_micros(1_500);
 /// Most the insert / drop slices stretch (×) while work piles up (finished
 /// chunks waiting, far chunks not yet dropped), so a fast drive degrades to
 /// a few more milliseconds per tick instead of land arriving ever later.
-const CATCH_UP_MAX: f32 = 2.0;
+const CATCH_UP_MAX: f32 = 1.5;
 /// Brick headroom round a column's known Y range when it is dropped
 /// (stamped residue or tool edits not yet seen by the streamer).
 const DROP_HEADROOM: (i32, i32) = (1, 2);
@@ -293,6 +297,31 @@ impl Focus {
     }
 }
 
+/// Drops `garbage` on a background thread: freeing a dropped chunk's
+/// bricks (one heap block each) took milliseconds of the sim tick.
+fn free_later<T: Send + 'static>(garbage: Vec<T>) {
+    type Garbage = Box<dyn Send>;
+    static FREE: std::sync::OnceLock<Option<std::sync::Mutex<std::sync::mpsc::Sender<Garbage>>>> =
+        std::sync::OnceLock::new();
+    if garbage.is_empty() {
+        return;
+    }
+    let tx = FREE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Garbage>();
+        std::thread::Builder::new()
+            .name("vx-frontier-free".into())
+            .spawn(move || rx.into_iter().for_each(drop))
+            .ok()
+            .map(|_| std::sync::Mutex::new(tx))
+    });
+    let garbage: Garbage = Box::new(garbage);
+    if let Some(tx) = tx
+        && let Ok(tx) = tx.lock()
+    {
+        let _ = tx.send(garbage);
+    }
+}
+
 fn chunk_distance(key: ChunkKey, here: [f32; 2]) -> f32 {
     let c = chunk_centre(key);
     (c[0] - here[0]).hypot(c[1] - here[1])
@@ -362,12 +391,8 @@ impl Inner {
                         !loaded.contains(&c.key) && focus.drop_cost(c.key) <= drop_radius
                     });
                 self.ready = keep;
-                if !stale.is_empty() {
-                    // Freeing tens of thousands of bricks costs milliseconds.
-                    let _ = std::thread::Builder::new()
-                        .name("vx-frontier-free".into())
-                        .spawn(move || drop(stale));
-                }
+                // Freeing tens of thousands of bricks costs milliseconds.
+                free_later(stale);
                 let next = self
                     .ready
                     .iter()
@@ -460,6 +485,7 @@ impl Inner {
         let deadline = limits.drop_time.map(|t| started + t);
         let mut budget = limits.drop_columns;
         let mut removed = Vec::new();
+        let mut freed = Vec::new();
         while budget > 0 && !spent(deadline) {
             if self.dropping.is_none() {
                 let drop_radius = self.drop_radius;
@@ -514,6 +540,7 @@ impl Inner {
                         lo - DROP_HEADROOM.0,
                         hi + DROP_HEADROOM.1,
                         &mut removed,
+                        &mut freed,
                     );
                     streamer.forget_column(bx, bz);
                 }
@@ -526,6 +553,7 @@ impl Inner {
         if !removed.is_empty() {
             streamer.drop_bricks(&removed);
         }
+        free_later(freed);
         self.stats.drop_time += started.elapsed();
     }
 }
@@ -694,8 +722,8 @@ impl FrontierStream {
             inner.ready.push(built);
         }
 
-        // Stretch the slices while behind: +25% per waiting chunk.
-        let stretch = |backlog: usize| (1.0 + backlog as f32 * 0.25).min(CATCH_UP_MAX);
+        // Stretch the slices while behind: +12.5% per waiting chunk.
+        let stretch = |backlog: usize| (1.0 + backlog as f32 * 0.125).min(CATCH_UP_MAX);
         let waiting = inner.ready.len() + usize::from(inner.inserting.is_some());
         let drop_radius = inner.drop_radius;
         let far = inner
@@ -1085,7 +1113,18 @@ mod tests {
     fn chunk_costs() {
         let layout = Arc::new(FrontierLayout::new(SEED, 100));
         let classifier = FieldMap::from_builtin().scan_classifier();
-        let chunks = built(&layout, &classifier);
+        let t = Instant::now();
+        let raw: Vec<_> = test_keys()
+            .into_iter()
+            .map(|k| (k, build_frontier_chunk(&layout, k.0, k.1)))
+            .collect();
+        let gen_t = t.elapsed();
+        let t = Instant::now();
+        let chunks: Vec<BuiltChunk> = raw
+            .into_iter()
+            .map(|(k, c)| prepare_chunk(k, c, Some(&classifier)))
+            .collect();
+        let prep_t = t.elapsed();
         let mut world = BrickMap::with_solid(voxel_walkable_map::walkable_solid_table());
         world.reserve(200_000);
         let mut fields = FieldMap::from_builtin();
@@ -1107,10 +1146,15 @@ mod tests {
         let t = Instant::now();
         for k in test_keys() {
             for (bx, bz) in chunk_columns(k) {
-                world.remove_column_bricks(bx, bz, -1, 8, &mut removed);
+                world.remove_column_bricks(bx, bz, -1, 8, &mut removed, &mut Vec::new());
             }
         }
         let n = test_keys().len() as u32;
+        println!(
+            "worker: generate {:?}/chunk, prepare {:?}/chunk",
+            gen_t / n,
+            prep_t / n
+        );
         println!(
             "{bricks} bricks: insert {:?}/chunk, settle {:?}/chunk, remove {:?}/chunk ({} bricks)",
             ins / n,
@@ -1180,7 +1224,12 @@ mod tests {
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
         let mut feet = start;
         let wall = Instant::now();
-        for _ in 0..ticks {
+        // Shortest stretch of loaded land seen ahead of the driver (m).
+        let mut ahead_min = f32::MAX;
+        let mut ahead_sum = 0.0f32;
+        let mut ahead_n = 0u32;
+        let reach = frontier.lock().load_radius;
+        for tick in 0..ticks {
             feet[0] += v * dt;
             let lead = speed_m * 1.5 / voxel_bricks::VOXEL_SIZE_M;
             let focus = [feet[0] + lead, feet[1], feet[2]];
@@ -1215,6 +1264,27 @@ mod tests {
             take.push(ms(t2 - t1));
             fr.push(ms(t3 - t2));
             filt.push(ms(t4 - t3));
+            if tick > 600 && tick % 30 == 0 {
+                let inner = frontier.lock();
+                let c = FRONTIER_CHUNK as f32;
+                let mut d = 0.0;
+                while d < reach {
+                    let key = (
+                        ((feet[0] + d) / c).floor() as i32,
+                        (feet[2] / c).floor() as i32,
+                    );
+                    if !inner.loaded.contains(&key)
+                        && !frontier_chunk_rects(key.0, key.1).is_empty()
+                    {
+                        break;
+                    }
+                    d += 64.0;
+                }
+                let m = d * voxel_bricks::VOXEL_SIZE_M;
+                ahead_min = ahead_min.min(m);
+                ahead_sum += m;
+                ahead_n += 1;
+            }
             // Tick like the game: never wait on the workers, but keep ~60 Hz.
             let elapsed = t4 - t0;
             if elapsed < Duration::from_secs_f32(dt) {
@@ -1222,6 +1292,11 @@ mod tests {
             }
         }
         let inner = frontier.lock();
+        println!(
+            "land loaded ahead: min {ahead_min:.0} m, mean {:.0} m (reach {:.0} m)",
+            ahead_sum / ahead_n.max(1) as f32,
+            reach * voxel_bricks::VOXEL_SIZE_M
+        );
         println!(
             "window updates delivered: {delivered} ({:.0}/s)",
             delivered as f64 / wall.elapsed().as_secs_f64()
