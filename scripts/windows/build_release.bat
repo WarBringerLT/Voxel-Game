@@ -57,3 +57,4 @@ echo Unattended smoke (no mouse grab):
 echo   "%GAME_EXE%" --require-nvidia --seconds 3 --demo-input --capture out.ppm --stats stats.txt
 popd
 exit /b 0
+pause

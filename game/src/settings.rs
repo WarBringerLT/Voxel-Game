@@ -1027,7 +1027,7 @@ pub fn settings_path() -> PathBuf {
     config_dir().join("settings.json")
 }
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         return PathBuf::from(appdata).join("Voxel-Game");
     }

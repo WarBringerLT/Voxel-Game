@@ -347,6 +347,7 @@ pub enum Icon {
     Warning,
     Info,
     Map,
+    Scroll,
 }
 
 /// Draws `which` inside a `size` square centred on `c`.
@@ -517,6 +518,15 @@ pub fn icon(ui: &mut UiDraw, which: Icon, c: [f32; 2], size: f32) {
             tri(ui, [4.0, -7.0], [11.0, -10.0], [11.0, 8.0], tan);
             tri(ui, [4.0, -7.0], [11.0, 8.0], [4.0, 11.0], tan);
             disc(ui, 1.0, -2.0, 3.0, red);
+        }
+        Icon::Scroll => {
+            // Parchment sheet between two rolled rods.
+            block(ui, -7.0, -8.0, 14.0, 17.0, 1.0, tan);
+            block(ui, -9.0, -11.0, 18.0, 4.0, 2.0, DARK);
+            block(ui, -9.0, 8.0, 18.0, 4.0, 2.0, DARK);
+            stroke(ui, [-4.0, -3.0], [4.0, -3.0], 1.6, DARK);
+            stroke(ui, [-4.0, 1.0], [4.0, 1.0], 1.6, DARK);
+            stroke(ui, [-4.0, 5.0], [2.0, 5.0], 1.6, DARK);
         }
     }
 }

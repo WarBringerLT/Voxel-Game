@@ -25,9 +25,20 @@ Same process: wgpu/NVIDIA init, threads, settings, profile username load → Mai
 | **Load Save** | Slot browser |
 | **Multiplayer** | Username gate → Host / Join ([../multiplayer/UX.md](../multiplayer/UX.md)) |
 | **Settings** | [SETTINGS.md](SETTINGS.md) |
+| **Changelog** | Update list panel — [INGAME_CHANGELOG.md](INGAME_CHANGELOG.md) |
 | **Quit** | Exit |
 
-Continue vs Load: unchanged. Missing stock map → error.
+Continue vs Load: unchanged. Missing stock map → error. The bottom-right corner
+shows `Game Version: ALPHA V1.0.<build>`.
+
+## Changelog panel
+
+Opens from the **Changelog** entry, and **auto-opens once per update** (when the
+`version.txt` acknowledgement file is missing or older than the build). Rows are
+collapsible; the latest release starts expanded. Close with **X**, **Okay** or
+**Esc** — closing acknowledges the update (writes the build to `version.txt`).
+Full contract + the agent workflow that compiles the data:
+[INGAME_CHANGELOG.md](INGAME_CHANGELOG.md).
 
 ## In-game map
 

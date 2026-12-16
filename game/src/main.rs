@@ -8,6 +8,8 @@
 //! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
 //! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
+mod changelog;
+mod changelog_ui;
 mod character;
 mod character_select;
 mod clock;
@@ -39,6 +41,7 @@ mod theme;
 mod tractor_shots;
 mod ui_draw;
 mod ui_fx;
+mod version;
 mod walls;
 mod weather;
 mod world_seed;
@@ -136,7 +139,7 @@ Options:
   --snow-depth <CM>    Snow lying on the ground, 0-60 cm
   --wetness <X>        Ground wetness, 0-1
                        Weather overrides are never saved (nor is the clock).
-  --ui-screen <NAME>   Force menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu for captures
+  --ui-screen <NAME>   Force menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu for captures
   --dev-menu           Open the F8 developer menu as soon as play starts.
                        Implies --walkable
   --dev-tab <TAB>      Developer menu tab for --dev-menu / --ui-screen dev-menu:
@@ -209,6 +212,7 @@ enum UiScreen {
     SettingsAudio,
     SettingsControls,
     SettingsRebind,
+    Changelog,
     Pause,
     ShopSeeds,
     ShopTractors,
@@ -417,7 +421,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             }
             "--ui-screen" => {
                 let value = args.next().ok_or(
-                    "--ui-screen needs menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|pause",
+                    "--ui-screen needs menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause",
                 )?;
                 cli.ui_screen = match value.as_str() {
                     "menu" => UiScreen::Default,
@@ -427,6 +431,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "settings-audio" => UiScreen::SettingsAudio,
                     "settings-controls" => UiScreen::SettingsControls,
                     "settings-rebind" => UiScreen::SettingsRebind,
+                    "changelog" => UiScreen::Changelog,
                     "pause" => UiScreen::Pause,
                     "shop-seeds" => UiScreen::ShopSeeds,
                     "shop-tractors" => UiScreen::ShopTractors,
@@ -434,7 +439,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "dev-menu" => UiScreen::DevMenu,
                     other => {
                         return Err(format!(
-                            "--ui-screen expected menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
+                            "--ui-screen expected menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
                         ));
                     }
                 };
@@ -653,6 +658,7 @@ fn run(cli: Cli) -> ExitCode {
         UiScreen::SettingsAudio => crate::menu::MenuShot::SettingsAudio,
         UiScreen::SettingsControls => crate::menu::MenuShot::SettingsControls,
         UiScreen::SettingsRebind => crate::menu::MenuShot::SettingsRebind,
+        UiScreen::Changelog => crate::menu::MenuShot::Changelog,
         _ => crate::menu::MenuShot::Main,
     };
     let pause_shot = cli.ui_screen == UiScreen::Pause;
