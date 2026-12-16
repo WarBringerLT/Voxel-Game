@@ -415,6 +415,9 @@ pub struct VehicleState {
     pub engine_on: bool,
     pub rpm: f32,
     pub fuel_l: f32,
+    /// Game-scale litres burned per hour at the present load; 0 when the
+    /// engine is off. Feeds the HUD fuel-efficiency readout.
+    pub fuel_lph: f32,
     pub gear: Gear,
     /// Set for one tick when the body hit something.
     pub bumped: bool,
@@ -455,6 +458,7 @@ impl VehicleState {
             engine_on: false,
             rpm: 0.0,
             fuel_l: spec.fuel_capacity_l * 0.75,
+            fuel_lph: 0.0,
             gear: Gear::Neutral,
             bumped: false,
             odometer_m: 0.0,
@@ -550,6 +554,17 @@ impl VehicleState {
     /// Fuel left as 0..1.
     pub fn fuel_fraction(&self, spec: &DriveSpec) -> f32 {
         (self.fuel_l / spec.fuel_capacity_l).clamp(0.0, 1.0)
+    }
+
+    /// Kilometres per litre at the present speed and load; 0 when the
+    /// engine is off or the vehicle is standing.
+    pub fn km_per_litre(&self) -> f32 {
+        let kmh = self.speed.abs() * 3.6;
+        if !self.engine_on || kmh < 1.0 || self.fuel_lph <= 0.0 {
+            0.0
+        } else {
+            kmh / self.fuel_lph
+        }
     }
 
     /// Advances one fixed tick with nothing hitched.
@@ -791,12 +806,15 @@ impl VehicleState {
             let target = spec.idle_rpm + (spec.max_rpm - spec.idle_rpm) * load.min(1.0);
             self.rpm += (target - self.rpm) * (dt * 4.0).min(1.0);
             let lph = spec.fuel_idle_lph + (spec.fuel_full_lph - spec.fuel_idle_lph) * load;
-            self.fuel_l = (self.fuel_l - lph * FUEL_GAME_SCALE * dt / 3600.0).max(0.0);
+            self.fuel_lph = lph * FUEL_GAME_SCALE;
+            self.fuel_l = (self.fuel_l - self.fuel_lph * dt / 3600.0).max(0.0);
             if self.fuel_l <= 0.0 {
                 // Out of fuel: the engine dies.
                 self.engine_on = false;
+                self.fuel_lph = 0.0;
             }
         } else {
+            self.fuel_lph = 0.0;
             self.rpm += (0.0 - self.rpm) * (dt * 3.0).min(1.0);
         }
     }

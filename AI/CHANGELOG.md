@@ -802,6 +802,9 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Implements: `settle` follows the hitch up/down hills, lifts out of buried ground, holds over unbuilt land; body samples tilt with pitch/roll.
 - New terrain tests in `sim.rs` (written, not run per owner).
 
+## 2026-12-16 — Tractor HUD fuel km/L
+
+- Branch `fix/tractor-hud-fuel-kml`: the vehicle status box Fuel row now appends the live fuel efficiency, e.g. `123 / 200 L  (12.3 km/L)`. `VehicleState` stores the game-scale litres/hour the sim burns (RPM/load-based, 0 when the engine is off) and `km_per_litre()` converts it at the current speed; shows 0.0 when standing, matching the harvester's L/km readout. No save/MP impact.
 ## 2026-12-16 — Vehicle impacts: banks at speed, no world-edge damage
 
 - Collision samples are classified (`classify_sample` → Free / Terrain / Obstacle / Edge). The air case is still one lookup; the bank, slope and edge tests run only for samples already in solid cubes.
