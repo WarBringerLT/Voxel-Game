@@ -801,3 +801,7 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Low-gear climb traction: under throttle the drive cancels slope pull up to ~32° (less with heavy trains) at a lower top speed.
 - Implements: `settle` follows the hitch up/down hills, lifts out of buried ground, holds over unbuilt land; body samples tilt with pitch/roll.
 - New terrain tests in `sim.rs` (written, not run per owner).
+
+## 2026-12-16 — Tractor HUD fuel km/L
+
+- Branch `fix/tractor-hud-fuel-kml`: the vehicle status box Fuel row now appends the live fuel efficiency, e.g. `123 / 200 L  (12.3 km/L)`. `VehicleState` stores the game-scale litres/hour the sim burns (RPM/load-based, 0 when the engine is off) and `km_per_litre()` converts it at the current speed; shows 0.0 when standing, matching the harvester's L/km readout. No save/MP impact.
