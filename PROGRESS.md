@@ -1,28 +1,25 @@
 # PROGRESS
 
 ## Goal
-Windows Raw Input/HID fallback backend so PS5 DualShock/DualSense pads work over Bluetooth (gilrs sees them as "completely not recognized"). Branch `feat/rawinput-bt-fallback` off origin/main @ 6e14ba3. Always-on worker thread; consulted only when gilrs reports no connected pad. Diagnostics: device arrival/removal VID/PID + unknown-report logging. Owner verifies BT fix on real hardware.
+Restore the fuel-efficiency suffix on the tractor HUD ("Fuel … L (X km/L)"), lost when the per-vehicle status HUD landed. RPM/load-based like the harvester's L/km readout.
 
 ## Decisions
-- No new deps: existing `windows` 0.62 crate; features added: Win32_UI_Input, Win32_UI_WindowsAndMessaging, Win32_Graphics_Gdi.
-- Report layouts VERIFIED (gimx/psdevwiki/dsremap): DualSense USB report 0x01 len 64 (sticks [1-4], hat+face [8], shoulders [9], L2[5]/R2[6]); DualSense-BT + DS4 len 10 (sticks [1-4], hat+face [5], shoulders [6], L2[8]/R2[9]). Disambiguated by length (64=USB, 10=BT/DS4); VID/PID only for diagnostics.
-- Sign convention matches gilrs WGI (verified gilrs-core source + gimx "0=up"): walk_forward=(128-rawLY)/128, look_y=(128-rawRY)/128, look_x=(rawRX-128)/128, steer=(rawLX-128)/128, triggers raw/255.
-- Worker thread `vx-rawinput`, message-only window (HWND_MESSAGE), RIDEV_INPUTSINK|RIDEV_DEVNOTIFY, usage page 0x01 usage 0x05+0x04. PeekMessageW polling loop (4ms sleep) so Drop's join() never hangs on idle.
-- Mirrors directinput_backend worker pattern (Arc<Mutex> snapshot, AtomicBool stop, Drop join). Parser accepts only Sony layouts → never conflicts with gilrs-recognized pads.
-- Unrelated fix in voxel-upload: rustc 1.100 deprecated `fetch_update`→`try_update`, but try_update > MSRV 1.87 → kept old name + `#[allow(deprecated)]`.
+- Mirror the harvester pattern: store game-scale `fuel_lph` on `VehicleState` (0 when engine off), expose `km_per_litre()` = kmh / fuel_lph, 0 when engine off or < 1 km/h.
+- Tractor line format `"{:.0} / {:.0} L  ({:.1} km/L)"` in `machinery.rs::status_stack`.
+- No MP/save impact: all `VehicleState` literals use `..clone()` except `parked`; net snapshots use separate `VehicleHud`.
 
 ## Key code
-- `engine/crates/voxel-input/src/rawinput_backend.rs` (new): RawInputPad, RawInputBackend, worker, rawinput_wnd_proc, read_raw_input, parse_report/parse_face_dpad/parse_shoulders, log_device_change, encode_wide.
-- `engine/crates/voxel-input/src/lib.rs`: InputManager.rawinput field; primary() falls back to rawinput.snapshot() when no connected gilrs pad.
-- `engine/crates/voxel-input/Cargo.toml`: windows features.
+- `engine/crates/voxel-vehicle/src/sim.rs`: `VehicleState.fuel_lph` field; set in `step_towing` engine+fuel block; `VehicleState::km_per_litre()`.
+- `game/src/machinery.rs`: `status_stack` Fuel row now has the km/L suffix.
+- Reference: harvester `litres_per_km()` in `engine/crates/voxel-vehicle/src/harvester/mod.rs`.
 
 ## Done
-- Backend written + compiled; all API facts verified against vendored windows-0.62.2 source.
-- Full pre-push gate GREEN: fmt --check, clippy --workspace -D warnings, cargo test --workspace, python tools/voxelize (46 ok), python server (45 ok, 1 skipped).
+- Edits in place; `cargo fmt --check` + `cargo clippy -D warnings` clean.
+- `cargo test -p voxel-vehicle --lib`: 47/49 pass. The 2 failures (`drives_off_a_ledge_falls_and_lands`, `drives_up_a_hill_instead_of_hitting_it`) reproduce on the clean tree (git stash) → pre-existing, unrelated to fuel change.
 
 ## Failed
-- windows 0.62: `Error::from_win32()` gone (windows-result 0.4.1) → use `Error::from_hresult(HRESULT(GetLastError().0 as i32))`. GetRawInputDeviceInfoW cbSize param is `*mut u32`. GCN_ARRIVAL/GCN_REMOVE not exported → re-enumerate on WM_INPUT_DEVICE_CHANGE.
+- History check: tractor HUD never had a km/L suffix (added bare in 690b302); only the harvester got one in 71db192.
+- Pre-existing test failures above (terrain physics, branch 919a8b4) — not fixed here, out of scope.
 
 ## Next
-- PR #127 opened (https://github.com/WarBringerLT/Voxel-Game/pull/127). Owner tests BT pad on real hardware.
-- Deferred after: controller menu navigation (menu.rs, settings_ui.rs, pause.rs, shop.rs, character_select.rs).
+- Await full `cargo test --workspace`; then commit the fuel HUD fix.
