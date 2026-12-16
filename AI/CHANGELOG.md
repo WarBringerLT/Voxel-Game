@@ -757,3 +757,9 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Render-thread FPS cap (`engine/src/app/render_thread.rs`) now waits with `FramePacer`: sleeps to an adaptive slack before the deadline, then yield-spins. A coarse OS sleep (15.6 ms Windows tick) can no longer turn a 60 cap into ~30 FPS.
 - F3: new `Gauge::FpsCap`; the bottleneck line names the cap ("FPS cap - Max FPS is N") when the cap sleep dominates the frame.
+
+## 2026-12-16 — Sim tick: crop growth no longer rescans the world
+
+- Streaming field tiles in (`seed_stock_growth_in`, `apply_pending_in`) set `growth.force`, so nearly every tick while driving `update_growth` re-checked every sowing's tiles (F3: "Crop growth" ~110 ms/tick, sim at ~8 ticks/s → tractor crawled). New tiles now go to `growth.fresh` and are checked alone; a sowing gets a full pass only when its own stage changed.
+- Window batch per tick is sized to a 3 ms slice from the measured cost per brick (`STREAM_BATCH_BUDGET` in `session.rs`, still ≤ `STREAM_BRICKS_PER_TICK`).
+- F3: frontier chunk work has its own row ("Open world: load/drop chunks"); "World edits -> GPU queue" now times `enqueue_dirty` only.
