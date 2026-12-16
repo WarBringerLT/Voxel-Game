@@ -31,6 +31,9 @@ pub(crate) struct PostFrame<'a> {
     pub size: (u32, u32),
     pub fx: &'a VisualFx,
     pub render_scale: f32,
+    /// `scene` is the TAAU history: output size, display-space colour,
+    /// already anti-aliased (no FXAA; a light sharpen).
+    pub taau: bool,
     pub sun_uv: [f32; 2],
     pub sun_strength: f32,
     pub sun_color: Vec3,
@@ -45,7 +48,12 @@ fn uniforms(frame: &PostFrame<'_>) -> PostUniforms {
         VisualFx::OFF
     };
     // An upscaled picture gets some sharpening even with effects off.
-    let upscale = ((1.0 - frame.render_scale) * 1.6).clamp(0.0, 0.6);
+    let upscale = if frame.taau {
+        // The resolve is a touch soft; less so than a bilinear upscale.
+        ((1.0 - frame.render_scale) * 1.0).clamp(0.15, 0.5)
+    } else {
+        ((1.0 - frame.render_scale) * 1.6).clamp(0.0, 0.6)
+    };
     let strength = fx.ray_strength.clamp(0.0, 1.0) * frame.sun_strength;
     // The key light's hue, lifted so the shafts stay warm and bright.
     let peak = frame.sun_color.max_element().max(0.001);
@@ -55,7 +63,7 @@ fn uniforms(frame: &PostFrame<'_>) -> PostUniforms {
             1.0 / frame.size.0.max(1) as f32,
             1.0 / frame.size.1.max(1) as f32,
             fx.sharpness.clamp(0.0, 1.0).max(upscale),
-            if fx.fxaa { 1.0 } else { 0.0 },
+            if fx.fxaa && !frame.taau { 1.0 } else { 0.0 },
         ],
         grade: [
             fx.warmth.clamp(0.0, 1.0),
@@ -69,7 +77,12 @@ fn uniforms(frame: &PostFrame<'_>) -> PostUniforms {
             fx.ray_samples.min(64) as f32,
             if frame.encode_srgb { 0.0 } else { 1.0 },
         ],
-        sun: [frame.sun_uv[0], frame.sun_uv[1], frame.aspect, 0.0],
+        sun: [
+            frame.sun_uv[0],
+            frame.sun_uv[1],
+            frame.aspect,
+            if frame.taau { 1.0 } else { 0.0 },
+        ],
         ray_color: [tint.x, tint.y, tint.z, 0.0],
     }
 }

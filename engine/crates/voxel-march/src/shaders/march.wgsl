@@ -2437,6 +2437,25 @@ fn fs_main(in: VertexOut) -> FragOut {
     return out;
 }
 
+struct FragOutTaa {
+    @location(0) color: vec4<f32>,
+    /// The march's own colour: passes drawn into the scene afterwards
+    /// (vehicles, particles) differ from it, which the TAA resolve reads as
+    /// "no history here".
+    @location(1) own: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+/// `fs_main` for temporal upscaling (rays jittered by `frame.jitter`).
+@fragment
+fn fs_main_taa(in: VertexOut) -> FragOutTaa {
+    var out: FragOutTaa;
+    out.color = march_color(in);
+    out.own = out.color;
+    out.depth = march_depth;
+    return out;
+}
+
 var<private> march_depth: f32 = 0.0;
 
 fn march_color(in: VertexOut) -> vec4<f32> {

@@ -251,6 +251,12 @@ pub struct MarchHudCounters {
 /// Primary ray marcher + upload + skips (E07) + LOD (E08) + cascades (E10).
 pub struct MarchRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// The march with jittered rays and its own-colour target (TAAU).
+    taa_pipeline: Option<wgpu::RenderPipeline>,
+    march_shader: wgpu::ShaderModule,
+    march_layout: wgpu::PipelineLayout,
+    taa: crate::taa::TaaPass,
+    taa_enabled: bool,
     bind_group: wgpu::BindGroup,
     bind_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
@@ -451,44 +457,17 @@ impl MarchRenderer {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("voxel_march_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface.format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Writes the hit depth so vehicles / props drawn after the
-            // march are hidden behind voxel geometry.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: MARCH_DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = march_pipeline(device, &shader, &pipeline_layout, surface.format, false);
 
         let precip = crate::precip::PrecipPass::new(device, surface.format, &column_buf);
 
         Self {
             pipeline,
+            taa_pipeline: None,
+            march_shader: shader,
+            march_layout: pipeline_layout,
+            taa: crate::taa::TaaPass::new(device),
+            taa_enabled: false,
             bind_group,
             bind_layout,
             uniforms,
@@ -579,7 +558,7 @@ impl MarchRenderer {
     }
 
     fn offscreen(&self) -> bool {
-        self.fx.post || (self.render_scale - 1.0).abs() > 0.001
+        self.taa_enabled || self.fx.post || (self.render_scale - 1.0).abs() > 0.001
     }
 
     /// Traces at `scale` × the target resolution. Below 1 is faster; above 1
@@ -638,12 +617,20 @@ impl MarchRenderer {
         let (Some(scene), Some(depth)) = (&self.scene, self.depth_view()) else {
             return;
         };
+        let mut source = (&scene.view, scene.size, false);
+        if self.taa_enabled {
+            self.taa.resolve(target, &scene.view, depth);
+            if let Some(view) = self.taa.output_view() {
+                source = (view, (target.width, target.height), true);
+            }
+        }
         self.post.draw(
             target,
             crate::post::PostFrame {
-                scene: &scene.view,
+                scene: source.0,
                 depth,
-                size: scene.size,
+                size: source.1,
+                taau: source.2,
                 fx: &self.fx,
                 render_scale: self.render_scale,
                 sun_uv: self.frame_sun.0,
@@ -757,9 +744,22 @@ impl MarchRenderer {
 
     /// Temporal upscaling (jittered render at `render_scale`, history
     /// reprojection to output size). Off = the spatial upscale + FXAA path.
-    /// (Interface stub: implemented by the TAAU work.)
+    ///
+    /// On, the march's primary rays follow a Halton (2, 3) sub-pixel
+    /// pattern and [`Self::present`] resolves them into an output-size
+    /// history before the post pass (no FXAA; sharpen kept). Passes drawn
+    /// into [`Self::scene_view`] after the march (vehicles, characters,
+    /// particles, rain) take no history, so they never smear. Lets a render
+    /// scale of ~0.6–0.7 look close to native.
     pub fn set_temporal_upscale(&mut self, enabled: bool) {
-        let _ = enabled;
+        if enabled != self.taa_enabled {
+            self.taa_enabled = enabled;
+            self.taa.reset();
+        }
+    }
+
+    pub fn temporal_upscale(&self) -> bool {
+        self.taa_enabled
     }
 
     /// Beam pre-pass (default on): primary rays start where their screen
@@ -1165,6 +1165,38 @@ impl MarchRenderer {
         } else {
             self.scene = None;
         }
+        let taa = self.taa_enabled;
+        let mut jitter = [0.0f32; 4];
+        if taa {
+            if self.taa_pipeline.is_none() {
+                self.taa_pipeline = Some(march_pipeline(
+                    target.device,
+                    &self.march_shader,
+                    &self.march_layout,
+                    self.format,
+                    true,
+                ));
+            }
+            let j = self.taa.next_jitter(self.render_scale);
+            // Render pixels (y down) → NDC (y up).
+            jitter[0] = 2.0 * j[0] / size.0 as f32;
+            jitter[1] = -2.0 * j[1] / size.1 as f32;
+            self.taa.begin_frame(
+                target.device,
+                target.queue,
+                self.format,
+                crate::taa::TaaFrame {
+                    camera,
+                    key: crate::taa::TaaKey {
+                        output: (target.width, target.height),
+                        render: size,
+                        fov_y: self.fov_y,
+                        aspect: aspect.max(0.01),
+                    },
+                    jitter: j,
+                },
+            );
+        }
         let forward = camera.forward();
         let right = camera.right();
         let up = camera.up();
@@ -1278,7 +1310,7 @@ impl MarchRenderer {
                 size.1 as f32,
                 self.max_trace + 32.0,
             ],
-            jitter: [0.0; 4],
+            jitter,
         };
         target
             .queue
@@ -1289,24 +1321,34 @@ impl MarchRenderer {
             self.beam.dispatch(target.encoder);
         }
 
+        let attachment = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.45,
+                        g: 0.62,
+                        b: 0.92,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let main = self.scene.as_ref().map_or(target.view, |s| &s.view);
+        let own = self.taa.copy_view().filter(|_| taa);
+        let attachments = [attachment(main), own.and_then(attachment)];
+        let pipeline = match (&self.taa_pipeline, own) {
+            (Some(p), Some(_)) => p,
+            _ => &self.pipeline,
+        };
         let mut pass = target
             .encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("voxel_march"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: self.scene.as_ref().map_or(target.view, |s| &s.view),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.45,
-                            g: 0.62,
-                            b: 0.92,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &attachments[..if own.is_some() { 2 } else { 1 }],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth.as_ref().expect("depth ensured").1,
                     depth_ops: Some(wgpu::Operations {
@@ -1317,7 +1359,7 @@ impl MarchRenderer {
                 }),
                 ..Default::default()
             });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_bind_group(1, self.beam.read_group(), &[]);
         pass.draw(0..3, 0..1);
@@ -1679,6 +1721,56 @@ fn interpolated_camera<S: MarchView>(sim: &SimView<S>) -> CameraSnapshot {
     let a = sim.previous.march_camera();
     let b = sim.current.march_camera();
     a.lerp(b, sim.alpha)
+}
+
+/// The march pipeline; `taa` adds the march's own colour as a second target
+/// (`fs_main_taa`, see [`crate::taa`]).
+fn march_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    taa: bool,
+) -> wgpu::RenderPipeline {
+    let target = Some(wgpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+    let targets = [target.clone(), target];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if taa {
+            "voxel_march_taa_pipeline"
+        } else {
+            "voxel_march_pipeline"
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(if taa { "fs_main_taa" } else { "fs_main" }),
+            targets: if taa { &targets } else { &targets[..1] },
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        // Writes the hit depth so vehicles / props drawn after the
+        // march are hidden behind voxel geometry.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: MARCH_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

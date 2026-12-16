@@ -34,6 +34,7 @@ mod renderer;
 mod shadow;
 mod skip;
 mod staging;
+mod taa;
 mod upload;
 mod work;
 
