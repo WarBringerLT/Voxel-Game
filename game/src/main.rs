@@ -117,6 +117,8 @@ Options:
   --lod-distance <X>   LOD ring scale (0.5–2.0)
   --render-scale <X>   Trace at X × window resolution (0.5–1.0)
   --no-overlay         Hide the F3 perf panel
+  --world-cache <GB|auto>  RAM for generated open-world land: auto (25% of
+                       RAM, 1–16 GB) or 1 | 2 | 4 | 8 | 16
   --camera <dx,dy,dz,yaw,pitch>
                        Free camera: meters from the spawn feet (+X east, +Y
                        up, +Z north), yaw/pitch in degrees (yaw 0 north, 90
@@ -347,6 +349,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 )?);
             }
             "--no-overlay" => cli.overrides.show_overlay = Some(false),
+            "--world-cache" => {
+                let v = args
+                    .next()
+                    .ok_or("--world-cache needs auto or a size in GB")?;
+                cli.overrides.world_cache_gb = Some(crate::settings::parse_world_cache(&v)?);
+            }
             "--camera" => {
                 let v = args.next().ok_or("--camera needs dx,dy,dz,yaw,pitch")?;
                 let cam = crate::lod_shots::CameraArg::parse(&v)?;

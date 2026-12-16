@@ -674,15 +674,21 @@ pub fn draw_settings_board(
         );
     }
     match snap.category {
-        SettingsCategory::Video => draw_value_rows(
-            ui,
-            (width, height),
-            snap,
-            video_labels(&snap.settings),
-            y + 130.0,
-            crate::settings_ui::row_height(SettingsCategory::Video),
-            0.0,
-        ),
+        SettingsCategory::Video => {
+            draw_value_rows(
+                ui,
+                (width, height),
+                snap,
+                video_labels(&snap.settings),
+                y + 130.0,
+                crate::settings_ui::row_height(SettingsCategory::Video),
+                snap.scroll,
+            );
+            let row = snap.hover.unwrap_or(snap.settings_row);
+            if let Some(hint) = crate::settings_ui::video_hint(row) {
+                draw_row_hint(ui, (x, y, w, h), hint, from_pause);
+            }
+        }
         SettingsCategory::Effects => draw_value_rows(
             ui,
             (width, height),
@@ -968,6 +974,22 @@ pub fn draw_settings_board(
         theme::MUTED,
     );
     draw_bind_chrome(ui, width, height, snap);
+}
+
+/// One line of help for the selected row, bottom left of the board (left
+/// of the Esc hint), with a small gold marker.
+fn draw_row_hint(ui: &mut UiDraw, board: (f32, f32, f32, f32), hint: &str, from_pause: bool) {
+    let (x, y, w, h) = board;
+    let esc = if from_pause {
+        "Esc returns to pause"
+    } else {
+        "Esc returns to the main menu"
+    };
+    let room = w - 72.0 - ui.text_width(false, 14.0, esc) - 40.0;
+    let line = theme::fit(ui, false, 14.0, hint, room);
+    let cy = y + h - 24.0;
+    ui.rounded_rect(x + 32.0, cy - 7.0, 3.0, 14.0, 1.5, theme::GOLD);
+    theme::text_left(ui, false, 14.0, x + 42.0, cy, &line, theme::INK);
 }
 
 fn draw_tab(ui: &mut UiDraw, x: f32, y: f32, label: &str, on: bool, pressed: bool) {
@@ -1274,6 +1296,7 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
             "Render Scale".into(),
             format!("{:.0}%", settings.render_scale * 100.0),
         ),
+        ("World cache (RAM)".into(), settings.world_cache_label()),
         ("Compass".into(), on_off(settings.show_compass)),
         ("Back".into(), String::new()),
     ]
@@ -1400,6 +1423,18 @@ mod tests {
     use voxel_engine::app::{AppHandle, StepContext};
     use voxel_engine::input::InputState;
     use voxel_engine::threads::Workers;
+
+    #[test]
+    fn video_rows_match_the_settings_rows() {
+        use crate::settings_ui as ui;
+        let labels = video_labels(&GameSettings::default());
+        assert_eq!(labels.len(), ui::row_count(SettingsCategory::Video));
+        assert_eq!(labels[ui::VIDEO_RENDER_SCALE].0, "Render Scale");
+        assert_eq!(labels[ui::VIDEO_WORLD_CACHE].0, "World cache (RAM)");
+        assert_eq!(labels[ui::VIDEO_COMPASS].0, "Compass");
+        assert_eq!(labels.last().unwrap().0, "Back");
+        assert!(ui::video_hint(ui::VIDEO_WORLD_CACHE).is_some());
+    }
 
     #[test]
     fn entry_labels_are_english_menu_contract() {

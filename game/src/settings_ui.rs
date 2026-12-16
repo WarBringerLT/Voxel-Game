@@ -24,6 +24,30 @@ pub const PAD_ACTIONS: [(&str, PadButton); 12] = [
     ("Menu right", PadButton::DPadRight),
 ];
 
+/// Video tab rows past the shadow block (menu order; see
+/// `menu::video_labels`).
+pub const VIDEO_RENDER_SCALE: usize = 11;
+pub const VIDEO_WORLD_CACHE: usize = 12;
+pub const VIDEO_COMPASS: usize = 13;
+
+/// One line of help under the Video rows for the selected row.
+pub fn video_hint(row: usize) -> Option<&'static str> {
+    match row {
+        VIDEO_WORLD_CACHE => Some(
+            "RAM kept for land already generated: driving back or circling fields never rebuilds it. Applies live.",
+        ),
+        _ => None,
+    }
+}
+
+/// Tabs whose rows scroll inside the board.
+fn scrollable(category: SettingsCategory) -> bool {
+    matches!(
+        category,
+        SettingsCategory::Video | SettingsCategory::Controller | SettingsCategory::SteeringWheel
+    )
+}
+
 /// Outcome of one settings tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsUiOutcome {
@@ -336,12 +360,7 @@ impl SettingsUi {
 
         let scroll = step.input.scroll_delta().1;
         if scroll != 0.0
-            && matches!(
-                self.category,
-                SettingsCategory::Controls
-                    | SettingsCategory::Controller
-                    | SettingsCategory::SteeringWheel
-            )
+            && (self.category == SettingsCategory::Controls || scrollable(self.category))
         {
             self.scroll = (self.scroll - scroll * 18.0).max(0.0);
             self.clamp_scroll(surface);
@@ -496,10 +515,7 @@ impl SettingsUi {
     }
 
     fn clamp_scroll(&mut self, surface: (u32, u32)) {
-        let max = if matches!(
-            self.category,
-            SettingsCategory::Controller | SettingsCategory::SteeringWheel
-        ) {
+        let max = if scrollable(self.category) {
             let (_, by, _, bh) = settings_box(surface);
             (row_top(self.category, by)
                 + row_height(self.category) * row_count(self.category) as f32
@@ -514,10 +530,7 @@ impl SettingsUi {
     }
 
     fn ensure_row_visible(&mut self, surface: (u32, u32)) {
-        if matches!(
-            self.category,
-            SettingsCategory::Controller | SettingsCategory::SteeringWheel
-        ) {
+        if scrollable(self.category) {
             let (_, by, _, bh) = settings_box(surface);
             let top = row_top(self.category, by);
             let y = top + self.row as f32 * row_height(self.category) - self.scroll;
@@ -569,7 +582,7 @@ pub fn next_category(category: SettingsCategory) -> SettingsCategory {
 
 pub fn row_count(category: SettingsCategory) -> usize {
     match category {
-        SettingsCategory::Video => 14,
+        SettingsCategory::Video => VIDEO_COMPASS + 2,
         // Twelve effect knobs, Reset, Back.
         SettingsCategory::Effects => 14,
         // Brick boxes, field proxy, far LOD distance, debug tint, Back.
@@ -640,7 +653,7 @@ fn row_top(category: SettingsCategory, by: f32) -> f32 {
 pub fn row_height(category: SettingsCategory) -> f32 {
     match category {
         SettingsCategory::Controls => 26.0,
-        // Fourteen video rows need a tighter pitch so Back stays on the board.
+        // The tighter pitch keeps most video rows on the board (they scroll).
         SettingsCategory::Video => 28.0,
         SettingsCategory::Effects => 27.0,
         SettingsCategory::Lod => 40.0,
@@ -769,10 +782,7 @@ pub fn hit_row(
     let (bx, by, bw, bh) = settings_box(surface);
     let top = row_top(category, by);
     let row_h = row_height(category);
-    let scrollable = matches!(
-        category,
-        SettingsCategory::Controller | SettingsCategory::SteeringWheel
-    );
+    let scrollable = scrollable(category);
     let bottom = if scrollable {
         by + bh - 45.0
     } else {
@@ -835,7 +845,7 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
                 max: 2.00,
                 step: 0.05,
             }),
-            11 => Some(SliderSpec {
+            VIDEO_RENDER_SCALE => Some(SliderSpec {
                 min: 0.50,
                 max: 1.50,
                 step: 0.05,
@@ -943,7 +953,7 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
             2 => settings.fov,
             3 => settings.render_distance,
             4 => settings.lod_distance,
-            11 => settings.render_scale,
+            VIDEO_RENDER_SCALE => settings.render_scale,
             5 => FPS_STEPS
                 .iter()
                 .position(|v| *v == settings.max_fps)
@@ -1025,7 +1035,7 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
             2 => settings.fov = snapped,
             3 => settings.render_distance = snapped,
             4 => settings.lod_distance = snapped,
-            11 => settings.render_scale = snapped,
+            VIDEO_RENDER_SCALE => settings.render_scale = snapped,
             5 => {
                 let i = snapped.round().clamp(0.0, 6.0) as usize;
                 settings.max_fps = FPS_STEPS[i];
@@ -1104,7 +1114,8 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
                 settings.shadow_quality = crate::settings::shadow_quality_key(next).into();
             }
             10 => settings.show_overlay = !settings.show_overlay,
-            12 => settings.show_compass = !settings.show_compass,
+            VIDEO_WORLD_CACHE => settings.step_world_cache(dir),
+            VIDEO_COMPASS => settings.show_compass = !settings.show_compass,
             _ => {}
         },
         SettingsCategory::Effects => match row {

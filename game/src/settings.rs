@@ -832,6 +832,28 @@ pub struct GameSettings {
     pub show_compass: bool,
     #[serde(default)]
     pub effects: EffectsSettings,
+    /// "World cache (RAM)": GB of RAM kept for generated open-world land
+    /// (driving back needs no rebuild). `0` = Auto (25% of the system RAM,
+    /// 1–16 GB); else one of [`WORLD_CACHE_STEPS`].
+    #[serde(default)]
+    pub world_cache_gb: u32,
+}
+
+/// "World cache (RAM)" choices in GB, in menu order (`0` = Auto).
+pub const WORLD_CACHE_STEPS: [u32; 6] = [0, 1, 2, 4, 8, 16];
+
+const GIB: u64 = 1 << 30;
+
+/// Physical RAM (bytes), read once (`None` where unknown).
+pub fn system_ram_bytes() -> Option<u64> {
+    static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *RAM.get_or_init(voxel_perf_hud::system_ram_bytes)
+}
+
+/// Auto world cache for `ram` bytes of system RAM: a quarter of it, 1–16 GB
+/// (2 GB when the RAM is unknown).
+pub fn auto_world_cache_bytes(ram: Option<u64>) -> u64 {
+    ram.map_or(2 * GIB, |ram| (ram / 4).clamp(GIB, 16 * GIB))
 }
 
 fn default_render_scale() -> f32 {
@@ -884,6 +906,7 @@ impl Default for GameSettings {
             lod_debug_tint: false,
             show_compass: true,
             effects: EffectsSettings::default(),
+            world_cache_gb: 0,
         }
     }
 }
@@ -947,6 +970,41 @@ impl GameSettings {
             self.shadow_quality = "medium".into();
         }
         self.binds.clamp();
+        // Snap to the largest listed size not above the stored one.
+        self.world_cache_gb = WORLD_CACHE_STEPS
+            .iter()
+            .copied()
+            .filter(|&gb| gb <= self.world_cache_gb)
+            .max()
+            .unwrap_or(0);
+    }
+
+    /// World chunk cache cap in bytes.
+    pub fn world_cache_bytes(&self) -> usize {
+        let bytes = match self.world_cache_gb {
+            0 => auto_world_cache_bytes(system_ram_bytes()),
+            gb => u64::from(gb) * GIB,
+        };
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    }
+
+    /// Menu text for the world cache ("Auto (16 GB)", "4 GB").
+    pub fn world_cache_label(&self) -> String {
+        let gb = |bytes: usize| (bytes as f64 / GIB as f64).round() as u64;
+        match self.world_cache_gb {
+            0 => format!("Auto ({} GB)", gb(self.world_cache_bytes())),
+            n => format!("{n} GB"),
+        }
+    }
+
+    /// Steps the world cache through [`WORLD_CACHE_STEPS`] (wraps).
+    pub fn step_world_cache(&mut self, dir: i32) {
+        let n = WORLD_CACHE_STEPS.len() as i32;
+        let at = WORLD_CACHE_STEPS
+            .iter()
+            .position(|&gb| gb == self.world_cache_gb)
+            .unwrap_or(0) as i32;
+        self.world_cache_gb = WORLD_CACHE_STEPS[(at + dir).rem_euclid(n) as usize];
     }
 
     pub fn shadow_technique(&self) -> ShadowTechnique {
@@ -1058,6 +1116,8 @@ pub struct SettingsOverrides {
     pub lod_distance: Option<f32>,
     pub render_scale: Option<f32>,
     pub show_overlay: Option<bool>,
+    /// GB, `0` = Auto.
+    pub world_cache_gb: Option<u32>,
 }
 
 /// Overrides from the command line (set once at startup).
@@ -1094,6 +1154,9 @@ impl SettingsOverrides {
         if let Some(v) = self.show_overlay {
             s.show_overlay = v;
         }
+        if let Some(v) = self.world_cache_gb {
+            s.world_cache_gb = v;
+        }
         s.clamp();
     }
 }
@@ -1105,6 +1168,19 @@ pub fn parse_on_off(flag: &str, value: &str) -> Result<bool, String> {
         "off" | "false" | "0" | "no" => Ok(false),
         _ => Err(format!("{flag} expected on|off, got {value:?}")),
     }
+}
+
+/// Parses `--world-cache`: `auto` or one of [`WORLD_CACHE_STEPS`] (GB).
+pub fn parse_world_cache(value: &str) -> Result<u32, String> {
+    if value.eq_ignore_ascii_case("auto") {
+        return Ok(0);
+    }
+    let gb = value
+        .trim_end_matches(['g', 'G', 'b', 'B'])
+        .parse::<u32>()
+        .ok()
+        .filter(|gb| *gb > 0 && WORLD_CACHE_STEPS.contains(gb));
+    gb.ok_or_else(|| format!("--world-cache expected auto|1|2|4|8|16, got {value:?}"))
 }
 
 /// Parses a number in `min..=max`.
@@ -1203,6 +1279,47 @@ mod tests {
         }
         let s: GameSettings = serde_json::from_value(v).unwrap();
         assert_eq!(s, GameSettings::default());
+    }
+
+    #[test]
+    fn world_cache_is_auto_by_default_and_snaps_to_listed_sizes() {
+        let s = GameSettings::default();
+        assert_eq!(s.world_cache_gb, 0);
+        let mut v = serde_json::to_value(&s).unwrap();
+        v.as_object_mut().unwrap().remove("world_cache_gb");
+        let old: GameSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(old.world_cache_gb, 0, "old files get Auto");
+        // Auto: a quarter of the RAM, 1–16 GB.
+        assert_eq!(auto_world_cache_bytes(Some(64 * GIB)), 16 * GIB);
+        assert_eq!(auto_world_cache_bytes(Some(128 * GIB)), 16 * GIB);
+        assert_eq!(auto_world_cache_bytes(Some(16 * GIB)), 4 * GIB);
+        assert_eq!(auto_world_cache_bytes(Some(2 * GIB)), GIB);
+        assert_eq!(auto_world_cache_bytes(None), 2 * GIB);
+        for (stored, snapped) in [(3, 2), (5, 4), (16, 16), (99, 16), (1, 1), (0, 0)] {
+            let mut s = GameSettings {
+                world_cache_gb: stored,
+                ..GameSettings::default()
+            };
+            s.clamp();
+            assert_eq!(s.world_cache_gb, snapped, "{stored}");
+        }
+        let mut s = GameSettings {
+            world_cache_gb: 4,
+            ..GameSettings::default()
+        };
+        assert_eq!(s.world_cache_bytes(), 4 << 30);
+        assert_eq!(s.world_cache_label(), "4 GB");
+        s.step_world_cache(1);
+        assert_eq!(s.world_cache_gb, 8);
+        s.step_world_cache(2);
+        assert_eq!(s.world_cache_gb, 0, "wraps to Auto");
+        assert!(s.world_cache_label().starts_with("Auto ("));
+        s.step_world_cache(-1);
+        assert_eq!(s.world_cache_gb, 16);
+        assert_eq!(parse_world_cache("auto"), Ok(0));
+        assert_eq!(parse_world_cache("8"), Ok(8));
+        assert_eq!(parse_world_cache("4GB"), Ok(4));
+        assert!(parse_world_cache("3").is_err() && parse_world_cache("0").is_err());
     }
 
     #[test]

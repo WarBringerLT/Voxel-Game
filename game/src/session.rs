@@ -200,11 +200,30 @@ struct WalkablePlay {
 impl Drop for WalkablePlay {
     /// Leaving play (Main Menu, quit) writes the clock, the fields and the weather.
     fn drop(&mut self) {
+        let c = self.frontier.cache_stats();
+        log::info!(
+            "open-world cache: {} hits, {} misses, {} prefetched ({} used), {} chunks in {} MiB ({} KiB each), {} evicted",
+            c.hits,
+            c.misses,
+            c.prefetched,
+            c.prefetch_hits,
+            c.entries,
+            c.bytes >> 20,
+            c.bytes_per_chunk() >> 10,
+            c.evictions
+        );
         crate::clock::save(&self.clock);
         crate::crop_growth::save(&self.fields);
         crate::weather::save(&self.weather);
         self.story.save(&self.machinery);
     }
+}
+
+/// Applies the settings that shape the open world to a running session
+/// (cheap when nothing changed: called every tick).
+fn apply_world_settings(play: &mut WalkablePlay, settings: &GameSettings) {
+    play.frontier
+        .set_cache_capacity(settings.world_cache_bytes());
 }
 
 struct BootSim {
@@ -240,10 +259,16 @@ impl BootSim {
             MenuAction::Quit => {}
         }
         log::info!("Boot session: {action:?} → loading screen (same EventLoop)");
+        let world = self
+            .settings
+            .lock()
+            .map(|s| crate::loading::WorldStart::from_settings(&s))
+            .unwrap_or_default();
         self.mode = SessionMode::Loading(Box::new(Loading::start(
             action,
             self.upload_tx.clone(),
             Arc::clone(&self.gpu_resident),
+            world,
         )));
     }
 
@@ -864,6 +889,10 @@ impl Simulation for BootSim {
                         play.garage_open = next_open;
                         let _t = scope(Probe::Garage);
                         apply_garage_door(&mut play.world, play.garage_door, play.garage_open);
+                    }
+                    // Live world settings (cache cap, view distance).
+                    if let Ok(settings) = self.settings.lock() {
+                        apply_world_settings(play, &settings);
                     }
                     // Stream the GPU window with the player (removals and adds
                     // under a per-tick budget). While driving, centre it ahead
@@ -1492,10 +1521,15 @@ pub fn run_boot(
     );
 
     let start_mode = if pause_shot || direct_play {
+        let world = settings
+            .lock()
+            .map(|s| crate::loading::WorldStart::from_settings(&s))
+            .unwrap_or_default();
         SessionMode::Loading(Box::new(Loading::start(
             MenuAction::NewGame,
             upload_tx.clone(),
             Arc::clone(&gpu_resident),
+            world,
         )))
     } else {
         SessionMode::Menu(Box::new(MenuSim::new(

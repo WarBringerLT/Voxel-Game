@@ -291,6 +291,29 @@ struct Progress {
     fraction: f32,
 }
 
+/// Settings the world is built with (the session updates them live).
+#[derive(Debug, Clone, Copy)]
+pub struct WorldStart {
+    /// Open-world chunk cache cap (bytes).
+    pub cache_bytes: usize,
+}
+
+impl Default for WorldStart {
+    fn default() -> Self {
+        Self {
+            cache_bytes: crate::frontier::DEFAULT_CACHE_BYTES,
+        }
+    }
+}
+
+impl WorldStart {
+    pub fn from_settings(settings: &crate::settings::GameSettings) -> Self {
+        Self {
+            cache_bytes: settings.world_cache_bytes(),
+        }
+    }
+}
+
 /// Sim-side handle for one load.
 pub struct Loading {
     action: MenuAction,
@@ -315,6 +338,7 @@ impl Loading {
         action: MenuAction,
         upload_tx: Sender<BrickUploadBatch>,
         gpu_resident: Arc<AtomicU32>,
+        start: WorldStart,
     ) -> Self {
         let progress = Arc::new(Mutex::new(Progress::default()));
         let (tx, rx) = channel();
@@ -358,7 +382,7 @@ impl Loading {
                 let layout = Arc::new(FrontierLayout::new(seed, first_field));
                 let world_map = Arc::new(load_or_render_world_map(&layout, &overview, seed));
                 let refuel_spots = layout.refuel_spots();
-                let frontier = FrontierStream::new(Arc::clone(&layout));
+                let frontier = FrontierStream::new(Arc::clone(&layout), start.cache_bytes);
                 set(STEP_PREGEN, 0.0);
                 let pregen_start = std::time::Instant::now();
                 let spawn_xz = [meta.spawn.position_voxels[0], meta.spawn.position_voxels[2]];
