@@ -1296,6 +1296,7 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
             "Render Scale".into(),
             format!("{:.0}%", settings.render_scale * 100.0),
         ),
+        ("View distance".into(), settings.view_distance_label()),
         ("World cache (RAM)".into(), settings.world_cache_label()),
         ("Compass".into(), on_off(settings.show_compass)),
         ("Back".into(), String::new()),
@@ -1431,6 +1432,8 @@ mod tests {
         assert_eq!(labels.len(), ui::row_count(SettingsCategory::Video));
         assert_eq!(labels[ui::VIDEO_RENDER_SCALE].0, "Render Scale");
         assert_eq!(labels[ui::VIDEO_WORLD_CACHE].0, "World cache (RAM)");
+        assert_eq!(labels[ui::VIDEO_VIEW_DISTANCE].0, "View distance");
+        assert!(ui::video_hint(ui::VIDEO_VIEW_DISTANCE).is_some());
         assert_eq!(labels[ui::VIDEO_COMPASS].0, "Compass");
         assert_eq!(labels.last().unwrap().0, "Back");
         assert!(ui::video_hint(ui::VIDEO_WORLD_CACHE).is_some());

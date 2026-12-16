@@ -454,8 +454,6 @@ impl BrickStreamer {
         if dx * dx + dz * dz < STREAM_STEP_CUBES * STREAM_STEP_CUBES {
             return false;
         }
-        let old_focus = self.focus;
-        let old_rings = self.rings;
         let focus = [feet[0], feet[2]];
         if let Some(half) = self.follow {
             let cx = (self.bx0 + self.w / 2) as f32 * BRICK_SIZE as f32;
@@ -469,6 +467,40 @@ impl BrickStreamer {
         }
         self.flush_sums();
         let rings = self.choose_rings(focus);
+        self.restream(focus, rings);
+        true
+    }
+
+    /// Changes the brick cap and (in follow mode) the grid half size at
+    /// runtime (view distance), queueing the window difference at once.
+    /// Cheap when nothing changed.
+    pub fn set_limits(&mut self, max_bricks: usize, half: i32) {
+        let half = half.max(64);
+        let follow = self.follow.map(|_| half);
+        if max_bricks == self.max_bricks && follow == self.follow {
+            return;
+        }
+        let focus = self.focus;
+        if let (Some(old), Some(new)) = (self.follow, follow) {
+            // Diff on a grid holding both windows, then settle on the new
+            // one (the new window fits it: radius ≤ 0.6 × half).
+            self.follow = Some(old.max(new));
+            self.recentre(focus);
+            self.follow = Some(new);
+        }
+        self.max_bricks = max_bricks;
+        self.flush_sums();
+        let rings = self.choose_rings(focus);
+        self.restream(focus, rings);
+        self.recentre(focus);
+    }
+
+    /// Queues the difference between the current window and the one of
+    /// `rings` round `focus` (adds nearest first, leaving columns as
+    /// removals), and makes it current.
+    fn restream(&mut self, focus: [f32; 2], rings: i64) {
+        let old_focus = self.focus;
+        let old_rings = self.rings;
         // Each disk covers one run of columns per row, so only the two ends
         // that differ need visiting, not the area of both disks.
         let mut adds: Vec<(i64, i32, i32)> = Vec::new();
@@ -496,7 +528,6 @@ impl BrickStreamer {
         // Newest first; columns queued earlier and now outside are skipped
         // when drained (or compacted away).
         self.queue_adds(adds.into_iter().map(|(_, bx, bz)| (bx, bz)).collect());
-        true
     }
 
     /// Lists queued leaving columns as removals until `want` are ready.
@@ -1225,6 +1256,41 @@ mod tests {
         .unwrap();
         let _ = map.drain_dirty();
         s.add_columns([(bx, bz, 2, 1 + h, h as u32)]);
+    }
+
+    /// View distance changes at runtime: the resident set follows the new
+    /// cap and grid exactly, growing and shrinking, with nothing left over.
+    #[test]
+    fn set_limits_restreams_to_the_new_window() {
+        let map = ground(3000);
+        let mut s = BrickStreamer::new(&map, [500.0, 20.0, -300.0], 4_000);
+        s.follow_focus(120);
+        let mut resident: HashSet<BrickPos> = s.window_positions(&map).into_iter().collect();
+        let check = |s: &mut BrickStreamer, resident: &mut HashSet<BrickPos>, cap: usize| {
+            while let Some(batch) = s.take_batch(&map, 500) {
+                apply(resident, &batch);
+            }
+            let want: HashSet<BrickPos> = s.window_positions(&map).into_iter().collect();
+            assert_eq!(*resident, want);
+            assert!(want.len() <= cap && s.window_bricks() == want.len());
+            assert!(s.radius_cubes() <= s.follow.unwrap() as f32 * 0.6 * 8.0 + 8.0);
+        };
+        let r0 = s.radius_cubes();
+        // Larger budget and grid: farther window.
+        s.set_limits(40_000, 400);
+        check(&mut s, &mut resident, 40_000);
+        let r1 = s.radius_cubes();
+        assert!(r1 > r0 * 2.0, "{r0} → {r1}");
+        // Same values: nothing queued.
+        s.set_limits(40_000, 400);
+        assert_eq!(s.pending(), (0, 0));
+        // Much smaller: the grid shrinks under the old window.
+        s.set_limits(2_000, 80);
+        check(&mut s, &mut resident, 2_000);
+        assert!(s.radius_cubes() < r0);
+        // And it still drives normally afterwards.
+        s.update([900.0, 20.0, -300.0]);
+        check(&mut s, &mut resident, 2_000);
     }
 
     #[test]

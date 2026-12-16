@@ -849,7 +849,6 @@ impl FrontierStream {
     /// Sets the build / drop radii (cubes; the view distance). Applies
     /// from the next tick: farther chunks are queued nearest first and
     /// chunks past a smaller drop radius leave under the drop slice.
-    #[cfg(test)]
     pub fn set_radii(&self, load: f32, drop: f32) {
         let mut inner = self.lock();
         inner.load_radius = load.max(FRONTIER_CHUNK as f32);
@@ -1573,7 +1572,8 @@ mod tests {
     /// Headless drive through the open world at 50 km/h, out and back
     /// (`DRIVE_BACK=0`: out only), ticking the sim's streaming sequence like
     /// `session.rs` and timing each tick. `DRIVE_WORKERS` overrides the
-    /// worker count (prefetch needs 2+), `DRIVE_CACHE_MB` the cache cap.
+    /// worker count (prefetch needs 2+), `DRIVE_CACHE_MB` the cache cap,
+    /// `DRIVE_VIEW` the view distance (near … extreme; default normal).
     /// `cargo test -p voxel_game drive_harness -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1588,6 +1588,11 @@ mod tests {
         let workers = env("DRIVE_WORKERS").map_or_else(default_workers, |n| n as usize);
         let cache_bytes =
             env("DRIVE_CACHE_MB").map_or(DEFAULT_CACHE_BYTES, |mb| (mb as usize) << 20);
+        let view = std::env::var("DRIVE_VIEW")
+            .ok()
+            .and_then(|v| crate::settings::ViewDistance::parse(&v))
+            .unwrap_or(crate::settings::ViewDistance::Normal)
+            .params();
         let layout = Arc::new(FrontierLayout::new(0x5eed_f00d_1234_5678, 100));
         let frontier = FrontierStream::with_workers(Arc::clone(&layout), cache_bytes, workers);
         // Half the radii (a quarter of the bricks) keeps RSS near 1 GB; the
@@ -1595,8 +1600,8 @@ mod tests {
         let scale = 0.5;
         // Same drop margin as the game (the lead reaches past the load ring).
         frontier.set_radii(
-            LOAD_RADIUS * scale,
-            LOAD_RADIUS * scale + DROP_RADIUS - LOAD_RADIUS,
+            view.load_radius * scale,
+            view.load_radius * scale + view.drop_radius - view.load_radius,
         );
         let mut world = BrickMap::with_solid(voxel_walkable_map::walkable_solid_table());
         let start = [-45_000.0f32, 40.0, -25_000.0];
@@ -1604,7 +1609,7 @@ mod tests {
         let chunks = frontier.pregenerate(
             &mut world,
             [start[0], start[2]],
-            LOAD_RADIUS * scale,
+            view.load_radius * scale,
             &|_| {},
         );
         let _ = world.drain_dirty();
@@ -1617,8 +1622,8 @@ mod tests {
         let mut fields = FieldMap::from_builtin();
         fields.scan_world(&world);
         let t = Instant::now();
-        let mut streamer = BrickStreamer::new(&world, start, crate::loading::GPU_BRICK_WINDOW / 4);
-        streamer.follow_focus(STREAM_GRID_HALF);
+        let mut streamer = BrickStreamer::new(&world, start, view.gpu_bricks / 4);
+        streamer.follow_focus(view.grid_half);
         let _ = streamer.window_positions(&world);
         println!(
             "streamer built in {:.1?}: window {} bricks within {:.0} m",

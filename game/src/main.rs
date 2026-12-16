@@ -117,6 +117,7 @@ Options:
   --lod-distance <X>   LOD ring scale (0.5–2.0)
   --render-scale <X>   Trace at X × window resolution (0.5–1.0)
   --no-overlay         Hide the F3 perf panel
+  --view-distance <V>  auto | near | normal | far | very-far | extreme
   --world-cache <GB|auto>  RAM for generated open-world land: auto (25% of
                        RAM, 1–16 GB) or 1 | 2 | 4 | 8 | 16
   --camera <dx,dy,dz,yaw,pitch>
@@ -349,6 +350,15 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 )?);
             }
             "--no-overlay" => cli.overrides.show_overlay = Some(false),
+            "--view-distance" => {
+                let v = args.next().ok_or("--view-distance needs a value")?;
+                cli.overrides.view_distance =
+                    Some(crate::settings::ViewDistance::parse(&v).ok_or_else(|| {
+                        format!(
+                            "--view-distance expected auto|near|normal|far|very-far|extreme, got {v:?}"
+                        )
+                    })?);
+            }
             "--world-cache" => {
                 let v = args
                     .next()

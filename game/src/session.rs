@@ -41,7 +41,7 @@ use crate::ui_draw::UiDraw;
 const STREAM_LEAD_SECONDS: f32 = 3.0;
 /// Most the GPU window leads by (m): the GPU column grid holds the window
 /// radius plus ~45 m of lead (`voxel_march::GPU_GRID_COLUMNS`).
-const STREAM_LEAD_MAX_M: f32 = 40.0;
+pub(crate) const STREAM_LEAD_MAX_M: f32 = 40.0;
 /// Window bricks may wait for the render thread (built, sent, not applied)
 /// before the sim stops taking more: a few frames' worth, so a slow frame
 /// holds streaming back instead of queueing ever older batches.
@@ -195,6 +195,9 @@ struct WalkablePlay {
     seed: u64,
     /// Open-world chunks built and dropped round the player.
     frontier: crate::frontier::FrontierStream,
+    /// View distance applied to the streamer and frontier (`None` until
+    /// the first tick checks the settings).
+    view: Option<crate::settings::ViewParams>,
 }
 
 impl Drop for WalkablePlay {
@@ -224,6 +227,25 @@ impl Drop for WalkablePlay {
 fn apply_world_settings(play: &mut WalkablePlay, settings: &GameSettings) {
     play.frontier
         .set_cache_capacity(settings.world_cache_bytes());
+    // View distance: GPU budget and grid (the window difference streams
+    // under the usual per-tick budget), frontier radii (farther chunks
+    // queue nearest first; insert / drop keep their time slices, so the
+    // tick budget holds at any radius and the outer ring fills in later).
+    let view = settings.view_distance.params();
+    if play.view != Some(view) {
+        if let Some(old) = play.view {
+            log::info!(
+                "view distance: {} ({} → {} bricks, land {:.0} m)",
+                settings.view_distance.label(),
+                old.gpu_bricks,
+                view.gpu_bricks,
+                view.load_m()
+            );
+        }
+        play.view = Some(view);
+        play.streamer.set_limits(view.gpu_bricks, view.grid_half);
+        play.frontier.set_radii(view.load_radius, view.drop_radius);
+    }
 }
 
 struct BootSim {
@@ -378,6 +400,7 @@ impl Simulation for BootSim {
                         residue_radius: 8,
                         seed: loaded.seed,
                         frontier: loaded.frontier,
+                        view: None,
                     }));
                 }
             }

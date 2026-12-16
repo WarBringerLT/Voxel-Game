@@ -27,12 +27,16 @@ pub const PAD_ACTIONS: [(&str, PadButton); 12] = [
 /// Video tab rows past the shadow block (menu order; see
 /// `menu::video_labels`).
 pub const VIDEO_RENDER_SCALE: usize = 11;
-pub const VIDEO_WORLD_CACHE: usize = 12;
-pub const VIDEO_COMPASS: usize = 13;
+pub const VIDEO_VIEW_DISTANCE: usize = 12;
+pub const VIDEO_WORLD_CACHE: usize = 13;
+pub const VIDEO_COMPASS: usize = 14;
 
 /// One line of help under the Video rows for the selected row.
 pub fn video_hint(row: usize) -> Option<&'static str> {
     match row {
+        VIDEO_VIEW_DISTANCE => Some(
+            "How far land is built and drawn. Farther uses more VRAM, RAM and CPU. Auto picks by graphics memory. Applies live.",
+        ),
         VIDEO_WORLD_CACHE => Some(
             "RAM kept for land already generated: driving back or circling fields never rebuilds it. Applies live.",
         ),
@@ -1114,6 +1118,7 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
                 settings.shadow_quality = crate::settings::shadow_quality_key(next).into();
             }
             10 => settings.show_overlay = !settings.show_overlay,
+            VIDEO_VIEW_DISTANCE => settings.view_distance = settings.view_distance.step(dir),
             VIDEO_WORLD_CACHE => settings.step_world_cache(dir),
             VIDEO_COMPASS => settings.show_compass = !settings.show_compass,
             _ => {}

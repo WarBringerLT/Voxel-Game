@@ -587,6 +587,9 @@ impl MarchOverlayRenderer {
         self.march.set_shadow_technique(settings.shadow_technique());
         self.march.set_shadow_quality(settings.shadow_quality());
         self.march.set_render_scale(settings.render_scale);
+        // GPU skip grid sized for the view distance's window.
+        self.march
+            .set_view_columns(settings.view_distance.params().view_columns());
         self.march.set_visual_fx(settings.effects.visual_fx());
         self.march
             .set_shadow_distance_scale(settings.shadow_distance);

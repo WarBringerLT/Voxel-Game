@@ -837,6 +837,172 @@ pub struct GameSettings {
     /// 1–16 GB); else one of [`WORLD_CACHE_STEPS`].
     #[serde(default)]
     pub world_cache_gb: u32,
+    /// "View distance": how far open-world land is generated, kept and
+    /// streamed to the GPU ([`ViewDistance::params`]). Applies live.
+    #[serde(default, deserialize_with = "lenient")]
+    pub view_distance: ViewDistance,
+}
+
+/// Reads a value, falling back to its default when the stored one is not
+/// understood (a renamed option must not reset the whole file).
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// "View distance" presets. Each sets the GPU brick budget, the streamer
+/// grid, the open-world load / drop radii and the GPU skip-grid size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewDistance {
+    /// Picked from the graphics memory (and capped by the RAM).
+    #[default]
+    Auto,
+    Near,
+    Normal,
+    Far,
+    VeryFar,
+    Extreme,
+}
+
+/// What a view distance sets (see [`ViewDistance::params`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewParams {
+    /// Bricks kept on the GPU (~640 B each with header and page).
+    pub gpu_bricks: usize,
+    /// Streamer grid half size (brick columns); the window radius is at
+    /// most 0.6 × this.
+    pub grid_half: i32,
+    /// Open-world build / drop radii (cubes).
+    pub load_radius: f32,
+    pub drop_radius: f32,
+}
+
+impl ViewParams {
+    /// Side of the GPU column skip grid (brick columns): covers twice the
+    /// largest window radius plus the stream lead ahead of a vehicle and a
+    /// margin, as a power of two in 2048..=8192 (Normal stays at today's
+    /// 2048).
+    pub fn view_columns(&self) -> u32 {
+        let brick_m = voxel_bricks::VOXEL_SIZE_M * voxel_bricks::BRICK_SIZE as f32;
+        let lead = (crate::session::STREAM_LEAD_MAX_M / brick_m).ceil() as u32;
+        let window = (self.grid_half as f32 * 0.6).ceil() as u32;
+        (2 * (window + lead + 32))
+            .next_power_of_two()
+            .clamp(2048, 8192)
+    }
+
+    /// Build radius in metres (menu).
+    pub fn load_m(&self) -> f32 {
+        self.load_radius * voxel_bricks::VOXEL_SIZE_M
+    }
+}
+
+impl ViewDistance {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Near,
+        Self::Normal,
+        Self::Far,
+        Self::VeryFar,
+        Self::Extreme,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Near => "Near",
+            Self::Normal => "Normal",
+            Self::Far => "Far",
+            Self::VeryFar => "Very far",
+            Self::Extreme => "Extreme",
+        }
+    }
+
+    /// Steps through [`Self::ALL`] (wraps).
+    pub fn step(self, dir: i32) -> Self {
+        let n = Self::ALL.len() as i32;
+        let at = Self::ALL.iter().position(|&v| v == self).unwrap_or(0) as i32;
+        Self::ALL[(at + dir).rem_euclid(n) as usize]
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let v = value.to_ascii_lowercase().replace(['-', '_', ' '], "");
+        Self::ALL
+            .into_iter()
+            .find(|d| d.label().to_ascii_lowercase().replace(' ', "") == v)
+    }
+
+    /// The preset Auto stands for on this machine; others are themselves.
+    pub fn resolve(self) -> Self {
+        match self {
+            Self::Auto => auto_view_distance(vram_total_mib(), system_ram_bytes()),
+            other => other,
+        }
+    }
+
+    /// Budgets and radii. Normal is the tuned original (2.6 M bricks ≈
+    /// 1.7 GB VRAM, land to ~110 m). The others scale the radii with the
+    /// square root of the brick budget, which keeps the same land-to-window
+    /// ratio: open-world land holds ~110 bricks/m² (`drive_harness`), so a
+    /// window reaches ~85 / 110 / 145 / 180 / 215 m. Reaching 300 m would
+    /// need ~25 M bricks (16 GB of VRAM).
+    pub fn params(self) -> ViewParams {
+        let (gpu_bricks, load_radius, drop_radius, grid_half) = match self.resolve() {
+            Self::Near => (1_500_000, 3_300.0, 4_300.0, 1_000),
+            Self::Auto | Self::Normal => (
+                crate::loading::GPU_BRICK_WINDOW,
+                crate::frontier::LOAD_RADIUS,
+                crate::frontier::DROP_RADIUS,
+                crate::frontier::STREAM_GRID_HALF,
+            ),
+            Self::Far => (4_500_000, 5_650.0, 7_350.0, 1_710),
+            Self::VeryFar => (7_000_000, 7_050.0, 9_150.0, 2_130),
+            Self::Extreme => (10_000_000, 8_450.0, 11_000.0, 2_550),
+        };
+        ViewParams {
+            gpu_bricks,
+            grid_half,
+            load_radius,
+            drop_radius,
+        }
+    }
+}
+
+/// Total VRAM (MiB) of NVIDIA GPU 0, read once through NVML.
+pub fn vram_total_mib() -> Option<f32> {
+    static VRAM: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *VRAM.get_or_init(voxel_perf_hud::nvml_vram_total_mib)
+}
+
+/// Auto view distance: by graphics memory (≤ 6 GB Normal, 8 GB Far,
+/// 12 GB Very far, 16 GB+ Extreme; unknown → Normal), capped by the RAM
+/// the loaded land needs (< 16 GB → Normal, < 32 GB → Far, < 48 GB →
+/// Very far). Never below Normal.
+pub fn auto_view_distance(vram_mib: Option<f32>, ram: Option<u64>) -> ViewDistance {
+    let gb = |mib: f32| mib / 1024.0;
+    let by_vram = match vram_mib.map(gb) {
+        Some(v) if v >= 15.0 => ViewDistance::Extreme,
+        Some(v) if v >= 11.0 => ViewDistance::VeryFar,
+        Some(v) if v >= 7.5 => ViewDistance::Far,
+        _ => ViewDistance::Normal,
+    };
+    let by_ram = match ram.map(|r| r / GIB) {
+        Some(r) if r < 15 => ViewDistance::Normal,
+        Some(r) if r < 31 => ViewDistance::Far,
+        Some(r) if r < 47 => ViewDistance::VeryFar,
+        _ => ViewDistance::Extreme,
+    };
+    let rank = |v: ViewDistance| ViewDistance::ALL.iter().position(|&x| x == v);
+    if rank(by_vram) <= rank(by_ram) {
+        by_vram
+    } else {
+        by_ram
+    }
 }
 
 /// "World cache (RAM)" choices in GB, in menu order (`0` = Auto).
@@ -907,6 +1073,7 @@ impl Default for GameSettings {
             show_compass: true,
             effects: EffectsSettings::default(),
             world_cache_gb: 0,
+            view_distance: ViewDistance::Auto,
         }
     }
 }
@@ -986,6 +1153,16 @@ impl GameSettings {
             gb => u64::from(gb) * GIB,
         };
         usize::try_from(bytes).unwrap_or(usize::MAX)
+    }
+
+    /// Menu text for the view distance ("Auto · Normal 110 m").
+    pub fn view_distance_label(&self) -> String {
+        let v = self.view_distance;
+        let m = v.params().load_m().round();
+        match v {
+            ViewDistance::Auto => format!("Auto · {} {m:.0} m", v.resolve().label()),
+            _ => format!("{} · {m:.0} m", v.label()),
+        }
     }
 
     /// Menu text for the world cache ("Auto (16 GB)", "4 GB").
@@ -1118,6 +1295,7 @@ pub struct SettingsOverrides {
     pub show_overlay: Option<bool>,
     /// GB, `0` = Auto.
     pub world_cache_gb: Option<u32>,
+    pub view_distance: Option<ViewDistance>,
 }
 
 /// Overrides from the command line (set once at startup).
@@ -1156,6 +1334,9 @@ impl SettingsOverrides {
         }
         if let Some(v) = self.world_cache_gb {
             s.world_cache_gb = v;
+        }
+        if let Some(v) = self.view_distance {
+            s.view_distance = v;
         }
         s.clamp();
     }
@@ -1320,6 +1501,81 @@ mod tests {
         assert_eq!(parse_world_cache("8"), Ok(8));
         assert_eq!(parse_world_cache("4GB"), Ok(4));
         assert!(parse_world_cache("3").is_err() && parse_world_cache("0").is_err());
+    }
+
+    #[test]
+    fn view_distance_presets_scale_and_auto_follows_the_hardware() {
+        let s = GameSettings::default();
+        assert_eq!(s.view_distance, ViewDistance::Auto);
+        // Normal is the original tuning.
+        let n = ViewDistance::Normal.params();
+        assert_eq!(n.gpu_bricks, crate::loading::GPU_BRICK_WINDOW);
+        assert_eq!(n.load_radius, crate::frontier::LOAD_RADIUS);
+        assert_eq!(n.drop_radius, crate::frontier::DROP_RADIUS);
+        assert_eq!(n.grid_half, crate::frontier::STREAM_GRID_HALF);
+        assert_eq!(n.view_columns(), 2048, "Normal keeps today's GPU grid");
+        let brick_m = voxel_bricks::VOXEL_SIZE_M * voxel_bricks::BRICK_SIZE as f32;
+        let mut last: Option<ViewParams> = None;
+        for v in &ViewDistance::ALL[1..] {
+            let p = v.params();
+            assert!(p.drop_radius > p.load_radius, "{v:?}");
+            // The window may reach past the drop radius (no land is
+            // generated farther), and the GPU grid holds it plus the lead.
+            let window_m = p.grid_half as f32 * 0.6 * brick_m;
+            assert!(
+                window_m > p.drop_radius * voxel_bricks::VOXEL_SIZE_M,
+                "{v:?}"
+            );
+            let cols = p.view_columns();
+            assert!(cols.is_power_of_two() && (2048..=8192).contains(&cols));
+            assert!(cols as f32 * brick_m >= 2.0 * (window_m + 40.0), "{v:?}");
+            if let Some(prev) = last {
+                assert!(p.gpu_bricks > prev.gpu_bricks && p.load_radius > prev.load_radius);
+                // Radius grows with the square root of the budget.
+                let want = (p.gpu_bricks as f32 / prev.gpu_bricks as f32).sqrt();
+                let got = p.load_radius / prev.load_radius;
+                assert!((got / want - 1.0).abs() < 0.05, "{v:?}: {got} vs {want}");
+            }
+            last = Some(p);
+        }
+        let gib = |g: u64| Some(g * GIB);
+        let mib = |g: f32| Some(g * 1024.0);
+        // The owner's laptop: 6 GB VRAM, 64 GB RAM.
+        assert_eq!(auto_view_distance(mib(6.0), gib(64)), ViewDistance::Normal);
+        assert_eq!(auto_view_distance(mib(8.0), gib(64)), ViewDistance::Far);
+        assert_eq!(
+            auto_view_distance(mib(12.0), gib(64)),
+            ViewDistance::VeryFar
+        );
+        assert_eq!(
+            auto_view_distance(mib(16.0), gib(64)),
+            ViewDistance::Extreme
+        );
+        assert_eq!(
+            auto_view_distance(mib(24.0), gib(32)),
+            ViewDistance::VeryFar
+        );
+        assert_eq!(auto_view_distance(mib(24.0), gib(16)), ViewDistance::Far);
+        assert_eq!(auto_view_distance(mib(24.0), gib(8)), ViewDistance::Normal);
+        assert_eq!(auto_view_distance(None, None), ViewDistance::Normal);
+        assert_ne!(ViewDistance::Auto.resolve(), ViewDistance::Auto);
+        // Stepping, parsing, labels, and unknown stored values.
+        assert_eq!(ViewDistance::Extreme.step(1), ViewDistance::Auto);
+        assert_eq!(ViewDistance::Auto.step(-1), ViewDistance::Extreme);
+        assert_eq!(ViewDistance::parse("very-far"), Some(ViewDistance::VeryFar));
+        assert_eq!(ViewDistance::parse("EXTREME"), Some(ViewDistance::Extreme));
+        assert_eq!(ViewDistance::parse("huge"), None);
+        let far = GameSettings {
+            view_distance: ViewDistance::Far,
+            ..GameSettings::default()
+        };
+        assert_eq!(far.view_distance_label(), "Far · 144 m");
+        let mut v = serde_json::to_value(&far).unwrap();
+        assert_eq!(v["view_distance"], "far");
+        v["view_distance"] = "ludicrous".into();
+        let back: GameSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(back.view_distance, ViewDistance::Auto);
+        assert_eq!(back.fov, far.fov, "the rest of the file survives");
     }
 
     #[test]
