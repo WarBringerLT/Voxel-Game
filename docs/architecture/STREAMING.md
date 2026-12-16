@@ -46,6 +46,12 @@ Crate: `engine/crates/voxel-stream`. Distance = **Chebyshev** in chunk space (`m
 
 API: `ResidencyTracker::tick(now_ms, &[Focus])` → `ResidencyEvent::{Mount, Unmount, RingChanged}`. Callers apply mounts on the sim thread; this crate does not touch `BrickMap` or disk (S02/S03).
 
+### Open-world GPU window (2026-12-16)
+
+- **Sim:** `BrickStreamer` column table is paged (64×64 brick columns per page); following the player only moves the query rect. Frontier chunks are inserted/dropped column by column under per-tick time slices (`game/src/frontier.rs`), with field scans prepared on the worker threads.
+- **Render:** the column skip grid (2048² brick columns) and residue plane (1024²) are toroidal: slot = `column mod size`, valid inside a tile-aligned logical rect re-centred on the camera. Only entering/leaving strips are written; no whole-buffer upload after the first.
+- Check with `cargo test -p voxel_game drive_harness -- --ignored --nocapture` (sim) and F3 in game (upload + frame time).
+
 ## Thread model (streaming side)
 
 See also [../ux/SETTINGS.md](../ux/SETTINGS.md).

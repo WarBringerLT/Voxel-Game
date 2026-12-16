@@ -10,6 +10,8 @@
 //! forgets the rest, so memory follows the player instead of the explored
 //! area.
 
+use std::collections::HashMap;
+
 use crate::CropKind;
 use crate::growth::{GrowthNow, SHOWN_UNKNOWN, Sowing, is_mown, stock_sowing};
 use crate::map::{Cover, FieldMap, NO_GROUND, TILE, TILE_COLS};
@@ -52,6 +54,41 @@ fn tile_in(key: (i32, i32), rects: &[[i32; 4]]) -> bool {
         .any(|r| x0 < r[2] && r[0] < x0 + TILE && z0 < r[3] && r[1] < z0 + TILE)
 }
 
+/// Keys of `map`'s entries whose tile overlaps `rects`, sorted. Walks the
+/// tiles inside `rects` (a chunk: ~1 k) rather than every tile of the map,
+/// unless the rects hold more tiles than the map.
+fn keys_in<V>(map: &HashMap<(i32, i32), V>, rects: &[[i32; 4]]) -> Vec<(i32, i32)> {
+    let area: i64 = rects
+        .iter()
+        .map(|r| {
+            let w = i64::from((r[2] - 1).div_euclid(TILE) - r[0].div_euclid(TILE) + 1);
+            let d = i64::from((r[3] - 1).div_euclid(TILE) - r[1].div_euclid(TILE) + 1);
+            w.max(0) * d.max(0)
+        })
+        .sum();
+    let mut keys: Vec<(i32, i32)> = if area > map.len() as i64 {
+        map.keys()
+            .filter(|k| tile_in(**k, rects))
+            .copied()
+            .collect()
+    } else {
+        let mut keys = Vec::new();
+        for r in rects.iter().filter(|r| r[0] < r[2] && r[1] < r[3]) {
+            for tx in r[0].div_euclid(TILE)..=(r[2] - 1).div_euclid(TILE) {
+                for tz in r[1].div_euclid(TILE)..=(r[3] - 1).div_euclid(TILE) {
+                    if map.contains_key(&(tx, tz)) {
+                        keys.push((tx, tz));
+                    }
+                }
+            }
+        }
+        keys
+    };
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 fn same_sowing(a: &Sowing, b: &Sowing) -> bool {
     a.crop == b.crop
         && a.stock == b.stock
@@ -80,13 +117,8 @@ impl FieldMap {
         start: GrowthNow,
         stage_at: impl Fn(i32, i32, CropKind) -> Option<u32>,
     ) -> usize {
-        let mut keys: Vec<(i32, i32)> = self
-            .tiles
-            .iter()
-            .filter(|(k, t)| t.sowing == 0 && tile_in(**k, rects))
-            .map(|(k, _)| *k)
-            .collect();
-        keys.sort_unstable();
+        let mut keys = keys_in(&self.tiles, rects);
+        keys.retain(|k| self.tiles[k].sowing == 0);
         let mut n = 0;
         for key in keys {
             let mut votes = [0u32; 8];
@@ -124,12 +156,8 @@ impl FieldMap {
     /// Restores saved work on tiles inside `rects` whose ground has just
     /// been scanned. Returns the tiles restored.
     pub fn apply_pending_in(&mut self, rects: &[[i32; 4]]) -> usize {
-        let keys: Vec<(i32, i32)> = self
-            .pending
-            .keys()
-            .filter(|k| tile_in(**k, rects) && self.tiles.contains_key(k))
-            .copied()
-            .collect();
+        let mut keys = keys_in(&self.pending, rects);
+        keys.retain(|k| self.tiles.contains_key(k));
         let mut restored = 0;
         for key in keys {
             let Some(saved) = self.pending.remove(&key) else {
@@ -185,12 +213,7 @@ impl FieldMap {
     /// the player changed are kept as pending and saved. Returns the tiles
     /// dropped.
     pub fn evict_region(&mut self, rects: &[[i32; 4]]) -> usize {
-        let keys: Vec<(i32, i32)> = self
-            .tiles
-            .keys()
-            .filter(|k| tile_in(**k, rects))
-            .copied()
-            .collect();
+        let keys = keys_in(&self.tiles, rects);
         if keys.is_empty() {
             return 0;
         }

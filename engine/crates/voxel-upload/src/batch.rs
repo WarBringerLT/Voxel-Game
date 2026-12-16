@@ -24,20 +24,15 @@ pub struct GpuBrickRecord {
 
 impl GpuBrickRecord {
     pub fn from_brick(pos: BrickPos, brick: &Brick) -> Self {
-        let mut wide = [0u16; BRICK_VOXELS];
-        brick.copy_cells(&mut wide);
-        let mut cells = [0u8; BRICK_VOXELS];
-        for (dst, src) in cells.iter_mut().zip(wide) {
-            debug_assert!(src < 256, "GPU atlas stores 8-bit block ids");
-            *dst = src as u8;
-        }
+        let mut cells = Box::new([0u8; BRICK_VOXELS]);
+        cells_u8(brick, &mut cells);
         let mask = *brick.mask();
         Self {
             pos,
             revision: brick.revision(),
             summary: brick_summary(&mask, &cells),
             mask,
-            cells: Some(Box::new(cells)),
+            cells: Some(cells),
         }
     }
 
@@ -46,11 +41,46 @@ impl GpuBrickRecord {
     }
 }
 
+/// A brick's cell ids as bytes (the GPU atlas and the march shader use
+/// 8-bit ids). Written with plain index loops: this runs for every streamed
+/// brick and the crate builds unoptimised in dev, where iterator chains cost
+/// several times more.
+fn cells_u8(brick: &Brick, out: &mut [u8; BRICK_VOXELS]) {
+    if let Some(id) = brick.constant_id() {
+        debug_assert!(id < 256, "GPU atlas stores 8-bit block ids");
+        out.fill(id as u8);
+    } else if let Some(idx) = brick.cells_u8() {
+        let mut lut = [0u8; 16];
+        let palette = brick.palette();
+        let mut i = 0;
+        while i < palette.len() && i < 16 {
+            debug_assert!(palette[i] < 256, "GPU atlas stores 8-bit block ids");
+            lut[i] = palette[i] as u8;
+            i += 1;
+        }
+        let mut i = 0;
+        while i < BRICK_VOXELS {
+            out[i] = lut[(idx[i] & 15) as usize];
+            i += 1;
+        }
+    } else {
+        let mut wide = [0u16; BRICK_VOXELS];
+        brick.copy_cells(&mut wide);
+        let mut i = 0;
+        while i < BRICK_VOXELS {
+            debug_assert!(wide[i] < 256, "GPU atlas stores 8-bit block ids");
+            out[i] = wide[i] as u8;
+            i += 1;
+        }
+    }
+}
+
 /// Two most common ids in `counts` and the first one's share (0–255) of
 /// their combined count. `(0, 0, 0)` when nothing was counted.
 fn top_two(counts: &[u16; 256]) -> (u32, u32, u32) {
     let (mut a, mut b) = (0usize, 0usize);
-    for id in 1..256 {
+    let mut id = 1;
+    while id < 256 {
         let c = counts[id];
         if c > counts[a] {
             b = a;
@@ -58,6 +88,7 @@ fn top_two(counts: &[u16; 256]) -> (u32, u32, u32) {
         } else if c > counts[b] && id != a {
             b = id;
         }
+        id += 1;
     }
     let (ca, cb) = (u32::from(counts[a]), u32::from(counts[b]));
     if ca == 0 {
@@ -94,16 +125,28 @@ pub fn brick_summary(mask: &BrickMask, cells: &[u8; BRICK_VOXELS]) -> [u32; 2] {
     let mut open = [0u64; 8];
     const NOT_X0: u64 = 0xFEFE_FEFE_FEFE_FEFE;
     const NOT_X7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    for (y, &w) in words.iter().enumerate() {
+    let mut y = 0;
+    while y < 8 {
+        let w = words[y];
         let solid_l = ((w << 1) & NOT_X0) | !NOT_X0; // neighbour at x-1 (edge ⇒ solid)
         let solid_r = ((w >> 1) & NOT_X7) | !NOT_X7; // neighbour at x+1
         let solid_n = (w >> 8) | (0xFFu64 << 56); // z+1
         let solid_s = (w << 8) | 0xFF; // z-1
         open[y] = w & !(solid_l & solid_r & solid_n & solid_s);
+        y += 1;
     }
-    for xz in 0..64usize {
+    // Columns holding anything (skip the rest without a per-cube walk).
+    let any = words.iter().fold(0u64, |acc, &w| acc | w);
+    let mut xz = 0;
+    while xz < 64 {
+        if (any >> xz) & 1 == 0 {
+            xz += 1;
+            continue;
+        }
         let mut seen = 0;
-        for y in (0..8usize).rev() {
+        let mut y = 8;
+        while y > 0 && seen < 3 {
+            y -= 1;
             if (words[y] >> xz) & 1 == 0 {
                 continue;
             }
@@ -117,10 +160,8 @@ pub fn brick_summary(mask: &BrickMask, cells: &[u8; BRICK_VOXELS]) -> [u32; 2] {
                 exposed += 1;
             }
             seen += 1;
-            if seen == 3 {
-                break;
-            }
         }
+        xz += 1;
     }
     let (ta, tb, tf) = top_two(&top);
     let (sa, sb, sf) = top_two(&side);
@@ -479,5 +520,121 @@ mod header_size {
             }
             assert_eq!(mask_aabb(mask.words()), (lo, hi), "case {case}");
         }
+    }
+}
+
+#[cfg(test)]
+mod record_cost {
+    use super::*;
+    use voxel_bricks::{VoxelBox, VoxelPos};
+
+    /// Bricks with a mix of ids (palette storage) and a ground brick.
+    fn sample() -> Vec<(BrickPos, Brick)> {
+        let mut map = BrickMap::new();
+        map.fill(
+            VoxelBox::new(VoxelPos::new(0, 0, 0), VoxelPos::new(64, 5, 64)),
+            3,
+        )
+        .unwrap();
+        for i in 0..64 {
+            map.set(
+                VoxelPos::new(i, 5 + i % 3, (i * 7) % 64),
+                (i % 9 + 1) as u16,
+            );
+            map.set(VoxelPos::new((i * 5) % 64, 2, i), 4);
+        }
+        map.iter_bricks().map(|(p, b)| (p, b.clone())).collect()
+    }
+
+    /// The records before the index-loop rewrite.
+    fn reference(pos: BrickPos, brick: &Brick) -> ([u8; BRICK_VOXELS], [u32; 2]) {
+        let mut wide = [0u16; BRICK_VOXELS];
+        brick.copy_cells(&mut wide);
+        let mut cells = [0u8; BRICK_VOXELS];
+        for (dst, src) in cells.iter_mut().zip(wide) {
+            *dst = src as u8;
+        }
+        let words = brick.mask().words();
+        let mut top = [0u16; 256];
+        let mut side = [0u16; 256];
+        let (mut covered, mut exposed) = (0u32, 0u32);
+        let mut open = [0u64; 8];
+        for (y, &w) in words.iter().enumerate() {
+            let l = ((w << 1) & 0xFEFE_FEFE_FEFE_FEFE) | !0xFEFE_FEFE_FEFE_FEFEu64;
+            let r = ((w >> 1) & 0x7F7F_7F7F_7F7F_7F7F) | !0x7F7F_7F7F_7F7F_7F7Fu64;
+            open[y] = w & !(l & r & ((w >> 8) | (0xFFu64 << 56)) & ((w << 8) | 0xFF));
+        }
+        for xz in 0..64usize {
+            let mut seen = 0;
+            for y in (0..8usize).rev() {
+                if (words[y] >> xz) & 1 == 0 {
+                    continue;
+                }
+                let id = cells[xz + 64 * y] as usize;
+                if seen == 0 {
+                    top[id] += 1;
+                    covered += 1;
+                }
+                if (open[y] >> xz) & 1 == 1 {
+                    side[id] += 1;
+                    exposed += 1;
+                }
+                seen += 1;
+                if seen == 3 {
+                    break;
+                }
+            }
+        }
+        let _ = pos;
+        if words.iter().all(|&w| w == 0) {
+            return (cells, [0, 0]);
+        }
+        let (ta, tb, tf) = top_two(&top);
+        let (sa, sb, sf) = top_two(&side);
+        let cov = (covered * 255 + 32) / 64;
+        (
+            cells,
+            [
+                ta | tb << 8 | tf << 16 | cov << 24,
+                sa | sb << 8 | sf << 16 | (exposed * 4).min(255) << 24,
+            ],
+        )
+    }
+
+    #[test]
+    fn records_match_the_reference() {
+        let mut bricks = sample();
+        // A raw (palette overflow) brick too.
+        let mut map = BrickMap::new();
+        for i in 0..40 {
+            map.set(VoxelPos::new(i % 8, i / 8, (i * 3) % 8), (i + 1) as u16);
+        }
+        bricks.extend(map.iter_bricks().map(|(p, b)| (p, b.clone())));
+        bricks.push((BrickPos::new(9, 9, 9), Brick::constant(5)));
+        assert!(bricks.iter().any(|(_, b)| b.cells_u16().is_some()));
+        assert!(bricks.iter().any(|(_, b)| b.cells_u8().is_some()));
+        assert!(bricks.iter().any(|(_, b)| b.constant_id().is_some()));
+        for (p, b) in &bricks {
+            let r = GpuBrickRecord::from_brick(*p, b);
+            let (cells, summary) = reference(*p, b);
+            assert_eq!(r.cells.as_deref(), Some(&cells));
+            assert_eq!(r.summary, summary);
+        }
+    }
+
+    /// `cargo test -p voxel-upload record_build_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn record_build_cost() {
+        let bricks = sample();
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        for _ in 0..200 {
+            for (p, b) in &bricks {
+                n += GpuBrickRecord::from_brick(*p, b).summary[0] as usize & 1;
+            }
+        }
+        let per = t.elapsed().as_secs_f64() * 1e6 / (200 * bricks.len()) as f64;
+        println!("from_brick: {per:.2} µs per brick ({n})");
     }
 }

@@ -30,7 +30,8 @@ pub use growth::{
     CropStatus, FieldLoadStats, GRASS_REGROW_DAYS, GrowthNow, SAME_SOWING_DAYS, Sowing,
 };
 pub use map::{
-    Cover, FieldCell, FieldMap, ResidueTiles, ScanStats, StampBudget, StampStats, surface_id,
+    Cover, FieldCell, FieldMap, FieldPrescan, FieldSettled, ResidueTiles, ScanClassifier,
+    ScanStats, StampBudget, StampStats, surface_id,
 };
 pub use particles::{
     LIVE_CAP as PARTICLE_LIVE_CAP, ParticleDraw, ParticlePool, SPAWN_CAP as PARTICLE_SPAWN_CAP,
