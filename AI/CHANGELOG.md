@@ -738,3 +738,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - **Vehicles**: padded rectangular hull (+1 brick) with dense perimeter samples, unstick + depenetration, bounce/recoil on impact (also for towed trains).
 - **Front mower**: lower/raise (Fold or Header Lower key) and a separate On/Off (Header key); cuts only lowered + on.
 - Not play-tested; workspace clippy clean, tests not run (owner request).
+
+## 2026-12-16 — Open-world streaming: no more driving hitches
+
+- GPU column skip grid (`voxel-march/src/skip.rs`, `upload.rs`) is a fixed 2048² toroidal window re-centred on the camera in tile steps; the residue plane is its own 1024² brick-column window. Moving never re-lays or re-uploads whole buffers (was hundreds of MB every ~51 m). Shaders index columns/tiles/residue by `mod size`.
+- `BrickStreamer` (`voxel-upload/src/stream.rs`) keeps its column table in 64×64 pages: no 6.8 M-cell re-lay every ~80 m. Brick counts are exact now (were ~70% undercounted). Records built by a small persistent pool; `GpuBrickRecord::from_brick` ~4× faster.
+- Frontier (`game/src/frontier.rs`): workers pre-sort chunks by column/field tile and prescan fields; the sim inserts and drops chunks column by column under 1.5 ms / 0.5 ms slices (up to 2× when behind). New `BrickMap::insert_column_bricks` / `remove_column_bricks`.
+- Headless harness `frontier::tests::drive_harness` (ignored; `DRIVE_KM=0.6`): frontier work per tick max 804 → 12 ms, mean 67 → 2.4 ms (dev build). Not yet timed on a real GPU.
