@@ -1,30 +1,31 @@
 # PROGRESS
 
 ## Goal
-Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. **PR #118 opened** (branch pushed, merged with latest main, conflict-free, gate green). Next: owner review + hardware verification.
+Add in-game changelog + version display on `feat/ingame-changelog` (branched from origin/main @ 8f4e882, PR #118 merged). Main menu shows "Game Version: ALPHA V1.0.119" bottom-right; a Changelog panel (menu entry + auto-popup once per update) lists every merged PR newest-first, collapsible rows, 3 categories (What's New? / What has changed? / What has been removed?), X + Okay close. Ack = a plain `version.txt` in the config dir (NOT settings). Data = `assets/changelog/ingame_changelog.md` (Markdown, embedded via include_str!, lazy-parsed 20 at a time). Agent-instruction doc: `docs/ux/INGAME_CHANGELOG.md`.
 
 ## Decisions
-- Hybrid backends in `engine/crates/voxel-input`: gilrs 0.11 (Xbox-style pads) + DirectInput 8 via `windows` 0.62 (`#[cfg(windows)]`) for wheels/FFB. All DirectInput COM on the dedicated `vx-wheel` worker (3 s hotplug, ~16 ms poll); sim/render/UI only clone snapshots. Linux compiles clean (cfg gates).
-- FFB effects per wheel device: spring/damper/friction = `DICONDITION` with **negative coefficients** (MS convention: positive accelerates steering); idle rumble/plow shake = `DIPERIODIC`; impact = `DICONSTANTFORCE` (150 ms). Axis 0, `DIEFF_OBJECTOFFSETS`. Capability via `GetEffectInfo`; scale by `max_torque/100` × `DI_FFNOMINALMAX`.
-- FFB lifecycle: sim publishes `FfbCommand` each tick into `Shared::ffb`; sim ANDs `active` with window focus; worker stops on mismatch/disconnect/drop and expires commands older than `ffb::STALE_AFTER` (250 ms).
-- Pad remap: physical→logical in sim_thread right after `controllers.primary()`, **before** wheel merge (wheel bindings already logical). Capture reads raw buttons via `Shared::pad_raw` (InputState only sees remapped). Conflicts swap buttons (`rebind_pad_button`); empty binding list falls back to identity. Analog sticks/triggers stay fixed.
-- Known limitation (documented): pad actions fire virtual keys hardcoded to default keyboard bindings; unified keyboard-OR-pad-OR-wheel system declined by owner.
+- BUILD = 119 (const in `game/src/version.rs`, bumped per PR). Version string from `version::version_line()`.
+- Ack mechanism = `version.txt` in config dir (APPDATA/Voxel-Game): stores BUILD; missing/corrupt/!= BUILD → show changelog; written on close (gated by NO_SAVE so test runs don't clobber). Replaces the earlier settings.json-field idea (owner's call — simpler, harmless).
+- Data file newest-first; lazy parser (`ChangelogDoc`) loads 20 releases, `load_more()` on scroll near end. Strict parse (line-numbered errors) so bad agent edits fail tests.
+- Two subagents: A compiles changelog text (owns the data file), B writes display code (owns game/src/*). Coordinator (me) writes docs + runs the final gate.
+- Panel: Phase::Changelog overlay on main menu; Entry::Changelog between Settings and Quit (7 entries → board min height 420→464); Icon::Scroll; category colours GOOD/INFO/BAD; latest expanded by default.
 
 ## Key code
-- `engine/crates/voxel-input/src/bindings.rs`: `PAD_ACTIONS`, `PadButtonBinding`, `default_pad_bindings()`, `remap_pad_buttons()`, `rebind_pad_button()` (swap + fill) + 4 tests.
-- `engine/src/app/handle.rs`: `Shared::{pad_bindings, pad_raw}` + `AppHandle::{set_pad_bindings, pad_buttons}`. `sim_thread.rs`: publishes raw buttons, applies remap before wheel merge.
-- `game/src/settings.rs`: `GameSettings.pad_bindings` (serde default, empty-list recovery in `clamp()`).
-- `game/src/settings_ui.rs`: `PAD_ACTIONS` (renamed from WHEEL_ACTIONS), `capturing_pad`/`pad_baseline`/`pad_buttons`, capture block in `tick()`, `pad_action()` row dispatch, Controller row_count 14 + 28 px pitch + scroll; 2 new tests.
-- `game/src/menu.rs`: `MenuSnapshot.pad_capture`, Controller tab binding rows + `pad_button_name()`; `game/src/session.rs`: pushes `set_pad_bindings` each tick.
+- `game/src/version.rs` (new): BUILD, version_label/line, versionfile read/write/needs_changelog/write_acknowledged.
+- `game/src/changelog.rs` (new): Category, Release, ChangelogDoc lazy parser + inline-fixture tests.
+- `game/src/changelog_ui.rs` (new): ChangelogUi state machine + panel draw.
+- `game/src/menu.rs`: Phase::Changelog, Entry::Changelog, auto-popup, version string, MenuShot::Changelog.
+- `game/src/theme.rs`: Icon::Scroll. `game/src/main.rs`: UiScreen::Changelog + --ui-screen changelog. `game/src/settings.rs`: config_dir pub(crate).
+- `assets/changelog/ingame_changelog.md`: data (skeleton now, A replaces). `docs/ux/INGAME_CHANGELOG.md`: agent instructions.
 
 ## Done
-- Commits `0c737c3` (gamepad analog driving + Controller tab), `483cc60` (DirectInput wheel input + calibration), `90e5b29` (wheel FFB), `1b03d52` (memory), `8abb4c8` (gamepad button → action remap + Controller tab capture).
-- Full gate green after `8abb4c8`: fmt, clippy `-D warnings`, workspace tests (voxel-input 51, voxel_game 109), voxelize 46 OK, server 36 OK (1 skipped). Docs `CONTROLLER.md`, `INPUT.md`, `STEERING_WHEEL.md` (unchanged), AI/CHANGELOG + HANDOFF updated.
-- Merged `origin/main` (`120c546`, PRs #115 leaves / #116 open-world vehicles / #117 condition HUD) into the branch as `091bf8b`. Resolved 3 conflicts: `engine/crates/voxel-vehicle/src/sim.rs` (combined analog-brake/forward logic with main's recoil branch), `docs/README.md` (kept both index rows), `AI/CHANGELOG.md` (kept both entries). fmt clean post-merge.
+- Branch created; skeleton data file written; subagents A + B launched.
+- Subagent A DONE: `assets/changelog/ingame_changelog.md` = 117 rows (#119 top, #1 bottom; #3/#31 never existed — verified via gh). Independent format check (temp script): 0 errors — strictly descending, all dates, no empty categories, correct order.
+- Docs done: INGAME_CHANGELOG.md, MENUS_AND_FLOW.md, ux/README.md, docs/README.md, game/README.md, AI/HANDOFF.md claim.
 
 ## Failed
-- windows-rs 0.62 structs use PascalCase fields, not snake_case — fixed. Clippy OR-pattern `18 | 19 | 20` → `18..=20`. `for &x in [T; 12]` fails in edition 2021 (by-value iteration) — use `for x in`. `PadButton` has no `Ord` — test uniqueness via HashSet, not sort/dedup.
+- (none yet)
 
 ## Next
-- **PR #118 opened** (branch pushed, merged with latest main, conflict-free, full gate green). Owner to review + merge.
-- After merge: hardware verification — FFB negative-coefficient sign + per-device torque need a physical wheel; pad remap needs a physical pad. Manual gearbox logic is a later phase (interface exists; do not claim functional manual shifting).
+- Wait for subagent B (display code, ses_d821c79c0ffeRW1JKx7W2AjtrT) — do NOT poll.
+- On B completion: review code, full gate (fmt, clippy -D warnings, cargo test --workspace, python tests), screenshot check via --ui-screen changelog --capture, commit, propose PR #119.

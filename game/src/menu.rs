@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use voxel_engine::app::{ClearRenderer, Frame, Renderer, Simulation, StepContext, SurfaceInfo};
 use voxel_engine::input::{KeyCode, MouseButton};
 
+use crate::changelog_ui::{ChangelogOutcome, ChangelogUi, ChangelogView};
 use crate::loading::LoadingSnapshot;
 use crate::settings::{BindAction, GameSettings, SettingsCategory, key_label};
 use crate::settings_ui::{
@@ -16,6 +17,7 @@ use crate::settings_ui::{
 };
 use crate::theme::{self, Icon, State};
 use crate::ui_draw::UiDraw;
+use crate::version;
 
 /// What the menu asks the boot session to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,7 @@ pub enum MenuShot {
     SettingsAudio,
     SettingsControls,
     SettingsRebind,
+    Changelog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,7 @@ pub enum Phase {
     Splash,
     MainMenu,
     Settings,
+    Changelog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,16 +63,18 @@ enum Entry {
     LoadSave,
     Multiplayer,
     Settings,
+    Changelog,
     Quit,
 }
 
 impl Entry {
-    const ALL: [Entry; 6] = [
+    const ALL: [Entry; 7] = [
         Entry::NewGame,
         Entry::Continue,
         Entry::LoadSave,
         Entry::Multiplayer,
         Entry::Settings,
+        Entry::Changelog,
         Entry::Quit,
     ];
 
@@ -79,6 +85,7 @@ impl Entry {
             Entry::LoadSave => "Load Save",
             Entry::Multiplayer => "Multiplayer",
             Entry::Settings => "Settings",
+            Entry::Changelog => "Changelog",
             Entry::Quit => "Quit",
         }
     }
@@ -90,6 +97,7 @@ impl Entry {
             Entry::LoadSave => Icon::Disk,
             Entry::Multiplayer => Icon::People,
             Entry::Settings => Icon::Gear,
+            Entry::Changelog => Icon::Scroll,
             Entry::Quit => Icon::Power,
         }
     }
@@ -120,6 +128,7 @@ pub struct MenuSnapshot {
     pub(crate) wheel_button_capture: Option<voxel_input::PadButton>,
     pub(crate) pad_capture: Option<voxel_input::PadButton>,
     pub(crate) calibration_step: Option<voxel_input::calibration::CalibrationStep>,
+    pub(crate) changelog: ChangelogView,
 }
 
 impl MenuSnapshot {
@@ -143,6 +152,18 @@ impl MenuSnapshot {
             wheel_button_capture: ui.capturing_button,
             pad_capture: ui.capturing_pad,
             calibration_step: ui.calibration.as_ref().map(|w| w.step()),
+            changelog: ChangelogView {
+                releases: Vec::new(),
+                scroll: 0.0,
+                selected: 0,
+                expanded: Vec::new(),
+                hover: None,
+                pressed: false,
+                cursor: None,
+                has_more: false,
+                total: 0,
+                error: None,
+            },
         }
     }
 }
@@ -158,6 +179,10 @@ pub struct MenuSim {
     logged_menu: bool,
     settings: Arc<Mutex<GameSettings>>,
     ui: SettingsUi,
+    changelog: ChangelogUi,
+    /// True once the changelog auto-popped this session, so it never
+    /// interrupts the player twice (closing also acknowledges the build).
+    changelog_popup_done: bool,
     hover: Option<usize>,
     pressed: bool,
 }
@@ -187,6 +212,7 @@ impl MenuSim {
             MenuShot::SettingsControls | MenuShot::SettingsRebind => {
                 (Phase::Settings, SettingsCategory::Controls)
             }
+            MenuShot::Changelog => (Phase::Changelog, SettingsCategory::Video),
         };
         let mut ui = SettingsUi::default();
         if let Ok(guard) = settings.lock() {
@@ -195,7 +221,7 @@ impl MenuSim {
         if shot == MenuShot::SettingsRebind {
             ui.listening = Some(BindAction::MoveForward);
         }
-        Self {
+        let mut sim = Self {
             phase,
             splash_ticks: 0,
             splash_duration_ticks,
@@ -206,8 +232,32 @@ impl MenuSim {
             logged_menu: false,
             settings,
             ui,
+            changelog: ChangelogUi::new(),
+            // A forced changelog shot is the popup itself; it must not
+            // auto-open again after being closed.
+            changelog_popup_done: shot == MenuShot::Changelog,
             hover: None,
             pressed: false,
+        };
+        // A skipped splash lands straight on the main menu, which is where
+        // the changelog auto-opens for a first run of a new build.
+        if sim.phase == Phase::MainMenu {
+            sim.maybe_auto_popup();
+        }
+        sim
+    }
+
+    /// Opens the changelog once per session when the player has not yet
+    /// acknowledged the current build.
+    fn maybe_auto_popup(&mut self) {
+        if !self.changelog_popup_done && version::needs_changelog() {
+            self.changelog_popup_done = true;
+            self.changelog.open();
+            self.phase = Phase::Changelog;
+            log::info!(
+                "Main Menu: changelog auto-open (build {} unacknowledged)",
+                version::BUILD
+            );
         }
     }
 
@@ -249,6 +299,12 @@ impl MenuSim {
                 self.status.clear();
                 log::info!("Main Menu: Settings");
             }
+            Entry::Changelog => {
+                self.phase = Phase::Changelog;
+                self.changelog.open();
+                self.status.clear();
+                log::info!("Main Menu: Changelog");
+            }
             Entry::Quit => {
                 log::info!("Main Menu: Quit");
                 self.request_quit(step);
@@ -259,7 +315,9 @@ impl MenuSim {
     fn board_layout(&self) -> (f32, f32, f32, f32, f32) {
         let (width, height) = self.surface_size();
         let w = (width as f32 * 0.34).clamp(360.0, 520.0);
-        let h = (height as f32 * 0.62).clamp(420.0, 640.0);
+        // Seven entries at 42 px pitch need 464 px before the status line
+        // would overlap the last button.
+        let h = (height as f32 * 0.62).clamp(464.0, 640.0);
         let x = (width as f32 - w) * 0.5;
         let y = (height as f32 - h) * 0.5;
         let item_h = 42.0;
@@ -309,6 +367,7 @@ impl Simulation for MenuSim {
                 {
                     self.phase = Phase::MainMenu;
                     log::info!("Splash → Main Menu");
+                    self.maybe_auto_popup();
                 }
             }
             Phase::MainMenu => {
@@ -365,6 +424,19 @@ impl Simulation for MenuSim {
                     self.phase = Phase::MainMenu;
                 }
             }
+            Phase::Changelog => {
+                let size = self.surface_size();
+                match self.changelog.tick(step, size) {
+                    ChangelogOutcome::None => {}
+                    ChangelogOutcome::Close => {
+                        // Closing records the build as seen, so the panel
+                        // only auto-opens again on the next build.
+                        version::write_acknowledged();
+                        self.phase = Phase::MainMenu;
+                        log::info!("Changelog closed (build acknowledged)");
+                    }
+                }
+            }
         }
     }
 
@@ -404,6 +476,7 @@ impl Simulation for MenuSim {
             wheel_button_capture: self.ui.capturing_button,
             pad_capture: self.ui.capturing_pad,
             calibration_step: self.ui.calibration.as_ref().map(|w| w.step()),
+            changelog: self.changelog.view(),
         }
     }
 }
@@ -444,7 +517,7 @@ impl MenuRenderer {
                     size,
                 );
             }
-            Phase::MainMenu | Phase::Settings => {
+            Phase::MainMenu | Phase::Settings | Phase::Changelog => {
                 self.draw_photo_menu(frame, snap);
             }
         }
@@ -457,10 +530,16 @@ impl MenuRenderer {
         self.ui.draw_menu_background(w, h);
         self.ui
             .rect(0.0, 0.0, w as f32, h as f32, [0.0, 0.006, 0.008, 0.25]);
-        if snap.phase == Phase::MainMenu {
-            draw_main_board(&mut self.ui, w, h, snap);
-        } else {
-            draw_settings_board(&mut self.ui, w, h, snap, false);
+        match snap.phase {
+            Phase::MainMenu => draw_main_board(&mut self.ui, w, h, snap),
+            Phase::Changelog => {
+                // The changelog is a popup over the main menu board.
+                draw_main_board(&mut self.ui, w, h, snap);
+                theme::scrim(&mut self.ui, (w, h), 0.55);
+                crate::changelog_ui::draw_changelog(&mut self.ui, w, h, &snap.changelog);
+            }
+            Phase::Settings => draw_settings_board(&mut self.ui, w, h, snap, false),
+            Phase::Splash => {}
         }
         self.ui.encode(
             frame.target.queue,
@@ -515,7 +594,8 @@ fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
 
 fn draw_main_board(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapshot) {
     let w = (width as f32 * 0.34).clamp(360.0, 520.0);
-    let h = (height as f32 * 0.62).clamp(420.0, 640.0);
+    // Must match `MenuSim::board_layout` (hit tests use the same numbers).
+    let h = (height as f32 * 0.62).clamp(464.0, 640.0);
     let x = (width as f32 - w) * 0.5;
     let y = (height as f32 - h) * 0.5;
     ui.notice_board(x, y, w, h);
@@ -545,6 +625,15 @@ fn draw_main_board(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapshot
         snap.status.as_str()
     };
     theme::text_center(ui, false, 14.0, [mid, y + h - 13.0], status, theme::MUTED);
+    theme::text_right(
+        ui,
+        false,
+        13.0,
+        width as f32 - 18.0,
+        height as f32 - 18.0,
+        &version::version_line(),
+        theme::MUTED,
+    );
 }
 
 pub fn draw_settings_board(
@@ -1319,7 +1408,9 @@ mod tests {
         assert_eq!(Entry::LoadSave.label(), "Load Save");
         assert_eq!(Entry::Multiplayer.label(), "Multiplayer");
         assert_eq!(Entry::Settings.label(), "Settings");
+        assert_eq!(Entry::Changelog.label(), "Changelog");
         assert_eq!(Entry::Quit.label(), "Quit");
+        assert_eq!(Entry::ALL.len(), 7);
     }
 
     #[test]
@@ -1358,7 +1449,7 @@ mod tests {
         assert!(!app.exit_requested());
         assert_eq!(*play.lock().unwrap(), Some(MenuAction::Continue));
 
-        menu.select_for_test(5);
+        menu.select_for_test(6);
         menu.activate_for_test(&step);
         assert!(app.exit_requested());
 

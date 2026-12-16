@@ -15,6 +15,7 @@ Default boot stays in one process **and one winit EventLoop**: short splash → 
 | **Load Save** | Stub |
 | **Multiplayer** | Stub |
 | **Settings** | Video, LOD, Audio, and Controls. Changes apply immediately. Sliders apply on release. |
+| **Changelog** | Update list panel; auto-opens once per update. See [docs/ux/INGAME_CHANGELOG.md](../docs/ux/INGAME_CHANGELOG.md) |
 | **Quit** | Exit |
 
 Navigate with **Up/Down** (or **W/S**) + **Enter**, or click. **Escape** / Quit exits. Timed/frame-limited runs skip the splash so CI captures the menu. The menu photo is `assets/ui/main_menu.jpg`, cover-scaled to the window.
@@ -107,6 +108,7 @@ arguments (`--weather`, `--snow-depth`, `--wetness`) turn off writing
 | Look at weather | `voxel_game --test-map --no-vsync --width 960 --height 540 --date 2027-01-2 --time 11:00 --weather snow --snow-depth 15 --lod-shots out/ --lod-views eye_north --lod-configs both` |
 | Watch a day pass fast | `voxel_game --walkable --test-map --time 04:30 --time-scale 60` (one game day ≈ 40 s) |
 | Settings tab screenshot | `voxel_game --frames 60 --width 1280 --height 720 --ui-screen settings-lod --capture lod.ppm` |
+| Changelog panel screenshot | `voxel_game --frames 60 --width 1280 --height 720 --ui-screen changelog --capture changelog.ppm` |
 | Developer menu screenshot | `voxel_game --test-map --width 800 --height 600 --ui-screen dev-menu --dev-tab vehicles --seconds 80 --capture dev.ppm` |
 
 Tour views (offsets from spawn): `eye_north`, `eye_west` (standing), `rise_25m`

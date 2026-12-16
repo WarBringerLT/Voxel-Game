@@ -74,3 +74,4 @@ echo.
 echo Tip: feature work uses branches like cursor/^<name^>-XXXX. See CONTRIBUTING.md
 popd
 exit /b 0
+pause
