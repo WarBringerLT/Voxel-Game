@@ -20,7 +20,6 @@ use crate::sim::FUEL_GAME_SCALE;
 use std::f32::consts::{PI, TAU};
 
 use glam::{Mat4, Vec3};
-use voxel_bricks::VoxelPos;
 use voxel_field::CropKind;
 use voxel_player::SolidWorld;
 
@@ -331,8 +330,10 @@ impl Harvester {
         self.state.pos[0] += spec.wheelbase * (ox - nx);
         self.state.pos[2] += spec.wheelbase * (oz - nz);
 
-        let blocked = self.state.body_hits(&spec, world) > before.body_hits(&spec, world)
-            || self.header_hits(&self.state, world) > self.header_hits(&before, world);
+        // A rescue (lifted out of the ground) always stands.
+        let blocked = !self.state.rescued
+            && (self.state.body_hits(&spec, world) > before.body_hits(&spec, world)
+                || self.header_hits(&self.state, world) > self.header_hits(&before, world));
         if blocked {
             let (fuel_l, engine_on, rpm, v) = (
                 self.state.fuel_l,
@@ -413,18 +414,16 @@ impl Harvester {
         };
         let edge = header.half_width() as f32 - 1.0;
         let gaps = (edge * 2.0 / 28.0).ceil() as i32;
+        // Toward the machine: rising ground under the header is terrain.
+        let [fx, fz] = state.forward_xz();
+        let inward = [-fx, -fz];
         let mut hits = 0;
         for k in 0..=gaps {
             let x = -edge + k as f32 * edge * 2.0 / gaps as f32;
             for y in [24.0, 40.0] {
                 for z in [MOUNT_Z + 2.0, header.front_z() - 2.0] {
                     let w = state.to_world([x, y + self.lift(), z]);
-                    let cell = VoxelPos::new(
-                        w[0].floor() as i32,
-                        w[1].floor() as i32,
-                        w[2].floor() as i32,
-                    );
-                    hits += usize::from(world.is_solid_at(cell));
+                    hits += usize::from(crate::sim::obstacle_at(world, w, inward, 14.0));
                 }
             }
         }

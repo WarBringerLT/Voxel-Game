@@ -792,3 +792,12 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Diagnostics: logs HID device arrivals/removals with VID/PID and rate-limited unknown-report messages. `PeekMessageW` polling loop so `Drop`'s `join()` never hangs while idle.
 - Unrelated: `voxel-upload` silences a rustc 1.100 `fetch_update` deprecation (`try_update` is above MSRV 1.87, old name kept with `#[allow(deprecated)]`).
 - Branch: `feat/rawinput-bt-fallback` (PR #127). Owner verifies BT pad on real hardware.
+## 2026-12-16 — Vehicle terrain physics (hills, ledges, rescue)
+
+- `voxel-vehicle` `sim.rs`: each wheel searches from where it stood last tick with room to climb `max_step + MAX_GRADE × travel` (slopes to ~48° at any speed), instead of a window from the lagging pitch (which read a hill as a wall). New `probe_ground` (Ground / Wall / Void), `surface_above`, `obstacle_at`.
+- Hull, implement body and combine header collisions count only *obstacles*: a solid sample whose ground 8 cubes further in is not within a step below (walls, trunks, fences). Rising ground under the bumper is terrain, so hills no longer bump or wear vehicles.
+- Vertical motion: sticks to slopes, falls with gravity off ledges, lands (bump/wear only past ~3 m drops). No land within 10 m (chunk not built) holds the vehicle instead of dropping it.
+- Rescue: a wheel buried 6 cubes deep where it stands, or a fall below the world, lifts the vehicle `RESCUE_LIFT` (48 cubes) above the highest ground under it and drops it; the towed train comes along; notice in the HUD. `VehicleState::reset_contacts` for hand moves.
+- Low-gear climb traction: under throttle the drive cancels slope pull up to ~32° (less with heavy trains) at a lower top speed.
+- Implements: `settle` follows the hitch up/down hills, lifts out of buried ground, holds over unbuilt land; body samples tilt with pitch/roll.
+- New terrain tests in `sim.rs` (written, not run per owner).

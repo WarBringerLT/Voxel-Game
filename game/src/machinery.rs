@@ -1155,6 +1155,10 @@ impl Machinery {
         self.tractor
             .tick(controls.filter(|_| driving), world, dt, &load);
         drop(timer);
+        let rescued = self.tractor.state.rescued;
+        if rescued && driving {
+            self.notice("Tractor was stuck in the ground: put back on top");
+        }
         let timer = (!load_free(&self.implements)).then(|| scope(Probe::Towing));
         let attached: Vec<usize> = self
             .implements
@@ -1181,7 +1185,9 @@ impl Machinery {
             let world = &crate::walls::Walled(world);
             let hits = before.body_hits(parts, world);
             let moved = i.state.follow(&i.spec, hitch, yaw, world, dt);
-            if i.state.body_hits(parts, world) > hits {
+            // A rescued tractor was lifted out of the ground: the train
+            // comes with it, whatever the implement touches on the way.
+            if !rescued && i.state.body_hits(parts, world) > hits {
                 i.state = before;
                 blocked = true;
                 hit.push(k);

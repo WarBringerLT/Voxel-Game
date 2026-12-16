@@ -1,7 +1,7 @@
 use super::body::AUGER_PIVOT;
 use super::*;
 use crate::mesh::build_mesh;
-use voxel_bricks::{Aabb, VOXEL_SIZE_M};
+use voxel_bricks::{Aabb, VOXEL_SIZE_M, VoxelPos};
 
 const DT: f32 = 1.0 / 60.0;
 
