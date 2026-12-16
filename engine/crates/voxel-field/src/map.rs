@@ -820,13 +820,14 @@ impl FieldMap {
             .take();
     }
 
-    /// Patch one tile in the live snapshot. No-op when nothing has asked
-    /// for the snapshot yet; the next request rebuilds from the tiles.
+    /// Patch one tile in the live snapshot (a tile no longer loaded counts
+    /// as no residue, so it leaves the snapshot). No-op when nothing has
+    /// asked for the snapshot yet; the next request rebuilds from the tiles.
     pub(crate) fn sync_residue_tile(&mut self, key: (i32, i32)) {
-        let Some(tile) = self.tiles.get(&key) else {
-            return;
-        };
-        let residue = tile.residue;
+        let residue = self
+            .tiles
+            .get(&key)
+            .map_or([0u8; TILE_COLS], |tile| tile.residue);
         let any = residue.iter().any(|&b| b != 0);
         let mut cache = self
             .residue_tiles_cache

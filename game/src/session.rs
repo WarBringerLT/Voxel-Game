@@ -38,7 +38,10 @@ use crate::ui_draw::UiDraw;
 
 /// While driving, the GPU window is centred this far ahead of the tractor
 /// (seconds at its current speed), so bricks in front stream in first.
-const STREAM_LEAD_SECONDS: f32 = 1.5;
+const STREAM_LEAD_SECONDS: f32 = 3.0;
+/// Most the GPU window leads by (m): the GPU column grid holds the window
+/// radius plus ~45 m of lead (`voxel_march::GPU_GRID_COLUMNS`).
+const STREAM_LEAD_MAX_M: f32 = 40.0;
 /// Sim time per tick for building streamed window bricks (see `take_batch`).
 const STREAM_BATCH_BUDGET: std::time::Duration = std::time::Duration::from_micros(3000);
 /// Starting guess for [`STREAM_BATCH_BUDGET`] until measured (ns per brick).
@@ -866,7 +869,10 @@ impl Simulation for BootSim {
                     // under a per-tick budget). While driving, centre it ahead
                     // of the tractor so the edge it drives toward loads first.
                     let stream_focus = if let Some(s) = play.machinery.driven_state() {
-                        let lead = s.speed * STREAM_LEAD_SECONDS / voxel_bricks::VOXEL_SIZE_M;
+                        // Signed: reversing leads behind the tractor.
+                        let lead = (s.speed * STREAM_LEAD_SECONDS)
+                            .clamp(-STREAM_LEAD_MAX_M, STREAM_LEAD_MAX_M)
+                            / voxel_bricks::VOXEL_SIZE_M;
                         let f = s.forward_xz();
                         [feet[0] + f[0] * lead, feet[1], feet[2] + f[1] * lead]
                     } else {

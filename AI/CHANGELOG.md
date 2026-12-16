@@ -763,3 +763,9 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Streaming field tiles in (`seed_stock_growth_in`, `apply_pending_in`) set `growth.force`, so nearly every tick while driving `update_growth` re-checked every sowing's tiles (F3: "Crop growth" ~110 ms/tick, sim at ~8 ticks/s → tractor crawled). New tiles now go to `growth.fresh` and are checked alone; a sowing gets a full pass only when its own stage changed.
 - Window batch per tick is sized to a 3 ms slice from the measured cost per brick (`STREAM_BATCH_BUDGET` in `session.rs`, still ≤ `STREAM_BRICKS_PER_TICK`).
 - F3: frontier chunk work has its own row ("Open world: load/drop chunks"); "World edits -> GPU queue" now times `enqueue_dirty` only.
+
+## 2026-12-16 — Snapshot hitches; streaming follows the direction of travel
+
+- `FieldMap::evict_region` / `apply_pending_in` no longer drop the residue snapshot cache: only tiles that held residue are patched in or out (`sync_residue_tile` treats an unloaded tile as empty). Before, every chunk drop made the next renderer snapshot walk every field tile in the world (F3 "Snapshot for renderer" peaks of ~150 ms while driving).
+- Frontier (`game/src/frontier.rs` `Focus`): while moving faster than 3 m/s, chunk build, insert order and drops use a direction-weighted distance (`LOAD_BIAS` 0.5, `DROP_BIAS` 0.25, `LEAD_SECONDS` 2.5): land ahead first, ~55 m built behind, behind dropped from ~95 m. Standing still is a plain circle as before.
+- GPU window leads the driven vehicle by 3 s of travel, capped at 40 m (`STREAM_LEAD_MAX_M`).
