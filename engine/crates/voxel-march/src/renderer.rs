@@ -30,7 +30,7 @@ const BRICK_CUBES: f32 = voxel_bricks::BRICK_SIZE as f32;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 384;
+const UNIFORM_SIZE: u64 = 416;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -98,6 +98,11 @@ struct FrameUniforms {
     forest: [f32; 4],
     /// x cloud shadow strength, yzw reserved.
     clouds: [f32; 4],
+    /// Beam pre-pass: x tile size (render px, 0 = off), y / z render size,
+    /// w distance a tile must clear to count as empty.
+    beam: [f32; 4],
+    /// xy primary-ray jitter (NDC) for temporal upscaling, zw reserved.
+    jitter: [f32; 4],
 }
 
 /// Pixel footprint (cubes per pixel) where whole bricks become one box.
@@ -246,6 +251,12 @@ pub struct MarchHudCounters {
 /// Primary ray marcher + upload + skips (E07) + LOD (E08) + cascades (E10).
 pub struct MarchRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// The march with jittered rays and its own-colour target (TAAU).
+    taa_pipeline: Option<wgpu::RenderPipeline>,
+    march_shader: wgpu::ShaderModule,
+    march_layout: wgpu::PipelineLayout,
+    taa: crate::taa::TaaPass,
+    taa_enabled: bool,
     bind_group: wgpu::BindGroup,
     bind_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
@@ -318,6 +329,17 @@ pub struct MarchRenderer {
     /// Camera brick column of the last drawn frame: the grid window centre.
     focus: Option<(i32, i32)>,
     work: crate::work::WorkPass,
+    /// Per-tile start distances for primary rays (see [`crate::beam`]).
+    beam: crate::beam::BeamPass,
+    beam_enabled: bool,
+    /// Skip-grid columns per side wanted by [`Self::set_view_columns`].
+    view_columns: u32,
+    /// Largest column buffer the device can bind.
+    max_column_bytes: u64,
+    /// The grid was resized: the column buffer is rebuilt on the next write.
+    grid_resized: bool,
+    /// Debug: write raw primary step counts instead of colour.
+    step_readout: bool,
 }
 
 /// Offscreen colour target for reduced-resolution marching.
@@ -427,50 +449,25 @@ impl MarchRenderer {
             &column_buf,
         );
 
+        let beam =
+            crate::beam::BeamPass::new(device, &shader, &uniforms, UNIFORM_SIZE, &column_buf);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("voxel_march_pl"),
-            bind_group_layouts: &[Some(&bind_layout)],
+            bind_group_layouts: &[Some(&bind_layout), Some(&beam.read_layout)],
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("voxel_march_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface.format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Writes the hit depth so vehicles / props drawn after the
-            // march are hidden behind voxel geometry.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: MARCH_DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = march_pipeline(device, &shader, &pipeline_layout, surface.format, false);
 
         let precip = crate::precip::PrecipPass::new(device, surface.format, &column_buf);
 
         Self {
             pipeline,
+            taa_pipeline: None,
+            march_shader: shader,
+            march_layout: pipeline_layout,
+            taa: crate::taa::TaaPass::new(device),
+            taa_enabled: false,
             bind_group,
             bind_layout,
             uniforms,
@@ -523,6 +520,17 @@ impl MarchRenderer {
             residue_visible: true,
             focus: None,
             work: crate::work::WorkPass::new(device, surface.format),
+            beam,
+            beam_enabled: true,
+            view_columns: crate::upload::GPU_GRID_COLUMNS,
+            max_column_bytes: {
+                let limits = device.limits();
+                limits
+                    .max_storage_buffer_binding_size
+                    .min(limits.max_buffer_size)
+            },
+            grid_resized: false,
+            step_readout: false,
         }
     }
 
@@ -550,7 +558,7 @@ impl MarchRenderer {
     }
 
     fn offscreen(&self) -> bool {
-        self.fx.post || (self.render_scale - 1.0).abs() > 0.001
+        self.taa_enabled || self.fx.post || (self.render_scale - 1.0).abs() > 0.001
     }
 
     /// Traces at `scale` × the target resolution. Below 1 is faster; above 1
@@ -609,12 +617,20 @@ impl MarchRenderer {
         let (Some(scene), Some(depth)) = (&self.scene, self.depth_view()) else {
             return;
         };
+        let mut source = (&scene.view, scene.size, false);
+        if self.taa_enabled {
+            self.taa.resolve(target, &scene.view, depth);
+            if let Some(view) = self.taa.output_view() {
+                source = (view, (target.width, target.height), true);
+            }
+        }
         self.post.draw(
             target,
             crate::post::PostFrame {
-                scene: &scene.view,
+                scene: source.0,
                 depth,
-                size: scene.size,
+                size: source.1,
+                taau: source.2,
                 fx: &self.fx,
                 render_scale: self.render_scale,
                 sun_uv: self.frame_sun.0,
@@ -693,6 +709,74 @@ impl MarchRenderer {
     /// rectangle pay for it.
     pub fn set_backdrop_forest(&mut self, rect: Option<[f32; 4]>) {
         self.forest = rect;
+    }
+
+    /// Columns per side of the GPU skip grid the brick window must fit in
+    /// (view distance). Takes effect on the next upload poll; cheap to call
+    /// every frame with the same value.
+    ///
+    /// Rounded up to a power of two in [`MIN_VIEW_COLUMNS`,
+    /// `MAX_VIEW_COLUMNS`], and down again while the column buffer would
+    /// not fit the device's storage-binding limit. A change rebuilds the
+    /// grid from the resident set and re-uploads it whole (a one-off
+    /// hitch: 32 MiB of words at 2048, 512 MiB at 8192).
+    pub fn set_view_columns(&mut self, columns: u32) {
+        self.view_columns = view_grid_columns(columns, self.max_column_bytes);
+    }
+
+    /// Tests: any grid size (whole tiles), without the view clamps.
+    #[doc(hidden)]
+    pub fn set_view_columns_unclamped(&mut self, columns: u32) {
+        self.view_columns = columns;
+    }
+
+    /// Skip-grid columns per side in use (after the next poll: requested).
+    pub fn view_columns(&self) -> u32 {
+        self.view_columns
+    }
+
+    /// Applies a pending [`Self::set_view_columns`]; true when the grid changed.
+    fn apply_view_columns(&mut self) -> bool {
+        let changed = self.resident.set_grid_columns(self.view_columns);
+        self.grid_resized |= changed;
+        changed
+    }
+
+    /// Temporal upscaling (jittered render at `render_scale`, history
+    /// reprojection to output size). Off = the spatial upscale + FXAA path.
+    ///
+    /// On, the march's primary rays follow a Halton (2, 3) sub-pixel
+    /// pattern and [`Self::present`] resolves them into an output-size
+    /// history before the post pass (no FXAA; sharpen kept). Passes drawn
+    /// into [`Self::scene_view`] after the march (vehicles, characters,
+    /// particles, rain) take no history, so they never smear. Lets a render
+    /// scale of ~0.6–0.7 look close to native.
+    pub fn set_temporal_upscale(&mut self, enabled: bool) {
+        if enabled != self.taa_enabled {
+            self.taa_enabled = enabled;
+            self.taa.reset();
+        }
+    }
+
+    pub fn temporal_upscale(&self) -> bool {
+        self.taa_enabled
+    }
+
+    /// Beam pre-pass (default on): primary rays start where their screen
+    /// tile is proven clear. Off traces every ray from the eye (A/B tests).
+    pub fn set_beam_prepass(&mut self, enabled: bool) {
+        self.beam_enabled = enabled;
+    }
+
+    pub fn beam_prepass(&self) -> bool {
+        self.beam_enabled
+    }
+
+    /// Debug / benchmarks: the march writes raw step counts (world steps in
+    /// r + 256·g, backdrop-forest steps in b; unencoded) instead of colour.
+    #[doc(hidden)]
+    pub fn set_step_readout(&mut self, enabled: bool) {
+        self.step_readout = enabled;
     }
 
     pub fn set_lighting(&mut self, lighting: SceneLighting) {
@@ -843,6 +927,7 @@ impl MarchRenderer {
             u64::from(self.resident.brick_count),
         );
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
+        let resized = self.apply_view_columns();
         // Follow the camera: the grid / residue windows move in tile steps
         // and only the columns that enter or leave are rewritten.
         let moved = match self.focus {
@@ -851,7 +936,7 @@ impl MarchRenderer {
         };
         self.place_residue();
         // Only when something changed (every write is incremental).
-        if changed || moved || self.residue.has_dirty() {
+        if changed || moved || resized || self.residue.has_dirty() {
             let _t = voxel_prof::scope(voxel_prof::Probe::UploadWrite);
             self.write_brick_buffers(device, queue);
         }
@@ -879,6 +964,7 @@ impl MarchRenderer {
         batch: BrickUploadBatch,
     ) {
         self.resident.apply_batch_owned(batch);
+        self.apply_view_columns();
         self.write_brick_buffers(device, queue);
         self.hud.resident_bricks = self.resident.brick_count;
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
@@ -990,9 +1076,17 @@ impl MarchRenderer {
         let grid_words = grid.gpu_word_count();
         let need = (grid_words + RESIDUE_WORDS) as u64;
         let mut whole = ranges.is_none();
-        if need > self.column_capacity_words {
-            // Not reached in play: both windows are fixed-size.
-            log::warn!("column buffer too small ({need} words); reallocating");
+        let resized = std::mem::take(&mut self.grid_resized);
+        if need > self.column_capacity_words || resized {
+            // Only when the view distance changes the grid size: a fresh
+            // (zeroed) buffer, so the residue window after the grid words
+            // starts clean at its new offset.
+            log::info!(
+                "skip grid {}x{} columns: column buffer {} MiB",
+                grid.size_x,
+                grid.size_z,
+                (need * 4) >> 20
+            );
             self.column_capacity_words = need;
             self.column_buf = storage_buffer(
                 device,
@@ -1003,8 +1097,18 @@ impl MarchRenderer {
             whole = true;
         }
         if whole {
-            let words = grid.gpu_words();
-            staged.write(&self.column_buf, 0, bytemuck::cast_slice(&words));
+            // In slices: a big grid's words are hundreds of MiB.
+            let mut scratch = Vec::new();
+            for start in (0..grid_words).step_by(WHOLE_GRID_CHUNK_WORDS) {
+                let end = (start + WHOLE_GRID_CHUNK_WORDS).min(grid_words);
+                scratch.clear();
+                grid.gpu_words_range(start, end, &mut scratch);
+                staged.write(
+                    &self.column_buf,
+                    start as u64 * 4,
+                    bytemuck::cast_slice(&scratch),
+                );
+            }
         } else if let Some(ranges) = ranges {
             let mut scratch = Vec::new();
             for r in ranges {
@@ -1038,6 +1142,7 @@ impl MarchRenderer {
         staged.flush();
         if rebind {
             self.precip.rebind(device, &self.column_buf);
+            self.beam.rebind(device, &self.uniforms, &self.column_buf);
             self.bind_group = make_bind_group(
                 device,
                 &self.bind_layout,
@@ -1059,6 +1164,38 @@ impl MarchRenderer {
             self.ensure_scene(target.device, size);
         } else {
             self.scene = None;
+        }
+        let taa = self.taa_enabled;
+        let mut jitter = [0.0f32; 4];
+        if taa {
+            if self.taa_pipeline.is_none() {
+                self.taa_pipeline = Some(march_pipeline(
+                    target.device,
+                    &self.march_shader,
+                    &self.march_layout,
+                    self.format,
+                    true,
+                ));
+            }
+            let j = self.taa.next_jitter(self.render_scale);
+            // Render pixels (y down) → NDC (y up).
+            jitter[0] = 2.0 * j[0] / size.0 as f32;
+            jitter[1] = -2.0 * j[1] / size.1 as f32;
+            self.taa.begin_frame(
+                target.device,
+                target.queue,
+                self.format,
+                crate::taa::TaaFrame {
+                    camera,
+                    key: crate::taa::TaaKey {
+                        output: (target.width, target.height),
+                        render: size,
+                        fov_y: self.fov_y,
+                        aspect: aspect.max(0.01),
+                    },
+                    jitter: j,
+                },
+            );
         }
         let forward = camera.forward();
         let right = camera.right();
@@ -1082,6 +1219,8 @@ impl MarchRenderer {
             1.0
         };
 
+        // The pre-pass proves air with the height grid only.
+        let beam_on = self.beam_enabled && self.skips.height;
         let cover = self.cloud_cover();
         self.frame_sun = crate::fx::sun_on_screen(camera, &light, cover, tan_half, aspect);
         self.frame_aspect = aspect;
@@ -1114,7 +1253,9 @@ impl MarchRenderer {
             fog_end: light.haze_end,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
-            debug_mode: if self.heatmap {
+            debug_mode: if self.step_readout {
+                3
+            } else if self.heatmap {
                 1
             } else if self.lod_debug {
                 2
@@ -1159,29 +1300,55 @@ impl MarchRenderer {
             tiles_z: grid.tiles_z,
             forest_rect: self.forest.unwrap_or_default(),
             forest: [if self.forest.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            beam: [
+                if beam_on {
+                    crate::beam::BEAM_TILE as f32
+                } else {
+                    0.0
+                },
+                size.0 as f32,
+                size.1 as f32,
+                self.max_trace + 32.0,
+            ],
+            jitter,
         };
         target
             .queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        if beam_on {
+            self.beam
+                .ensure(target.device, crate::beam::beam_tiles(size.0, size.1));
+            self.beam.dispatch(target.encoder);
+        }
 
+        let attachment = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.45,
+                        g: 0.62,
+                        b: 0.92,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let main = self.scene.as_ref().map_or(target.view, |s| &s.view);
+        let own = self.taa.copy_view().filter(|_| taa);
+        let attachments = [attachment(main), own.and_then(attachment)];
+        let pipeline = match (&self.taa_pipeline, own) {
+            (Some(p), Some(_)) => p,
+            _ => &self.pipeline,
+        };
         let mut pass = target
             .encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("voxel_march"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: self.scene.as_ref().map_or(target.view, |s| &s.view),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.45,
-                            g: 0.62,
-                            b: 0.92,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &attachments[..if own.is_some() { 2 } else { 1 }],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth.as_ref().expect("depth ensured").1,
                     depth_ops: Some(wgpu::Operations {
@@ -1192,8 +1359,9 @@ impl MarchRenderer {
                 }),
                 ..Default::default()
             });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, self.beam.read_group(), &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -1292,6 +1460,34 @@ impl MarchRenderer {
         self.work
             .draw(target, camera, color, depth, size, self.fov_y, particles);
     }
+}
+
+/// Fewest skip-grid columns per side [`MarchRenderer::set_view_columns`] uses.
+pub const MIN_VIEW_COLUMNS: u32 = crate::upload::GPU_GRID_COLUMNS;
+/// Most skip-grid columns per side (512 MiB of column words on the GPU).
+pub const MAX_VIEW_COLUMNS: u32 = 8192;
+/// Words per write when the whole grid is uploaded.
+const WHOLE_GRID_CHUNK_WORDS: usize = 1 << 20;
+
+/// Bytes of the column buffer for a `columns²` grid: two words per column,
+/// one per 8×8 tile, then the residue window.
+fn column_buffer_bytes(columns: u32) -> u64 {
+    let c = u64::from(columns);
+    let tiles = c / crate::skip::TILE_BRICKS as u64;
+    (c * c * 2 + tiles * tiles + RESIDUE_WORDS as u64) * 4
+}
+
+/// Grid size for a view of `requested` columns: a power of two in
+/// [`MIN_VIEW_COLUMNS`, `MAX_VIEW_COLUMNS`], halved while its column buffer
+/// exceeds `max_bytes`.
+pub(crate) fn view_grid_columns(requested: u32, max_bytes: u64) -> u32 {
+    let mut columns = requested
+        .clamp(MIN_VIEW_COLUMNS, MAX_VIEW_COLUMNS)
+        .next_power_of_two();
+    while columns > MIN_VIEW_COLUMNS && column_buffer_bytes(columns) > max_bytes {
+        columns /= 2;
+    }
+    columns
 }
 
 /// Brick columns per side of the residue window (8192² cube columns, one
@@ -1525,6 +1721,56 @@ fn interpolated_camera<S: MarchView>(sim: &SimView<S>) -> CameraSnapshot {
     let a = sim.previous.march_camera();
     let b = sim.current.march_camera();
     a.lerp(b, sim.alpha)
+}
+
+/// The march pipeline; `taa` adds the march's own colour as a second target
+/// (`fs_main_taa`, see [`crate::taa`]).
+fn march_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    taa: bool,
+) -> wgpu::RenderPipeline {
+    let target = Some(wgpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+    let targets = [target.clone(), target];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if taa {
+            "voxel_march_taa_pipeline"
+        } else {
+            "voxel_march_pipeline"
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(if taa { "fs_main_taa" } else { "fs_main" }),
+            targets: if taa { &targets } else { &targets[..1] },
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        // Writes the hit depth so vehicles / props drawn after the
+        // march are hidden behind voxel geometry.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: MARCH_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1817,6 +2063,29 @@ mod size_checks {
                 }
             }
         }
+    }
+
+    #[test]
+    fn view_columns_round_and_clamp() {
+        let big = u64::MAX;
+        assert_eq!(view_grid_columns(0, big), 2048);
+        assert_eq!(view_grid_columns(2048, big), 2048);
+        assert_eq!(view_grid_columns(2049, big), 4096);
+        assert_eq!(view_grid_columns(3000, big), 4096);
+        assert_eq!(view_grid_columns(8192, big), 8192);
+        assert_eq!(view_grid_columns(100_000, big), 8192);
+        // The column buffer must fit one storage binding.
+        assert_eq!(
+            column_buffer_bytes(2048),
+            (2048 * 2048 * 2 + 256 * 256) * 4 + (64 << 20)
+        );
+        assert_eq!(view_grid_columns(8192, column_buffer_bytes(8192)), 8192);
+        assert_eq!(view_grid_columns(8192, column_buffer_bytes(8192) - 1), 4096);
+        assert_eq!(view_grid_columns(8192, 128 << 20), 2048);
+        // The atlas limit request covers the largest grid.
+        let req = voxel_upload::required_device_limits();
+        assert!(req.max_storage_buffer_binding_size >= column_buffer_bytes(MAX_VIEW_COLUMNS));
+        assert!(req.max_buffer_size >= column_buffer_bytes(MAX_VIEW_COLUMNS));
     }
 
     #[test]

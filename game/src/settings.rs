@@ -832,6 +832,237 @@ pub struct GameSettings {
     pub show_compass: bool,
     #[serde(default)]
     pub effects: EffectsSettings,
+    /// "World cache (RAM)": GB of RAM kept for generated open-world land
+    /// (driving back needs no rebuild). `0` = Auto (25% of the system RAM,
+    /// 1–16 GB); else one of [`WORLD_CACHE_STEPS`].
+    #[serde(default)]
+    pub world_cache_gb: u32,
+    /// "View distance": how far open-world land is generated, kept and
+    /// streamed to the GPU ([`ViewDistance::params`]). Applies live.
+    #[serde(default, deserialize_with = "lenient")]
+    pub view_distance: ViewDistance,
+    /// How the march image (at `render_scale`) reaches the screen.
+    #[serde(default, deserialize_with = "lenient")]
+    pub upscaling: Upscaling,
+}
+
+/// "Upscaling": how a reduced render scale is brought to the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Upscaling {
+    /// Jittered frames accumulated over time (TAAU): 65–75% render scale
+    /// looks near-native.
+    #[default]
+    Temporal,
+    /// One-frame upscale with sharpening and FXAA.
+    Spatial,
+}
+
+impl Upscaling {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Temporal => "Temporal (TAAU)",
+            Self::Spatial => "Spatial (FXAA)",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Temporal => Self::Spatial,
+            Self::Spatial => Self::Temporal,
+        }
+    }
+
+    pub fn is_temporal(self) -> bool {
+        self == Self::Temporal
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "temporal" | "taau" | "taa" => Some(Self::Temporal),
+            "spatial" | "fxaa" => Some(Self::Spatial),
+            _ => None,
+        }
+    }
+}
+
+/// Reads a value, falling back to its default when the stored one is not
+/// understood (a renamed option must not reset the whole file).
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// "View distance" presets. Each sets the GPU brick budget, the streamer
+/// grid, the open-world load / drop radii and the GPU skip-grid size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewDistance {
+    /// Picked from the graphics memory (and capped by the RAM).
+    #[default]
+    Auto,
+    Near,
+    Normal,
+    Far,
+    VeryFar,
+    Extreme,
+}
+
+/// What a view distance sets (see [`ViewDistance::params`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewParams {
+    /// Bricks kept on the GPU (~640 B each with header and page).
+    pub gpu_bricks: usize,
+    /// Streamer grid half size (brick columns); the window radius is at
+    /// most 0.6 × this.
+    pub grid_half: i32,
+    /// Open-world build / drop radii (cubes).
+    pub load_radius: f32,
+    pub drop_radius: f32,
+}
+
+impl ViewParams {
+    /// Side of the GPU column skip grid (brick columns): covers twice the
+    /// largest window radius plus the stream lead ahead of a vehicle and a
+    /// margin, as a power of two in 2048..=8192 (Normal stays at today's
+    /// 2048).
+    pub fn view_columns(&self) -> u32 {
+        let brick_m = voxel_bricks::VOXEL_SIZE_M * voxel_bricks::BRICK_SIZE as f32;
+        let lead = (crate::session::STREAM_LEAD_MAX_M / brick_m).ceil() as u32;
+        let window = (self.grid_half as f32 * 0.6).ceil() as u32;
+        (2 * (window + lead + 32))
+            .next_power_of_two()
+            .clamp(2048, 8192)
+    }
+
+    /// Build radius in metres (menu).
+    pub fn load_m(&self) -> f32 {
+        self.load_radius * voxel_bricks::VOXEL_SIZE_M
+    }
+}
+
+impl ViewDistance {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Near,
+        Self::Normal,
+        Self::Far,
+        Self::VeryFar,
+        Self::Extreme,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Near => "Near",
+            Self::Normal => "Normal",
+            Self::Far => "Far",
+            Self::VeryFar => "Very far",
+            Self::Extreme => "Extreme",
+        }
+    }
+
+    /// Steps through [`Self::ALL`] (wraps).
+    pub fn step(self, dir: i32) -> Self {
+        let n = Self::ALL.len() as i32;
+        let at = Self::ALL.iter().position(|&v| v == self).unwrap_or(0) as i32;
+        Self::ALL[(at + dir).rem_euclid(n) as usize]
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let v = value.to_ascii_lowercase().replace(['-', '_', ' '], "");
+        Self::ALL
+            .into_iter()
+            .find(|d| d.label().to_ascii_lowercase().replace(' ', "") == v)
+    }
+
+    /// The preset Auto stands for on this machine; others are themselves.
+    pub fn resolve(self) -> Self {
+        match self {
+            Self::Auto => auto_view_distance(vram_total_mib(), system_ram_bytes()),
+            other => other,
+        }
+    }
+
+    /// Budgets and radii. Normal is the tuned original (2.6 M bricks ≈
+    /// 1.7 GB VRAM, land to ~110 m). The others scale the radii with the
+    /// square root of the brick budget, which keeps the same land-to-window
+    /// ratio: open-world land holds ~110 bricks/m² (`drive_harness`), so a
+    /// window reaches ~85 / 110 / 145 / 180 / 215 m. Reaching 300 m would
+    /// need ~25 M bricks (16 GB of VRAM).
+    pub fn params(self) -> ViewParams {
+        let (gpu_bricks, load_radius, drop_radius, grid_half) = match self.resolve() {
+            Self::Near => (1_500_000, 3_300.0, 4_300.0, 1_000),
+            Self::Auto | Self::Normal => (
+                crate::loading::GPU_BRICK_WINDOW,
+                crate::frontier::LOAD_RADIUS,
+                crate::frontier::DROP_RADIUS,
+                crate::frontier::STREAM_GRID_HALF,
+            ),
+            Self::Far => (4_500_000, 5_650.0, 7_350.0, 1_710),
+            Self::VeryFar => (7_000_000, 7_050.0, 9_150.0, 2_130),
+            Self::Extreme => (10_000_000, 8_450.0, 11_000.0, 2_550),
+        };
+        ViewParams {
+            gpu_bricks,
+            grid_half,
+            load_radius,
+            drop_radius,
+        }
+    }
+}
+
+/// Total VRAM (MiB) of NVIDIA GPU 0, read once through NVML.
+pub fn vram_total_mib() -> Option<f32> {
+    static VRAM: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *VRAM.get_or_init(voxel_perf_hud::nvml_vram_total_mib)
+}
+
+/// Auto view distance: by graphics memory (≤ 6 GB Normal, 8 GB Far,
+/// 12 GB Very far, 16 GB+ Extreme; unknown → Normal), capped by the RAM
+/// the loaded land needs (< 16 GB → Normal, < 32 GB → Far, < 48 GB →
+/// Very far). Never below Normal.
+pub fn auto_view_distance(vram_mib: Option<f32>, ram: Option<u64>) -> ViewDistance {
+    let gb = |mib: f32| mib / 1024.0;
+    let by_vram = match vram_mib.map(gb) {
+        Some(v) if v >= 15.0 => ViewDistance::Extreme,
+        Some(v) if v >= 11.0 => ViewDistance::VeryFar,
+        Some(v) if v >= 7.5 => ViewDistance::Far,
+        _ => ViewDistance::Normal,
+    };
+    let by_ram = match ram.map(|r| r / GIB) {
+        Some(r) if r < 15 => ViewDistance::Normal,
+        Some(r) if r < 31 => ViewDistance::Far,
+        Some(r) if r < 47 => ViewDistance::VeryFar,
+        _ => ViewDistance::Extreme,
+    };
+    let rank = |v: ViewDistance| ViewDistance::ALL.iter().position(|&x| x == v);
+    if rank(by_vram) <= rank(by_ram) {
+        by_vram
+    } else {
+        by_ram
+    }
+}
+
+/// "World cache (RAM)" choices in GB, in menu order (`0` = Auto).
+pub const WORLD_CACHE_STEPS: [u32; 6] = [0, 1, 2, 4, 8, 16];
+
+const GIB: u64 = 1 << 30;
+
+/// Physical RAM (bytes), read once (`None` where unknown).
+pub fn system_ram_bytes() -> Option<u64> {
+    static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *RAM.get_or_init(voxel_perf_hud::system_ram_bytes)
+}
+
+/// Auto world cache for `ram` bytes of system RAM: a quarter of it, 1–16 GB
+/// (2 GB when the RAM is unknown).
+pub fn auto_world_cache_bytes(ram: Option<u64>) -> u64 {
+    ram.map_or(2 * GIB, |ram| (ram / 4).clamp(GIB, 16 * GIB))
 }
 
 fn default_render_scale() -> f32 {
@@ -884,6 +1115,9 @@ impl Default for GameSettings {
             lod_debug_tint: false,
             show_compass: true,
             effects: EffectsSettings::default(),
+            world_cache_gb: 0,
+            view_distance: ViewDistance::Auto,
+            upscaling: Upscaling::Temporal,
         }
     }
 }
@@ -947,6 +1181,51 @@ impl GameSettings {
             self.shadow_quality = "medium".into();
         }
         self.binds.clamp();
+        // Snap to the largest listed size not above the stored one.
+        self.world_cache_gb = WORLD_CACHE_STEPS
+            .iter()
+            .copied()
+            .filter(|&gb| gb <= self.world_cache_gb)
+            .max()
+            .unwrap_or(0);
+    }
+
+    /// World chunk cache cap in bytes.
+    pub fn world_cache_bytes(&self) -> usize {
+        let bytes = match self.world_cache_gb {
+            0 => auto_world_cache_bytes(system_ram_bytes()),
+            gb => u64::from(gb) * GIB,
+        };
+        usize::try_from(bytes).unwrap_or(usize::MAX)
+    }
+
+    /// Menu text for the view distance ("Auto · Normal 110 m").
+    pub fn view_distance_label(&self) -> String {
+        let v = self.view_distance;
+        let m = v.params().load_m().round();
+        match v {
+            ViewDistance::Auto => format!("Auto · {} {m:.0} m", v.resolve().label()),
+            _ => format!("{} · {m:.0} m", v.label()),
+        }
+    }
+
+    /// Menu text for the world cache ("Auto (16 GB)", "4 GB").
+    pub fn world_cache_label(&self) -> String {
+        let gb = |bytes: usize| (bytes as f64 / GIB as f64).round() as u64;
+        match self.world_cache_gb {
+            0 => format!("Auto ({} GB)", gb(self.world_cache_bytes())),
+            n => format!("{n} GB"),
+        }
+    }
+
+    /// Steps the world cache through [`WORLD_CACHE_STEPS`] (wraps).
+    pub fn step_world_cache(&mut self, dir: i32) {
+        let n = WORLD_CACHE_STEPS.len() as i32;
+        let at = WORLD_CACHE_STEPS
+            .iter()
+            .position(|&gb| gb == self.world_cache_gb)
+            .unwrap_or(0) as i32;
+        self.world_cache_gb = WORLD_CACHE_STEPS[(at + dir).rem_euclid(n) as usize];
     }
 
     pub fn shadow_technique(&self) -> ShadowTechnique {
@@ -1058,6 +1337,10 @@ pub struct SettingsOverrides {
     pub lod_distance: Option<f32>,
     pub render_scale: Option<f32>,
     pub show_overlay: Option<bool>,
+    /// GB, `0` = Auto.
+    pub world_cache_gb: Option<u32>,
+    pub view_distance: Option<ViewDistance>,
+    pub upscaling: Option<Upscaling>,
 }
 
 /// Overrides from the command line (set once at startup).
@@ -1094,6 +1377,15 @@ impl SettingsOverrides {
         if let Some(v) = self.show_overlay {
             s.show_overlay = v;
         }
+        if let Some(v) = self.world_cache_gb {
+            s.world_cache_gb = v;
+        }
+        if let Some(v) = self.view_distance {
+            s.view_distance = v;
+        }
+        if let Some(v) = self.upscaling {
+            s.upscaling = v;
+        }
         s.clamp();
     }
 }
@@ -1105,6 +1397,19 @@ pub fn parse_on_off(flag: &str, value: &str) -> Result<bool, String> {
         "off" | "false" | "0" | "no" => Ok(false),
         _ => Err(format!("{flag} expected on|off, got {value:?}")),
     }
+}
+
+/// Parses `--world-cache`: `auto` or one of [`WORLD_CACHE_STEPS`] (GB).
+pub fn parse_world_cache(value: &str) -> Result<u32, String> {
+    if value.eq_ignore_ascii_case("auto") {
+        return Ok(0);
+    }
+    let gb = value
+        .trim_end_matches(['g', 'G', 'b', 'B'])
+        .parse::<u32>()
+        .ok()
+        .filter(|gb| *gb > 0 && WORLD_CACHE_STEPS.contains(gb));
+    gb.ok_or_else(|| format!("--world-cache expected auto|1|2|4|8|16, got {value:?}"))
 }
 
 /// Parses a number in `min..=max`.
@@ -1203,6 +1508,148 @@ mod tests {
         }
         let s: GameSettings = serde_json::from_value(v).unwrap();
         assert_eq!(s, GameSettings::default());
+    }
+
+    #[test]
+    fn world_cache_is_auto_by_default_and_snaps_to_listed_sizes() {
+        let s = GameSettings::default();
+        assert_eq!(s.world_cache_gb, 0);
+        let mut v = serde_json::to_value(&s).unwrap();
+        v.as_object_mut().unwrap().remove("world_cache_gb");
+        let old: GameSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(old.world_cache_gb, 0, "old files get Auto");
+        // Auto: a quarter of the RAM, 1–16 GB.
+        assert_eq!(auto_world_cache_bytes(Some(64 * GIB)), 16 * GIB);
+        assert_eq!(auto_world_cache_bytes(Some(128 * GIB)), 16 * GIB);
+        assert_eq!(auto_world_cache_bytes(Some(16 * GIB)), 4 * GIB);
+        assert_eq!(auto_world_cache_bytes(Some(2 * GIB)), GIB);
+        assert_eq!(auto_world_cache_bytes(None), 2 * GIB);
+        for (stored, snapped) in [(3, 2), (5, 4), (16, 16), (99, 16), (1, 1), (0, 0)] {
+            let mut s = GameSettings {
+                world_cache_gb: stored,
+                ..GameSettings::default()
+            };
+            s.clamp();
+            assert_eq!(s.world_cache_gb, snapped, "{stored}");
+        }
+        let mut s = GameSettings {
+            world_cache_gb: 4,
+            ..GameSettings::default()
+        };
+        assert_eq!(s.world_cache_bytes(), 4 << 30);
+        assert_eq!(s.world_cache_label(), "4 GB");
+        s.step_world_cache(1);
+        assert_eq!(s.world_cache_gb, 8);
+        s.step_world_cache(2);
+        assert_eq!(s.world_cache_gb, 0, "wraps to Auto");
+        assert!(s.world_cache_label().starts_with("Auto ("));
+        s.step_world_cache(-1);
+        assert_eq!(s.world_cache_gb, 16);
+        assert_eq!(parse_world_cache("auto"), Ok(0));
+        assert_eq!(parse_world_cache("8"), Ok(8));
+        assert_eq!(parse_world_cache("4GB"), Ok(4));
+        assert!(parse_world_cache("3").is_err() && parse_world_cache("0").is_err());
+    }
+
+    #[test]
+    fn view_distance_presets_scale_and_auto_follows_the_hardware() {
+        let s = GameSettings::default();
+        assert_eq!(s.view_distance, ViewDistance::Auto);
+        // Normal is the original tuning.
+        let n = ViewDistance::Normal.params();
+        assert_eq!(n.gpu_bricks, crate::loading::GPU_BRICK_WINDOW);
+        assert_eq!(n.load_radius, crate::frontier::LOAD_RADIUS);
+        assert_eq!(n.drop_radius, crate::frontier::DROP_RADIUS);
+        assert_eq!(n.grid_half, crate::frontier::STREAM_GRID_HALF);
+        assert_eq!(n.view_columns(), 2048, "Normal keeps today's GPU grid");
+        let brick_m = voxel_bricks::VOXEL_SIZE_M * voxel_bricks::BRICK_SIZE as f32;
+        let mut last: Option<ViewParams> = None;
+        for v in &ViewDistance::ALL[1..] {
+            let p = v.params();
+            assert!(p.drop_radius > p.load_radius, "{v:?}");
+            // The window may reach past the drop radius (no land is
+            // generated farther), and the GPU grid holds it plus the lead.
+            let window_m = p.grid_half as f32 * 0.6 * brick_m;
+            assert!(
+                window_m > p.drop_radius * voxel_bricks::VOXEL_SIZE_M,
+                "{v:?}"
+            );
+            let cols = p.view_columns();
+            assert!(cols.is_power_of_two() && (2048..=8192).contains(&cols));
+            assert!(cols as f32 * brick_m >= 2.0 * (window_m + 40.0), "{v:?}");
+            if let Some(prev) = last {
+                assert!(p.gpu_bricks > prev.gpu_bricks && p.load_radius > prev.load_radius);
+                // Radius grows with the square root of the budget.
+                let want = (p.gpu_bricks as f32 / prev.gpu_bricks as f32).sqrt();
+                let got = p.load_radius / prev.load_radius;
+                assert!((got / want - 1.0).abs() < 0.05, "{v:?}: {got} vs {want}");
+            }
+            last = Some(p);
+        }
+        let gib = |g: u64| Some(g * GIB);
+        let mib = |g: f32| Some(g * 1024.0);
+        // The owner's laptop: 6 GB VRAM, 64 GB RAM.
+        assert_eq!(auto_view_distance(mib(6.0), gib(64)), ViewDistance::Normal);
+        assert_eq!(auto_view_distance(mib(8.0), gib(64)), ViewDistance::Far);
+        assert_eq!(
+            auto_view_distance(mib(12.0), gib(64)),
+            ViewDistance::VeryFar
+        );
+        assert_eq!(
+            auto_view_distance(mib(16.0), gib(64)),
+            ViewDistance::Extreme
+        );
+        assert_eq!(
+            auto_view_distance(mib(24.0), gib(32)),
+            ViewDistance::VeryFar
+        );
+        assert_eq!(auto_view_distance(mib(24.0), gib(16)), ViewDistance::Far);
+        assert_eq!(auto_view_distance(mib(24.0), gib(8)), ViewDistance::Normal);
+        assert_eq!(auto_view_distance(None, None), ViewDistance::Normal);
+        assert_ne!(ViewDistance::Auto.resolve(), ViewDistance::Auto);
+        // Stepping, parsing, labels, and unknown stored values.
+        assert_eq!(ViewDistance::Extreme.step(1), ViewDistance::Auto);
+        assert_eq!(ViewDistance::Auto.step(-1), ViewDistance::Extreme);
+        assert_eq!(ViewDistance::parse("very-far"), Some(ViewDistance::VeryFar));
+        assert_eq!(ViewDistance::parse("EXTREME"), Some(ViewDistance::Extreme));
+        assert_eq!(ViewDistance::parse("huge"), None);
+        let far = GameSettings {
+            view_distance: ViewDistance::Far,
+            ..GameSettings::default()
+        };
+        assert_eq!(far.view_distance_label(), "Far · 144 m");
+        let mut v = serde_json::to_value(&far).unwrap();
+        assert_eq!(v["view_distance"], "far");
+        v["view_distance"] = "ludicrous".into();
+        let back: GameSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(back.view_distance, ViewDistance::Auto);
+        assert_eq!(back.fov, far.fov, "the rest of the file survives");
+    }
+
+    #[test]
+    fn upscaling_defaults_to_temporal_and_survives_old_files() {
+        assert_eq!(GameSettings::default().upscaling, Upscaling::Temporal);
+        let mut v = serde_json::to_value(GameSettings::default()).unwrap();
+        assert_eq!(v["upscaling"], "temporal");
+        v.as_object_mut().unwrap().remove("upscaling");
+        let old: GameSettings = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(old.upscaling, Upscaling::Temporal);
+        v["upscaling"] = "dlss".into();
+        let odd: GameSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(odd.upscaling, Upscaling::Temporal);
+        assert_eq!(Upscaling::Temporal.toggled(), Upscaling::Spatial);
+        assert!(!Upscaling::Spatial.is_temporal());
+        assert_eq!(Upscaling::parse("FXAA"), Some(Upscaling::Spatial));
+        assert_eq!(Upscaling::parse("taau"), Some(Upscaling::Temporal));
+        assert_eq!(Upscaling::parse("bilinear"), None);
+        let o = SettingsOverrides {
+            upscaling: Some(Upscaling::Spatial),
+            ..SettingsOverrides::default()
+        };
+        let mut s = GameSettings::default();
+        o.apply(&mut s);
+        assert_eq!(s.upscaling, Upscaling::Spatial);
+        assert_eq!(s.render_scale, 1.0, "render scale unchanged");
     }
 
     #[test]

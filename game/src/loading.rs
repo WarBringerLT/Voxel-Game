@@ -291,6 +291,33 @@ struct Progress {
     fraction: f32,
 }
 
+/// Settings the world is built with (the session updates them live).
+#[derive(Debug, Clone, Copy)]
+pub struct WorldStart {
+    /// Open-world chunk cache cap (bytes).
+    pub cache_bytes: usize,
+    /// View distance: GPU budget, streamer grid, frontier radii.
+    pub view: crate::settings::ViewParams,
+}
+
+impl Default for WorldStart {
+    fn default() -> Self {
+        Self {
+            cache_bytes: crate::frontier::DEFAULT_CACHE_BYTES,
+            view: crate::settings::ViewDistance::Normal.params(),
+        }
+    }
+}
+
+impl WorldStart {
+    pub fn from_settings(settings: &crate::settings::GameSettings) -> Self {
+        Self {
+            cache_bytes: settings.world_cache_bytes(),
+            view: settings.view_distance.params(),
+        }
+    }
+}
+
 /// Sim-side handle for one load.
 pub struct Loading {
     action: MenuAction,
@@ -315,6 +342,7 @@ impl Loading {
         action: MenuAction,
         upload_tx: Sender<BrickUploadBatch>,
         gpu_resident: Arc<AtomicU32>,
+        start: WorldStart,
     ) -> Self {
         let progress = Arc::new(Mutex::new(Progress::default()));
         let (tx, rx) = channel();
@@ -358,14 +386,18 @@ impl Loading {
                 let layout = Arc::new(FrontierLayout::new(seed, first_field));
                 let world_map = Arc::new(load_or_render_world_map(&layout, &overview, seed));
                 let refuel_spots = layout.refuel_spots();
-                let frontier = FrontierStream::new(Arc::clone(&layout));
+                let frontier = FrontierStream::new(Arc::clone(&layout), start.cache_bytes);
+                let view = start.view;
+                frontier.set_radii(view.load_radius, view.drop_radius);
                 set(STEP_PREGEN, 0.0);
                 let pregen_start = std::time::Instant::now();
                 let spawn_xz = [meta.spawn.position_voxels[0], meta.spawn.position_voxels[2]];
                 let chunks = frontier.pregenerate(
                     &mut world,
                     spawn_xz,
-                    crate::frontier::LOAD_RADIUS,
+                    // Farther land streams in live (nearest first): a
+                    // bigger loading-screen ring would only lengthen it.
+                    view.load_radius.min(crate::frontier::LOAD_RADIUS),
                     &|t| set(STEP_PREGEN, t),
                 );
                 // Pre-built land ships with the initial window, not as edits.
@@ -406,9 +438,9 @@ impl Loading {
                 );
                 let weather = crate::weather::load_for(action, &clock);
                 let mut streamer =
-                    BrickStreamer::new(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
+                    BrickStreamer::new(&world, meta.spawn.position_voxels, view.gpu_bricks);
                 // The column grid follows the player across the open world.
-                streamer.follow_focus(crate::frontier::STREAM_GRID_HALF);
+                streamer.follow_focus(view.grid_half);
                 let gpu_bricks = streamer.window_positions(&world);
                 log::info!(
                     "GPU window: {} of {} bricks within {:.0} m",

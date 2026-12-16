@@ -813,3 +813,12 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `VehicleState::impact` (`Impact::{Obstacle, Step, WorldEdge, Landing}`); the game wears tractors, implements and the combine only for `Impact::damages()` (obstacles, hard landings). A kerb too tall stops with half a bounce, no damage.
 - World edge: `SolidWorld::is_world_edge` (default false; `Walled` = four compares), asked only for solid samples. Hull, wheels, implement bodies and the combine header report edge-only hits as `WorldEdge`.
 - Tests added in `sim.rs` (raised track at full speed, world edge, real wall); written, not run.
+
+## 2026-12-16 — Rendering + world round 2: beam pre-pass, TAAU, view distance, RAM chunk cache
+
+- **Beam pre-pass** (`voxel-march/src/beam.rs`, `cs_beam`): one conservative cone per 8×8 render-pixel tile through the skip grid; full-res primary rays start at the cleared distance (`trace_world_from`), empty tiles skip `trace_world`. Identical images on/off (0 px differ, 7 views × 2 LOD setups); primary steps/pixel −38% (320×240) / −48% (720p). Shadow rays untouched (next target).
+- **TAAU** (`src/taa.rs`, `shaders/taa.wgsl`): Halton jitter, output-size RGBA16F history, depth reprojection, YCoCg variance clip, rejection on jumps/resize/scale/FOV; overlays drawn after the march (vehicles, characters, particles, rain) take no history. Setting "Upscaling" Temporal (default) / Spatial (FXAA). At render scale 0.67 TAAU beats plain upscaling in every test view.
+- **Resizable GPU skip grid** (`set_view_columns`, 2048–8192, clamped by device limits; whole-grid re-upload on change).
+- **View distance** setting Auto/Near/Normal/Far/Very far/Extreme (1.5/2.6/4.5/7/10 M bricks, land reach ~84/109/144/179/215 m; Auto from NVML VRAM and system RAM; Normal = previous constants). Applies live (`BrickStreamer::set_limits`, runtime frontier radii).
+- **RAM chunk cache** (`game/src/frontier/cache.rs`): workers store compact chunks (~750 KiB, 10× smaller) and serve repeats (hit ~44 ms vs ~230–270 ms generate); idle workers prefetch ahead (1.5× load radius); workers = threads − 3 (≤ 12). Setting "World cache (RAM)": Auto = 25% RAM (1–16 GB).
+- Known unrelated failure on main: `voxel-vehicle` `drives_up_a_hill_instead_of_hitting_it` (from PR #128).

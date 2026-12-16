@@ -86,6 +86,13 @@ struct FrameUniforms {
     forest: vec4<f32>,
     /// x = cloud shadow strength 0..1, yzw reserved.
     clouds: vec4<f32>,
+    /// Beam pre-pass (`cs_beam`): x = tile size in render pixels (0 = off:
+    /// primary rays start at the eye), y / z = render width / height in
+    /// pixels, w = distance a tile must clear to count as empty (cubes).
+    beam: vec4<f32>,
+    /// xy = sub-pixel jitter of primary rays (NDC; temporal upscaling),
+    /// zw reserved.
+    jitter: vec4<f32>,
 }
 
 /// Cloud layer height in cubes; must match `voxel_march::CLOUD_HEIGHT`.
@@ -143,6 +150,11 @@ fn trace_miss(steps: u32, t: f32) -> TraceOut {
 @group(0) @binding(20) var<storage, read> brick_cells15: array<u32>;
 @group(0) @binding(4) var<storage, read> block_colors: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> column_skips: array<i32>;
+/// Beam pre-pass result: per screen tile, the distance every primary ray of
+/// the tile may skip (see `cs_beam`). Read by `fs_main` only.
+@group(1) @binding(0) var beam_tex: texture_2d<f32>;
+/// Written by `cs_beam` only.
+@group(1) @binding(1) var beam_out: texture_storage_2d<r32float, write>;
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -956,8 +968,15 @@ fn brick_box_hit(origin: vec3<f32>, dir: vec3<f32>, hdr: BrickHeader, t: f32, st
 /// ring selection (1 and 0 for primary rays; secondary rays start on the ring
 /// of the surface they leave so coarse cubes never self-shadow).
 fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lod_init: i32, lod_t0: f32) -> TraceOut {
+    return trace_world_from(origin, dir, max_steps, max_t, lod_init, lod_t0, 0.0);
+}
+
+/// [`trace_world`] that starts at `t_start` along the ray instead of the
+/// origin. The caller guarantees nothing solid lies on the ray before it
+/// (the beam pre-pass, `cs_beam`); every other rule is unchanged.
+fn trace_world_from(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lod_init: i32, lod_t0: f32, t_start: f32) -> TraceOut {
     var steps = 0u;
-    var t = 0.0;
+    var t = t_start;
     var lod_scale = lod_init;
     // The proxy never draws the column a ray starts in (shadow rays leave
     // fine surfaces that sit under their own column's top).
@@ -2418,12 +2437,32 @@ fn fs_main(in: VertexOut) -> FragOut {
     return out;
 }
 
+struct FragOutTaa {
+    @location(0) color: vec4<f32>,
+    /// The march's own colour: passes drawn into the scene afterwards
+    /// (vehicles, particles) differ from it, which the TAA resolve reads as
+    /// "no history here".
+    @location(1) own: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+/// `fs_main` for temporal upscaling (rays jittered by `frame.jitter`).
+@fragment
+fn fs_main_taa(in: VertexOut) -> FragOutTaa {
+    var out: FragOutTaa;
+    out.color = march_color(in);
+    out.own = out.color;
+    out.depth = march_depth;
+    return out;
+}
+
 var<private> march_depth: f32 = 0.0;
 
 fn march_color(in: VertexOut) -> vec4<f32> {
     // UV from clip xy (`uv = pos * 0.5 + 0.5`) with wgpu Y-up → NDC `uv*2-1`
     // (no extra Y flip). +ndc.y aims along cam_up (sky when pitch ≈ 0).
-    let ndc = in.uv * 2.0 - 1.0;
+    // `jitter` is zero unless temporal upscaling is on.
+    let ndc = in.uv * 2.0 - 1.0 + frame.jitter.xy;
     let half_v = frame.tan_half_fov_y;
     let half_h = half_v * frame.aspect;
     let dir = normalize(
@@ -2438,7 +2477,27 @@ fn march_color(in: VertexOut) -> vec4<f32> {
     let far_clip = max(frame.grade.y, 1.0);
     let woods = trace_forest(origin, dir, far_clip);
     let max_t = select(far_clip, min(far_clip, woods.t + 8.0), woods.t >= 0.0);
-    let traced = trace_world(origin, dir, frame.max_steps, max_t, 1, 0.0);
+    // Beam pre-pass: the whole screen tile is clear of solid columns up to
+    // `t_beam`, so the ray may start there. A tile clear well past `max_t`
+    // misses (every hit of the full march lies within a brick of `max_t`).
+    let t_beam = beam_start(in.clip.xy);
+    var traced: TraceOut;
+    if (t_beam >= max_t + BEAM_TAIL) {
+        traced = trace_miss(0u, max_t);
+    } else {
+        let t0 = max(min(t_beam, max_t - BEAM_TAIL), 0.0);
+        traced = trace_world_from(origin, dir, frame.max_steps, max_t, 1, 0.0, t0);
+    }
+    if (frame.debug_mode == 3u) {
+        // Step readout for tests / benchmarks: world steps in r (low byte)
+        // and g (high byte), backdrop-forest steps in b. Never encoded.
+        return vec4<f32>(
+            f32(traced.steps & 255u) / 255.0,
+            f32((traced.steps >> 8u) & 255u) / 255.0,
+            f32(min(woods.steps, 255u)) / 255.0,
+            1.0,
+        );
+    }
     let in_woods = woods.t >= 0.0 && (traced.hit.w < 0.0 || woods.t < traced.t);
     if (in_woods) {
         let view_z = max(woods.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
@@ -2473,4 +2532,210 @@ fn march_color(in: VertexOut) -> vec4<f32> {
         color = max(color + d / 1024.0, vec3<f32>(0.0));
     }
     return vec4<f32>(color, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Beam pre-pass (`cs_beam`): one conservative cone per screen tile.
+//
+// Every primary ray of a tile stays within `t * chord` of the tile's centre
+// ray (chord = largest |d_pixel - d_centre|, corners padded a pixel for the
+// TAAU jitter). The centre ray is swept through the column skip grid in
+// segments; a segment is clear when the box round it, grown by that radius
+// plus `BEAM_PAD`, overlaps no solid column range (coarse 8×8 tiles first,
+// then brick columns). Everything the march can hit (cubes, 2×/4× cells,
+// ring-3 brick boxes, field proxies, residue slabs) lies inside its brick
+// column's solid range, so the full-res ray may start at the cleared
+// distance. The backdrop forest, ridges and clouds are traced per pixel as
+// before; they never read this.
+// ---------------------------------------------------------------------------
+
+/// Extra clearance round the cone (cubes): more than a brick diagonal
+/// (8·√3 ≈ 13.9), which also covers float error and residue slab height.
+const BEAM_PAD: f32 = 14.0;
+/// A brick diagonal plus slack: hits of the full march never lie further
+/// than this past the last brick it entered.
+const BEAM_TAIL: f32 = 16.0;
+const BEAM_ITERS: u32 = 160u;
+/// Coarse tiles / brick columns one segment may test before it is halved.
+const BEAM_MAX_TILES: i32 = 25;
+const BEAM_MAX_COLUMNS: i32 = 64;
+const BEAM_MIN_SEGMENT: f32 = 8.0;
+const BEAM_MAX_SEGMENT: f32 = 1024.0;
+
+/// Start distance of the primary ray through render pixel `clip` (0 = off).
+fn beam_start(clip: vec2<f32>) -> f32 {
+    if (frame.beam.x < 0.5) {
+        return 0.0;
+    }
+    let tile = vec2<i32>(clip / frame.beam.x);
+    return textureLoad(beam_tex, tile, 0).r;
+}
+
+/// Primary-ray direction through render-pixel position `px` (y down, pixel
+/// edges at integers): the mapping of `march_color` without jitter.
+fn beam_dir(px: vec2<f32>) -> vec3<f32> {
+    let ndc = vec2<f32>(px.x / frame.beam.y * 2.0 - 1.0, 1.0 - px.y / frame.beam.z * 2.0);
+    let half_v = frame.tan_half_fov_y;
+    let half_h = half_v * frame.aspect;
+    return normalize(
+        frame.cam_forward.xyz
+            + frame.cam_right.xyz * (ndc.x * half_h)
+            + frame.cam_up.xyz * (ndc.y * half_v)
+    );
+}
+
+/// Top (cube Y, exclusive) of coarse tile `(tx, tz)`; very low when empty
+/// or outside the grid (nothing outside the grid is ever drawn).
+fn beam_tile_top(tx: i32, tz: i32) -> f32 {
+    if (!column_in_grid(tx * i32(TILE_BRICKS), tz * i32(TILE_BRICKS))) {
+        return -1e30;
+    }
+    let ptx = wrap_index(tx, frame.tiles_x);
+    let ptz = wrap_index(tz, frame.tiles_z);
+    let base = frame.height_size_x * frame.height_size_z * 2u;
+    let w = column_skips[base + ptz * frame.tiles_x + ptx];
+    if (w < -2147483000) {
+        return -1e30;
+    }
+    return f32(w) + 1.0;
+}
+
+/// True when brick column `(bx, bz)` has solid cubes in `[ylo, yhi]`.
+fn beam_column_blocks(bx: i32, bz: i32, ylo: f32, yhi: f32) -> bool {
+    let col = column_at(bx, bz);
+    if (col.x > col.y) {
+        return false;
+    }
+    var mn = col.x;
+    if (proxy_safe(col)) {
+        mn = col.x + PROXY_SAFE_BIAS;
+    }
+    // +1: top face of the highest cube; +0.25: residue slab on top of it.
+    return yhi >= f32(mn) && ylo <= f32(col.y) + 1.25;
+}
+
+/// True when no solid column range meets the box `[lo, hi]`.
+fn beam_region_clear(lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    if (lo.y > f32(frame.world_max_y) + 1.25) {
+        return true;
+    }
+    let tile_cubes = f32(TILE_BRICKS) * BRICK_SIZE;
+    let t0 = vec2<i32>(floor(lo.xz / tile_cubes));
+    let t1 = vec2<i32>(floor(hi.xz / tile_cubes));
+    let tn = t1 - t0 + vec2<i32>(1);
+    if (tn.x * tn.y <= BEAM_MAX_TILES) {
+        var clear = true;
+        for (var tz = t0.y; tz <= t1.y; tz++) {
+            for (var tx = t0.x; tx <= t1.x; tx++) {
+                if (beam_tile_top(tx, tz) + 0.25 >= lo.y) {
+                    clear = false;
+                }
+            }
+        }
+        if (clear) {
+            return true;
+        }
+    }
+    let c0 = vec2<i32>(floor(lo.xz / BRICK_SIZE));
+    let c1 = vec2<i32>(floor(hi.xz / BRICK_SIZE));
+    let cn = c1 - c0 + vec2<i32>(1);
+    if (cn.x * cn.y > BEAM_MAX_COLUMNS) {
+        return false;
+    }
+    for (var bz = c0.y; bz <= c1.y; bz++) {
+        for (var bx = c0.x; bx <= c1.x; bx++) {
+            if (beam_column_blocks(bx, bz, lo.y, hi.y)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// Moves `s` below the band `[a, b + span)` when it lies in it, so the full
+/// march evaluates the first brick / column on the same side of a LOD ring
+/// or field-proxy start as a march from the eye would.
+fn beam_avoid(s: f32, a: f32, b: f32, span: f32) -> f32 {
+    if (a > 0.0 && s >= a && s < b + span) {
+        return max(a - 1.0, 0.0);
+    }
+    return s;
+}
+
+/// Cleared distance of the cone (`origin`, centre `dc`, spread `chord`).
+fn beam_clear(origin: vec3<f32>, dc: vec3<f32>, chord: f32, far: f32) -> f32 {
+    var t = 0.0;
+    var seg = 64.0;
+    for (var i = 0u; i < BEAM_ITERS; i++) {
+        if (t >= far) {
+            break;
+        }
+        let t1 = min(t + seg, far);
+        let r = t1 * chord + BEAM_PAD;
+        let p0 = origin + dc * t;
+        let p1 = origin + dc * t1;
+        if (beam_region_clear(min(p0, p1) - vec3<f32>(r), max(p0, p1) + vec3<f32>(r))) {
+            t = t1;
+            seg = min(seg * 2.0, BEAM_MAX_SEGMENT);
+        } else if (seg > BEAM_MIN_SEGMENT) {
+            seg = seg * 0.5;
+        } else {
+            break;
+        }
+    }
+    return t;
+}
+
+/// Safe start distance for render-pixel tile `tile`.
+fn beam_tile(tile: vec2<u32>) -> f32 {
+    // Rays only skip with the height grid (it is what proves air).
+    if (!skip_height()) {
+        return 0.0;
+    }
+    let size = frame.beam.x;
+    let lo = vec2<f32>(tile) * size - vec2<f32>(1.0);
+    let hi = min((vec2<f32>(tile) + vec2<f32>(1.0)) * size, frame.beam.yz) + vec2<f32>(1.0);
+    let dc = beam_dir((lo + hi) * 0.5);
+    var chord = 0.0;
+    chord = max(chord, length(beam_dir(lo) - dc));
+    chord = max(chord, length(beam_dir(hi) - dc));
+    chord = max(chord, length(beam_dir(vec2<f32>(lo.x, hi.y)) - dc));
+    chord = max(chord, length(beam_dir(vec2<f32>(hi.x, lo.y)) - dc));
+    chord *= 1.01;
+    let far = frame.beam.w;
+    var s = beam_clear(frame.camera_pos.xyz, dc, chord, far);
+    if (s >= far) {
+        return s;
+    }
+    // Ring / proxy decisions are taken where the march enters a brick or a
+    // column; keep the start out of the bands where that would differ.
+    let xz = max(length(dc.xz) - chord, 1e-3);
+    let column_span = min(BRICK_SIZE * 1.5 / xz, 1e6) + BEAM_TAIL;
+    for (var k = 0; k < 2; k++) {
+        if (frame.lod_enter > 0.0) {
+            s = beam_avoid(s, frame.lod_enter, frame.lod_enter, BEAM_TAIL);
+            s = beam_avoid(s, frame.lod_enter * 2.0, frame.lod_enter * 2.0, BEAM_TAIL);
+            if (frame.far_lod.x > 0.0) {
+                s = beam_avoid(s, frame.far_lod.x, frame.far_lod.x, BEAM_TAIL);
+            }
+        }
+        if (frame.far_lod.y > 0.0) {
+            s = beam_avoid(
+                s,
+                frame.far_lod.y * (1.0 - frame.far_lod.z),
+                frame.far_lod.y * (1.0 + frame.far_lod.z),
+                column_span,
+            );
+        }
+    }
+    return s;
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_beam(@builtin(global_invocation_id) id: vec3<u32>) {
+    let dims = textureDimensions(beam_out);
+    if (id.x >= dims.x || id.y >= dims.y) {
+        return;
+    }
+    textureStore(beam_out, vec2<i32>(id.xy), vec4<f32>(beam_tile(id.xy), 0.0, 0.0, 0.0));
 }

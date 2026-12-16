@@ -141,6 +141,35 @@ impl ResidentBricks {
         self.place_grid(bx, bz)
     }
 
+    /// Resizes the skip grid window to `columns²` brick columns (rounded up
+    /// to whole tiles), keeping its centre, and refills it from the resident
+    /// set. Returns false (and does nothing) when the size is unchanged.
+    /// The new grid is dirty everywhere: the next GPU write is a whole one.
+    pub fn set_grid_columns(&mut self, columns: u32) -> bool {
+        let t = TILE_BRICKS as u32;
+        let size = columns.max(1).div_ceil(t) * t;
+        let old = &self.column_grid;
+        if old.size_x == size && old.size_z == size {
+            return false;
+        }
+        let (cx, cz) = self.grid_centre();
+        let half = (size / 2) as i32;
+        let mut grid = ColumnSkipGrid::window(size, size, cx - half, cz - half);
+        let inner = &self.inner;
+        for (&(bx, bz), ys) in &self.stacks {
+            if !grid.contains(bx, bz) {
+                continue;
+            }
+            let bricks = ys.iter().filter_map(|&y| {
+                let pos = BrickPos::new(bx, y, bz);
+                inner.record_at(pos).map(|r| (pos, &r.mask))
+            });
+            grid.set_column(bx, bz, bricks);
+        }
+        self.column_grid = grid;
+        true
+    }
+
     /// Centre brick column of the skip grid window.
     pub fn grid_centre(&self) -> (i32, i32) {
         let g = &self.column_grid;
@@ -480,6 +509,44 @@ mod tests {
             assert!(grid.column(ox + sx as i32, oz).is_empty());
             let (mn, mx) = shader_column(grid, &gpu, focus.0 + sx as i32, focus.1);
             assert!(mn > mx);
+        }
+    }
+
+    /// Growing and shrinking the window keeps its centre and refills every
+    /// resident column inside it; the next GPU write is a whole one; the
+    /// same size again is a no-op.
+    #[test]
+    fn resizing_the_grid_refills_it() {
+        let mut resident = ResidentBricks::with_grid_columns(64);
+        resident.apply_batch_owned(drive_batch(None, (0, 0), 70));
+        resident.set_focus(0, 0);
+        let _ = resident.column_grid_mut().take_gpu_dirty();
+        let centre = resident.grid_centre();
+        for (want, size) in [(256, 256), (130, 136), (64, 64), (512, 512)] {
+            assert!(resident.set_grid_columns(want), "resize to {want}");
+            assert!(!resident.set_grid_columns(want), "same size twice");
+            let grid = resident.column_grid();
+            assert_eq!((grid.size_x, grid.size_z), (size, size));
+            assert!((resident.grid_centre().0 - centre.0).abs() <= 8);
+            assert!((resident.grid_centre().1 - centre.1).abs() <= 8);
+            let (ox, oz) = (grid.origin_bx, grid.origin_bz);
+            for bz in oz - 2..oz + size as i32 + 2 {
+                for bx in ox - 2..ox + size as i32 + 2 {
+                    let col = grid.column(bx, bz);
+                    let resident_here = bx.abs() <= 70 && bz.abs() <= 70;
+                    if grid.contains(bx, bz) && resident_here {
+                        assert_eq!(col.max_solid_y, drive_height(bx, bz), "({bx},{bz})");
+                    } else {
+                        assert!(col.is_empty(), "({bx},{bz}) should be empty");
+                    }
+                }
+            }
+            assert!(
+                resident.column_grid_mut().take_gpu_dirty().is_none(),
+                "a resized grid is rewritten whole"
+            );
+            let grid = resident.column_grid();
+            assert_eq!(grid.max_solid_y(), Some(7), "tiles refreshed");
         }
     }
 

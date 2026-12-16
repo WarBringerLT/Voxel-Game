@@ -11,7 +11,8 @@ struct Post {
     /// x bloom, y sun-ray strength (already faded by the sun), z ray samples,
     /// w 1 = the target is sRGB (samples and output are linear).
     fx: vec4<f32>,
-    /// xy sun position in UV (may be off screen), z aspect, w reserved.
+    /// xy sun position in UV (may be off screen), z aspect, w 1 = the
+    /// source is already display-space (TAAU history: no decode on fetch).
     sun: vec4<f32>,
     /// rgb ray tint (display space).
     ray_color: vec4<f32>,
@@ -50,7 +51,7 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 fn fetch(uv: vec2<f32>) -> vec3<f32> {
     let c = textureSampleLevel(src, samp, uv, 0.0).rgb;
-    if (u.fx.w > 0.5) {
+    if (u.fx.w > 0.5 && u.sun.w < 0.5) {
         return to_srgb(c);
     }
     return c;
