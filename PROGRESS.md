@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Goal
-Add in-game changelog + version display on `feat/ingame-changelog` (branched from origin/main @ 8f4e882, PR #118 merged). Main menu shows "Game Version: ALPHA V1.0.119" bottom-right; a Changelog panel (menu entry + auto-popup once per update) lists every merged PR newest-first, collapsible rows, 3 categories (What's New? / What has changed? / What has been removed?), X + Okay close. Ack = a plain `version.txt` in the config dir (NOT settings). Data = `assets/changelog/ingame_changelog.md` (Markdown, embedded via include_str!, lazy-parsed 20 at a time). Agent-instruction doc: `docs/ux/INGAME_CHANGELOG.md`.
+NEXT: Windows Raw Input/HID fallback backend so PS5 DualShock/DualSense work over Bluetooth (gilrs/WGI does not enumerate BT PS pads). New `engine/crates/voxel-input/src/rawinput_backend.rs` + wire into `InputManager::primary()` as fallback when gilrs sees no pad. Then controller menu navigation. (Changelog task below is DONE — PR #119.)
 
 ## Decisions
 - BUILD = 119 (const in `game/src/version.rs`, bumped per PR). Version string from `version::version_line()`.
@@ -27,5 +27,5 @@ Add in-game changelog + version display on `feat/ingame-changelog` (branched fro
 - (none yet)
 
 ## Next
-- Wait for subagent B (display code, ses_d821c79c0ffeRW1JKx7W2AjtrT) — do NOT poll.
-- On B completion: review code, full gate (fmt, clippy -D warnings, cargo test --workspace, python tests), screenshot check via --ui-screen changelog --capture, commit, propose PR #119.
+- Start Raw Input backend task on a fresh branch off `main`: create `rawinput_backend.rs`, add windows features to `voxel-input/Cargo.toml`, wire fallback into `lib.rs` `InputManager::primary()`. Full report-layout + windows-rs API research is in the conversation summary (DS4/DualSense layouts, sign conventions, windows-0.62 signatures all confirmed).
+- After the backend: controller menu navigation (`menu.rs`, `settings_ui.rs`, `pause.rs`, `shop.rs`, `character_select.rs`).
