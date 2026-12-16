@@ -368,6 +368,7 @@ impl MarchOverlayRenderer {
             fold: 0.0,
             rolled: tractor.rolled,
             steer: tractor.steer,
+            aux: 0.0,
         };
         let subject = crate::tractor_shots::subject().unwrap_or(tractor_kind);
         let (parts, ids) = self.tractor_mesh(subject);
@@ -379,6 +380,7 @@ impl MarchOverlayRenderer {
                 fold: 0.0,
                 rolled: state.rolled,
                 steer: state.steer,
+                aux: 0.0,
             };
             let (parts, ids) = self.tractor_mesh(*kind);
             out.extend(voxel_vehicle::articulated_instances(

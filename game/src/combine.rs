@@ -25,11 +25,14 @@ use voxel_vehicle::{
 };
 use voxel_walkable_map::starter_field_rects;
 
+use crate::condition;
 use crate::drive::{
     VehicleCamera, VehicleHud, drive_input, exit_vehicle, free_look, vehicle_camera, vehicle_hud,
 };
+use crate::hud::{StatusBox, StatusStack, Tone};
 use crate::machinery::Machinery;
 use crate::settings::{BindAction, ControlBinds, key_label};
+use crate::theme::Icon;
 
 /// A header this close (cubes) to the combine is offered to the driver.
 const HEADER_GUIDE: f32 = 500.0;
@@ -72,26 +75,6 @@ pub struct WorldHeader {
     pub dev: bool,
 }
 
-/// Header, auger and tank readout.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CombineHud {
-    /// The trailer under the open auger.
-    pub trailer: Option<TrailerHud>,
-    /// Fitted header's name.
-    pub header: Option<&'static str>,
-    pub fuel_l: f32,
-    pub fuel_capacity_l: f32,
-    pub l_per_km: f32,
-    pub lowered: bool,
-    pub header_on: bool,
-    pub auger_open: bool,
-    pub dumping: bool,
-    pub tank_l: f32,
-    pub capacity_l: f32,
-    pub crop: Option<&'static str>,
-    pub keys: [String; 2],
-}
-
 /// What the trailer under the auger holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailerHud {
@@ -115,11 +98,13 @@ pub struct Combine {
     /// Spawned from the F8 developer menu without owning one (never saved).
     pub dev: bool,
     /// The fitted header came from the developer menu.
-    header_dev: bool,
+    pub(crate) header_dev: bool,
     camera: VehicleCamera,
     look_yaw: f32,
     look_pitch: f32,
     beacon_t: f32,
+    /// Seconds until another impact counts.
+    impact_cd: f32,
 }
 
 impl Combine {
@@ -149,6 +134,7 @@ impl Combine {
             look_yaw: 0.0,
             look_pitch: -0.08,
             beacon_t: 0.0,
+            impact_cd: 0.0,
         }
     }
 
@@ -224,15 +210,23 @@ impl Combine {
             if pressed(BindAction::VehicleCamera) {
                 self.camera = self.camera.toggled();
             }
+            let header_broken =
+                self.h.header().is_some() && condition::broken(self.h.header_condition);
             if pressed(BindAction::Header) {
                 note = self.need_header();
-                if !self.h.toggle_header() && note.is_none() {
+                if header_broken && !self.h.header_on {
+                    note = Some("The header is broken down: repair it at the garage".into());
+                } else if !self.h.toggle_header() && note.is_none() {
                     note = Some("Please lower the harvester attachment first".into());
                 }
             }
             if pressed(BindAction::LowerHeader) {
                 note = self.need_header();
-                self.h.toggle_lower();
+                if header_broken && !self.h.header_down {
+                    note = Some("The header is broken down: repair it at the garage".into());
+                } else {
+                    self.h.toggle_lower();
+                }
             }
             if pressed(BindAction::Auger) {
                 self.h.toggle_auger();
@@ -303,47 +297,48 @@ impl Combine {
         vehicle_hud(&self.h.state, &harvester_spec(), self.camera)
     }
 
-    pub fn hud(&self, binds: &ControlBinds) -> CombineHud {
-        let key = |a| key_label(binds.key(a));
-        CombineHud {
-            trailer: self.trailer,
-            header: self.h.header().map(|s| s.name),
-            fuel_l: self.h.state.fuel_l,
-            fuel_capacity_l: harvester_spec().fuel_capacity_l,
-            l_per_km: self.l_per_km,
-            lowered: self.h.header_down,
-            header_on: self.h.header_on,
-            auger_open: self.h.auger_target > 0.5,
-            dumping: self.h.dumping,
-            tank_l: self.h.tank_l,
-            capacity_l: self.h.spec.tank_l,
-            crop: self.h.tank_crop().map(CropKind::label),
-            keys: [
-                if self.h.header().is_some() {
-                    format!(
-                        "{} turn {}   {} {}   {} detach",
-                        key(BindAction::Header),
-                        if self.h.header_on { "off" } else { "on" },
-                        key(BindAction::LowerHeader),
-                        if self.h.header_down { "raise" } else { "lower" },
-                        key(BindAction::Hitch)
-                    )
-                } else {
-                    format!("{} attach", key(BindAction::Hitch))
-                },
-                format!(
-                    "{} {} auger   {} {}",
-                    key(BindAction::Auger),
-                    if self.h.auger_target > 0.5 {
-                        "collapse"
-                    } else {
-                        "extend"
-                    },
-                    key(BindAction::Dump),
-                    if self.h.dumping { "stop dump" } else { "dump" }
-                ),
-            ],
+    /// Normal wear (distance, engine hours, cutting) and impact damage
+    /// after a tick that started at `before`. Returns a message on a hit
+    /// or a breakdown.
+    pub fn wear(&mut self, before: &voxel_vehicle::VehicleState, dt: f32) -> Option<String> {
+        self.impact_cd = (self.impact_cd - dt).max(0.0);
+        let s = &mut self.h.state;
+        let km = (s.odometer_m - before.odometer_m).abs() / 1000.0;
+        let mut worn = km * condition::VEHICLE_WEAR_PER_KM;
+        if s.engine_on {
+            worn += condition::VEHICLE_WEAR_PER_ENGINE_HOUR * dt / 3600.0;
         }
+        condition::wear(&mut s.condition, worn);
+        let mut note = None;
+        if self.h.cutting() && self.h.state.speed > 0.05 {
+            condition::wear(
+                &mut self.h.header_condition,
+                condition::WORK_WEAR_PER_SEC * dt,
+            );
+        }
+        if self.h.header().is_some() && condition::broken(self.h.header_condition) {
+            if self.h.header_on || self.h.header_down {
+                note = Some("The header broke down: take it to the garage for repair".into());
+            }
+            self.h.header_on = false;
+            self.h.header_down = false;
+        }
+        if self.h.state.bumped && self.impact_cd <= 0.0 {
+            let damage = condition::impact_damage(before.speed);
+            if damage > 0.0 {
+                self.impact_cd = condition::IMPACT_COOLDOWN;
+                condition::wear(&mut self.h.state.condition, damage);
+                if self.h.header().is_some() {
+                    condition::wear(&mut self.h.header_condition, damage * 0.5);
+                }
+                note = Some(format!(
+                    "Impact at {:.0} km/h: −{:.0}% condition",
+                    before.speed.abs() * 3.6,
+                    damage * 100.0
+                ));
+            }
+        }
+        note
     }
 
     pub fn beacon_phase(&self) -> f32 {
@@ -519,6 +514,188 @@ impl Machinery {
         })
     }
 
+    /// Status boxes while driving the combine: the harvester, its header
+    /// (when fitted) and the trailer under the auger (when there is one).
+    pub(crate) fn combine_stack(&self, c: &Combine, binds: &ControlBinds) -> StatusStack {
+        let key = |a| key_label(binds.key(a));
+        let h = &c.h;
+        let s = &h.state;
+        let full = h.tank_l >= h.spec.tank_l - 1.0;
+        let auger = if h.auger_target > 0.5 && h.auger < 0.999 {
+            ("Extending", Tone::Warn)
+        } else if h.auger_target < 0.5 && h.auger > 0.001 {
+            ("Collapsing", Tone::Warn)
+        } else if h.dumping {
+            ("Dumping", Tone::Good)
+        } else if h.auger_open() {
+            ("Extended", Tone::Ink)
+        } else {
+            ("Collapsed", Tone::Dim)
+        };
+        let fuel_capacity = harvester_spec().fuel_capacity_l;
+        let rows = vec![
+            (
+                "Fuel".to_string(),
+                format!(
+                    "{:.0} / {:.0} L  ({:.1} L/km)",
+                    s.fuel_l, fuel_capacity, c.l_per_km
+                ),
+                if s.fuel_l < fuel_capacity * 0.15 {
+                    Tone::Warn
+                } else {
+                    Tone::Ink
+                },
+            ),
+            ("Auger".to_string(), auger.0.to_string(), auger.1),
+            (
+                "Tank".to_string(),
+                format!("{:.0} / {:.0} L", h.tank_l, h.spec.tank_l),
+                if full { Tone::Warn } else { Tone::Ink },
+            ),
+            (
+                "Crop".to_string(),
+                h.tank_crop().map_or("Empty", CropKind::label).to_string(),
+                Tone::Ink,
+            ),
+        ];
+        let mut keys = vec![(
+            key(BindAction::Engine),
+            if s.engine_on {
+                "Stop engine"
+            } else {
+                "Start engine"
+            }
+            .to_string(),
+        )];
+        keys.push((
+            key(BindAction::Auger),
+            if h.auger_target > 0.5 {
+                "Collapse auger"
+            } else {
+                "Extend auger"
+            }
+            .to_string(),
+        ));
+        if h.dumping {
+            keys.push((key(BindAction::Dump), "Stop dumping".to_string()));
+        } else if h.auger_open() && h.tank_l > 0.0 {
+            keys.push((key(BindAction::Dump), "Dump".to_string()));
+        }
+        if h.header().is_none() && self.header_target(h).is_some() {
+            keys.push((key(BindAction::Hitch), "Attach header".to_string()));
+        }
+        keys.push((key(BindAction::VehicleCamera), "Camera".to_string()));
+        keys.push((key(BindAction::Interact), "Get out".to_string()));
+        let vehicle = StatusBox {
+            icon: Icon::Harvester,
+            title: h.spec.name.to_string(),
+            status: Some(if s.engine_on {
+                ("Engine on".to_string(), Tone::Good)
+            } else if s.fuel_l <= 0.0 {
+                ("Out of fuel".to_string(), Tone::Bad)
+            } else {
+                ("Engine off".to_string(), Tone::Dim)
+            }),
+            condition: Some(s.condition),
+            yield_pct: None,
+            rows,
+            keys,
+            alert: condition::alert(s.condition)
+                .map(|_| "Worn out: drive it to the garage for repair".to_string()),
+        };
+        let mut attachments = Vec::new();
+        if let Some(spec) = h.header() {
+            let worn = h.header_condition;
+            let broken = condition::broken(worn);
+            let status = if broken {
+                ("Broken down", Tone::Bad)
+            } else if h.cutting() && s.speed > 0.05 {
+                ("Cutting", Tone::Good)
+            } else if h.header_running() {
+                ("Running", Tone::Good)
+            } else if h.header_down && h.lower < 0.999 {
+                ("Lowering", Tone::Warn)
+            } else if !h.header_down && h.lower > 0.001 {
+                ("Raising", Tone::Warn)
+            } else if h.lowered() {
+                ("Lowered", Tone::Ink)
+            } else {
+                ("Raised", Tone::Dim)
+            };
+            let crops: Vec<&str> = spec.crops.iter().map(|c| c.label()).collect();
+            let rows = vec![
+                (
+                    "Working width".to_string(),
+                    format!("{:.1} m", spec.width_m),
+                    Tone::Ink,
+                ),
+                ("Crops".to_string(), crops.join(", "), Tone::Ink),
+                (
+                    "Power need".to_string(),
+                    format!("{:.0} kW", spec.required_kw),
+                    Tone::Dim,
+                ),
+            ];
+            let mut keys = Vec::new();
+            if h.header_on {
+                keys.push((key(BindAction::Header), "Turn off".to_string()));
+            } else if h.lowered() && !broken {
+                keys.push((key(BindAction::Header), "Turn on".to_string()));
+            }
+            if h.header_down {
+                keys.push((key(BindAction::LowerHeader), "Raise".to_string()));
+            } else if !broken {
+                keys.push((key(BindAction::LowerHeader), "Lower".to_string()));
+            }
+            keys.push((key(BindAction::Hitch), "Detach".to_string()));
+            attachments.push(StatusBox {
+                icon: Icon::Wheat,
+                title: spec.name.to_string(),
+                status: Some((status.0.to_string(), status.1)),
+                condition: Some(worn),
+                yield_pct: Some(condition::yield_factor(worn) * 100.0),
+                rows,
+                keys,
+                alert: condition::alert(worn),
+            });
+        }
+        if let Some(t) = &c.trailer {
+            let holds = match t.produce {
+                Some(Produce::Grass) => "Grass",
+                Some(Produce::Wheat) => "Wheat",
+                Some(Produce::Sunflower) => "Sunflower",
+                None if t.bags > 0 => "Bags",
+                None => "Empty",
+            };
+            let tone = match t.status {
+                "Filling" => Tone::Good,
+                "Ready to fill" => Tone::Ink,
+                _ => Tone::Warn,
+            };
+            attachments.push(StatusBox {
+                icon: Icon::Cart,
+                title: "Trailer under the auger".to_string(),
+                status: Some((t.status.to_string(), tone)),
+                condition: None,
+                yield_pct: None,
+                rows: vec![
+                    ("Holds".to_string(), holds.to_string(), Tone::Ink),
+                    (
+                        "Load".to_string(),
+                        format!("{:.0} / {:.0} L", t.litres, t.capacity_l),
+                        Tone::Ink,
+                    ),
+                ],
+                keys: Vec::new(),
+                alert: None,
+            });
+        }
+        StatusStack {
+            vehicle: Some(vehicle),
+            attachments,
+        }
+    }
+
     /// Developer menu: brings the combine to `pos`, spawning one with the
     /// starter header if there is none.
     pub fn spawn_dev_combine(&mut self, pos: [f32; 3], yaw: f32) -> String {
@@ -526,9 +703,10 @@ impl Machinery {
             if c.occupied {
                 return "Get out of the combine first".into();
             }
-            let fuel_l = c.h.state.fuel_l;
+            let (fuel_l, worn) = (c.h.state.fuel_l, c.h.state.condition);
             c.h.state = Harvester::parked(pos, yaw).state;
             c.h.state.fuel_l = fuel_l;
+            c.h.state.condition = worn;
             return "Combine moved to you".into();
         }
         let mut c = Combine::new(Harvester::parked(pos, yaw));

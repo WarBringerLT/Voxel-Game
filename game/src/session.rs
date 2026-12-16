@@ -67,7 +67,8 @@ struct PlaySnapshot {
     tractor_kind: voxel_vehicle::TractorKind,
     extra_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
     implements: Vec<voxel_vehicle::ImplementState>,
-    implement_hud: Option<crate::machinery::ImplementHud>,
+    /// Vehicle + attachment status boxes while driving.
+    status_hud: Option<crate::hud::StatusStack>,
     notice: Option<(String, f32)>,
     /// The player's character (CHARACTERS.md P3): the first-person body.
     character: CharacterBody,
@@ -91,8 +92,6 @@ struct PlaySnapshot {
     combine: Option<(voxel_vehicle::Harvester, f32)>,
     /// Headers standing in the world.
     headers: Vec<voxel_vehicle::DetachedHeader>,
-    /// Set while driving the harvester.
-    combine_hud: Option<crate::combine::CombineHud>,
     /// Grandpa's feet, facing and pose.
     npc: ([f32; 3], f32, voxel_character::CharacterPose),
     /// Set while the Farm panel is open.
@@ -301,6 +300,7 @@ impl Simulation for BootSim {
                         interactive,
                     );
                     story.set_pumps(&loaded.refuel_spots);
+                    story.garage = Some(loaded.garage_door);
                     let grandpa = crate::farm::Grandpa::new(&loaded.world);
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
                         grandpa,
@@ -994,20 +994,13 @@ impl Simulation for BootSim {
                         .iter()
                         .map(|i| i.state.clone())
                         .collect(),
-                    implement_hud: play
-                        .machinery
-                        .implement_hud()
-                        .filter(|_| play.machinery.driven_combine().is_none()),
+                    status_hud: play.machinery.status_stack(&settings.binds),
                     combine: play
                         .machinery
                         .combine
                         .as_ref()
                         .map(|c| (c.h.clone(), c.beacon_phase())),
                     headers: play.machinery.headers.iter().map(|w| w.header).collect(),
-                    combine_hud: play
-                        .machinery
-                        .driven_combine()
-                        .map(|c| c.hud(&settings.binds)),
                     npc: (
                         play.grandpa.feet,
                         play.grandpa.yaw,
@@ -1286,11 +1279,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 draw_minimap_overlay(&mut self.ui, &t, &play.map_data, &play.markers);
                 if let Some(hud) = &play.vehicle_hud {
                     crate::hud::draw_vehicle_hud(&mut self.ui, screen, hud);
-                    if let Some(imp) = &play.implement_hud {
-                        crate::hud::draw_implement_hud(&mut self.ui, screen, imp);
-                    }
-                    if let Some(combine) = &play.combine_hud {
-                        crate::hud::draw_combine_hud(&mut self.ui, screen, combine);
+                    if let Some(stack) = &play.status_hud {
+                        crate::hud::draw_status_stack(&mut self.ui, screen, stack);
                     }
                 } else {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
@@ -1653,7 +1643,7 @@ mod tests {
             tractor_kind: voxel_vehicle::TractorKind::Mid,
             extra_tractors: Vec::new(),
             implements: Vec::new(),
-            implement_hud: None,
+            status_hud: None,
             notice: None,
             character: CharacterBody::new(1),
             player_feet: Vec3::ZERO,
@@ -1677,7 +1667,6 @@ mod tests {
             },
             field: None,
             combine: None,
-            combine_hud: None,
             headers: Vec::new(),
             npc: ([0.0; 3], 0.0, CharacterBody::new(2).pose()),
             farm_panel: None,

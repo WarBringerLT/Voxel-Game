@@ -20,10 +20,15 @@ use voxel_vehicle::{
 };
 use voxel_walkable_map::SpawnPose;
 
-use crate::combine::TrailerHud;
-use crate::combine::{Combine, WorldHeader};
+use crate::combine::{Combine, TrailerHud, WorldHeader};
+use crate::condition;
 use crate::drive::Tractor;
-use crate::settings::{BindAction, ControlBinds};
+use crate::hud::{StatusBox, StatusStack, Tone};
+use crate::settings::{BindAction, ControlBinds, key_label};
+use crate::theme::Icon;
+
+/// Litres per second the collector's discharge elevator pours.
+pub const COLLECTOR_UNLOAD_LPS: f32 = 120.0;
 
 /// Drawbar eye within this of the tractor hitch (cubes, ≈ 1.1 m) attaches.
 pub const HITCH_REACH: f32 = 44.0;
@@ -139,22 +144,26 @@ pub struct Machinery {
     pub combine: Option<Combine>,
     /// Combine headers standing in the world.
     pub headers: Vec<WorldHeader>,
+    /// Seconds until the tractor train can take another impact.
+    impact_cd: f32,
+    /// Condition of machines not in play yet (bought tractors restored
+    /// later), keyed like [`Self::condition_book`].
+    pub pending_condition: std::collections::BTreeMap<String, f32>,
 }
 
-/// Implement status for the HUD.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ImplementHud {
-    pub name: &'static str,
-    pub state: String,
-    pub working: bool,
-    pub width_m: f32,
-    pub limit_kmh: f32,
-    pub worked_ha: f32,
-    pub effect: &'static str,
-    /// Seed drill only: the crop it sows.
-    pub seed: Option<&'static str>,
-    /// Hopper / trailer fill, when the implement stores grass.
-    pub fill_l: Option<(f32, f32)>,
+/// Why the collector's elevator is or is not pouring (HUD).
+fn collector_unload_status(
+    unloading: bool,
+    hopper_l: f32,
+    trailer_can_take: Option<bool>,
+) -> (&'static str, Tone) {
+    match (unloading, trailer_can_take) {
+        (false, _) => ("Stowed", Tone::Dim),
+        (true, None) => ("No trailer under the elevator", Tone::Warn),
+        (true, Some(false)) => ("Trailer full or holds something else", Tone::Warn),
+        (true, Some(_)) if hopper_l < 1.0 => ("Hopper empty", Tone::Ink),
+        (true, Some(_)) => ("Unloading", Tone::Good),
+    }
 }
 
 impl Machinery {
@@ -197,6 +206,8 @@ impl Machinery {
             uses_supplies: false,
             combine: None,
             headers: Vec::new(),
+            impact_cd: 0.0,
+            pending_condition: std::collections::BTreeMap::new(),
         }
     }
 
@@ -365,6 +376,7 @@ impl Machinery {
         state.engine_on = old.engine_on;
         state.fuel_l = old.fuel_l;
         state.odometer_m = old.odometer_m;
+        state.condition = old.condition;
         self.tractor.state = state;
         self.notice("Tractor recovered");
     }
@@ -387,8 +399,11 @@ impl Machinery {
         // East of the hall, nose toward the west road.
         let pos = [-3080.0 + n * 90.0, 26.0, -1420.0 - n * 20.0];
         let yaw = -std::f32::consts::FRAC_PI_2;
-        self.bought_tractors
-            .push((kind, voxel_vehicle::VehicleState::parked(&spec, pos, yaw)));
+        let mut state = voxel_vehicle::VehicleState::parked(&spec, pos, yaw);
+        if let Some(c) = self.pending_condition.remove(&tractor_key(kind)) {
+            state.condition = c;
+        }
+        self.bought_tractors.push((kind, state));
         self.notice(format!(
             "{} parked at the tractor shop",
             voxel_vehicle::tractor_def(kind).name
@@ -400,6 +415,8 @@ impl Machinery {
         for (kind, state) in &mut self.bought_tractors {
             let spec = voxel_vehicle::spec_of(*kind);
             let mut parked = voxel_vehicle::VehicleState::parked(&spec, state.pos, state.yaw);
+            parked.condition = state.condition;
+            parked.fuel_l = state.fuel_l;
             if let Some(y) = world.max_solid_y(state.pos[0] as i32, state.pos[2] as i32) {
                 parked.pos[1] = y as f32 + 1.0;
             }
@@ -669,6 +686,7 @@ impl Machinery {
 
     /// Litres of `produce` the farm trailer can take: none while it holds
     /// another produce or bags, or is not leased or owned.
+    #[cfg(test)]
     pub fn trailer_room(&self, produce: Produce) -> f32 {
         if self.locked.contains(&ImplementKind::GrassTrailer) {
             return 0.0;
@@ -679,6 +697,7 @@ impl Machinery {
 
     /// Puts up to `litres` of `produce` in the farm trailer and returns what
     /// fitted.
+    #[cfg(test)]
     pub fn load_trailer(&mut self, produce: Produce, litres: f32) -> f32 {
         let take = litres.min(self.trailer_room(produce)).max(0.0);
         if take > 0.0
@@ -833,12 +852,18 @@ impl Machinery {
             let note = self.hitch_header(&mut c, world);
             self.notice(note);
         }
+        let before = c.h.state.clone();
         if let Some(note) = c.tick(controls, world, dt) {
             self.notice(note);
         }
+        if let Some(note) = c.wear(&before, dt) {
+            self.notice(note);
+        }
+        // A worn header leaves crop behind: the tank gets its yield share.
+        let output = condition::yield_factor(c.h.header_condition);
         c.h.harvest(|prev, cur, yaw, room, crops| {
-            let report = fields.harvest_bar(prev, cur, yaw, room, crops);
-            report.crop.map(|crop| (crop, report.liters))
+            let report = fields.harvest_bar(prev, cur, yaw, room / output, crops);
+            report.crop.map(|crop| (crop, report.liters * output))
         });
         let blocked = self.unload_combine(&mut c, dt);
         let prompt = controls
@@ -894,8 +919,15 @@ impl Machinery {
                             self.notice("That hitch is already in use");
                         } else {
                             self.implements[k].state.attached = true;
-                            let name = self.implements[k].spec.kind.name();
-                            self.notice(format!("{name} attached — X folds / unfolds"));
+                            let kind = self.implements[k].spec.kind;
+                            let (open, close) = kind.fold_verbs();
+                            let key = key_label(binds.key(BindAction::Fold));
+                            let name = kind.name();
+                            if open.is_empty() {
+                                self.notice(format!("{name} attached"));
+                            } else {
+                                self.notice(format!("{name} attached — {key} {open}s / {close}s"));
+                            }
                         }
                     } else if self.implements[k].spec.mount == HitchMount::Front {
                         self.notice("Drive the front hitch up to the mower");
@@ -904,32 +936,78 @@ impl Machinery {
                     }
                 }
             }
-            // X: fold / unfold every hitched working implement.
+            // X: fold / unfold (raise / lower) every hitched working
+            // implement. A broken one only closes.
             if step.input.key_pressed(binds.key(BindAction::Fold)) {
                 let mut notes = Vec::new();
                 for i in &mut self.implements {
                     if !i.state.attached || i.spec.kind == ImplementKind::GrassTrailer {
                         continue;
                     }
+                    let (open_verb, close_verb) = i.spec.kind.fold_verbs();
+                    let opening = i.state.fold_target < 0.5;
+                    if opening && condition::broken(i.state.condition) {
+                        notes.push(format!(
+                            "{}: broken down, repair it at the garage",
+                            i.spec.kind.name()
+                        ));
+                        continue;
+                    }
                     let open = i.state.toggle_fold() > 0.5;
-                    let power_key = binds.key(BindAction::Header);
-                    let power = i.spec.kind.needs_power();
-                    notes.push(match (power, open) {
-                        (true, true) => format!(
-                            "{}: lowering — press {} to start",
-                            i.spec.kind.name(),
-                            crate::settings::key_label(power_key)
-                        ),
-                        (true, false) => format!("{}: raising", i.spec.kind.name()),
-                        (false, _) => format!(
-                            "{}: {}",
-                            i.spec.kind.name(),
-                            if open { "unfolding" } else { "folding" }
-                        ),
-                    });
+                    let verb = if open { open_verb } else { close_verb };
+                    let verb = match verb {
+                        "raise" => "raising",
+                        "lower" => "lowering",
+                        "fold" => "folding",
+                        _ => "unfolding",
+                    };
+                    if i.spec.kind.needs_power() && open {
+                        // Lowered is not cutting: the discs need R too.
+                        let key = key_label(binds.key(BindAction::Header));
+                        notes.push(format!(
+                            "{}: {verb} — press {key} to start",
+                            i.spec.kind.name()
+                        ));
+                    } else {
+                        notes.push(format!("{}: {verb}", i.spec.kind.name()));
+                    }
                 }
                 if notes.is_empty() {
-                    self.notice("Nothing attached to fold");
+                    self.notice("Nothing attached to fold or lower");
+                } else {
+                    for n in notes {
+                        self.notice(n);
+                    }
+                }
+            }
+            // U: swing the collector's discharge elevator out / in.
+            if step.input.key_pressed(binds.key(BindAction::Dump)) {
+                let mut notes = Vec::new();
+                for i in &mut self.implements {
+                    if !i.state.attached || !i.spec.kind.unloads() {
+                        continue;
+                    }
+                    let out = i.state.unload_target < 0.5;
+                    if out && condition::broken(i.state.condition) {
+                        notes.push(format!(
+                            "{}: broken down, repair it at the garage",
+                            i.spec.kind.name()
+                        ));
+                        continue;
+                    }
+                    i.state.toggle_unload();
+                    notes.push(format!(
+                        "{}: {}",
+                        i.spec.kind.name(),
+                        if out {
+                            "unloading into the trailer"
+                        } else {
+                            "elevator stowed"
+                        }
+                    ));
+                }
+                if notes.is_empty() {
+                    self.notice("Nothing attached that unloads");
                 } else {
                     for n in notes {
                         self.notice(n);
@@ -943,8 +1021,12 @@ impl Machinery {
                 let mut notes = Vec::new();
                 for i in &mut self.implements {
                     if i.state.attached && i.spec.kind.needs_power() {
-                        let down = i.state.toggle_fold() > 0.5;
                         let name = i.spec.kind.name();
+                        if i.state.fold_target < 0.5 && condition::broken(i.state.condition) {
+                            notes.push(format!("{name}: broken down, repair it at the garage"));
+                            continue;
+                        }
+                        let down = i.state.toggle_fold() > 0.5;
                         notes.push(if down {
                             format!(
                                 "{name}: lowering — press {} to start",
@@ -964,8 +1046,12 @@ impl Machinery {
                 let mut notes = Vec::new();
                 for i in &mut self.implements {
                     if i.state.attached && i.spec.kind.needs_power() {
-                        i.powered = !i.powered;
                         let name = i.spec.kind.name();
+                        if !i.powered && condition::broken(i.state.condition) {
+                            notes.push(format!("{name}: broken down, repair it at the garage"));
+                            continue;
+                        }
+                        i.powered = !i.powered;
                         notes.push(match (i.powered, i.state.working_pose()) {
                             (true, true) => format!("{name} on"),
                             (true, false) => format!("{name} on — lower it to cut"),
@@ -1029,7 +1115,8 @@ impl Machinery {
         for i in &self.implements {
             if i.state.attached {
                 let working = i.state.cutting(i.powered, i.spec.kind.needs_power())
-                    && self.tractor.state.speed > 0.1;
+                    && !condition::broken(i.state.condition)
+                    && working_speed(i.spec.kind, self.tractor.state.speed, 0.1);
                 load = load.combine(i.spec.load(i.state.fold, working));
             }
         }
@@ -1047,6 +1134,7 @@ impl Machinery {
             .map(|(k, _)| k)
             .collect();
         let mut blocked = false;
+        let mut hit: Vec<usize> = Vec::new();
         for k in attached {
             let hitch = self.hitch_for_implement(k);
             let yaw = if self.implements[k].spec.kind == ImplementKind::GrassTrailer
@@ -1062,10 +1150,15 @@ impl Machinery {
             let before = i.state.clone();
             let world = &crate::walls::Walled(world);
             let hits = before.body_hits(parts, world);
-            i.state.follow(&i.spec, hitch, yaw, world, dt);
+            let moved = i.state.follow(&i.spec, hitch, yaw, world, dt);
             if i.state.body_hits(parts, world) > hits {
                 i.state = before;
                 blocked = true;
+                hit.push(k);
+            } else {
+                // Towing wears the running gear a little.
+                let km = moved.abs() * VOXEL_SIZE_M / 1000.0;
+                condition::wear(&mut i.state.condition, km * condition::TOW_WEAR_PER_KM);
             }
         }
         if blocked {
@@ -1074,8 +1167,10 @@ impl Machinery {
             let fuel = self.tractor.state.fuel_l;
             let impact = self.tractor.state.speed;
             let recoiling = tractor_before.recoil_s > 0.0;
-            self.tractor.state = tractor_before;
+            let worn = self.tractor.state.condition;
+            self.tractor.state = tractor_before.clone();
             self.tractor.state.fuel_l = fuel;
+            self.tractor.state.condition = worn;
             if recoiling {
                 self.tractor.state.speed = 0.0;
                 self.tractor.state.recoil_s = 0.0;
@@ -1085,18 +1180,19 @@ impl Machinery {
             }
         }
         drop(timer);
+        self.wear_tractor(&tractor_before, &hit, dt);
         // Fold animations and parked implements on their stands.
         let timer = scope(Probe::ImplementAnim);
-        for (k, i) in self.implements.iter_mut().enumerate() {
+        for i in self.implements.iter_mut() {
             i.state.animate(&i.spec, dt);
             if !i.state.attached {
                 i.state.settle(&i.spec, None, world, dt);
             }
-            let _ = k;
         }
         drop(timer);
-        // Field work for every attached working tool.
-        let moving_forward = self.tractor.state.speed > 0.05;
+        // Field work for every attached working tool. The collector also
+        // picks up while reversing.
+        let speed = self.tractor.state.speed;
         let mut refused = None;
         let workers: Vec<usize> = self
             .implements
@@ -1108,10 +1204,23 @@ impl Machinery {
         let mut working = 0;
         let mut dry = false;
         let mut no_seed = false;
+        let mut broke = Vec::new();
         for k in workers {
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
-            if i.state.cutting(i.powered, i.spec.kind.needs_power()) && moving_forward {
+            let broken = condition::broken(i.state.condition);
+            if broken && i.state.fold_target > 0.5 && i.spec.kind != ImplementKind::GrassTrailer {
+                // Broke down mid-work: it lifts, switches off and stays up
+                // until repaired.
+                i.state.fold_target = 0.0;
+                i.state.unload_target = 0.0;
+                i.powered = false;
+                broke.push(i.spec.kind.name());
+            }
+            if i.state.cutting(i.powered, i.spec.kind.needs_power())
+                && !broken
+                && working_speed(i.spec.kind, speed, 0.05)
+            {
                 working += 1;
                 let _t = match i.spec.kind.effect() {
                     ToolEffect::Mow => Some(scope(Probe::Mowing)),
@@ -1121,7 +1230,16 @@ impl Machinery {
                     ToolEffect::Fertilize => Some(scope(Probe::Fertilizing)),
                     ToolEffect::Carry => None,
                 };
-                let bar = i.state.bar_world(&i.spec, parts);
+                let output = condition::yield_factor(i.state.condition);
+                let full_bar = i.state.bar_world(&i.spec, parts);
+                // A worn soil tool covers less of its width.
+                let bar = match i.spec.kind.effect() {
+                    ToolEffect::Collect | ToolEffect::Carry => full_bar,
+                    _ => narrow_bar(full_bar, output),
+                };
+                if i.spec.kind.effect() != ToolEffect::Carry {
+                    condition::wear(&mut i.state.condition, condition::WORK_WEAR_PER_SEC * dt);
+                }
                 if let Some(last) = i.state.last_bar {
                     match i.spec.kind.effect() {
                         ToolEffect::Mow => {
@@ -1132,8 +1250,9 @@ impl Machinery {
                         }
                         ToolEffect::Collect => {
                             let room = (i.spec.capacity_l - i.hopper_l).max(0.0);
-                            let (report, liters) = fields.collect_bar(last, bar, i.state.yaw, room);
-                            i.hopper_l = (i.hopper_l + liters).min(i.spec.capacity_l);
+                            let (report, liters) =
+                                fields.collect_bar(last, bar, i.state.yaw, room / output);
+                            i.hopper_l = (i.hopper_l + liters * output).min(i.spec.capacity_l);
                             i.worked_ha +=
                                 report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
                         }
@@ -1183,6 +1302,11 @@ impl Machinery {
                 i.state.last_bar = None;
             }
         }
+        for name in broke {
+            self.notice(format!(
+                "{name} broke down: tow it to the garage for repair"
+            ));
+        }
         if let Some((crop, month)) = refused {
             // Out of the sowing window: the drill stays shut (FS style).
             let text = crate::crop_growth::refusal_notice(crop, month);
@@ -1200,8 +1324,50 @@ impl Machinery {
             self.notice(empty);
         }
         gauge(Gauge::ActiveImplements, working);
-        self.transfer_to_trailer(dt);
+        self.unload_collectors(dt);
         self.tick_combine(controls, world, fields, dt).or(prompt)
+    }
+
+    /// Normal wear of the tractor (distance, engine hours) and impact
+    /// damage when it or an implement in `hit` struck something this tick.
+    fn wear_tractor(&mut self, before: &voxel_vehicle::VehicleState, hit: &[usize], dt: f32) {
+        self.impact_cd = (self.impact_cd - dt).max(0.0);
+        let s = &mut self.tractor.state;
+        let km = (s.odometer_m - before.odometer_m).abs() / 1000.0;
+        let mut worn = km * condition::VEHICLE_WEAR_PER_KM;
+        if s.engine_on {
+            worn += condition::VEHICLE_WEAR_PER_ENGINE_HOUR * dt / 3600.0;
+        }
+        condition::wear(&mut s.condition, worn);
+        if !s.bumped || self.impact_cd > 0.0 {
+            return;
+        }
+        // The sim records the speed it bounced off at; slower nudges fall
+        // back to the speed before the tick.
+        let speed = if s.last_impact_ms > 0.0 {
+            s.last_impact_ms
+        } else {
+            before.speed.abs()
+        };
+        let damage = condition::impact_damage(speed);
+        if damage <= 0.0 {
+            return;
+        }
+        self.impact_cd = condition::IMPACT_COOLDOWN;
+        if hit.is_empty() {
+            condition::wear(&mut s.condition, damage);
+        } else {
+            // The implement took the blow; the tractor feels some of it.
+            condition::wear(&mut s.condition, damage * 0.3);
+            for &k in hit {
+                condition::wear(&mut self.implements[k].state.condition, damage);
+            }
+        }
+        self.notice(format!(
+            "Impact at {:.0} km/h: −{:.0}% condition",
+            speed * 3.6,
+            damage * 100.0
+        ));
     }
 
     fn detach_target(&self) -> Option<usize> {
@@ -1213,83 +1379,570 @@ impl Machinery {
         self.hitched()
     }
 
-    /// Collector pours into a trailer hitched on its rear pin.
-    fn transfer_to_trailer(&mut self, dt: f32) {
-        let Some(c) = self.collector_index() else {
-            return;
-        };
-        let Some(t) = self.trailer_index() else {
-            return;
-        };
-        if !self.implements[c].state.attached || !self.implements[t].state.attached {
-            return;
-        }
-        let pour = self.implements[c].hopper_l.min(80.0 * dt);
-        if pour <= 0.0 {
-            return;
-        }
-        let taken = self.load_trailer(Produce::Grass, pour);
-        self.implements[c].hopper_l -= taken;
+    /// Trailer under collector `c`'s discharge mouth: its index and whether
+    /// it can take grass now.
+    fn trailer_under_spout(&self, c: usize) -> Option<(usize, bool)> {
+        let col = &self.implements[c];
+        let t = self.implements.iter().enumerate().position(|(k, t)| {
+            k != c && col.state.spout_over(&col.spec, &self.parts[c], &t.state)
+        })?;
+        let can = !self.is_locked(t) && room_for(&self.implements[t], Produce::Grass) > 0.0;
+        Some((t, can))
     }
 
-    /// HUD block for the hitched implement.
-    pub fn implement_hud(&self) -> Option<ImplementHud> {
-        let k = self.hitched()?;
+    /// Collectors with the elevator out pour into the trailer under it
+    /// (chained on the rear pin or parked there).
+    fn unload_collectors(&mut self, dt: f32) {
+        for c in 0..self.implements.len() {
+            let i = &self.implements[c];
+            if !i.spec.kind.unloads()
+                || !i.state.unloading_pose()
+                || i.hopper_l <= 0.0
+                || condition::broken(i.state.condition)
+            {
+                continue;
+            }
+            let Some((t, true)) = self.trailer_under_spout(c) else {
+                continue;
+            };
+            let room = room_for(&self.implements[t], Produce::Grass);
+            let pour = self.implements[c]
+                .hopper_l
+                .min(COLLECTOR_UNLOAD_LPS * dt)
+                .min(room);
+            if pour <= 0.0 {
+                continue;
+            }
+            self.implements[c].hopper_l -= pour;
+            let trailer = &mut self.implements[t];
+            trailer.cargo.produce = Some(Produce::Grass);
+            trailer.hopper_l += pour;
+        }
+    }
+
+    /// Attached implements in HUD order: front, rear, then what the rear
+    /// one tows.
+    fn attached_in_order(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        out.extend(self.hitched_on(HitchMount::Front));
+        let rear: Vec<usize> = self
+            .implements
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.state.attached && i.spec.mount == HitchMount::Rear)
+            .map(|(k, _)| k)
+            .collect();
+        // The chained trailer goes last.
+        let (chained, direct): (Vec<usize>, Vec<usize>) = rear.into_iter().partition(|&k| {
+            self.implements[k].spec.kind == ImplementKind::GrassTrailer
+                && self
+                    .collector_index()
+                    .is_some_and(|c| self.implements[c].state.attached)
+        });
+        out.extend(direct);
+        out.extend(chained);
+        out
+    }
+
+    /// Status boxes for the driven vehicle and its attachments.
+    pub fn status_stack(&self, binds: &ControlBinds) -> Option<StatusStack> {
+        if let Some(c) = self.driven_combine() {
+            return Some(self.combine_stack(c, binds));
+        }
+        if !self.tractor.occupied {
+            return None;
+        }
+        let key = |a| key_label(binds.key(a));
+        let s = &self.tractor.state;
+        let attached = self.attached_in_order();
+        let mut rows = vec![(
+            "Fuel".to_string(),
+            format!(
+                "{:.0} / {:.0} L",
+                s.fuel_l, self.tractor.spec.fuel_capacity_l
+            ),
+            if s.fuel_fraction(&self.tractor.spec) < 0.15 {
+                Tone::Warn
+            } else {
+                Tone::Ink
+            },
+        )];
+        let limit = attached
+            .iter()
+            .map(|&k| {
+                let i = &self.implements[k];
+                if i.state.fold > 0.001 {
+                    i.spec.max_kmh_open
+                } else {
+                    i.spec.max_kmh_closed
+                }
+            })
+            .fold(f32::INFINITY, f32::min);
+        if limit.is_finite() {
+            rows.push(("Speed limit".into(), format!("{limit:.0} km/h"), Tone::Ink));
+        }
+        rows.push((
+            "Odometer".into(),
+            format!("{:.1} km", s.odometer_m / 1000.0),
+            Tone::Dim,
+        ));
+        let mut keys = vec![
+            (
+                key(BindAction::Engine),
+                if s.engine_on {
+                    "Stop engine"
+                } else {
+                    "Start engine"
+                }
+                .to_string(),
+            ),
+            (key(BindAction::VehicleCamera), "Camera".to_string()),
+            (key(BindAction::Interact), "Get out".to_string()),
+        ];
+        if let Some((k, d)) = self.nearest_unhitched()
+            && d <= HITCH_REACH
+            && !self.mount_taken(k)
+            && !self.is_locked(k)
+        {
+            keys.push((
+                key(BindAction::Hitch),
+                format!(
+                    "Attach {}",
+                    self.implements[k].spec.kind.name().to_lowercase()
+                ),
+            ));
+        }
+        let vehicle = StatusBox {
+            icon: Icon::Tractor,
+            title: self.tractor.kind.name().to_string(),
+            status: Some(if s.engine_on {
+                ("Engine on".to_string(), Tone::Good)
+            } else if s.fuel_l <= 0.0 {
+                ("Out of fuel".to_string(), Tone::Bad)
+            } else {
+                ("Engine off".to_string(), Tone::Dim)
+            }),
+            condition: Some(s.condition),
+            yield_pct: None,
+            rows,
+            keys,
+            alert: condition::alert(s.condition)
+                .map(|_| "Worn out: drive it to the garage for repair".to_string()),
+        };
+        let attachments = attached
+            .into_iter()
+            .map(|k| self.implement_box(k, binds))
+            .collect();
+        Some(StatusStack {
+            vehicle: Some(vehicle),
+            attachments,
+        })
+    }
+
+    /// One attachment's HUD box, with only the keys that work now.
+    fn implement_box(&self, k: usize, binds: &ControlBinds) -> StatusBox {
+        let key = |a| key_label(binds.key(a));
         let i = &self.implements[k];
         let s = &i.state;
-        let state = if s.moving() {
-            format!(
-                "{} {:.0}%",
-                if s.fold_target > 0.5 {
-                    "Unfolding"
-                } else {
-                    "Folding"
-                },
-                s.fold * 100.0
-            )
-        } else if i.spec.kind.needs_power() {
-            let pos = if s.working_pose() {
-                "Lowered"
-            } else {
-                "Raised"
-            };
-            format!("{pos} · {}", if i.powered { "On" } else { "Off" })
-        } else if s.working_pose() {
-            "Unfolded".to_string()
-        } else {
-            "Folded (transport)".to_string()
+        let kind = i.spec.kind;
+        let broken = condition::broken(s.condition);
+        let trailer = kind == ImplementKind::GrassTrailer;
+        let output = condition::yield_factor(s.condition);
+        let (open_word, closed_word) = kind.pose_words();
+        let (open_verb, close_verb) = kind.fold_verbs();
+        let powered = kind.needs_power();
+        let working = s.cutting(i.powered, powered)
+            && !broken
+            && working_speed(kind, self.tractor.state.speed, 0.05);
+        let effect = match kind.effect() {
+            ToolEffect::Plough => "Ploughing",
+            ToolEffect::Seed => "Sowing",
+            ToolEffect::Fertilize => "Fertilizing",
+            ToolEffect::Mow => "Mowing",
+            ToolEffect::Collect => "Collecting",
+            ToolEffect::Carry => "Hauling",
         };
-        let working =
-            s.cutting(i.powered, i.spec.kind.needs_power()) && self.tractor.state.speed > 0.05;
-        Some(ImplementHud {
-            name: i.spec.kind.name(),
-            state,
-            working,
-            width_m: i.spec.working_width_m(&self.parts[k]),
-            limit_kmh: if s.fold > 0.001 {
+        let status = if trailer {
+            None
+        } else if broken {
+            Some(("Broken down".to_string(), Tone::Bad))
+        } else if s.moving() {
+            let verb = if s.fold_target > 0.5 {
+                open_verb
+            } else {
+                close_verb
+            };
+            let mut verb = verb.to_string();
+            if let Some(first) = verb.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Some((format!("{verb} {:.0}%", s.fold * 100.0), Tone::Warn))
+        } else if working {
+            Some((effect.to_string(), Tone::Good))
+        } else if powered && s.working_pose() {
+            let on = if i.powered { "On" } else { "Off" };
+            Some((format!("{open_word} · {on}"), Tone::Ink))
+        } else if powered && i.powered {
+            Some((format!("{closed_word} · On"), Tone::Ink))
+        } else if s.working_pose() {
+            Some((open_word.to_string(), Tone::Ink))
+        } else {
+            Some((closed_word.to_string(), Tone::Dim))
+        };
+        let mut rows: Vec<(String, String, Tone)> = Vec::new();
+        if !trailer {
+            let width = i.spec.working_width_m(&self.parts[k]);
+            let shown = match kind.effect() {
+                ToolEffect::Collect => width,
+                _ => width * output,
+            };
+            let tone = if shown < width - 0.01 {
+                Tone::Warn
+            } else {
+                Tone::Ink
+            };
+            rows.push(("Working width".into(), format!("{shown:.1} m"), tone));
+            let limit = if s.fold > 0.001 {
                 i.spec.max_kmh_open
             } else {
                 i.spec.max_kmh_closed
-            },
-            worked_ha: i.worked_ha,
-            seed: (i.spec.kind == ImplementKind::Seeder).then(|| self.seed.label()),
-            effect: match i.spec.kind.effect() {
-                ToolEffect::Plough => "Ploughing",
-                ToolEffect::Seed => "Sowing",
-                ToolEffect::Fertilize => "Fertilizing",
-                ToolEffect::Mow => "Mowing",
-                ToolEffect::Collect => "Collecting",
-                ToolEffect::Carry => "Hauling",
-            },
-            fill_l: if i.spec.kind == ImplementKind::Sprayer && self.uses_supplies {
-                Some((i.hopper_l, SPRAYER_TANK_L))
-            } else if i.spec.kind == ImplementKind::Seeder && self.uses_supplies {
-                bag_slot(self.seed).map(|s| (i.seed_l[s], DRILL_TANK_L))
+            };
+            rows.push(("Speed limit".into(), format!("{limit:.0} km/h"), Tone::Ink));
+            rows.push(("Worked".into(), format!("{:.2} ha", i.worked_ha), Tone::Ink));
+        }
+        if kind == ImplementKind::Seeder {
+            rows.push(("Seed".into(), self.seed.label().to_string(), Tone::Ink));
+        }
+        let fill = if kind == ImplementKind::Sprayer && self.uses_supplies {
+            Some((i.hopper_l, SPRAYER_TANK_L))
+        } else if kind == ImplementKind::Seeder && self.uses_supplies {
+            bag_slot(self.seed).map(|slot| (i.seed_l[slot], DRILL_TANK_L))
+        } else {
+            (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l))
+        };
+        if trailer {
+            let holds = match i.cargo.produce {
+                Some(Produce::Grass) if i.hopper_l > 0.0 => "Grass",
+                Some(Produce::Wheat) if i.hopper_l > 0.0 => "Wheat",
+                Some(Produce::Sunflower) if i.hopper_l > 0.0 => "Sunflower",
+                _ if i.cargo.bags() > 0 => "Bags",
+                _ => "Empty",
+            };
+            rows.push(("Holds".into(), holds.to_string(), Tone::Ink));
+            if i.cargo.bags() > 0 {
+                rows.push((
+                    "Bags".into(),
+                    format!(
+                        "{} seed · {} grass · {} fertilizer",
+                        i.cargo.seed_bags, i.cargo.grass_bags, i.cargo.fert_bags
+                    ),
+                    Tone::Ink,
+                ));
+            }
+        }
+        if let Some((l, cap)) = fill {
+            let tone = if l >= cap - 0.5 {
+                Tone::Warn
             } else {
-                (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l))
-            },
-        })
+                Tone::Ink
+            };
+            rows.push(("Load".into(), format!("{l:.0} / {cap:.0} L"), tone));
+        }
+        if kind.unloads() {
+            let elevator = if s.unload_target > 0.5 && s.unload < 0.999 {
+                ("Swinging out".to_string(), Tone::Warn)
+            } else if s.unload_target < 0.5 && s.unload > 0.001 {
+                ("Stowing".to_string(), Tone::Warn)
+            } else {
+                let under = self.trailer_under_spout(k).map(|(_, can)| can);
+                let (text, tone) = collector_unload_status(s.unloading_pose(), i.hopper_l, under);
+                (text.to_string(), tone)
+            };
+            rows.push(("Elevator".into(), elevator.0, elevator.1));
+        }
+        let mut keys = Vec::new();
+        if !trailer && !open_verb.is_empty() {
+            let open = s.fold_target > 0.5;
+            if open || !broken {
+                let verb = if open { close_verb } else { open_verb };
+                keys.push((key(BindAction::Fold), capitalise(verb)));
+            }
+        }
+        if powered {
+            if i.powered {
+                keys.push((key(BindAction::Header), "Turn off".to_string()));
+            } else if !broken {
+                keys.push((key(BindAction::Header), "Turn on".to_string()));
+            }
+        }
+        if kind == ImplementKind::Seeder && !broken {
+            keys.push((key(BindAction::SeedType), "Seed type".to_string()));
+        }
+        if kind.unloads() {
+            let out = s.unload_target > 0.5;
+            if out || !broken {
+                keys.push((
+                    key(BindAction::Dump),
+                    if out { "Stop unloading" } else { "Unload" }.to_string(),
+                ));
+            }
+        }
+        if self.detach_target() == Some(k) {
+            keys.push((key(BindAction::Hitch), "Detach".to_string()));
+        }
+        StatusBox {
+            icon: if trailer { Icon::Cart } else { Icon::Implement },
+            title: kind.name().to_string(),
+            status,
+            condition: Some(s.condition),
+            yield_pct: (!trailer).then_some(output * 100.0),
+            rows,
+            keys,
+            alert: condition::alert(s.condition),
+        }
     }
+
+    /// Every machine's condition, keyed for the save: `tractor:<id>`,
+    /// `implement:<name>` (farm units), `harvester`, `header:<id>`.
+    pub fn condition_book(&self) -> std::collections::BTreeMap<String, f32> {
+        let mut book = self.pending_condition.clone();
+        if !self.active_is_dev {
+            book.insert(tractor_key(self.tractor.kind), self.tractor.state.condition);
+        }
+        for (kind, state) in &self.bought_tractors {
+            book.insert(tractor_key(*kind), state.condition);
+        }
+        for i in self.implements.iter().filter(|i| !i.dev_spawned) {
+            book.insert(implement_key(i.spec.kind), i.state.condition);
+        }
+        if let Some(c) = self.combine.as_ref().filter(|c| !c.dev) {
+            book.insert("harvester".into(), c.h.state.condition);
+            if let Some(spec) = c.h.header()
+                && !c.header_dev
+            {
+                book.insert(header_key(spec.id), c.h.header_condition);
+            }
+        }
+        for w in self.headers.iter().filter(|w| !w.dev) {
+            book.insert(header_key(w.header.spec.id), w.header.condition);
+        }
+        book
+    }
+
+    /// Restores [`Self::condition_book`] onto the machines in play; the
+    /// rest waits in [`Self::pending_condition`].
+    pub fn apply_condition_book(&mut self, book: &std::collections::BTreeMap<String, f32>) {
+        let mut pending = book.clone();
+        let mut take = |key: String| pending.remove(&key).map(|c| c.clamp(0.0, 1.0));
+        if let Some(c) = take(tractor_key(self.tractor.kind)) {
+            self.tractor.state.condition = c;
+        }
+        for (kind, state) in &mut self.bought_tractors {
+            if let Some(c) = take(tractor_key(*kind)) {
+                state.condition = c;
+            }
+        }
+        for i in self.implements.iter_mut().filter(|i| !i.dev_spawned) {
+            if let Some(c) = take(implement_key(i.spec.kind)) {
+                i.state.condition = c;
+            }
+        }
+        if let Some(c) = self.combine.as_mut().filter(|c| !c.dev) {
+            if let Some(v) = take("harvester".into()) {
+                c.h.state.condition = v;
+            }
+            if let Some(spec) = c.h.header()
+                && let Some(v) = take(header_key(spec.id))
+            {
+                c.h.header_condition = v;
+            }
+        }
+        for w in self.headers.iter_mut().filter(|w| !w.dev) {
+            if let Some(v) = take(header_key(w.header.spec.id)) {
+                w.header.condition = v;
+            }
+        }
+        self.pending_condition = pending;
+    }
+
+    /// Developer menu: every machine's condition to `condition`.
+    pub fn set_condition_all(&mut self, condition: f32) -> usize {
+        let c = condition.clamp(0.0, 1.0);
+        let mut n = 1 + self.bought_tractors.len() + self.dev_tractors.len();
+        self.tractor.state.condition = c;
+        for (_, s) in self
+            .bought_tractors
+            .iter_mut()
+            .chain(&mut self.dev_tractors)
+        {
+            s.condition = c;
+        }
+        for i in &mut self.implements {
+            i.state.condition = c;
+            n += 1;
+        }
+        if let Some(h) = self.combine.as_mut().map(|c| &mut c.h) {
+            h.state.condition = c;
+            n += 1;
+            if h.header().is_some() {
+                h.header_condition = c;
+                n += 1;
+            }
+        }
+        for w in &mut self.headers {
+            w.header.condition = c;
+            n += 1;
+        }
+        n
+    }
+
+    /// Machines standing where `inside` says (the garage), with the repair
+    /// bill for each: `(name, condition, pence)`.
+    pub fn repairs(&self, inside: impl Fn([f32; 3]) -> bool) -> Vec<(String, f32, i64)> {
+        let mut out = Vec::new();
+        let mut push = |name: String, c: f32, price: i64| {
+            let pence = condition::repair_pence(price, c);
+            if pence > 0 {
+                out.push((name, c, pence));
+            }
+        };
+        if inside(self.tractor.state.pos) {
+            push(
+                self.tractor.kind.name().to_string(),
+                self.tractor.state.condition,
+                condition::tractor_price(self.tractor.kind),
+            );
+        }
+        for (kind, s) in self.bought_tractors.iter().chain(&self.dev_tractors) {
+            if inside(s.pos) {
+                push(
+                    kind.name().to_string(),
+                    s.condition,
+                    condition::tractor_price(*kind),
+                );
+            }
+        }
+        for i in &self.implements {
+            if inside(i.state.pos) {
+                push(
+                    i.spec.kind.name().to_string(),
+                    i.state.condition,
+                    condition::implement_price(i.spec.kind),
+                );
+            }
+        }
+        if let Some(c) = &self.combine
+            && inside(c.h.state.pos)
+        {
+            push(
+                "Harvester".into(),
+                c.h.state.condition,
+                condition::harvester_price(),
+            );
+            if let Some(spec) = c.h.header() {
+                push(
+                    spec.name.to_string(),
+                    c.h.header_condition,
+                    condition::header_price(spec),
+                );
+            }
+        }
+        for w in &self.headers {
+            if inside(w.header.pos) {
+                push(
+                    w.header.spec.name.to_string(),
+                    w.header.condition,
+                    condition::header_price(w.header.spec),
+                );
+            }
+        }
+        out
+    }
+
+    /// Repairs every machine where `inside` says to 100 %. Returns how many.
+    pub fn repair_all(&mut self, inside: impl Fn([f32; 3]) -> bool) -> usize {
+        let mut n = 0;
+        let mut fix = |c: &mut f32| {
+            if *c < 0.995 {
+                *c = 1.0;
+                n += 1;
+            }
+        };
+        if inside(self.tractor.state.pos) {
+            fix(&mut self.tractor.state.condition);
+        }
+        for (_, s) in self
+            .bought_tractors
+            .iter_mut()
+            .chain(&mut self.dev_tractors)
+        {
+            if inside(s.pos) {
+                fix(&mut s.condition);
+            }
+        }
+        for i in &mut self.implements {
+            if inside(i.state.pos) {
+                fix(&mut i.state.condition);
+            }
+        }
+        if let Some(c) = &mut self.combine
+            && inside(c.h.state.pos)
+        {
+            fix(&mut c.h.state.condition);
+            if c.h.header().is_some() {
+                fix(&mut c.h.header_condition);
+            }
+        }
+        for w in &mut self.headers {
+            if inside(w.header.pos) {
+                fix(&mut w.header.condition);
+            }
+        }
+        n
+    }
+}
+
+/// Save key of a tractor model.
+pub(crate) fn tractor_key(kind: voxel_vehicle::TractorKind) -> String {
+    format!("tractor:{}", kind.id())
+}
+
+fn implement_key(kind: ImplementKind) -> String {
+    format!("implement:{}", kind.name())
+}
+
+pub(crate) fn header_key(id: &str) -> String {
+    format!("header:{id}")
+}
+
+fn capitalise(s: &str) -> String {
+    let mut out = s.to_string();
+    if let Some(first) = out.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    out
+}
+
+/// Fast enough (m/s) for `kind` to work: forward, or either way for the
+/// collector, which picks up while reversing too.
+fn working_speed(kind: ImplementKind, speed: f32, min: f32) -> bool {
+    if kind.effect() == ToolEffect::Collect {
+        speed.abs() > min
+    } else {
+        speed > min
+    }
+}
+
+/// Tool bar shrunk about its middle to `share` of its width.
+fn narrow_bar(bar: [[f32; 2]; 2], share: f32) -> [[f32; 2]; 2] {
+    let mid = [(bar[0][0] + bar[1][0]) * 0.5, (bar[0][1] + bar[1][1]) * 0.5];
+    let at = |p: [f32; 2]| {
+        [
+            mid[0] + (p[0] - mid[0]) * share,
+            mid[1] + (p[1] - mid[1]) * share,
+        ]
+    };
+    [at(bar[0]), at(bar[1])]
 }
 
 /// True when nothing is on either hitch.

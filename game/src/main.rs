@@ -12,6 +12,7 @@ mod character;
 mod character_select;
 mod clock;
 mod combine;
+mod condition;
 mod crop_growth;
 mod daylight;
 mod drive;

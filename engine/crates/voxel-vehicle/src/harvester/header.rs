@@ -154,11 +154,18 @@ pub struct DetachedHeader {
     pub pos: [f32; 3],
     /// Heading of the combine that would pick it up.
     pub yaw: f32,
+    /// Wear 0..1.
+    pub condition: f32,
 }
 
 impl DetachedHeader {
     pub fn new(spec: &'static HeaderSpec, pos: [f32; 3], yaw: f32) -> Self {
-        Self { spec, pos, yaw }
+        Self {
+            spec,
+            pos,
+            yaw,
+            condition: 1.0,
+        }
     }
 
     /// Player collision box.
