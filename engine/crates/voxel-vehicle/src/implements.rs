@@ -24,8 +24,13 @@ use voxel_player::SolidWorld;
 use crate::articulated::{Articulated, Motion, Part, PoseInput};
 use crate::model::{Mat, Material, VoxelModel};
 use crate::sim::{
-    MAX_GRADE, Probe, RESCUE_LIFT, TowLoad, obstacle_at, probe_ground, surface_above,
+    MAX_GRADE, Probe, RESCUE_LIFT, SampleHit, TerrainTest, TowLoad, classify_sample, probe_ground,
+    surface_above,
 };
+
+/// Banks this high (cubes) under an implement body are ground it rides
+/// over (its wheels snap onto them); taller solid is a wall.
+const IMPLEMENT_CLIMB: f32 = 26.0;
 
 /// Which tractor pin an implement uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1855,6 +1860,14 @@ impl ImplementState {
     /// roll so a long implement on a slope samples its own height). Parts
     /// that only reach into the soil (shares, coulters) have no samples.
     pub fn body_samples(&self, parts: &Articulated) -> Vec<[f32; 3]> {
+        self.body_samples_on_plane(parts)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// [`Self::body_samples`] with the frame's ground height under each.
+    fn body_samples_on_plane(&self, parts: &Articulated) -> Vec<([f32; 3], f32)> {
         let (sy, cy) = self.yaw.sin_cos();
         let (tp, tr) = (self.pitch.tan(), self.roll.tan());
         let lift = |x: f32, z: f32| {
@@ -1881,30 +1894,54 @@ impl ImplementState {
                     let f = sf * (b.half[1] - 1.0).max(0.0);
                     let x = b.center[0] + b.right[0] * r + b.fwd[0] * f;
                     let z = b.center[1] + b.right[1] * r + b.fwd[1] * f;
-                    out.push([x, y + lift(x, z), z]);
+                    let tilt = lift(x, z);
+                    out.push(([x, y + tilt, z], self.pos[1] + tilt));
                 }
             }
         }
         out
     }
 
-    /// Body sample points inside obstacles (walls, trunks, fences). Gently
-    /// rising ground under the implement is terrain, not a wall
-    /// ([`obstacle_at`], tested toward the implement's axle).
+    /// Body sample points inside obstacles (walls, trunks, fences) or past
+    /// the world edge. Banks and gently rising ground under the implement
+    /// are terrain, not walls ([`classify_sample`], toward the axle).
     pub fn body_hits(&self, parts: &Articulated, world: &impl SolidWorld) -> usize {
-        self.body_samples(parts)
-            .into_iter()
-            .filter(|w| {
-                let (dx, dz) = (self.pos[0] - w[0], self.pos[2] - w[2]);
-                let d = dx.hypot(dz);
-                let inward = if d > 1.0 {
-                    [dx / d, dz / d]
-                } else {
-                    [0.0, 0.0]
-                };
-                obstacle_at(world, *w, inward, 16.0)
-            })
-            .count()
+        self.body_scan(parts, world).0
+    }
+
+    /// `(blocking samples, of which past the world edge)`.
+    pub fn body_scan(&self, parts: &Articulated, world: &impl SolidWorld) -> (usize, usize) {
+        let (mut hits, mut edge) = (0, 0);
+        for (w, plane_y) in self.body_samples_on_plane(parts) {
+            if !world.is_solid_at(voxel_bricks::VoxelPos::new(
+                w[0].floor() as i32,
+                w[1].floor() as i32,
+                w[2].floor() as i32,
+            )) {
+                continue;
+            }
+            let (dx, dz) = (self.pos[0] - w[0], self.pos[2] - w[2]);
+            let d = dx.hypot(dz);
+            let inward = if d > 1.0 {
+                [dx / d, dz / d]
+            } else {
+                [0.0, 0.0]
+            };
+            let t = TerrainTest {
+                plane_y,
+                climb: IMPLEMENT_CLIMB,
+                reach: 16.0,
+            };
+            match classify_sample(world, w, inward, &t) {
+                SampleHit::Obstacle => hits += 1,
+                SampleHit::Edge => {
+                    hits += 1;
+                    edge += 1;
+                }
+                SampleHit::Free | SampleHit::Terrain => {}
+            }
+        }
+        (hits, edge)
     }
 
     /// Pose for drawing.

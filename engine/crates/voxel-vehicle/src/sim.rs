@@ -149,30 +149,108 @@ pub fn surface_above(world: &impl SolidWorld, x: f32, z: f32, y: f32, max_up: f3
     None
 }
 
-/// True when world point `p` is inside an *obstacle* rather than climbable
-/// ground. Terrain rises gently: [`INNER_D`] cubes further in (unit
-/// `inward`, toward the vehicle) the ground still stands within `step`
-/// below `p`. A wall, trunk or fence rail rises abruptly: in front of it
-/// that point is air. `inward = [0, 0]` treats any solid as an obstacle.
-pub fn obstacle_at(world: &impl SolidWorld, p: [f32; 3], inward: [f32; 2], step: f32) -> bool {
-    let cell = |x: f32, y: f32, z: f32| {
-        world.is_solid_at(VoxelPos::new(
-            x.floor() as i32,
-            y.floor() as i32,
-            z.floor() as i32,
-        ))
-    };
-    if !cell(p[0], p[1], p[2]) {
-        return false;
+/// What a collision sample point meets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SampleHit {
+    /// Air (or flora).
+    Free,
+    /// Solid, but ground the wheels will climb: a gentle slope, or a bank no
+    /// taller than this tick's climb.
+    Terrain,
+    /// A wall, trunk, fence rail, building: stops the vehicle.
+    Obstacle,
+    /// Solid only because it is past the invisible world-edge wall.
+    Edge,
+}
+
+/// Terrain rules for classifying samples this tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerrainTest {
+    /// Ground plane (wheel contacts) under the sample, cubes;
+    /// `f32::NEG_INFINITY` skips the bank rule.
+    pub plane_y: f32,
+    /// What the wheels climb this tick (cubes): banks whose top is no
+    /// higher than this above the plane are ground, and slope ground may
+    /// stand this far below the sample further in.
+    pub climb: f32,
+    /// How far in (toward the vehicle) the slope rule looks (cubes): more
+    /// than the vehicle moved this tick, so a fast hit on a wall can't sink
+    /// a sample past the test point.
+    pub reach: f32,
+}
+
+/// Classifies world point `p` (see [`SampleHit`]). The common case (air)
+/// costs one lookup; the bank, slope and world-edge tests run only for
+/// samples already inside solid cubes.
+///
+/// - **Edge**: the column is past the world limits (invisible wall).
+/// - **Bank**: the solid run at `p` ends no higher than `plane_y + climb`
+///   (a raised track, kerb or field edge the wheels take this tick).
+/// - **Slope**: `reach` cubes further in (unit `inward`, toward the
+///   vehicle) ground still stands within `climb` below `p`. In front of a
+///   wall, trunk or fence that point is air. `inward = [0, 0]` skips it.
+pub fn classify_sample(
+    world: &impl SolidWorld,
+    p: [f32; 3],
+    inward: [f32; 2],
+    t: &TerrainTest,
+) -> SampleHit {
+    let (xi, yi, zi) = (
+        p[0].floor() as i32,
+        p[1].floor() as i32,
+        p[2].floor() as i32,
+    );
+    if !world.is_solid_at(VoxelPos::new(xi, yi, zi)) {
+        return SampleHit::Free;
+    }
+    if world.is_world_edge(xi, zi) {
+        return SampleHit::Edge;
+    }
+    if t.plane_y.is_finite() {
+        let limit = (t.plane_y + t.climb).floor() as i32;
+        if yi <= limit {
+            // Air somewhere up to one above the limit: a bank, not a wall.
+            if (yi + 1..=limit + 1).any(|y| !world.is_solid_at(VoxelPos::new(xi, y, zi))) {
+                return SampleHit::Terrain;
+            }
+        }
     }
     if inward == [0.0, 0.0] {
-        return true;
+        return SampleHit::Obstacle;
     }
-    !cell(
-        p[0] + inward[0] * INNER_D,
-        p[1] - step,
-        p[2] + inward[1] * INNER_D,
-    )
+    let q = VoxelPos::new(
+        (p[0] + inward[0] * t.reach).floor() as i32,
+        (p[1] - t.climb).floor() as i32,
+        (p[2] + inward[1] * t.reach).floor() as i32,
+    );
+    if world.is_solid_at(q) {
+        SampleHit::Terrain
+    } else {
+        SampleHit::Obstacle
+    }
+}
+
+/// What a blocked or rough tick ran into (set for one tick). The game wears
+/// vehicles only for [`Impact::damages`] kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Impact {
+    #[default]
+    None,
+    /// The body hit a wall, trunk, fence or building.
+    Obstacle,
+    /// A wheel met a step too tall to climb: the vehicle stops, no damage.
+    Step,
+    /// The invisible wall at the world edge: stops, no damage.
+    WorldEdge,
+    /// A hard landing after a drop.
+    Landing,
+}
+
+impl Impact {
+    /// Whether this kind of impact wears the machine.
+    pub fn damages(self) -> bool {
+        matches!(self, Self::Obstacle | Self::Landing)
+    }
 }
 
 /// Result of placing the wheels.
@@ -180,8 +258,8 @@ pub fn obstacle_at(world: &impl SolidWorld, p: [f32; 3], inward: [f32; 2], step:
 enum Contact {
     /// On the ground (or flying toward it).
     Ok,
-    /// A wheel faces a wall / step too tall.
-    Wall,
+    /// A wheel faces a wall / step too tall (`true`: the world edge).
+    Wall(bool),
     /// No ground under any wheel within [`FALL_SCAN`]: hold still.
     Void,
 }
@@ -189,7 +267,10 @@ enum Contact {
 /// Result of one hull scan.
 #[derive(Debug, Default, Clone, Copy)]
 struct HullScan {
+    /// Samples in obstacles or past the world edge.
     hits: usize,
+    /// Of those, past the world edge.
+    edge: usize,
     sum_x: f32,
     sum_z: f32,
 }
@@ -361,6 +442,8 @@ pub struct VehicleState {
     pub wheel_y: [f32; 4],
     /// Set for one tick when the vehicle was lifted out of the ground.
     pub rescued: bool,
+    /// What this tick's block or landing was (one tick, like `bumped`).
+    pub impact: Impact,
 }
 
 impl VehicleState {
@@ -388,6 +471,7 @@ impl VehicleState {
             airborne: false,
             wheel_y: [UNKNOWN_Y; 4],
             rescued: false,
+            impact: Impact::None,
         }
     }
 
@@ -507,6 +591,7 @@ impl VehicleState {
         let brake_k = share.sqrt();
         self.bumped = false;
         self.last_impact_ms = 0.0;
+        self.impact = Impact::None;
         let recoiling = self.recoil_s > 0.0;
         self.recoil_s = (self.recoil_s - dt).max(0.0);
         if input.toggle_engine {
@@ -642,19 +727,41 @@ impl VehicleState {
         let contact = self.follow_ground(spec, world, dt, travel.abs());
         let grounded = contact == Contact::Ok;
         let scan = if grounded && (self.speed != 0.0 || before.hull_hits > 0) {
-            self.scan_hull(spec, world)
+            self.scan_hull(spec, world, travel.abs())
         } else {
             HullScan::default()
         };
         let moved = self.speed != 0.0;
+        let mut kind = Impact::None;
         let blocked = match contact {
             _ if !moved => false,
             Contact::Ok => {
-                scan.hits > 0 && scan.hits as u32 > before.scan_hull(spec, world).hits as u32
+                if scan.hits == 0 {
+                    false
+                } else {
+                    let was = before.scan_hull(spec, world, travel.abs());
+                    let worse = scan.hits > was.hits;
+                    if worse {
+                        // Only new world-edge samples: the invisible wall.
+                        kind = if scan.hits - scan.edge > was.hits - was.edge {
+                            Impact::Obstacle
+                        } else {
+                            Impact::WorldEdge
+                        };
+                    }
+                    worse
+                }
             }
             // A wheel faces too tall a step: only backing out of an
             // existing overlap is allowed, so nothing wedges.
-            Contact::Wall => !(before.hull_hits > 0 && self.speed < 0.0),
+            Contact::Wall(edge) => {
+                kind = if edge {
+                    Impact::WorldEdge
+                } else {
+                    Impact::Step
+                };
+                !(before.hull_hits > 0 && self.speed < 0.0)
+            }
             // No land under the wheels within reach (not built yet): wait.
             Contact::Void => true,
         };
@@ -666,9 +773,13 @@ impl VehicleState {
             if contact == Contact::Void || recoiling {
                 self.speed = 0.0;
                 self.recoil_s = 0.0;
+            } else if kind == Impact::Step {
+                // A kerb too tall: stop with a nudge back, not a crash.
+                self.bounce(impact * 0.5);
             } else {
                 self.bounce(impact);
             }
+            self.impact = kind;
         } else if grounded {
             self.hull_hits = scan.hits as u32;
             if scan.hits > 0 {
@@ -763,7 +874,10 @@ impl VehicleState {
                     h[k] = surface_above(world, p[0], p[2], from, climb).unwrap_or(from);
                     found[k] = true;
                 }
-                Probe::Wall => return Contact::Wall,
+                Probe::Wall => {
+                    let edge = world.is_world_edge(p[0].floor() as i32, p[2].floor() as i32);
+                    return Contact::Wall(edge);
+                }
                 Probe::Void => {}
             }
         }
@@ -804,6 +918,7 @@ impl VehicleState {
                 if self.vel_y < -LAND_BUMP {
                     self.bumped = true;
                     self.last_impact_ms = -self.vel_y * VOXEL_SIZE_M;
+                    self.impact = Impact::Landing;
                 }
                 self.pos[1] = target;
                 self.vel_y = 0.0;
@@ -911,32 +1026,74 @@ impl VehicleState {
         self.rescued = true;
     }
 
-    /// Walks the padded hull perimeter (see [`HULL_PAD`]) and counts the
-    /// samples inside solid cubes, summing their vehicle-space x / z.
-    fn scan_hull(&self, spec: &DriveSpec, world: &impl SolidWorld) -> HullScan {
+    /// The pose the wheels actually stand in: pitch and roll fitted to the
+    /// last ground contacts (no suspension lag), so a fast climb onto a
+    /// raised track doesn't leave the collision hull pointing into it.
+    fn contact_frame(&self, spec: &DriveSpec) -> VehicleState {
+        let h = self.wheel_y;
+        if self.airborne || h.contains(&UNKNOWN_Y) {
+            return self.clone();
+        }
+        let rear = (h[0] + h[1]) * 0.5;
+        let front = (h[2] + h[3]) * 0.5;
+        let track = (spec.rear_track + spec.front_track) * 0.5;
+        let mut frame = self.clone();
+        frame.pitch = ((front - rear) / spec.wheelbase).atan();
+        frame.roll = (((h[0] + h[2]) - (h[1] + h[3])) * 0.5 / track).atan();
+        frame.pos[1] = rear;
+        frame
+    }
+
+    /// Walks the padded hull perimeter (see [`HULL_PAD`]) in the contact
+    /// frame and counts samples in obstacles or past the world edge,
+    /// summing their vehicle-space x / z. `travel` (cubes this tick) widens
+    /// the terrain rules like the wheels' climb.
+    fn scan_hull(&self, spec: &DriveSpec, world: &impl SolidWorld, travel: f32) -> HullScan {
         let (hx, z0, z1) = hull_extents(spec);
         let y0 = spec.max_step + 1.0;
         let y1 = spec.height.max(y0);
         let rows = ((y1 - y0) / HULL_ROW_STEP).ceil().max(1.0) as usize;
         let nx = ((2.0 * hx) / HULL_SPACING).ceil().max(1.0) as usize;
         let nz = ((z1 - z0) / HULL_SPACING).ceil().max(1.0) as usize;
-        let b = self.basis();
+        let frame = self.contact_frame(spec);
+        let b = frame.basis();
+        let o = frame.pos;
         let [fx, fz] = self.forward_xz();
         let (fwd, right) = ([fx, fz], [fz, -fx]);
         let neg = |v: [f32; 2]| [-v[0], -v[1]];
-        let step = spec.max_step;
+        let climb = spec.max_step + travel * MAX_GRADE;
+        let reach = INNER_D + travel;
         let mut scan = HullScan::default();
         let mut test = |x: f32, y: f32, z: f32, inward: [f32; 2]| {
-            let w = [
-                self.pos[0] + b[0][0] * x + b[1][0] * y + b[2][0] * z,
-                self.pos[1] + b[0][1] * x + b[1][1] * y + b[2][1] * z,
-                self.pos[2] + b[0][2] * x + b[1][2] * y + b[2][2] * z,
-            ];
-            // Rising terrain under the bumper is ground to climb, not a wall.
-            if obstacle_at(world, w, inward, step) {
-                scan.hits += 1;
-                scan.sum_x += x;
-                scan.sum_z += z;
+            let at = |y: f32| {
+                [
+                    o[0] + b[0][0] * x + b[1][0] * y + b[2][0] * z,
+                    o[1] + b[0][1] * x + b[1][1] * y + b[2][1] * z,
+                    o[2] + b[0][2] * x + b[1][2] * y + b[2][2] * z,
+                ]
+            };
+            let w = at(y);
+            // Cheap reject first: almost every sample is in air.
+            if !world.is_solid_at(VoxelPos::new(
+                w[0].floor() as i32,
+                w[1].floor() as i32,
+                w[2].floor() as i32,
+            )) {
+                return;
+            }
+            let t = TerrainTest {
+                plane_y: at(0.0)[1],
+                climb,
+                reach,
+            };
+            match classify_sample(world, w, inward, &t) {
+                SampleHit::Free | SampleHit::Terrain => {}
+                hit => {
+                    scan.hits += 1;
+                    scan.edge += usize::from(hit == SampleHit::Edge);
+                    scan.sum_x += x;
+                    scan.sum_z += z;
+                }
             }
         };
         for r in 0..=rows {
@@ -976,16 +1133,22 @@ impl VehicleState {
         if next.follow_ground(spec, world, dt, push) != Contact::Ok {
             return;
         }
-        let after = next.scan_hull(spec, world);
+        let after = next.scan_hull(spec, world, 0.0);
         if after.hits < scan.hits {
             next.hull_hits = after.hits as u32;
             *self = next;
         }
     }
 
-    /// Number of padded-hull sample points inside solid cubes.
+    /// Padded-hull samples in obstacles or past the world edge.
     pub fn body_hits(&self, spec: &DriveSpec, world: &impl SolidWorld) -> usize {
-        self.scan_hull(spec, world).hits
+        self.scan_hull(spec, world, 0.0).hits
+    }
+
+    /// `(blocking samples, of which past the world edge)` of the padded hull.
+    pub fn body_scan(&self, spec: &DriveSpec, world: &impl SolidWorld) -> (usize, usize) {
+        let s = self.scan_hull(spec, world, 0.0);
+        (s.hits, s.edge)
     }
 
     /// Bounces off an obstacle hit at `impact` m/s (signed, along the
@@ -1534,6 +1697,118 @@ mod tests {
         let mut s = VehicleState::parked(&spec, [0.0, -2000.0, 0.0], 0.0);
         s.step(&spec, &DriveInput::default(), 1.0 / 60.0, &world);
         assert!(s.rescued && s.pos[1] > 0.0, "{:?}", s.pos);
+    }
+
+    /// World with an invisible edge wall past `z = edge_z` (like the game's
+    /// `Walled`).
+    struct Edged(BrickMap, i32);
+    impl SolidWorld for Edged {
+        fn box_hits_solid(&self, aabb: Aabb) -> bool {
+            aabb.max[2] > self.1 as f32 || self.0.box_hits_solid(aabb)
+        }
+        fn is_solid_at(&self, pos: VoxelPos) -> bool {
+            pos.z >= self.1 || self.0.is_solid_at(pos)
+        }
+        fn is_world_edge(&self, _x: i32, z: i32) -> bool {
+            z >= self.1
+        }
+    }
+
+    #[test]
+    fn a_raised_track_at_full_speed_is_driven_over_not_crashed_into() {
+        let mut world = ground();
+        // A dirt track 12 cubes (30 cm) above the field, square edges.
+        world
+            .0
+            .fill(
+                VoxelBox::new(VoxelPos::new(-600, 0, 900), VoxelPos::new(600, 12, 1300)),
+                1,
+            )
+            .unwrap();
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.engine_on = true;
+        let mut worst = Impact::None;
+        for _ in 0..(12 * 60) {
+            s.step(
+                &spec,
+                &DriveInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                1.0 / 60.0,
+                &world,
+            );
+            if s.impact.damages() {
+                worst = s.impact;
+            }
+        }
+        assert_eq!(worst, Impact::None, "crashed on the track: {:?}", s.pos);
+        assert!(s.pos[2] > 1500.0, "drove across: {:?}", s.pos);
+    }
+
+    #[test]
+    fn the_world_edge_stops_without_damage() {
+        let mut m = BrickMap::new();
+        m.fill(
+            VoxelBox::new(VoxelPos::new(-600, -8, -600), VoxelPos::new(600, 0, 3000)),
+            1,
+        )
+        .unwrap();
+        let world = Edged(m, 900);
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.engine_on = true;
+        let mut kinds = Vec::new();
+        for _ in 0..(8 * 60) {
+            s.step(
+                &spec,
+                &DriveInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                1.0 / 60.0,
+                &world,
+            );
+            if s.impact != Impact::None {
+                kinds.push(s.impact);
+            }
+        }
+        assert!(!kinds.is_empty(), "never reached the edge: {:?}", s.pos);
+        assert!(
+            kinds.iter().all(|k| *k == Impact::WorldEdge),
+            "edge hits counted as damage: {kinds:?}"
+        );
+        assert!(s.pos[2] < 900.0);
+    }
+
+    #[test]
+    fn a_real_wall_still_counts_as_an_obstacle() {
+        let mut world = ground();
+        world
+            .0
+            .fill(
+                VoxelBox::new(VoxelPos::new(-400, 0, 900), VoxelPos::new(400, 300, 940)),
+                6,
+            )
+            .unwrap();
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.engine_on = true;
+        let mut hit = false;
+        for _ in 0..(8 * 60) {
+            s.step(
+                &spec,
+                &DriveInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                1.0 / 60.0,
+                &world,
+            );
+            hit |= s.impact == Impact::Obstacle;
+        }
+        assert!(hit, "the wall did not register: {:?}", s.pos);
     }
 
     #[test]

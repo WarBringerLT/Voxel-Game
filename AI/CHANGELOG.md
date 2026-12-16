@@ -805,3 +805,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 ## 2026-12-16 — Tractor HUD fuel km/L
 
 - Branch `fix/tractor-hud-fuel-kml`: the vehicle status box Fuel row now appends the live fuel efficiency, e.g. `123 / 200 L  (12.3 km/L)`. `VehicleState` stores the game-scale litres/hour the sim burns (RPM/load-based, 0 when the engine is off) and `km_per_litre()` converts it at the current speed; shows 0.0 when standing, matching the harvester's L/km readout. No save/MP impact.
+## 2026-12-16 — Vehicle impacts: banks at speed, no world-edge damage
+
+- Collision samples are classified (`classify_sample` → Free / Terrain / Obstacle / Edge). The air case is still one lookup; the bank, slope and edge tests run only for samples already in solid cubes.
+- **Bank rule**: solid whose run ends within the wheels' climb this tick above the ground plane is a bank (raised track, field edge), not a wall. The slope test reach and allowance grow with speed like the wheel climb, so a fast hit can't sink a wall sample past the test point.
+- Hull collisions use the contact frame (pitch/roll fitted to the wheel contacts) instead of the smoothed visual pitch, so a fast climb onto a raised track no longer points the hull into it.
+- `VehicleState::impact` (`Impact::{Obstacle, Step, WorldEdge, Landing}`); the game wears tractors, implements and the combine only for `Impact::damages()` (obstacles, hard landings). A kerb too tall stops with half a bounce, no damage.
+- World edge: `SolidWorld::is_world_edge` (default false; `Walled` = four compares), asked only for solid samples. Hull, wheels, implement bodies and the combine header report edge-only hits as `WorldEdge`.
+- Tests added in `sim.rs` (raised track at full speed, world edge, real wall); written, not run.
