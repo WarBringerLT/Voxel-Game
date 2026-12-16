@@ -1183,14 +1183,18 @@ impl Machinery {
             let i = &mut self.implements[k];
             let before = i.state.clone();
             let world = &crate::walls::Walled(world);
-            let hits = before.body_hits(parts, world);
+            let (hits, edge_was) = before.body_scan(parts, world);
             let moved = i.state.follow(&i.spec, hitch, yaw, world, dt);
+            let (now, edge_now) = i.state.body_scan(parts, world);
             // A rescued tractor was lifted out of the ground: the train
             // comes with it, whatever the implement touches on the way.
-            if !rescued && i.state.body_hits(parts, world) > hits {
+            if !rescued && now > hits {
                 i.state = before;
                 blocked = true;
-                hit.push(k);
+                // Only the invisible world-edge wall: stop, no damage.
+                if now - edge_now > hits - edge_was {
+                    hit.push(k);
+                }
             } else {
                 // Towing wears the running gear a little.
                 let km = moved.abs() * VOXEL_SIZE_M / 1000.0;
@@ -1214,6 +1218,11 @@ impl Machinery {
             } else {
                 self.tractor.state.bounce(impact);
             }
+            self.tractor.state.impact = if hit.is_empty() {
+                voxel_vehicle::Impact::WorldEdge
+            } else {
+                voxel_vehicle::Impact::Obstacle
+            };
         }
         drop(timer);
         self.wear_tractor(&tractor_before, &hit, dt);
@@ -1375,7 +1384,9 @@ impl Machinery {
             worn += condition::VEHICLE_WEAR_PER_ENGINE_HOUR * dt / 3600.0;
         }
         condition::wear(&mut s.condition, worn);
-        if !s.bumped || self.impact_cd > 0.0 {
+        // Walls, trunks, buildings and hard landings wear the machine; the
+        // invisible world edge and kerbs too tall to climb just stop it.
+        if !s.bumped || !s.impact.damages() || self.impact_cd > 0.0 {
             return;
         }
         // The sim records the speed it bounced off at; slower nudges fall

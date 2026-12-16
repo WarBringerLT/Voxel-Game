@@ -27,7 +27,10 @@ use crate::articulated::{Articulated, PoseInput};
 use crate::collide::YawBox;
 use crate::draw::{MeshId, VehicleInstance, articulated_instances};
 use crate::implements::{ImplementKind, ImplementState, TRAILER_HALF};
-use crate::sim::{DriveInput, DriveSpec, TowLoad, VehicleState, ground_under};
+use crate::sim::{
+    DriveInput, DriveSpec, Impact, SampleHit, TerrainTest, TowLoad, VehicleState, classify_sample,
+    ground_under,
+};
 
 pub use body::harvester_parts;
 use body::{FEEDER_HINGE, MOUNT_Z, SPOUT, WHEELBASE};
@@ -331,9 +334,19 @@ impl Harvester {
         self.state.pos[2] += spec.wheelbase * (oz - nz);
 
         // A rescue (lifted out of the ground) always stands.
-        let blocked = !self.state.rescued
-            && (self.state.body_hits(&spec, world) > before.body_hits(&spec, world)
-                || self.header_hits(&self.state, world) > self.header_hits(&before, world));
+        let (body_now, body_edge_now) = self.state.body_scan(&spec, world);
+        let (body_was, body_edge_was) = before.body_scan(&spec, world);
+        let (head_now, head_edge_now) = self.header_hits(&self.state, world);
+        let (head_was, head_edge_was) = self.header_hits(&before, world);
+        let blocked = !self.state.rescued && (body_now > body_was || head_now > head_was);
+        // Only new world-edge samples: the invisible wall (no damage).
+        let real_now = (body_now - body_edge_now) + (head_now - head_edge_now);
+        let real_was = (body_was - body_edge_was) + (head_was - head_edge_was);
+        let kind = if real_now > real_was {
+            Impact::Obstacle
+        } else {
+            Impact::WorldEdge
+        };
         if blocked {
             let (fuel_l, engine_on, rpm, v) = (
                 self.state.fuel_l,
@@ -355,6 +368,7 @@ impl Harvester {
                 recoil_s: if bounce { 0.35 } else { 0.0 },
                 last_impact_ms: if bounce { v.abs() } else { 0.0 },
                 bumped: true,
+                impact: kind,
                 ..before
             };
         }
@@ -408,26 +422,40 @@ impl Harvester {
 
     /// Header sample points inside solid cubes (the header is wider than
     /// the body the drive sim tests).
-    fn header_hits(&self, state: &VehicleState, world: &impl SolidWorld) -> usize {
+    /// `(blocking header samples, of which past the world edge)`. Banks and
+    /// rising ground under the header are terrain, not walls.
+    fn header_hits(&self, state: &VehicleState, world: &impl SolidWorld) -> (usize, usize) {
         let Some(header) = self.header else {
-            return 0;
+            return (0, 0);
         };
         let edge = header.half_width() as f32 - 1.0;
         let gaps = (edge * 2.0 / 28.0).ceil() as i32;
         // Toward the machine: rising ground under the header is terrain.
         let [fx, fz] = state.forward_xz();
         let inward = [-fx, -fz];
-        let mut hits = 0;
+        let (mut hits, mut edges) = (0, 0);
         for k in 0..=gaps {
             let x = -edge + k as f32 * edge * 2.0 / gaps as f32;
             for y in [24.0, 40.0] {
                 for z in [MOUNT_Z + 2.0, header.front_z() - 2.0] {
                     let w = state.to_world([x, y + self.lift(), z]);
-                    hits += usize::from(crate::sim::obstacle_at(world, w, inward, 14.0));
+                    let t = TerrainTest {
+                        plane_y: state.to_world([x, 0.0, z])[1],
+                        climb: 22.0,
+                        reach: 16.0,
+                    };
+                    match classify_sample(world, w, inward, &t) {
+                        SampleHit::Obstacle => hits += 1,
+                        SampleHit::Edge => {
+                            hits += 1;
+                            edges += 1;
+                        }
+                        SampleHit::Free | SampleHit::Terrain => {}
+                    }
                 }
             }
         }
-        hits
+        (hits, edges)
     }
 
     /// Cutter bar ends (world XZ), left then right. `None` without a header.
