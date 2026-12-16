@@ -822,3 +822,7 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - **View distance** setting Auto/Near/Normal/Far/Very far/Extreme (1.5/2.6/4.5/7/10 M bricks, land reach ~84/109/144/179/215 m; Auto from NVML VRAM and system RAM; Normal = previous constants). Applies live (`BrickStreamer::set_limits`, runtime frontier radii).
 - **RAM chunk cache** (`game/src/frontier/cache.rs`): workers store compact chunks (~750 KiB, 10× smaller) and serve repeats (hit ~44 ms vs ~230–270 ms generate); idle workers prefetch ahead (1.5× load radius); workers = threads − 3 (≤ 12). Setting "World cache (RAM)": Auto = 25% RAM (1–16 GB).
 - Known unrelated failure on main: `voxel-vehicle` `drives_up_a_hill_instead_of_hitting_it` (from PR #128).
+
+## 2026-12-16 — Tractor HUD fuel back to L/km
+
+- Tractor status box Fuel row now reads `116 / 160 L  (4.2 L/km)`, same unit as the harvester and the old HUD. `VehicleState::km_per_litre()` replaced by `litres_per_km()` (0 when the engine is off or below 1 km/h).
