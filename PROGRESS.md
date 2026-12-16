@@ -24,4 +24,4 @@ Upgrade the in-game changelog panel (owner feedback) on `feat/changelog-panel-up
 - (none)
 
 ## Next
-- Commit, push, open PR; note the pre-existing vehicle failure in the PR body.
+- PR #132 opened (commit `fac6fab`); awaiting owner review/merge. Pre-existing vehicle failure noted in the PR body.
