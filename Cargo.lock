@@ -2147,6 +2147,7 @@ dependencies = [
  "voxel-economy",
  "voxel-field",
  "voxel-march",
+ "voxel-net",
  "voxel-perf-hud",
  "voxel-player",
  "voxel-prof",

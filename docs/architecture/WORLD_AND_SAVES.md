@@ -42,6 +42,19 @@ Chunking: [STREAMING.md](STREAMING.md). Perf: [PERFORMANCE.md](PERFORMANCE.md) �
 - Per-plot ownership + `includes_shed` already in stock  
 - Collection-point fill meters (Stage 3+)
 
+## Open world (seeded, 2026-12-16)
+
+The walkable farm (`walkable_test_01`, ~304 × 203 m) sits in the middle of a world **10× larger per axis** (`voxel_walkable_map::WORLD_BOUNDS_*`, ≈ 3.0 × 2.0 km).
+
+| Part | How |
+|---|---|
+| Seed | New Game draws one (`world_seed.txt` in the save); Continue reads it. Multiplayer joiners get it in `WorldInfo`. |
+| Farm | Built once per seed, cached (`saves/cache/walkable_test_01-<seed>.vxw`). |
+| Frontier | `FrontierLayout::new(seed, first_field_number)`: ring road, farm roads continued, road/track grid (~107 m), woods / meadows / fields ≤ 1 ha, petrol stations ≥ 510 m apart. Built live in 512-cube chunks round the player (`build_frontier_chunk`), dropped past ~140 m. |
+| Field IDs | Farm plots first (map numbering), then frontier fields in reading order: identical on every client. |
+| World map | `FrontierOverview` (32 cubes/px, whole world), stored as `<map>-<seed>.vxmap`, served to joiners. |
+| Field work in dropped chunks | Kept as pending tiles in `fields.bin`, restored when the chunk is rebuilt. |
+
 ## Save deltas
 
 Edits, piles, vehicles (stats/upgrades), economy, plot ownership — **not** stock bricks, plot polygons, shed meshes, atlas, or airborne debris.

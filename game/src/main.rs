@@ -17,6 +17,7 @@ mod daylight;
 mod drive;
 mod farm;
 mod field_hud;
+mod frontier;
 mod gpu_timer;
 mod hud;
 mod loading;
@@ -39,6 +40,8 @@ mod ui_draw;
 mod ui_fx;
 mod walls;
 mod weather;
+mod world_seed;
+mod world_sync;
 
 use std::process::ExitCode;
 use std::sync::Arc;

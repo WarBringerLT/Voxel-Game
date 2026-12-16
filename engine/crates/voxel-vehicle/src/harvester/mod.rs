@@ -327,13 +327,25 @@ impl Harvester {
         let blocked = self.state.body_hits(&spec, world) > before.body_hits(&spec, world)
             || self.header_hits(&self.state, world) > self.header_hits(&before, world);
         if blocked {
-            let (fuel_l, engine_on, rpm) =
-                (self.state.fuel_l, self.state.engine_on, self.state.rpm);
+            let (fuel_l, engine_on, rpm, v) = (
+                self.state.fuel_l,
+                self.state.engine_on,
+                self.state.rpm,
+                self.state.speed,
+            );
+            // Bounce off like the shared sim, unless already recoiling.
+            let bounce = v.abs() >= 0.4 && before.recoil_s <= 0.0;
             self.state = VehicleState {
                 fuel_l,
                 engine_on,
                 rpm,
-                speed: 0.0,
+                speed: if bounce {
+                    -v.signum() * (v.abs() * crate::sim::RESTITUTION).clamp(0.0, 2.5)
+                } else {
+                    0.0
+                },
+                recoil_s: if bounce { 0.35 } else { 0.0 },
+                last_impact_ms: if bounce { v.abs() } else { 0.0 },
                 bumped: true,
                 ..before
             };

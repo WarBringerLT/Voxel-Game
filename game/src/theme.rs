@@ -520,3 +520,107 @@ pub fn icon(ui: &mut UiDraw, which: Icon, c: [f32; 2], size: f32) {
         }
     }
 }
+
+/// Single-colour glyphs for round map badges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    House,
+    FuelPump,
+    Sprout,
+    Tractor,
+    Plough,
+    Wrench,
+    Silo,
+    Sheaf,
+}
+
+/// Draws `which` inside a `size` square centred on `c` in `fg`; cut-outs use
+/// `bg` (the colour behind the glyph).
+pub fn glyph(ui: &mut UiDraw, which: Glyph, c: [f32; 2], size: f32, fg: Color, bg: Color) {
+    let u = size / 24.0;
+    let p = |x: f32, y: f32| [c[0] + x * u, c[1] + y * u];
+    let tau = std::f32::consts::TAU;
+    let pi = std::f32::consts::PI;
+    let disc = |ui: &mut UiDraw, x: f32, y: f32, r: f32, col: Color| {
+        ui.arc(p(x, y), 0.0, r * u, 0.0, tau, 14, col);
+    };
+    let block = |ui: &mut UiDraw, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color| {
+        let at = p(x, y);
+        ui.rounded_rect(at[0], at[1], w * u, h * u, r * u, col);
+    };
+    let stroke = |ui: &mut UiDraw, a: [f32; 2], b: [f32; 2], w: f32, col: Color| {
+        ui.line(p(a[0], a[1]), p(b[0], b[1]), w * u, col);
+    };
+    let tri = |ui: &mut UiDraw, a: [f32; 2], b: [f32; 2], d: [f32; 2], col: Color| {
+        ui.tri(p(a[0], a[1]), p(b[0], b[1]), p(d[0], d[1]), col);
+    };
+    match which {
+        Glyph::House => {
+            tri(ui, [-11.0, 0.0], [0.0, -10.0], [11.0, 0.0], fg);
+            block(ui, -7.0, -1.0, 14.0, 11.0, 1.0, fg);
+            block(ui, -2.2, 3.0, 4.4, 7.0, 0.8, bg);
+        }
+        Glyph::FuelPump => {
+            block(ui, -7.0, -10.0, 10.0, 20.0, 1.5, fg);
+            block(ui, -5.0, -8.0, 6.0, 6.0, 0.8, bg);
+            block(ui, -9.0, 8.0, 14.0, 3.0, 1.0, fg);
+            stroke(ui, [3.0, -6.0], [7.5, -3.0], 1.8, fg);
+            stroke(ui, [7.5, -3.0], [7.5, 5.0], 1.8, fg);
+            disc(ui, 7.5, 5.5, 2.0, fg);
+        }
+        Glyph::Sprout => {
+            stroke(ui, [0.0, 8.0], [0.0, -1.0], 2.0, fg);
+            tri(ui, [0.0, 1.0], [-10.0, -2.0], [-7.0, -9.0], fg);
+            tri(ui, [0.0, -2.0], [10.0, -6.0], [9.0, 2.0], fg);
+            block(ui, -8.0, 8.0, 16.0, 3.0, 1.2, fg);
+        }
+        Glyph::Tractor => {
+            block(ui, -10.0, -1.0, 16.0, 6.0, 1.5, fg);
+            block(ui, -3.0, -9.0, 8.0, 9.0, 1.2, fg);
+            block(ui, -1.5, -7.5, 5.0, 4.5, 0.6, bg);
+            block(ui, 6.5, -8.0, 1.8, 7.0, 0.6, fg);
+            disc(ui, -4.5, 6.0, 5.2, fg);
+            disc(ui, -4.5, 6.0, 2.0, bg);
+            disc(ui, 7.5, 7.5, 3.4, fg);
+        }
+        Glyph::Plough => {
+            stroke(ui, [-10.0, -8.0], [3.0, -2.0], 2.2, fg);
+            block(ui, -9.0, -3.0, 19.0, 3.4, 0.8, fg);
+            for x in [-8.0, -2.0, 4.0] {
+                tri(ui, [x, 0.0], [x + 5.0, 0.0], [x + 1.0, 10.0], fg);
+            }
+        }
+        Glyph::Wrench => {
+            stroke(ui, [-7.5, 7.5], [3.0, -3.0], 4.2, fg);
+            disc(ui, 5.0, -5.0, 6.0, fg);
+            tri(ui, [5.0, -5.0], [11.0, -5.0], [8.0, -12.0], bg);
+            tri(ui, [5.0, -5.0], [11.0, -11.0], [11.0, -4.0], bg);
+        }
+        Glyph::Silo => {
+            block(ui, -5.0, -4.0, 10.0, 15.0, 0.6, fg);
+            ui.arc(p(0.0, -4.0), 0.0, 5.0 * u, pi, tau, 12, fg);
+            block(ui, -5.0, 0.0, 10.0, 1.2, 0.0, bg);
+            block(ui, -5.0, 4.5, 10.0, 1.2, 0.0, bg);
+            block(ui, -8.0, 9.0, 16.0, 2.0, 0.6, fg);
+        }
+        Glyph::Sheaf => {
+            stroke(ui, [0.0, 9.0], [-6.0, -7.0], 2.0, fg);
+            stroke(ui, [0.0, 9.0], [0.0, -9.0], 2.0, fg);
+            stroke(ui, [0.0, 9.0], [6.0, -7.0], 2.0, fg);
+            disc(ui, -6.0, -7.5, 2.4, fg);
+            disc(ui, 0.0, -9.5, 2.4, fg);
+            disc(ui, 6.0, -7.5, 2.4, fg);
+            stroke(ui, [-4.0, 3.0], [4.0, 3.0], 1.8, bg);
+        }
+    }
+}
+
+/// Round map badge: dark outline, white ring, `fill`, white `which` glyph.
+pub fn badge(ui: &mut UiDraw, which: Glyph, c: [f32; 2], size: f32, fill: Color) {
+    let tau = std::f32::consts::TAU;
+    let r = size * 0.5;
+    ui.arc(c, 0.0, r, 0.0, tau, 28, [0.04, 0.03, 0.02, 0.9]);
+    ui.arc(c, 0.0, r - 1.0, 0.0, tau, 28, WHITE);
+    ui.arc(c, 0.0, r - 2.2, 0.0, tau, 28, fill);
+    glyph(ui, which, c, size * 0.64, WHITE, fill);
+}

@@ -40,6 +40,10 @@ const FARM_REACH: f32 = 900.0;
 const SHOP_APRON: f32 = 700.0;
 /// Sprayer this close to the trailer can be refilled (cubes, ≈ 10 m).
 const REFILL_REACH: f32 = 400.0;
+/// Vehicle this close to a petrol pump can refuel (cubes, ≈ 7 m).
+const PUMP_REACH: f32 = 280.0;
+/// At a petrol station any tank not (nearly) full offers a refuel.
+const STATION_REFUEL_BELOW: f32 = 0.98;
 /// Fuel below this share of the tank offers a refuel.
 const REFUEL_BELOW: f32 = 0.7;
 /// Delivered to a tractor that ran dry away from the pumps.
@@ -213,6 +217,8 @@ pub struct Story {
     gating: bool,
     silo_grate: [f32; 2],
     yard: [f32; 2],
+    /// Petrol station pumps (open world), `(x, z)` cubes.
+    pumps: Vec<[f32; 2]>,
 }
 
 fn dist(a: [f32; 3], b: [f32; 2]) -> f32 {
@@ -270,6 +276,7 @@ impl Story {
             gating: interactive,
             silo_grate,
             yard,
+            pumps: Vec::new(),
         };
         // A new farm (or a save from before the story) needs enough to lease
         // the first two attachments.
@@ -474,8 +481,14 @@ impl Story {
             return None;
         }
         let (tank, fuel) = machinery.driven_tank();
+        let at_station = self.pumps.iter().any(|&p| dist(at, p) <= PUMP_REACH);
         let at_pump = dist(at, self.yard) <= FARM_REACH || near_shop(at);
-        if at_pump && fuel < tank * REFUEL_BELOW && money_pence > 0 {
+        let below = if at_station {
+            STATION_REFUEL_BELOW
+        } else {
+            REFUEL_BELOW
+        };
+        if (at_pump || at_station) && fuel < tank * below && money_pence > 0 {
             let fill = refuel(tank - fuel, money_pence);
             let text = format!(
                 "Press F to refuel {:.0} L for {}",
@@ -540,6 +553,11 @@ impl Story {
             }
         }
         self.save(machinery);
+    }
+
+    /// Petrol station refuel spots (cubes) from the open-world layout.
+    pub fn set_pumps(&mut self, spots: &[[f32; 3]]) {
+        self.pumps = spots.iter().map(|p| [p[0], p[2]]).collect();
     }
 
     pub fn hud(&self) -> StoryHud {

@@ -68,3 +68,14 @@ Live play uses small `DeltaLive` ops; if desync suspected, host starts a new tra
 ## Related
 
 [PACKET_DESIGN.md](PACKET_DESIGN.md) · [SECURITY.md](SECURITY.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [UX.md](UX.md) · [../../server/README.md](../../server/README.md)
+
+## World sync flow (open world)
+
+1. Connect → `Hello` → `HelloAck`.
+2. Server sends `WorldInfo` (seed, generator version, bounds, spawn, pregen radius, map image len/hash, clock).
+3. Client regenerates the world from the seed around spawn out to `pregen_radius_cubes`; in parallel, if `map_image_hash` differs from its cached copy, sends `MapImageRequest` and reassembles the `MapImageChunk` stream.
+4. Client sends `WorldReady` (generated radius, cached map hash).
+5. Client sends `WorldStatusRequest`; the server returns the chunked `WorldStatus` (field summaries + exact layout blob for under-95 %-seeded fields). The client applies it and its clock offset.
+6. Live play (`DeltaLive`, snapshots). The host pushes fresh `WorldStatus` to the server periodically; late joiners get the latest.
+
+Byte layouts, caps and host election: [PACKET_DESIGN.md](PACKET_DESIGN.md) "World sync (open world)".

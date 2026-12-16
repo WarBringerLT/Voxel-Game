@@ -299,3 +299,58 @@ Python: `zstandard` package. Rust: `zstd` crate. Negotiate: if peer Hello says n
 ## Related
 
 [SECURITY.md](SECURITY.md) · [PROTOCOL.md](PROTOCOL.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
+
+## World sync (open world)
+
+Joiners regenerate the identical seeded world locally, then fetch the live state. All integers/floats little endian. Opcodes are `u16` in the frame header; these live in the `0x006x` block. Flags are always `FLAG_CHUNK` (0x0008) for chunked messages and 0 otherwise; no zstd (the PNG is already compressed, status is small). Encryption follows the session rules like other post-handshake frames.
+
+| Opcode | Name | Dir | Body |
+|---|---|---|---|
+| 0x0060 | `WorldInfo` | Host→S (announce), S→joiner after `HelloAck` | 64 bytes |
+| 0x0061 | `WorldReady` | joiner→S | 12 bytes |
+| 0x0062 | `MapImageRequest` | joiner→S | empty |
+| 0x0063 | `MapImageChunk` | S→joiner; Host→S upload | chunk (below) |
+| 0x0064 | `WorldStatusRequest` | joiner→S | empty |
+| 0x0065 | `WorldStatus` | S→joiner; Host→S push | chunk (below) |
+
+### `WorldInfo` (64 bytes; a newer minor may append, receivers ignore extra bytes)
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 8 | `seed: u64` |
+| 8 | 4 | `generator_version: u32` |
+| 12 | 16 | `world_bounds: [i32;4]` = x0, z0, x1, z1 (cubes) |
+| 28 | 12 | `spawn: [f32;3]` (finite) |
+| 40 | 4 | `pregen_radius_cubes: u32` |
+| 44 | 4 | `map_image_len: u32` (≤ 16 MiB; 0 = no map image) |
+| 48 | 8 | `map_image_hash: u64` (opaque; game-chosen hash, 0 = none) |
+| 56 | 8 | `game_seconds: f64` |
+
+### `WorldReady` (12 bytes)
+
+`generated_radius_cubes: u32`, `have_map_image_hash: u64` (0 = none).
+
+### Chunk payload (`MapImageChunk`, `WorldStatus`; `FLAG_CHUNK` always set)
+
+`offset: u32`, `total: u32`, then data (≤ 128 KiB, `CHUNK_DATA_MAX`). Chunks arrive in order on the TCP stream: the first has `offset 0`; every later one has `offset` = bytes received so far and the same `total`; the transfer is complete when received == `total`. `total` > cap, out-of-order, changed `total`, overflow, or an empty chunk with `total` > 0 is a protocol error (disconnect). A body of 0 bytes is one chunk (offset 0, total 0). An `offset 0` chunk restarts a transfer. Seq numbers increase by one per frame. Caps: map image 16 MiB, `WorldStatus` body 48 MiB.
+
+### `WorldStatus` body (reassembled)
+
+| Field | Type |
+|---|---|
+| `game_seconds` | f64 |
+| `field_count` | u32 (≤ 1 000 000, and `count*29` ≤ remaining bytes) |
+| `fields[]` | `FieldStatus`, 29 bytes each |
+| `layout_field_count` | u32 (same bounds, ×4) |
+| `layout_fields[]` | u32 field ids covered by `layout` |
+| `layout_len` | u32 (≤ 16 MiB, must equal remaining bytes exactly) |
+| `layout` | opaque bytes (game's RLE field-save blob; carried, never interpreted) |
+
+`FieldStatus` (29 bytes): `id u32` (≥ 1), `crop u8` (0 none), `cover u8` (0 unknown, 1 growing, 2 harvested, 3 ploughed, 4 harrowed, 5 mud, 6 sown, 7 collected), `stage u8`, `stages_total u8`, `sown_game_day f64`, `ripe_game_day f64` (NaN = unknown), `seeded_permille u16` (0..=1000), `fertilised_permille u16` (0..=1000), `owner u8` (0 nobody/for sale, 1 host farm, 2+ player slot). `layout` is used for fields under 95 % seeded so all clients see the identical sown pattern. Trailing bytes after `layout` are an error.
+
+### Host and server rules
+
+- **Host election:** the first admitted client that sends `WorldInfo` while no host exists becomes the host (no separate message). A second `WorldInfo` (even from the host) disconnects the sender. When the host disconnects, the server drops all stored world state.
+- The host then uploads the map image (`MapImageChunk`, total must equal `map_image_len`) and pushes `WorldStatus` whenever it changes; the server keeps only the latest of each in memory.
+- Joiners receive `WorldInfo` immediately after `HelloAck` if a host world exists. `MapImageRequest` is answered with the chunked image; `WorldStatusRequest` is answered with the chunked latest status only after `WorldReady`. Requests with nothing stored are ignored (no error opcode yet). Host-only opcodes from a non-host, or any other opcode, disconnect.
+- Frames after `HelloAck` must carry the assigned `session_id`.

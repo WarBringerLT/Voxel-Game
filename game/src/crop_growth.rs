@@ -28,6 +28,7 @@ pub fn prepare(
     fields: &mut FieldMap,
     world: &mut BrickMap,
     plots: &PlotLayout,
+    frontier: Option<&voxel_walkable_map::FrontierLayout>,
     clock: &GameClock,
     action: MenuAction,
     spawn: [f32; 3],
@@ -36,6 +37,11 @@ pub fn prepare(
     // Stock fields look like 1 Jun 2026 with no time played.
     let start = GrowthNow::from_clock(&GameClock::default());
     let stock = fields.seed_stock_growth(start, |x, z, crop| {
+        if !voxel_walkable_map::in_core(x, z) {
+            // Open-world fields built round the spawn (the farm's plot
+            // raster clamps outside its own area).
+            return crate::frontier::stock_stage(frontier?, x, z, crop);
+        }
         let plot = plots.plot_at(x as f32, z as f32)?;
         Some(start_stage(crop.map_crop(), plot.stage).index())
     });

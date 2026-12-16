@@ -23,6 +23,52 @@ use voxel_player::SolidWorld;
 /// within a play session (a full tank lasts roughly an hour of hard work).
 pub const FUEL_GAME_SCALE: f32 = 6.0;
 
+/// Padding of the collision hull around the vehicle footprint on all four
+/// sides (cubes). One brick; tunable: larger keeps the tractor further from
+/// fences and walls, smaller lets it squeeze through tighter gaps.
+pub const HULL_PAD: f32 = 8.0;
+/// Largest gap between neighbouring hull samples along the perimeter
+/// (cubes), so a 3-4 cube fence rail cannot slip between two samples.
+pub const HULL_SPACING: f32 = 3.0;
+/// Vertical gap between hull sample rows (cubes).
+const HULL_ROW_STEP: f32 = 10.0;
+/// Tyre half width beyond the track centre line (cubes).
+const TYRE_HALF_WIDTH: f32 = 5.0;
+/// Tyre radius: how far a tyre sticks out past its axle (cubes).
+const TYRE_RADIUS: f32 = 12.0;
+/// Fraction of the impact speed given back as recoil.
+pub const RESTITUTION: f32 = 0.3;
+/// Smallest impact speed that bounces; slower taps just stop (m/s).
+const BOUNCE_MIN_MS: f32 = 0.4;
+/// Impacts above this speed recoil at least [`RECOIL_MIN_MS`] (m/s).
+const BOUNCE_HARD_MS: f32 = 1.5;
+/// Minimum recoil speed of a hard impact (m/s).
+const RECOIL_MIN_MS: f32 = 0.6;
+/// Fastest recoil (m/s).
+const RECOIL_MAX_MS: f32 = 2.5;
+/// How long pedals are ignored after an impact so the recoil plays (s).
+const RECOIL_SECS: f32 = 0.35;
+/// Largest depenetration push per tick (cubes).
+const DEPEN_MAX: f32 = 1.5;
+
+/// Result of one hull scan.
+#[derive(Debug, Default, Clone, Copy)]
+struct HullScan {
+    hits: usize,
+    sum_x: f32,
+    sum_z: f32,
+}
+
+/// Padded hull in vehicle space: half width and rear / front z (cubes).
+/// Encloses body, tyres and [`HULL_PAD`] on every side.
+fn hull_extents(spec: &DriveSpec) -> (f32, f32, f32) {
+    let wheels = (spec.rear_track.max(spec.front_track)) * 0.5 + TYRE_HALF_WIDTH;
+    let hx = spec.half_width.max(wheels) + HULL_PAD;
+    let z0 = -spec.rear_overhang.max(TYRE_RADIUS) - HULL_PAD;
+    let z1 = spec.front_overhang.max(spec.wheelbase + TYRE_RADIUS) + HULL_PAD;
+    (hx, z0, z1)
+}
+
 /// Static characteristics of a vehicle type (cubes / m/s / litres).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DriveSpec {
@@ -158,6 +204,12 @@ pub struct VehicleState {
     pub odometer_m: f32,
     /// Signed distance rolled (cubes) — wheel spin.
     pub rolled: f32,
+    /// Speed (m/s) of the last impact; set for one tick like `bumped`.
+    pub last_impact_ms: f32,
+    /// Seconds of recoil left, during which pedals do not fight it.
+    pub recoil_s: f32,
+    /// Hull samples inside solids at the last move (0 = free).
+    pub hull_hits: u32,
 }
 
 impl VehicleState {
@@ -176,6 +228,9 @@ impl VehicleState {
             bumped: false,
             odometer_m: 0.0,
             rolled: 0.0,
+            last_impact_ms: 0.0,
+            recoil_s: 0.0,
+            hull_hits: 0,
         }
     }
 
@@ -274,6 +329,9 @@ impl VehicleState {
         // Tractor brakes stop the train; extra mass lengthens it less.
         let brake_k = share.sqrt();
         self.bumped = false;
+        self.last_impact_ms = 0.0;
+        let recoiling = self.recoil_s > 0.0;
+        self.recoil_s = (self.recoil_s - dt).max(0.0);
         if input.toggle_engine {
             if self.engine_on {
                 self.engine_on = false;
@@ -297,6 +355,15 @@ impl VehicleState {
         let mut speed = v;
         if input.brake {
             speed = toward_zero(speed, spec.hard_brake_ms2 * brake_k);
+        } else if recoiling {
+            // Bouncing off an obstacle: pedals wait, drag fades the recoil.
+            let drag = spec.rolling_ms2
+                + if self.engine_on {
+                    spec.engine_brake_ms2
+                } else {
+                    0.0
+                };
+            speed = toward_zero(speed, drag);
         } else if input.forward && !input.back {
             if v < -0.15 {
                 speed = toward_zero(speed, spec.gentle_brake_ms2 * brake_k);
@@ -364,18 +431,48 @@ impl VehicleState {
         // --- move ---------------------------------------------------------
         let v_cubes = self.speed / VOXEL_SIZE_M;
         let before = self.clone();
-        self.yaw += v_cubes / spec.wheelbase * self.steer.tan() * dt;
-        let [fx, fz] = self.forward_xz();
-        self.pos[0] += fx * v_cubes * dt;
-        self.pos[2] += fz * v_cubes * dt;
-        let ok = self.follow_ground(spec, world, dt);
-        if !ok || self.body_hits(spec, world) > before.body_hits(spec, world) {
-            // Blocked: stay put and stop.
+        let impact = self.speed;
+        if self.speed != 0.0 {
+            self.yaw += v_cubes / spec.wheelbase * self.steer.tan() * dt;
+            let [fx, fz] = self.forward_xz();
+            self.pos[0] += fx * v_cubes * dt;
+            self.pos[2] += fz * v_cubes * dt;
+        }
+        let grounded = self.follow_ground(spec, world, dt);
+        let scan = if grounded && (self.speed != 0.0 || before.hull_hits > 0) {
+            self.scan_hull(spec, world)
+        } else {
+            HullScan::default()
+        };
+        let moved = self.speed != 0.0;
+        let blocked = if !moved || (scan.hits == 0 && grounded) {
+            false
+        } else {
+            let was = before.scan_hull(spec, world).hits as u32;
+            if grounded {
+                scan.hits as u32 > was
+            } else {
+                // A wheel faces too tall a step: only backing out of an
+                // existing overlap is allowed, so nothing wedges.
+                !(was > 0 && self.speed < 0.0)
+            }
+        };
+        if blocked {
             let fuel = self.fuel_l;
             *self = before;
             self.fuel_l = fuel;
-            self.speed = 0.0;
             self.bumped = true;
+            if recoiling {
+                self.speed = 0.0;
+                self.recoil_s = 0.0;
+            } else {
+                self.bounce(impact);
+            }
+        } else if grounded {
+            self.hull_hits = scan.hits as u32;
+            if scan.hits > 0 {
+                self.depenetrate(spec, world, &scan, dt);
+            }
         }
         self.odometer_m += (self.speed * dt).abs();
         self.rolled += self.speed / VOXEL_SIZE_M * dt;
@@ -448,38 +545,99 @@ impl VehicleState {
         true
     }
 
-    /// Body sample points (vehicle space) that must stay out of solid cubes.
-    fn body_samples(spec: &DriveSpec) -> Vec<[f32; 3]> {
-        let mut out = Vec::with_capacity(40);
-        let hw = spec.half_width;
-        let front = spec.front_overhang - 2.0;
-        let rear = -spec.rear_overhang + 2.0;
-        for &y in &[24.0, 52.0, 90.0, spec.height - 8.0] {
-            for &x in &[-hw, -hw * 0.4, hw * 0.4, hw] {
-                out.push([x, y, front]);
-                out.push([x, y, rear]);
+    /// Walks the padded hull perimeter (see [`HULL_PAD`]) and counts the
+    /// samples inside solid cubes, summing their vehicle-space x / z.
+    fn scan_hull(&self, spec: &DriveSpec, world: &impl SolidWorld) -> HullScan {
+        let (hx, z0, z1) = hull_extents(spec);
+        let y0 = spec.max_step + 1.0;
+        let y1 = spec.height.max(y0);
+        let rows = ((y1 - y0) / HULL_ROW_STEP).ceil().max(1.0) as usize;
+        let nx = ((2.0 * hx) / HULL_SPACING).ceil().max(1.0) as usize;
+        let nz = ((z1 - z0) / HULL_SPACING).ceil().max(1.0) as usize;
+        let b = self.basis();
+        let mut scan = HullScan::default();
+        let mut test = |x: f32, y: f32, z: f32| {
+            let w = [
+                self.pos[0] + b[0][0] * x + b[1][0] * y + b[2][0] * z,
+                self.pos[1] + b[0][1] * x + b[1][1] * y + b[2][1] * z,
+                self.pos[2] + b[0][2] * x + b[1][2] * y + b[2][2] * z,
+            ];
+            if world.is_solid_at(VoxelPos::new(
+                w[0].floor() as i32,
+                w[1].floor() as i32,
+                w[2].floor() as i32,
+            )) {
+                scan.hits += 1;
+                scan.sum_x += x;
+                scan.sum_z += z;
             }
-            for &z in &[rear + 30.0, spec.wheelbase * 0.5, spec.wheelbase] {
-                out.push([-hw - 6.0, y, z]);
-                out.push([hw + 6.0, y, z]);
+        };
+        for r in 0..=rows {
+            let y = y0 + (y1 - y0) * r as f32 / rows as f32;
+            for i in 0..=nx {
+                let x = -hx + 2.0 * hx * i as f32 / nx as f32;
+                test(x, y, z0);
+                test(x, y, z1);
+            }
+            for j in 1..nz {
+                let z = z0 + (z1 - z0) * j as f32 / nz as f32;
+                test(-hx, y, z);
+                test(hx, y, z);
             }
         }
-        out
+        scan
     }
 
-    /// Number of body sample points inside solid cubes.
+    /// Pushes an overlapping vehicle gently away from the solids its hull
+    /// sits in: towards the hull centre from the average hit point, at most
+    /// [`DEPEN_MAX`] cubes per tick, and only if that lowers the hit count.
+    fn depenetrate(&mut self, spec: &DriveSpec, world: &impl SolidWorld, scan: &HullScan, dt: f32) {
+        let (_, z0, z1) = hull_extents(spec);
+        let n = scan.hits as f32;
+        let dx = -scan.sum_x / n;
+        let dz = (z0 + z1) * 0.5 - scan.sum_z / n;
+        let len = (dx * dx + dz * dz).sqrt();
+        if len < 1e-3 {
+            return;
+        }
+        let push = DEPEN_MAX.min(len);
+        let (lx, lz) = (dx / len * push, dz / len * push);
+        let (sy, cy) = self.yaw.sin_cos();
+        let mut next = self.clone();
+        next.pos[0] += lx * cy + lz * sy;
+        next.pos[2] += -lx * sy + lz * cy;
+        if !next.follow_ground(spec, world, dt) {
+            return;
+        }
+        let after = next.scan_hull(spec, world);
+        if after.hits < scan.hits {
+            next.hull_hits = after.hits as u32;
+            *self = next;
+        }
+    }
+
+    /// Number of padded-hull sample points inside solid cubes.
     pub fn body_hits(&self, spec: &DriveSpec, world: &impl SolidWorld) -> usize {
-        Self::body_samples(spec)
-            .into_iter()
-            .filter(|&p| {
-                let w = self.to_world(p);
-                world.is_solid_at(VoxelPos::new(
-                    w[0].floor() as i32,
-                    w[1].floor() as i32,
-                    w[2].floor() as i32,
-                ))
-            })
-            .count()
+        self.scan_hull(spec, world).hits
+    }
+
+    /// Bounces off an obstacle hit at `impact` m/s (signed, along the
+    /// heading): a reversed share of the speed with a short recoil during
+    /// which the pedals don't fight it. Light taps just stop.
+    pub fn bounce(&mut self, impact: f32) {
+        self.bumped = true;
+        if impact.abs() < BOUNCE_MIN_MS {
+            self.speed = 0.0;
+            self.recoil_s = 0.0;
+            return;
+        }
+        let mut back = impact.abs() * RESTITUTION;
+        if impact.abs() > BOUNCE_HARD_MS {
+            back = back.max(RECOIL_MIN_MS);
+        }
+        self.speed = -impact.signum() * back.min(RECOIL_MAX_MS);
+        self.recoil_s = RECOIL_SECS;
+        self.last_impact_ms = impact.abs();
     }
 
     /// Driver eye in world space.

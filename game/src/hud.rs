@@ -353,7 +353,7 @@ pub fn draw_implement_hud(
     ui.text(true, 19.0 * k, x + pad + 28.0 * k, ty, hud.name, INK);
     let (status, color) = if hud.working {
         (hud.effect.to_string(), GREEN)
-    } else if hud.state.starts_with("Folded") {
+    } else if hud.state.starts_with("Folded") || hud.state.starts_with("Raised") {
         (hud.state.clone(), DIM)
     } else {
         (hud.state.clone(), AMBER)
