@@ -1,27 +1,28 @@
 # PROGRESS
 
 ## Goal
-Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. FFB phase wiring is done; hardware verification pending.
+Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. FFB done; gamepad button → action remap implemented, gate running, then commit.
 
 ## Decisions
 - Hybrid backends in `engine/crates/voxel-input`: gilrs 0.11 (Xbox-style pads) + DirectInput 8 via `windows` 0.62 (`#[cfg(windows)]`) for wheels/FFB. All DirectInput COM on the dedicated `vx-wheel` worker (3 s hotplug, ~16 ms poll); sim/render/UI only clone snapshots. Linux compiles clean (cfg gates).
 - FFB effects per wheel device: spring/damper/friction = `DICONDITION` with **negative coefficients** (MS convention: positive accelerates steering); idle rumble/plow shake = `DIPERIODIC`; impact = `DICONSTANTFORCE` (150 ms). Axis 0, `DIEFF_OBJECTOFFSETS`. Capability via `GetEffectInfo`; scale by `max_torque/100` × `DI_FFNOMINALMAX`.
-- FFB lifecycle: sim publishes `FfbCommand` each tick into `Shared::ffb`; sim ANDs `active` with window focus; worker stops on mismatch/disconnect/drop and expires commands older than `ffb::STALE_AFTER` (250 ms) so a stale `active` can't run in menus.
-- Pedals default unbound; capture records rest/invert before propulsion. No name-only dedup (`IG_` XInput mirrors excluded).
+- FFB lifecycle: sim publishes `FfbCommand` each tick into `Shared::ffb`; sim ANDs `active` with window focus; worker stops on mismatch/disconnect/drop and expires commands older than `ffb::STALE_AFTER` (250 ms).
+- Pad remap: physical→logical in sim_thread right after `controllers.primary()`, **before** wheel merge (wheel bindings already logical). Capture reads raw buttons via `Shared::pad_raw` (InputState only sees remapped). Conflicts swap buttons (`rebind_pad_button`); empty binding list falls back to identity. Analog sticks/triggers stay fixed.
+- Known limitation (documented): pad actions fire virtual keys hardcoded to default keyboard bindings; unified keyboard-OR-pad-OR-wheel system declined by owner.
 
 ## Key code
-- `engine/crates/voxel-input/src/ffb.rs`: `FfbCommand`/`FfbSlot`/`FfbState`/`FfbSettings`/`EffectPlan`/`effect_plan`/`STALE_AFTER` (pure, unit-tested).
-- `engine/crates/voxel-input/src/directinput_backend.rs`: `WheelEffects` engine (setup/update/stop_all, impact edge latch), worker consumes ffb slot, `open_device` creates effects, `read_device` sets `ffb` capability.
-- `engine/src/app/handle.rs`: `Shared::ffb` + `AppHandle::set_ffb`. `sim_thread.rs`: passes slot, focus-gates `active`.
-- `game/src/machinery.rs`: `driven_rpm_frac()`, `working_active()`. `game/src/session.rs`: publishes `FfbCommand` each tick in the play branch.
-- `game/src/settings_ui.rs` + `menu.rs`: Wheel tab FFB rows (enabled/strength/stiffness/damping/max torque/idle rumble/plow shake/impact kick); rows 17–24, calibrate 25, actions 26–37.
+- `engine/crates/voxel-input/src/bindings.rs`: `PAD_ACTIONS`, `PadButtonBinding`, `default_pad_bindings()`, `remap_pad_buttons()`, `rebind_pad_button()` (swap + fill) + 4 tests.
+- `engine/src/app/handle.rs`: `Shared::{pad_bindings, pad_raw}` + `AppHandle::{set_pad_bindings, pad_buttons}`. `sim_thread.rs`: publishes raw buttons, applies remap before wheel merge.
+- `game/src/settings.rs`: `GameSettings.pad_bindings` (serde default, empty-list recovery in `clamp()`).
+- `game/src/settings_ui.rs`: `PAD_ACTIONS` (renamed from WHEEL_ACTIONS), `capturing_pad`/`pad_baseline`/`pad_buttons`, capture block in `tick()`, `pad_action()` row dispatch, Controller row_count 14 + 28 px pitch + scroll; 2 new tests.
+- `game/src/menu.rs`: `MenuSnapshot.pad_capture`, Controller tab binding rows + `pad_button_name()`; `game/src/session.rs`: pushes `set_pad_bindings` each tick.
 
 ## Done
-- Commits `0c737c3` (gamepad analog driving + Controller tab), `483cc60` (DirectInput wheel input + calibration), `90e5b29` (wheel force feedback).
-- Gate green: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets`, `cargo test --workspace` (incl. new `ffb_rows_round_trip_and_toggles_have_no_slider`). Docs `STEERING_WHEEL.md` + `INPUT.md` updated.
+- Commits `0c737c3` (gamepad analog driving + Controller tab), `483cc60` (DirectInput wheel input + calibration), `90e5b29` (wheel FFB), `1b03d52` (memory).
+- Pad remap implemented: `cargo check` clean; voxel-input 51 tests + voxel_game 109 tests green. Docs `CONTROLLER.md`, `INPUT.md` updated; HANDOFF updated.
 
 ## Failed
-- windows-rs 0.62 structs use PascalCase fields (`lPositiveCoefficient`, `dwMagnitude`), not snake_case — fixed. Clippy flagged consecutive OR pattern `18 | 19 | 20` → range `18..=20`.
+- windows-rs 0.62 structs use PascalCase fields, not snake_case — fixed. Clippy OR-pattern `18 | 19 | 20` → `18..=20`. `for &x in [T; 12]` fails in edition 2021 (by-value iteration) — use `for x in`. `PadButton` has no `Ord` — test uniqueness via HashSet, not sort/dedup.
 
 ## Next
-- Controller rebinding phase (remap gamepad buttons/axes for on-foot + driving actions). Then polish: hotplug edge cases, hardware verification notes, full pre-push gate incl. Python suites. Negative-coefficient sign + per-device torque need physical wheel verification.
+- Finish gate (fmt/clippy/workspace tests/python), commit remap phase. Then polish: hotplug edge cases, hardware verification notes. Negative-coefficient sign + per-device torque need physical wheel verification; pad remap needs physical pad verification.

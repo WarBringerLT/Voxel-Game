@@ -87,6 +87,23 @@ impl<S: Simulation> SimThread<S> {
                 let profile = lock(&shared.wheel_profile).clone();
                 let wheel = voxel_input::wheel::map_wheel(&wheels, &profile);
                 let mut device = controllers.primary();
+                // Publish the raw pad buttons for the Controller tab capture
+                // UI before remapping them.
+                if let Ok(mut raw) = shared.pad_raw.try_lock() {
+                    *raw = device.buttons.clone();
+                }
+                // Physical pad buttons → logical actions (Controller tab
+                // remap). Wheel buttons are already logical and are merged
+                // below untouched. An empty binding list keeps the stock
+                // mapping.
+                let bindings = lock(&shared.pad_bindings).clone();
+                let bindings = if bindings.is_empty() {
+                    voxel_input::bindings::default_pad_bindings()
+                } else {
+                    bindings
+                };
+                device.buttons =
+                    voxel_input::bindings::remap_pad_buttons(&device.buttons, &bindings);
                 if wheel.connected {
                     // Controllers and wheels can coexist. Never let a
                     // nonselected wheel zero out a held gamepad pedal.

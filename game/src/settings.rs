@@ -776,6 +776,10 @@ pub struct GameSettings {
     pub wheel: WheelSettings,
     #[serde(default = "default_one")]
     pub controller_sensitivity: f32,
+    /// Physical gamepad button → logical action remap (Controller tab).
+    /// Defaults to the stock mapping; see `voxel_input::bindings`.
+    #[serde(default = "default_pad_bindings")]
+    pub pad_bindings: Vec<voxel_input::bindings::PadButtonBinding>,
     pub vsync: bool,
     pub fullscreen: bool,
     /// Vertical FOV in degrees. Clamped to [`DEFAULT_FOV`]..=[`MAX_FOV`].
@@ -845,11 +849,16 @@ fn default_compass() -> bool {
     true
 }
 
+fn default_pad_bindings() -> Vec<voxel_input::bindings::PadButtonBinding> {
+    voxel_input::bindings::default_pad_bindings()
+}
+
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
             wheel: WheelSettings::default(),
             controller_sensitivity: 1.0,
+            pad_bindings: default_pad_bindings(),
             vsync: true,
             fullscreen: false,
             fov: DEFAULT_FOV,
@@ -881,6 +890,11 @@ impl Default for GameSettings {
 impl GameSettings {
     pub fn clamp(&mut self) {
         self.controller_sensitivity = self.controller_sensitivity.clamp(0.2, 2.0);
+        // Old settings files (or an explicit empty list) must not leave the
+        // pad dead: fall back to the stock mapping.
+        if self.pad_bindings.is_empty() {
+            self.pad_bindings = default_pad_bindings();
+        }
         for pedal in [
             &mut self.wheel.accelerator,
             &mut self.wheel.brake,

@@ -400,7 +400,7 @@ impl Simulation for BootSim {
                     step.app.capture_next_frame(path.clone());
                     log::info!("Developer menu capture ({}) → {path}", play.dev.tab.id());
                 }
-                let (binds, sensitivity, controller_sensitivity) = self
+                let (binds, sensitivity, controller_sensitivity, pad_bindings) = self
                     .settings
                     .lock()
                     .map(|s| {
@@ -408,9 +408,18 @@ impl Simulation for BootSim {
                             s.binds.clone(),
                             s.mouse_sensitivity,
                             s.controller_sensitivity,
+                            s.pad_bindings.clone(),
                         )
                     })
-                    .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0, 1.0));
+                    .unwrap_or_else(|_| {
+                        (
+                            crate::settings::ControlBinds::default(),
+                            1.0,
+                            1.0,
+                            voxel_input::bindings::default_pad_bindings(),
+                        )
+                    });
+                step.app.set_pad_bindings(pad_bindings);
                 step.app.set_wheel_profile(
                     self.settings
                         .lock()

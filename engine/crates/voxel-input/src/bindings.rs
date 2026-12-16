@@ -13,6 +13,7 @@
 //!   brake combine with [`merge_pedal`] (max), steering with [`merge_steer`]
 //!   (sum, clamped). See `docs/architecture/INPUT.md`.
 
+use crate::PadButton;
 use serde::{Deserialize, Serialize};
 
 /// Everything that can be rebound: the 32 game actions plus the four analog
@@ -202,6 +203,102 @@ impl Binding {
             Binding::WheelButton(b) => format!("Wheel B{b}"),
             Binding::WheelHat(h) => format!("Hat {h}"),
         }
+    }
+}
+
+/// The 12 logical pad actions a physical button can trigger, in menu order
+/// (the same actions the wheel tab binds).
+pub const PAD_ACTIONS: [PadButton; 12] = [
+    PadButton::South,
+    PadButton::East,
+    PadButton::West,
+    PadButton::North,
+    PadButton::Start,
+    PadButton::Select,
+    PadButton::LeftShoulder,
+    PadButton::RightShoulder,
+    PadButton::DPadUp,
+    PadButton::DPadDown,
+    PadButton::DPadLeft,
+    PadButton::DPadRight,
+];
+
+/// Maps one physical gamepad button to a logical action; the Controller tab
+/// captures these. Pad counterpart of [`crate::wheel::WheelButtonBinding`]:
+/// the sim thread remaps the pad snapshot with [`remap_pad_buttons`] before
+/// merging it with wheel buttons (which are already logical).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PadButtonBinding {
+    /// Logical action (same target space as wheel bindings).
+    pub action: PadButton,
+    /// Physical button reported by the gamepad backend.
+    pub button: PadButton,
+}
+
+/// Stock mapping: every action on its default button.
+pub fn default_pad_bindings() -> Vec<PadButtonBinding> {
+    PAD_ACTIONS
+        .iter()
+        .map(|&action| PadButtonBinding {
+            action,
+            button: action,
+        })
+        .collect()
+}
+
+/// Physical → logical remap of pressed pad buttons. A physical button with
+/// no binding is dropped, so rebinding an action moves it cleanly.
+pub fn remap_pad_buttons(buttons: &[PadButton], bindings: &[PadButtonBinding]) -> Vec<PadButton> {
+    buttons
+        .iter()
+        .filter_map(|&physical| {
+            bindings
+                .iter()
+                .find(|binding| binding.button == physical)
+                .map(|binding| binding.action)
+        })
+        .collect()
+}
+
+/// Binds `physical` to `action`. If another action held `physical`, it takes
+/// the old button instead (swap, so no action is left unbound). Entries are
+/// kept complete for hand-edited settings files.
+pub fn rebind_pad_button(
+    bindings: &mut Vec<PadButtonBinding>,
+    action: PadButton,
+    physical: PadButton,
+) {
+    let old = bindings
+        .iter()
+        .find(|binding| binding.action == action)
+        .map_or(action, |binding| binding.button);
+    for binding in bindings.iter_mut() {
+        if binding.button == physical && binding.action != action {
+            binding.button = old;
+        }
+    }
+    match bindings.iter_mut().find(|binding| binding.action == action) {
+        Some(target) => target.button = physical,
+        None => bindings.push(PadButtonBinding {
+            action,
+            button: physical,
+        }),
+    }
+    // Safety net: every action keeps an entry, on a button nobody holds yet
+    // when possible.
+    for stock in PAD_ACTIONS {
+        if bindings.iter().any(|binding| binding.action == stock) {
+            continue;
+        }
+        let free = PAD_ACTIONS
+            .iter()
+            .copied()
+            .find(|candidate| !bindings.iter().any(|b| b.button == *candidate))
+            .unwrap_or(stock);
+        bindings.push(PadButtonBinding {
+            action: stock,
+            button: free,
+        });
     }
 }
 
@@ -536,5 +633,84 @@ mod tests {
         assert_eq!(Binding::WheelAxis(0).describe(), "Wheel A0");
         assert!(Binding::None.is_empty());
         assert!(!Binding::GamepadButton(0).is_empty());
+    }
+
+    #[test]
+    fn default_pad_bindings_cover_every_action_once() {
+        let bindings = default_pad_bindings();
+        assert_eq!(bindings.len(), PAD_ACTIONS.len());
+        for action in PAD_ACTIONS {
+            assert_eq!(
+                bindings.iter().filter(|b| b.action == action).count(),
+                1,
+                "{action:?} bound once"
+            );
+            assert_eq!(
+                bindings.iter().find(|b| b.action == action).unwrap().button,
+                action,
+                "{action:?} on its stock button"
+            );
+        }
+    }
+
+    #[test]
+    fn rebind_swaps_buttons_so_no_action_is_lost() {
+        let mut bindings = default_pad_bindings();
+        // Confirm (South) moves to B; Back (East) takes A by the swap.
+        rebind_pad_button(&mut bindings, PadButton::South, PadButton::East);
+        assert_eq!(
+            remap_pad_buttons(&[PadButton::East], &bindings),
+            vec![PadButton::South]
+        );
+        assert_eq!(
+            remap_pad_buttons(&[PadButton::South], &bindings),
+            vec![PadButton::East]
+        );
+        // Every action keeps one entry and every button stays unique.
+        for action in PAD_ACTIONS {
+            assert_eq!(
+                bindings.iter().filter(|b| b.action == action).count(),
+                1,
+                "{action:?} still bound"
+            );
+        }
+        let buttons: Vec<PadButton> = bindings.iter().map(|b| b.button).collect();
+        let unique: std::collections::HashSet<PadButton> = buttons.iter().copied().collect();
+        assert_eq!(unique.len(), buttons.len(), "buttons stay unique");
+    }
+
+    #[test]
+    fn remap_drops_buttons_with_no_binding() {
+        let bindings = vec![PadButtonBinding {
+            action: PadButton::South,
+            button: PadButton::South,
+        }];
+        assert_eq!(
+            remap_pad_buttons(&[PadButton::East, PadButton::South], &bindings),
+            vec![PadButton::South]
+        );
+        assert!(remap_pad_buttons(&[PadButton::West], &bindings).is_empty());
+    }
+
+    #[test]
+    fn rebind_fills_missing_actions_on_free_buttons() {
+        // A hand-edited file with a single entry.
+        let mut bindings = vec![PadButtonBinding {
+            action: PadButton::South,
+            button: PadButton::West,
+        }];
+        rebind_pad_button(&mut bindings, PadButton::South, PadButton::East);
+        assert_eq!(bindings.len(), PAD_ACTIONS.len());
+        assert_eq!(
+            bindings
+                .iter()
+                .find(|b| b.action == PadButton::South)
+                .unwrap()
+                .button,
+            PadButton::East
+        );
+        let buttons: Vec<PadButton> = bindings.iter().map(|b| b.button).collect();
+        let unique: std::collections::HashSet<PadButton> = buttons.iter().copied().collect();
+        assert_eq!(unique.len(), buttons.len(), "fill picks free buttons");
     }
 }

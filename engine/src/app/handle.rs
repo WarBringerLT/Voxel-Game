@@ -56,6 +56,12 @@ pub(crate) struct Shared {
     /// Raw DirectInput telemetry, published without waiting on UI reads.
     pub wheels: Mutex<Vec<voxel_input::wheel::WheelState>>,
     pub wheel_profile: Mutex<voxel_input::wheel::WheelProfile>,
+    /// Physical pad button → logical action remap, published by the game each
+    /// tick. Empty falls back to the stock mapping in the sim thread.
+    pub pad_bindings: Mutex<Vec<voxel_input::bindings::PadButtonBinding>>,
+    /// Raw physical gamepad buttons (pre-remap), published for the Controller
+    /// tab capture UI.
+    pub pad_raw: Mutex<Vec<voxel_input::PadButton>>,
     /// Force-feedback intent the sim publishes each tick; the DirectInput
     /// worker consumes it. `None` keeps effects stopped.
     pub ffb: voxel_input::ffb::FfbSlot,
@@ -140,6 +146,25 @@ impl AppHandle {
         if let Ok(mut current) = self.shared.wheel_profile.try_lock() {
             *current = profile;
         }
+    }
+
+    /// Publishes the physical pad button → action remap for the sim thread.
+    /// Called from the simulation thread; never blocks. An empty list keeps
+    /// the stock mapping.
+    pub fn set_pad_bindings(&self, bindings: Vec<voxel_input::bindings::PadButtonBinding>) {
+        if let Ok(mut current) = self.shared.pad_bindings.try_lock() {
+            *current = bindings;
+        }
+    }
+
+    /// Raw physical gamepad buttons pressed this poll (pre-remap), for the
+    /// Controller tab capture UI. Empty when no pad is connected.
+    pub fn pad_buttons(&self) -> Vec<voxel_input::PadButton> {
+        self.shared
+            .pad_raw
+            .try_lock()
+            .map(|v| v.clone())
+            .unwrap_or_default()
     }
 
     /// Publishes one tick's force-feedback intent for the DirectInput worker.

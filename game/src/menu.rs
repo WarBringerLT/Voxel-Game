@@ -11,7 +11,7 @@ use voxel_engine::input::{KeyCode, MouseButton};
 use crate::loading::LoadingSnapshot;
 use crate::settings::{BindAction, GameSettings, SettingsCategory, key_label};
 use crate::settings_ui::{
-    SettingsUi, SettingsUiOutcome, WHEEL_ACTIONS, controls_chip_rect, controls_look_row,
+    PAD_ACTIONS, SettingsUi, SettingsUiOutcome, controls_chip_rect, controls_look_row,
     controls_row_rect, controls_sensitivity_row, settings_box, slider_fraction, slider_track,
 };
 use crate::theme::{self, Icon, State};
@@ -118,6 +118,7 @@ pub struct MenuSnapshot {
     pub(crate) wheel_devices: Vec<voxel_input::wheel::WheelState>,
     pub(crate) wheel_capture: Option<usize>,
     pub(crate) wheel_button_capture: Option<voxel_input::PadButton>,
+    pub(crate) pad_capture: Option<voxel_input::PadButton>,
     pub(crate) calibration_step: Option<voxel_input::calibration::CalibrationStep>,
 }
 
@@ -140,6 +141,7 @@ impl MenuSnapshot {
             wheel_devices: ui.wheel_devices.clone(),
             wheel_capture: ui.capturing_axis,
             wheel_button_capture: ui.capturing_button,
+            pad_capture: ui.capturing_pad,
             calibration_step: ui.calibration.as_ref().map(|w| w.step()),
         }
     }
@@ -400,6 +402,7 @@ impl Simulation for MenuSim {
             wheel_devices: self.ui.wheel_devices.clone(),
             wheel_capture: self.ui.capturing_axis,
             wheel_button_capture: self.ui.capturing_button,
+            pad_capture: self.ui.capturing_pad,
             calibration_step: self.ui.calibration.as_ref().map(|w| w.step()),
         }
     }
@@ -655,23 +658,38 @@ pub fn draw_settings_board(
                 15.0,
                 x + 40.0,
                 y + 118.0,
-                "Windows gamepad: left stick move / steer, right stick look; LT brake, RT gas.",
+                "Windows gamepad: left stick move / steer, right stick look; LT brake, RT gas. Click an action to rebind its button.",
                 theme::MUTED,
             );
+            let mut rows = vec![(
+                "Stick sensitivity".into(),
+                format!("{:.1}x", snap.settings.controller_sensitivity),
+            )];
+            rows.extend(PAD_ACTIONS.iter().map(|(label, action)| {
+                let button = snap
+                    .settings
+                    .pad_bindings
+                    .iter()
+                    .find(|binding| binding.action == *action)
+                    .map(|binding| pad_button_name(binding.button));
+                (
+                    label.to_string(),
+                    if snap.pad_capture == Some(*action) {
+                        "Press button (Esc cancels)".into()
+                    } else {
+                        button.unwrap_or_else(|| "Click to bind".into())
+                    },
+                )
+            }));
+            rows.push(("Back".into(), String::new()));
             draw_value_rows(
                 ui,
                 (width, height),
                 snap,
-                vec![
-                    (
-                        "Stick sensitivity".into(),
-                        format!("{:.1}x", snap.settings.controller_sensitivity),
-                    ),
-                    ("Back".into(), String::new()),
-                ],
+                rows,
                 y + 150.0,
-                40.0,
-                0.0,
+                28.0,
+                snap.scroll,
             );
         }
         SettingsCategory::SteeringWheel => {
@@ -812,7 +830,7 @@ pub fn draw_settings_board(
                     ),
                 ),
             ];
-            rows.extend(WHEEL_ACTIONS.iter().map(|(label, action)| {
+            rows.extend(PAD_ACTIONS.iter().map(|(label, action)| {
                 let control = s
                     .button_bindings
                     .iter()
@@ -892,6 +910,25 @@ fn draw_switch(ui: &mut UiDraw, x: f32, cy: f32, on: bool) {
         16,
         theme::INK,
     );
+}
+
+/// Xbox-style face names; PlayStation pads report the same logical buttons.
+fn pad_button_name(button: voxel_input::PadButton) -> String {
+    use voxel_input::PadButton as B;
+    match button {
+        B::South => "A".into(),
+        B::East => "B".into(),
+        B::West => "X".into(),
+        B::North => "Y".into(),
+        B::Start => "Start".into(),
+        B::Select => "Select".into(),
+        B::LeftShoulder => "LB".into(),
+        B::RightShoulder => "RB".into(),
+        B::DPadUp => "D-pad ↑".into(),
+        B::DPadDown => "D-pad ↓".into(),
+        B::DPadLeft => "D-pad ←".into(),
+        B::DPadRight => "D-pad →".into(),
+    }
 }
 
 fn draw_value_rows(

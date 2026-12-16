@@ -7,7 +7,9 @@ use voxel_input::wheel::{WheelButtonBinding, WheelControl};
 
 use crate::settings::{BindAction, GameSettings, MAX_FOV, SettingsCategory, key_id, snap_step};
 
-pub const WHEEL_ACTIONS: [(&str, PadButton); 12] = [
+/// The 12 logical pad actions, in menu order. Shared by the Controller tab
+/// (physical button remap) and the Wheel tab (button/POV bindings).
+pub const PAD_ACTIONS: [(&str, PadButton); 12] = [
     ("Confirm / Jump", PadButton::South),
     ("Back", PadButton::East),
     ("Interact", PadButton::West),
@@ -52,6 +54,13 @@ pub struct SettingsUi {
     pub capturing_button: Option<PadButton>,
     button_baseline: Vec<u8>,
     pov_baseline: [Option<u8>; 4],
+    /// Raw physical gamepad buttons, refreshed each tick for the capture UI.
+    pub pad_buttons: Vec<PadButton>,
+    /// Buttons held when a pad capture started; a press outside this set
+    /// completes the capture.
+    pad_baseline: Vec<PadButton>,
+    /// Logical action waiting for a physical pad button (Controller tab).
+    pub capturing_pad: Option<PadButton>,
     pub calibration: Option<voxel_input::calibration::CalibrationWizard>,
     drag: Option<SliderDrag>,
     /// Values shown while a slider is held. Committed on release.
@@ -75,6 +84,9 @@ impl Default for SettingsUi {
             capturing_button: None,
             button_baseline: Vec::new(),
             pov_baseline: [None; 4],
+            pad_buttons: Vec::new(),
+            pad_baseline: Vec::new(),
+            capturing_pad: None,
             calibration: None,
             drag: None,
             preview: GameSettings::default(),
@@ -92,6 +104,7 @@ impl SettingsUi {
         self.scroll = 0.0;
         self.capturing_axis = None;
         self.capturing_button = None;
+        self.capturing_pad = None;
         self.calibration = None;
         self.drag = None;
         self.preview = settings.clone();
@@ -114,6 +127,8 @@ impl SettingsUi {
         self.pressed = step.input.mouse_button_down(MouseButton::Left);
         self.wheel_devices = step.app.wheel_devices();
         step.app.set_wheel_profile(settings.wheel.profile());
+        self.pad_buttons = step.app.pad_buttons();
+        step.app.set_pad_bindings(settings.pad_bindings.clone());
         self.cursor = step.input.cursor_position();
         self.hover_bind = None;
 
@@ -186,6 +201,28 @@ impl SettingsUi {
                     .push(WheelButtonBinding { control, action });
                 settings.save();
                 self.capturing_button = None;
+            }
+            return SettingsUiOutcome::None;
+        }
+        if let Some(action) = self.capturing_pad {
+            // Check the pad first: the pressed button also fires its current
+            // action's virtual key (East/Start map to Escape), which must not
+            // cancel the capture.
+            let physical = self
+                .pad_buttons
+                .iter()
+                .copied()
+                .find(|button| !self.pad_baseline.contains(button));
+            if let Some(physical) = physical {
+                voxel_input::bindings::rebind_pad_button(
+                    &mut settings.pad_bindings,
+                    action,
+                    physical,
+                );
+                settings.save();
+                self.capturing_pad = None;
+            } else if step.input.key_pressed(KeyCode::Escape) {
+                self.capturing_pad = None;
             }
             return SettingsUiOutcome::None;
         }
@@ -274,7 +311,9 @@ impl SettingsUi {
             self.ensure_row_visible(surface);
         }
 
-        if step.input.key_pressed(KeyCode::ArrowLeft) && !self.wheel_action(settings, self.row, -1)
+        if step.input.key_pressed(KeyCode::ArrowLeft)
+            && !self.wheel_action(settings, self.row, -1)
+            && !self.pad_action(self.row)
         {
             nudge(settings, self.category, self.row, -1);
         }
@@ -290,7 +329,7 @@ impl SettingsUi {
             }
             if self.category == SettingsCategory::Controls && self.row < BindAction::ALL.len() {
                 self.listening = Some(BindAction::ALL[self.row]);
-            } else if !self.wheel_action(settings, self.row, 1) {
+            } else if !self.wheel_action(settings, self.row, 1) && !self.pad_action(self.row) {
                 nudge(settings, self.category, self.row, 1);
             }
         }
@@ -299,7 +338,9 @@ impl SettingsUi {
         if scroll != 0.0
             && matches!(
                 self.category,
-                SettingsCategory::Controls | SettingsCategory::SteeringWheel
+                SettingsCategory::Controls
+                    | SettingsCategory::Controller
+                    | SettingsCategory::SteeringWheel
             )
         {
             self.scroll = (self.scroll - scroll * 18.0).max(0.0);
@@ -343,6 +384,7 @@ impl SettingsUi {
                     } else if !(self.category == SettingsCategory::Controls
                         && i < BindAction::ALL.len())
                         && !self.wheel_action(settings, i, 1)
+                        && !self.pad_action(i)
                     {
                         nudge(settings, self.category, i, 1);
                     }
@@ -426,7 +468,7 @@ impl SettingsUi {
                     self.button_baseline = wheel.buttons;
                     self.pov_baseline = wheel.povs;
                     settings.wheel.selected_device = Some(wheel.id);
-                    self.capturing_button = Some(WHEEL_ACTIONS[row - 26].1);
+                    self.capturing_button = Some(PAD_ACTIONS[row - 26].1);
                 }
             }
             _ => return false,
@@ -434,12 +476,30 @@ impl SettingsUi {
         true
     }
 
+    /// Controller tab: rows 1..=12 start a physical-button capture for the
+    /// matching logical action. Returns `true` when the row was consumed.
+    fn pad_action(&mut self, row: usize) -> bool {
+        if self.category != SettingsCategory::Controller {
+            return false;
+        }
+        if row >= 1 && row <= PAD_ACTIONS.len() {
+            self.pad_baseline = self.pad_buttons.clone();
+            self.capturing_pad = Some(PAD_ACTIONS[row - 1].1);
+            true
+        } else {
+            false
+        }
+    }
+
     fn cancel_drag(&mut self) {
         self.drag = None;
     }
 
     fn clamp_scroll(&mut self, surface: (u32, u32)) {
-        let max = if self.category == SettingsCategory::SteeringWheel {
+        let max = if matches!(
+            self.category,
+            SettingsCategory::Controller | SettingsCategory::SteeringWheel
+        ) {
             let (_, by, _, bh) = settings_box(surface);
             (row_top(self.category, by)
                 + row_height(self.category) * row_count(self.category) as f32
@@ -454,7 +514,10 @@ impl SettingsUi {
     }
 
     fn ensure_row_visible(&mut self, surface: (u32, u32)) {
-        if self.category == SettingsCategory::SteeringWheel {
+        if matches!(
+            self.category,
+            SettingsCategory::Controller | SettingsCategory::SteeringWheel
+        ) {
             let (_, by, _, bh) = settings_box(surface);
             let top = row_top(self.category, by);
             let y = top + self.row as f32 * row_height(self.category) - self.scroll;
@@ -514,10 +577,11 @@ pub fn row_count(category: SettingsCategory) -> usize {
         SettingsCategory::Audio => 5,
         // Bindings, Look, mouse sensitivity, Back.
         SettingsCategory::Controls => BindAction::ALL.len() + 3,
-        SettingsCategory::Controller => 2,
+        // Stick sensitivity, 12 physical-button actions, Back.
+        SettingsCategory::Controller => 1 + PAD_ACTIONS.len() + 1,
         // Device, 4 axes, 12 pedal/steering/transmission rows, 8 force-feedback
         // rows, calibrate, then the wheel button/POV actions and Back.
-        SettingsCategory::SteeringWheel => 26 + WHEEL_ACTIONS.len() + 1,
+        SettingsCategory::SteeringWheel => 26 + PAD_ACTIONS.len() + 1,
     }
 }
 
@@ -581,7 +645,8 @@ pub fn row_height(category: SettingsCategory) -> f32 {
         SettingsCategory::Effects => 27.0,
         SettingsCategory::Lod => 40.0,
         SettingsCategory::Audio => 40.0,
-        SettingsCategory::Controller => 40.0,
+        // Fourteen rows need the tighter pitch so Back stays reachable.
+        SettingsCategory::Controller => 28.0,
         SettingsCategory::SteeringWheel => 28.0,
     }
 }
@@ -704,7 +769,11 @@ pub fn hit_row(
     let (bx, by, bw, bh) = settings_box(surface);
     let top = row_top(category, by);
     let row_h = row_height(category);
-    let bottom = if category == SettingsCategory::SteeringWheel {
+    let scrollable = matches!(
+        category,
+        SettingsCategory::Controller | SettingsCategory::SteeringWheel
+    );
+    let bottom = if scrollable {
         by + bh - 45.0
     } else {
         by + bh - 24.0
@@ -712,12 +781,7 @@ pub fn hit_row(
     if x < bx + 24.0 || x > bx + bw - 24.0 || y < top || y > bottom {
         return None;
     }
-    let local = y - top
-        + if category == SettingsCategory::SteeringWheel {
-            scroll
-        } else {
-            0.0
-        };
+    let local = y - top + if scrollable { scroll } else { 0.0 };
     if local < 0.0 {
         return None;
     }
@@ -1230,6 +1294,62 @@ mod tests {
     }
 
     #[test]
+    fn controller_tab_lists_every_action_and_back() {
+        let surface = (1280, 720);
+        assert_eq!(
+            row_count(SettingsCategory::Controller),
+            1 + PAD_ACTIONS.len() + 1
+        );
+        let last = row_count(SettingsCategory::Controller) - 1;
+        assert!(is_back(SettingsCategory::Controller, last));
+        // Fourteen rows do not fit the board, so Back stays reachable via
+        // scroll like the wheel tab.
+        let mut ui = SettingsUi {
+            category: SettingsCategory::Controller,
+            row: last,
+            ..Default::default()
+        };
+        ui.ensure_row_visible(surface);
+        let (bx, by, _, _) = settings_box(surface);
+        let y =
+            row_top(ui.category, by) + (ui.row as f32 + 0.5) * row_height(ui.category) - ui.scroll;
+        assert_eq!(
+            hit_row(surface, ui.category, ui.scroll, bx + 100.0, y),
+            Some(ui.row)
+        );
+        // Only the sensitivity row carries a slider.
+        assert!(slider_spec(SettingsCategory::Controller, 0).is_some());
+        for row in 1..=PAD_ACTIONS.len() {
+            assert!(slider_spec(SettingsCategory::Controller, row).is_none());
+        }
+    }
+
+    #[test]
+    fn pad_bindings_round_trip_and_recover_from_an_empty_list() {
+        let mut s = GameSettings::default();
+        assert_eq!(
+            s.pad_bindings,
+            voxel_input::bindings::default_pad_bindings()
+        );
+        voxel_input::bindings::rebind_pad_button(
+            &mut s.pad_bindings,
+            PadButton::South,
+            PadButton::East,
+        );
+        let restored: GameSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(restored.pad_bindings, s.pad_bindings);
+        // An empty list (old settings file) must not leave the pad dead.
+        let mut cleared = GameSettings::default();
+        cleared.pad_bindings.clear();
+        cleared.clamp();
+        assert_eq!(
+            cleared.pad_bindings,
+            voxel_input::bindings::default_pad_bindings()
+        );
+    }
+
+    #[test]
     fn wheel_action_rows_remain_reachable_when_scrolled() {
         let surface = (1280, 720);
         let mut ui = SettingsUi {
@@ -1246,6 +1366,6 @@ mod tests {
             Some(ui.row)
         );
         assert!(is_back(ui.category, ui.row));
-        assert_eq!(row_count(ui.category), 26 + WHEEL_ACTIONS.len() + 1);
+        assert_eq!(row_count(ui.category), 26 + PAD_ACTIONS.len() + 1);
     }
 }

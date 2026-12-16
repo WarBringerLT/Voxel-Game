@@ -34,6 +34,19 @@ manual gearbox has been implemented**. Configured wheel buttons/POVs join
 gamepad actions (face, shoulder, Start/Select and D-pad); unbound controls
 remain inert.
 
+Gamepad button remap: the Controller tab captures a physical pad button for
+each of the 12 logical actions (`voxel_input::bindings::PadButtonBinding`,
+identity by default). The sim thread remaps the pad snapshot with
+`bindings::remap_pad_buttons` right after `controllers.primary()` and before
+the wheel merge — wheel bindings are already logical and are not remapped.
+Capture reads raw physical buttons published by the sim thread
+(`Shared::pad_raw` → `AppHandle::pad_buttons()`), because `InputState` only
+sees the remapped set; conflicts swap buttons so no action is left unbound.
+Analog triggers and sticks stay fixed. **Known limitation:** pad actions fire
+virtual keys hardcoded to the default keyboard bindings, so rebinding the
+keyboard key for an action breaks that action on the pad too; a unified
+keyboard-OR-pad-OR-wheel binding system is out of scope for this phase.
+
 Force feedback: while driving, `game/src/session.rs` publishes one
 `voxel_input::ffb::FfbCommand` per tick into a shared slot (`Shared::ffb`)
 carrying the engine/rpm, plowing and collision signals plus the user's

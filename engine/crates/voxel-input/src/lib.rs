@@ -1,6 +1,7 @@
 //! Input shaping and Windows gamepad / DirectInput wheel polling.
 //!
-//! Force feedback is not implemented: no forces are transmitted to hardware.
+//! Force feedback is implemented for DirectInput wheels (`ffb` +
+//! `directinput_backend`); gamepad rumble is not.
 
 pub mod bindings;
 pub mod calibration;
