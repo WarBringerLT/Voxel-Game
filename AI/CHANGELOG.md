@@ -783,3 +783,12 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `HeightMap` per-brick-column ops (`raise_brick_column`, `brick_column_tops`, `set_brick_column`): one lookup per 64 cube columns in `insert_column_bricks` / `remove_column_bricks`.
 - `remove_column_bricks` no longer marks dirty (the frontier reports drops to the streamer) and hands bricks back; the frontier frees them on a persistent `vx-frontier-free` thread (`free_later`).
 - `drive_harness` prints "land loaded ahead" (min/mean metres of loaded chunks in front of the driver); `chunk_costs` also times worker generate/prepare (~220 / 28 ms per chunk).
+
+## 2026-12-16 - Raw Input/HID fallback for Bluetooth PS pads
+
+- New `engine/crates/voxel-input/src/rawinput_backend.rs`: a `vx-rawinput` worker thread with a message-only sink window reads Sony HID reports straight from the Windows Raw Input API. Fixes DualShock 4 / DualSense pads over Bluetooth that `gilrs` (WGI/XInput) reports as unrecognized.
+- Consulted only when `gilrs` sees no connected pad (`InputManager::primary` fallback), so it never competes with a recognized pad. Parser accepts only Sony report `0x01` layouts (DualSense USB 64 B, DualSense-BT/DS4 10 B, told apart by length), so other devices yield `None`.
+- Axis signs match `gilrs`' WGI scaling (verified against `gilrs-core` source + gimx "0 = up"), triggers `raw / 255`.
+- Diagnostics: logs HID device arrivals/removals with VID/PID and rate-limited unknown-report messages. `PeekMessageW` polling loop so `Drop`'s `join()` never hangs while idle.
+- Unrelated: `voxel-upload` silences a rustc 1.100 `fetch_update` deprecation (`try_update` is above MSRV 1.87, old name kept with `#[allow(deprecated)]`).
+- Branch: `feat/rawinput-bt-fallback` (PR #127). Owner verifies BT pad on real hardware.

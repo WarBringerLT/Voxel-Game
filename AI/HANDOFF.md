@@ -45,6 +45,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| OpenCode session `qwen4` | Raw Input BT pad fallback | **PR #127** (branch `feat/rawinput-bt-fallback` off `origin/main` `6e14ba3`): `engine/crates/voxel-input/src/rawinput_backend.rs` — Windows Raw Input worker reads Sony HID reports (DualSense USB 64B / BT+DS4 10B) when gilrs sees no pad; diagnostics + PeekMessageW loop. Suite green; owner verifies BT pad on real hardware |
 | OpenCode session `qwen4` | In-game changelog + version display | Branch `feat/ingame-changelog` (off `origin/main` `8f4e882`): `game/src/{version,changelog,changelog_ui}.rs` + menu/theme/main/settings integration; data `assets/changelog/ingame_changelog.md`; contract `docs/ux/INGAME_CHANGELOG.md`. Ack = `version.txt` in config dir. Two subagents compiling data + code; final gate pending |
 | OpenCode session `qwen4` | First-person body camera offset | **PR #108** (branch `fix/playback-camera-offset` off `origin/main` `488ccea`): drawn first-person body pulled back along its facing (`FP_BODY_BACK` = 4 voxels, `game/src/overlay.rs` `body_world_matrix`) so a downward look frames the chest; NPC not offset. Suite green; owner in-game check pending |
 | OpenCode session `qwen4` | F3 gated collection | **Merged** via PR #101 (`53570f`): timing collection (prof markers, GPU stamps, sampler, spike log) gated on F3 visibility; full suite green; owner in-game check pending |
