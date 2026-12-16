@@ -752,3 +752,8 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `BrickStreamer` (`voxel-upload/src/stream.rs`) keeps its column table in 64×64 pages: no 6.8 M-cell re-lay every ~80 m. Brick counts are exact now (were ~70% undercounted). Records built by a small persistent pool; `GpuBrickRecord::from_brick` ~4× faster.
 - Frontier (`game/src/frontier.rs`): workers pre-sort chunks by column/field tile and prescan fields; the sim inserts and drops chunks column by column under 1.5 ms / 0.5 ms slices (up to 2× when behind). New `BrickMap::insert_column_bricks` / `remove_column_bricks`.
 - Headless harness `frontier::tests::drive_harness` (ignored; `DRIVE_KM=0.6`): frontier work per tick max 804 → 12 ms, mean 67 → 2.4 ms (dev build). Not yet timed on a real GPU.
+
+## 2026-12-16 — FPS cap pacing
+
+- Render-thread FPS cap (`engine/src/app/render_thread.rs`) now waits with `FramePacer`: sleeps to an adaptive slack before the deadline, then yield-spins. A coarse OS sleep (15.6 ms Windows tick) can no longer turn a 60 cap into ~30 FPS.
+- F3: new `Gauge::FpsCap`; the bottleneck line names the cap ("FPS cap - Max FPS is N") when the cap sleep dominates the frame.

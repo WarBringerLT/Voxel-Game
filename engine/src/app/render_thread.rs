@@ -12,7 +12,7 @@ use super::thread_guard::ThreadGuard;
 use super::{AppError, ExitReason};
 use crate::gpu::{GpuContext, choose_present_mode, choose_surface_format};
 use crate::threads::Workers;
-use voxel_prof::{Probe, record};
+use voxel_prof::{Gauge, Probe, record};
 
 pub(crate) const THREAD_NAME: &str = "vx-render";
 
@@ -75,6 +75,7 @@ impl<S: Send + Sync + 'static, R: Renderer<S>> RenderThread<S, R> {
         let mut frame_index: u64 = 0;
         let mut last_frame = Instant::now();
         let mut last_vsync = shared.want_vsync.load(Ordering::Acquire);
+        let mut pacer = FramePacer::default();
 
         while !shared.stop.load(Ordering::Acquire) {
             // Size or VSync changed → reconfigure before the next acquire.
@@ -222,12 +223,13 @@ impl<S: Send + Sync + 'static, R: Renderer<S>> RenderThread<S, R> {
             }
 
             let max_fps = shared.max_fps.load(Ordering::Acquire);
+            voxel_prof::gauge(Gauge::FpsCap, u64::from(max_fps));
             if max_fps > 0 {
                 let budget = Duration::from_secs_f64(1.0 / f64::from(max_fps));
-                let spent = last_frame.elapsed();
-                if spent < budget {
+                let deadline = last_frame + budget;
+                if Instant::now() < deadline {
                     let _t = voxel_prof::scope(Probe::FrameCap);
-                    thread::sleep(budget - spent);
+                    pacer.wait_until(deadline);
                 }
             }
 
@@ -306,4 +308,86 @@ fn reconfigure(
         "Surface configured: {width}×{height} {format:?} present={present_mode:?} vsync={vsync}"
     );
     Ok(config)
+}
+
+/// FPS cap wait that lands on its deadline even where the OS sleep is
+/// coarse (a 15.6 ms Windows timer tick turned a 60 FPS cap into ~30 FPS):
+/// sleep until `slack` before the deadline, then yield-spin the rest.
+/// `slack` follows the worst recent sleep overshoot, so a precise timer
+/// costs ~1 ms of spinning and a coarse one spins instead of oversleeping.
+struct FramePacer {
+    slack: Duration,
+}
+
+impl Default for FramePacer {
+    fn default() -> Self {
+        Self {
+            slack: Self::MIN_SLACK,
+        }
+    }
+}
+
+impl FramePacer {
+    const MIN_SLACK: Duration = Duration::from_micros(1000);
+    const MAX_SLACK: Duration = Duration::from_millis(20);
+
+    fn wait_until(&mut self, deadline: Instant) {
+        loop {
+            let now = Instant::now();
+            let Some(left) = deadline.checked_duration_since(now) else {
+                break;
+            };
+            if left.is_zero() {
+                break;
+            }
+            if left > self.slack {
+                let ask = left - self.slack;
+                thread::sleep(ask);
+                self.observe(now.elapsed().saturating_sub(ask));
+            } else {
+                thread::yield_now();
+            }
+        }
+    }
+
+    /// Track the sleep overshoot: jump up at once, ease back down slowly
+    /// (so a timer that becomes precise again stops the spinning).
+    fn observe(&mut self, overshoot: Duration) {
+        let want = (overshoot + overshoot / 4 + Duration::from_micros(250))
+            .clamp(Self::MIN_SLACK, Self::MAX_SLACK);
+        self.slack = if want > self.slack {
+            want
+        } else {
+            (self.slack.mul_f32(0.98) + want.mul_f32(0.02)).max(Self::MIN_SLACK)
+        };
+    }
+}
+
+#[cfg(test)]
+mod pacer_tests {
+    use super::FramePacer;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pacer_hits_its_deadline() {
+        let mut pacer = FramePacer::default();
+        for _ in 0..5 {
+            let deadline = Instant::now() + Duration::from_millis(8);
+            pacer.wait_until(deadline);
+            let late = Instant::now().saturating_duration_since(deadline);
+            assert!(Instant::now() >= deadline);
+            assert!(late < Duration::from_millis(5), "late by {late:?}");
+        }
+    }
+
+    #[test]
+    fn slack_follows_a_coarse_timer_and_recovers() {
+        let mut pacer = FramePacer::default();
+        pacer.observe(Duration::from_micros(15_600));
+        assert!(pacer.slack >= Duration::from_micros(15_600));
+        for _ in 0..1000 {
+            pacer.observe(Duration::from_micros(100));
+        }
+        assert!(pacer.slack < Duration::from_millis(2));
+    }
 }

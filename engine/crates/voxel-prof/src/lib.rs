@@ -126,9 +126,11 @@ pub enum Gauge {
     ActiveImplements,
     Vehicles,
     Particles,
+    /// Max FPS setting the render thread is pacing to (0 = unlimited).
+    FpsCap,
 }
 
-const GAUGES: usize = 6;
+const GAUGES: usize = 7;
 
 struct Cell {
     sum: AtomicU64,
