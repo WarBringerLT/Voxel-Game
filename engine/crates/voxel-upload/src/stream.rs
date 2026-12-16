@@ -3,7 +3,7 @@
 //!
 //! The window is every brick in the brick columns whose centre lies within a
 //! radius of the focus, with the radius chosen so the window holds at most
-//! `max_bricks`. A dense per-column table (brick Y range and count) makes the
+//! `max_bricks`. A per-column table (brick Y range and count) makes the
 //! choice cheap: picking the radius and diffing two windows touch brick
 //! columns, not every brick of the map, so a restream costs a few
 //! milliseconds on the simulation thread. Removals and adds are both drained
@@ -11,11 +11,22 @@
 //! resident set never overshoots the cap) and adds go nearest-first, so the
 //! render thread never receives a whole restream in one frame: driving fast
 //! used to send ~100 k removals in one batch every window step. Brick records
-//! for a batch are built on several threads.
+//! for a batch are built on a small persistent thread pool.
+//!
+//! The column table is paged: 64 × 64-column pages keyed by page
+//! coordinates, each with running brick counts per page row. Pages exist
+//! only where bricks were noted and are freed once every column in them is
+//! forgotten, so the table follows an open world without ever being re-laid
+//! (re-laying a dense 2601² grid every ~80 m of driving cost a 100+ ms
+//! hitch). Queries are limited to a logical grid rectangle: the bricks the
+//! streamer was built with, or a square round the focus when following.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use voxel_bricks::{BRICK_SIZE, BrickMap, BrickPos};
+use voxel_bricks::{BRICK_SIZE, Brick, BrickMap, BrickPos};
 
 use crate::batch::{BrickGpuUpdate, BrickUploadBatch, GpuBrickRecord};
 
@@ -33,6 +44,14 @@ const PARALLEL_MIN_BRICKS: usize = 512;
 /// Ring width (cubes) used when choosing the window radius.
 const RING: i64 = BRICK_SIZE as i64;
 
+/// Column table page side (brick columns) as a shift: 64 columns = 512
+/// cubes, one open-world chunk.
+const PAGE_SHIFT: i32 = 6;
+const PAGE: i32 = 1 << PAGE_SHIFT;
+const PAGE_COLS: usize = (PAGE * PAGE) as usize;
+/// Running-count entries per page row.
+const ROW_SUMS: usize = PAGE as usize + 1;
+
 #[derive(Debug, Clone, Copy)]
 struct Column {
     lo: i16,
@@ -46,23 +65,152 @@ impl Column {
         hi: i16::MIN,
         count: 0,
     };
+
+    fn is_empty(&self) -> bool {
+        self.lo > self.hi
+    }
+}
+
+/// 64 × 64 brick columns with running counts per row.
+#[derive(Debug, Clone)]
+struct Page {
+    cols: Box<[Column]>,
+    /// `ROW_SUMS` running counts per page row (first is 0).
+    sums: Box<[u32]>,
+    /// Page rows whose running counts are out of date.
+    stale: u64,
+    /// Columns holding bricks (the page is freed at 0).
+    used: u32,
+}
+
+impl Page {
+    fn new() -> Self {
+        Self {
+            cols: vec![Column::EMPTY; PAGE_COLS].into_boxed_slice(),
+            sums: vec![0; ROW_SUMS * PAGE as usize].into_boxed_slice(),
+            stale: 0,
+            used: 0,
+        }
+    }
+
+    fn sum_row(&mut self, ly: usize) {
+        let from = ly * PAGE as usize;
+        let base = ly * ROW_SUMS;
+        let mut total = 0u32;
+        self.sums[base] = 0;
+        for lx in 0..PAGE as usize {
+            total = total.saturating_add(self.cols[from + lx].count);
+            self.sums[base + lx + 1] = total;
+        }
+    }
+}
+
+/// Cheap hasher for page keys (a multiply per word).
+#[derive(Default)]
+struct PageHasher(u64);
+
+impl Hasher for PageHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+
+    fn write_i32(&mut self, i: i32) {
+        self.write_u32(i as u32);
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type PageMap = HashMap<(i32, i32), Page, BuildHasherDefault<PageHasher>>;
+
+fn page_of(bx: i32, bz: i32) -> ((i32, i32), usize) {
+    let key = (bx >> PAGE_SHIFT, bz >> PAGE_SHIFT);
+    let i = ((bz & (PAGE - 1)) * PAGE + (bx & (PAGE - 1))) as usize;
+    (key, i)
+}
+
+/// Page lookups for one page row, cached while a query walks the rows of a
+/// band (one hash lookup per page per band instead of per column).
+struct Band<'a> {
+    pz: i32,
+    px0: i32,
+    slots: Vec<Option<Option<&'a Page>>>,
+}
+
+impl<'a> Band<'a> {
+    fn new(s: &BrickStreamer) -> Self {
+        let px0 = s.bx0 >> PAGE_SHIFT;
+        let px1 = (s.bx0 + s.w - 1) >> PAGE_SHIFT;
+        Self {
+            pz: i32::MIN,
+            px0,
+            slots: vec![None; (px1 - px0 + 1).max(0) as usize],
+        }
+    }
+
+    fn get(&mut self, pages: &'a PageMap, px: i32, pz: i32) -> Option<&'a Page> {
+        if pz != self.pz {
+            self.pz = pz;
+            self.slots.iter_mut().for_each(|s| *s = None);
+        }
+        let Some(slot) = usize::try_from(px - self.px0)
+            .ok()
+            .and_then(|i| self.slots.get_mut(i))
+        else {
+            return pages.get(&(px, pz));
+        };
+        *slot.get_or_insert_with(|| pages.get(&(px, pz)))
+    }
+
+    /// Calls `f(bx)` for the columns of row `bz` in `lo..=hi` holding
+    /// bricks (a page lookup per page, not per column).
+    fn for_each_filled(
+        &mut self,
+        pages: &'a PageMap,
+        bz: i32,
+        lo: i32,
+        hi: i32,
+        mut f: impl FnMut(i32),
+    ) {
+        let pz = bz >> PAGE_SHIFT;
+        let row = ((bz & (PAGE - 1)) * PAGE) as usize;
+        for px in (lo >> PAGE_SHIFT)..=(hi >> PAGE_SHIFT) {
+            let Some(page) = self.get(pages, px, pz) else {
+                continue;
+            };
+            let x0 = px << PAGE_SHIFT;
+            let mut bx = lo.max(x0);
+            let end = hi.min(x0 + PAGE - 1);
+            while bx <= end {
+                if !page.cols[row + (bx - x0) as usize].is_empty() {
+                    f(bx);
+                }
+                bx += 1;
+            }
+        }
+    }
 }
 
 /// Window of resident bricks around a moving focus. See the module docs.
 #[derive(Debug, Clone)]
 pub struct BrickStreamer {
-    /// Brick-column grid origin and size.
+    /// Logical grid rectangle (brick columns) queries are clamped to.
     bx0: i32,
     bz0: i32,
     w: i32,
     d: i32,
-    columns: Vec<Column>,
-    /// Running brick counts along each row (`w + 1` per row), so the bricks
-    /// inside a radius are a few subtractions per row instead of a walk over
-    /// every column of the map.
-    row_sums: Vec<u32>,
-    /// Rows whose running counts are out of date (new bricks from edits).
-    stale_rows: Vec<i32>,
+    /// Every brick column with bricks, paged.
+    pages: PageMap,
+    /// Pages with stale running counts.
+    stale_pages: Vec<(i32, i32)>,
     max_bricks: usize,
     /// Focus (cubes, XZ) the current window was chosen for.
     focus: [f32; 2],
@@ -72,11 +220,8 @@ pub struct BrickStreamer {
     /// Columns that left the window and are not yet listed as removals.
     leaving: VecDeque<(i32, i32)>,
     pending_remove: Vec<BrickPos>,
-    /// Every brick column with bricks, sparse (open world: the dense grid
-    /// covers only a window round the focus and is re-laid from this).
-    all: HashMap<(i32, i32), Column>,
-    /// Dense grid half size in brick columns when it follows the focus
-    /// (`None`: the grid covers the bricks it was built with, as before).
+    /// Grid half size in brick columns when it follows the focus (`None`:
+    /// the grid covers the bricks it was built with, as before).
     follow: Option<i32>,
     /// Bricks dropped from the map (open-world chunks) that must leave the
     /// GPU even inside the window.
@@ -97,6 +242,7 @@ impl BrickStreamer {
             (x0, z0, x1, z1) = (0, 0, 0, 0);
         }
         let (w, d) = (x1 - x0 + 1, z1 - z0 + 1);
+        // Dense counts first (one index per brick), then paged.
         let mut columns = vec![Column::EMPTY; (w as usize) * (d as usize)];
         for (pos, _) in map.iter_bricks() {
             let c = &mut columns[((pos.z - z0) * w + (pos.x - x0)) as usize];
@@ -104,26 +250,34 @@ impl BrickStreamer {
             c.hi = c.hi.max(clamp_y(pos.y));
             c.count += 1;
         }
-        let mut all = HashMap::with_capacity((w as usize) * (d as usize) / 2);
+        let mut pages = PageMap::default();
         for lz in 0..d {
             for lx in 0..w {
                 let c = columns[(lz * w + lx) as usize];
-                if c.count > 0 {
-                    all.insert((x0 + lx, z0 + lz), c);
+                if c.count == 0 {
+                    continue;
                 }
+                let (key, i) = page_of(x0 + lx, z0 + lz);
+                let page = pages.entry(key).or_insert_with(Page::new);
+                page.cols[i] = c;
+                page.used += 1;
+            }
+        }
+        drop(columns);
+        for page in pages.values_mut() {
+            for ly in 0..PAGE as usize {
+                page.sum_row(ly);
             }
         }
         let mut streamer = Self {
-            all,
+            pages,
+            stale_pages: Vec::new(),
             follow: None,
             pending_drop: Vec::new(),
             bx0: x0,
             bz0: z0,
             w,
             d,
-            columns,
-            row_sums: vec![0; (w as usize + 1) * d as usize],
-            stale_rows: Vec::new(),
             max_bricks,
             focus: [focus[0], focus[2]],
             rings: 0,
@@ -131,25 +285,22 @@ impl BrickStreamer {
             leaving: VecDeque::new(),
             pending_remove: Vec::new(),
         };
-        for lz in 0..d {
-            streamer.sum_row(lz);
-        }
         streamer.rings = streamer.choose_rings(streamer.focus);
         streamer
     }
 
-    /// Open world: keep the dense column grid as a square of `half`
-    /// brick columns round the focus, re-laid from the sparse column table
-    /// as the focus moves (so the grid stays small however far the player
-    /// drives). Re-lays now.
+    /// Open world: the grid becomes a square of `half` brick columns round
+    /// the focus, re-centred as the focus moves (an O(1) step: the paged
+    /// table holds every column wherever the player drives).
     pub fn follow_focus(&mut self, half: i32) {
         self.follow = Some(half.max(64));
-        self.relayout(self.focus);
+        self.recentre(self.focus);
     }
 
-    /// Bricks just inserted into the map outside the edit path (open-world
-    /// chunks): noted, and their columns queued if inside the window. The
-    /// caller drops their dirty marks so they are not also sent as edits.
+    /// Bricks just inserted into the map outside the edit path: noted, and
+    /// their columns queued if inside the window. The caller drops their
+    /// dirty marks so they are not also sent as edits. Prefer
+    /// [`add_columns`](Self::add_columns) for whole columns.
     pub fn add_bricks(&mut self, positions: &[BrickPos]) {
         let mut columns: Vec<(i32, i32)> = Vec::new();
         for &pos in positions {
@@ -160,10 +311,39 @@ impl BrickStreamer {
         }
         columns.sort_unstable();
         columns.dedup();
-        for lz in std::mem::take(&mut self.stale_rows) {
-            self.sum_row(lz);
-        }
+        self.flush_sums();
         self.pending_add.extend(columns);
+    }
+
+    /// Whole brick columns just inserted into the map outside the edit path
+    /// (open-world chunks), as `(bx, bz, lo, hi, count)`: each column's
+    /// brick Y range grows to cover `lo..=hi` and its count grows by
+    /// `count` (bricks new to the column), and the columns inside the window
+    /// are queued for upload. One table update per column, not per brick.
+    pub fn add_columns(&mut self, columns: impl IntoIterator<Item = (i32, i32, i32, i32, u32)>) {
+        let mut queued: Vec<(i32, i32)> = Vec::new();
+        for (bx, bz, lo, hi, count) in columns {
+            if lo > hi {
+                continue;
+            }
+            let (key, i) = page_of(bx, bz);
+            let page = self.pages.entry(key).or_insert_with(Page::new);
+            let col = &mut page.cols[i];
+            if col.is_empty() {
+                page.used += 1;
+            }
+            col.lo = col.lo.min(clamp_y(lo));
+            col.hi = col.hi.max(clamp_y(hi));
+            col.count = col.count.saturating_add(count);
+            Self::mark_stale(&mut self.stale_pages, page, key, bz);
+            if ring(column_d2(bx, bz, self.focus)) < self.rings {
+                queued.push((bx, bz));
+            }
+        }
+        queued.sort_unstable();
+        queued.dedup();
+        self.flush_sums();
+        self.pending_add.extend(queued);
     }
 
     /// Bricks just removed from the map outside the edit path: they leave
@@ -174,46 +354,45 @@ impl BrickStreamer {
 
     /// Forgets brick column `(bx, bz)` (its bricks were dropped from the map).
     pub fn forget_column(&mut self, bx: i32, bz: i32) {
-        self.all.remove(&(bx, bz));
-        if let Some(i) = self.index(bx, bz) {
-            self.columns[i] = Column::EMPTY;
-            let lz = bz - self.bz0;
-            if self.stale_rows.last() != Some(&lz) {
-                self.stale_rows.push(lz);
-            }
+        let (key, i) = page_of(bx, bz);
+        let Some(page) = self.pages.get_mut(&key) else {
+            return;
+        };
+        if page.cols[i].is_empty() {
+            return;
+        }
+        page.cols[i] = Column::EMPTY;
+        page.used -= 1;
+        if page.used == 0 {
+            self.pages.remove(&key);
+        } else {
+            Self::mark_stale(&mut self.stale_pages, page, key, bz);
         }
     }
 
-    /// Re-lays the dense grid round `focus` (cubes) when following.
-    fn relayout(&mut self, focus: [f32; 2]) {
+    /// Brick Y range noted for column `(bx, bz)` (generated bricks and every
+    /// edit seen by [`filter`](Self::filter)), wherever it lies.
+    pub fn column_span(&self, bx: i32, bz: i32) -> Option<(i32, i32)> {
+        let c = self.stored(bx, bz);
+        (!c.is_empty()).then(|| (i32::from(c.lo), i32::from(c.hi)))
+    }
+
+    /// Pages in the column table (memory: ~50 KB each).
+    pub fn table_pages(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Follow mode: centres the grid rectangle on `focus` (cubes).
+    fn recentre(&mut self, focus: [f32; 2]) {
         let Some(half) = self.follow else {
             return;
         };
         let cx = (focus[0] / BRICK_SIZE as f32).floor() as i32;
         let cz = (focus[1] / BRICK_SIZE as f32).floor() as i32;
-        let (nx0, nz0) = (cx - half, cz - half);
-        let n = 2 * half + 1;
-        let mut columns = vec![Column::EMPTY; (n as usize) * (n as usize)];
-        for lz in 0..n {
-            for lx in 0..n {
-                let (bx, bz) = (nx0 + lx, nz0 + lz);
-                let c = match self.index(bx, bz) {
-                    Some(i) => self.columns[i],
-                    None => self.all.get(&(bx, bz)).copied().unwrap_or(Column::EMPTY),
-                };
-                columns[(lz * n + lx) as usize] = c;
-            }
-        }
-        self.bx0 = nx0;
-        self.bz0 = nz0;
-        self.w = n;
-        self.d = n;
-        self.columns = columns;
-        self.row_sums = vec![0; (n as usize + 1) * n as usize];
-        self.stale_rows.clear();
-        for lz in 0..n {
-            self.sum_row(lz);
-        }
+        self.bx0 = cx - half;
+        self.bz0 = cz - half;
+        self.w = 2 * half + 1;
+        self.d = 2 * half + 1;
     }
 
     /// Every brick in the window, nearest columns first (initial upload).
@@ -274,42 +453,41 @@ impl BrickStreamer {
             let drift = (focus[0] - cx).abs().max((focus[1] - cz).abs()) / BRICK_SIZE as f32;
             if drift > half as f32 * 0.3 {
                 // Columns that were in the old window keep their place in the
-                // queues (absolute coordinates); only the index moves.
-                self.relayout(focus);
+                // queues (absolute coordinates); only the rectangle moves.
+                self.recentre(focus);
             }
         }
-        for lz in std::mem::take(&mut self.stale_rows) {
-            self.sum_row(lz);
-        }
+        self.flush_sums();
         let rings = self.choose_rings(focus);
         // Each disk covers one run of columns per row, so only the two ends
         // that differ need visiting, not the area of both disks.
         let mut adds: Vec<(i64, i32, i32)> = Vec::new();
-        for bz in self.bz0..self.bz0 + self.d {
+        let mut leaving: Vec<(i32, i32)> = Vec::new();
+        let mut band = Band::new(self);
+        let (a, b) = (
+            self.rows_near(old_focus, old_rings),
+            self.rows_near(focus, rings),
+        );
+        for bz in a.start.min(b.start)..a.end.max(b.end) {
             let was = self.row_span(bz, old_focus, old_rings);
             let now = self.row_span(bz, focus, rings);
-            for_each_outside(was, now, |bx| {
-                if self.has_bricks(bx, bz) {
-                    self.leaving.push_back((bx, bz));
-                }
-            });
-            for_each_outside(now, was, |bx| {
-                if self.has_bricks(bx, bz) {
+            for (lo, hi) in outside(was, now).into_iter().flatten() {
+                band.for_each_filled(&self.pages, bz, lo, hi, |bx| leaving.push((bx, bz)));
+            }
+            for (lo, hi) in outside(now, was).into_iter().flatten() {
+                band.for_each_filled(&self.pages, bz, lo, hi, |bx| {
                     adds.push((column_d2(bx, bz, focus), bx, bz));
-                }
-            });
+                });
+            }
         }
         adds.sort_unstable();
+        self.leaving.extend(leaving);
         self.focus = focus;
         self.rings = rings;
         // Columns queued earlier and now outside are skipped when drained.
         self.pending_add
             .extend(adds.into_iter().map(|(_, bx, bz)| (bx, bz)));
         true
-    }
-
-    fn has_bricks(&self, bx: i32, bz: i32) -> bool {
-        self.column(bx, bz).is_some_and(|c| c.lo <= c.hi)
     }
 
     /// Lists queued leaving columns as removals until `want` are ready.
@@ -321,9 +499,7 @@ impl BrickStreamer {
             let Some((bx, bz)) = self.leaving.pop_front() else {
                 break;
             };
-            let Some(c) = self.column(bx, bz) else {
-                continue;
-            };
+            let c = self.stored(bx, bz);
             for by in i32::from(c.lo)..=i32::from(c.hi) {
                 self.pending_remove.push(BrickPos::new(bx, by, bz));
             }
@@ -342,23 +518,26 @@ impl BrickStreamer {
             return None;
         }
         let budget_bricks = budget_bricks.max(1);
+        // Dropped bricks first. Open-world drops now trickle in every tick,
+        // so once they all fit the batch goes on to the window's removals
+        // and adds (a drop-only batch every tick starved the adds).
+        let n = self
+            .pending_drop
+            .len()
+            .min(budget_bricks * REMOVE_BUDGET_FACTOR * 4);
+        let start = self.pending_drop.len() - n;
+        let dropped: Vec<BrickGpuUpdate> = self
+            .pending_drop
+            .drain(start..)
+            .map(|pos| BrickGpuUpdate {
+                pos,
+                removed: true,
+                record: None,
+            })
+            .collect();
         if !self.pending_drop.is_empty() {
-            let n = self
-                .pending_drop
-                .len()
-                .min(budget_bricks * REMOVE_BUDGET_FACTOR * 4);
-            let start = self.pending_drop.len() - n;
-            let updates = self
-                .pending_drop
-                .drain(start..)
-                .map(|pos| BrickGpuUpdate {
-                    pos,
-                    removed: true,
-                    record: None,
-                })
-                .collect();
             return Some(BrickUploadBatch {
-                updates,
+                updates: dropped,
                 upload_bytes: 0,
             });
         }
@@ -370,21 +549,21 @@ impl BrickStreamer {
         let start = self.pending_remove.len() - n_remove;
         let focus = self.focus;
         let rings = self.rings;
-        let mut updates: Vec<BrickGpuUpdate> = self
-            .pending_remove
-            .drain(start..)
-            // Back inside the window (the focus came back): keep it.
-            .filter(|pos| ring(column_d2(pos.x, pos.z, focus)) >= rings)
-            .map(|pos| BrickGpuUpdate {
-                pos,
-                removed: true,
-                record: None,
-            })
-            .collect();
+        let mut updates = dropped;
+        updates.extend(
+            self.pending_remove
+                .drain(start..)
+                // Back inside the window (the focus came back): keep it.
+                .filter(|pos| ring(column_d2(pos.x, pos.z, focus)) >= rings)
+                .map(|pos| BrickGpuUpdate {
+                    pos,
+                    removed: true,
+                    record: None,
+                }),
+        );
         let mut adds: Vec<BrickPos> = Vec::new();
         // Adds wait for the removals so the resident set stays under the cap.
         if self.pending_remove.is_empty() && self.leaving.is_empty() {
-            let mut column = Vec::new();
             while adds.len() < budget_bricks {
                 let Some((bx, bz)) = self.pending_add.pop_front() else {
                     break;
@@ -392,9 +571,7 @@ impl BrickStreamer {
                 if ring(column_d2(bx, bz, focus)) >= rings {
                     continue;
                 }
-                column.clear();
-                self.column_bricks(map, bx, bz, &mut column);
-                adds.extend_from_slice(&column);
+                self.column_bricks(map, bx, bz, &mut adds);
             }
         }
         let records = build_records(map, &adds);
@@ -439,36 +616,39 @@ impl BrickStreamer {
 
     fn note_brick(&mut self, pos: BrickPos) {
         let y = clamp_y(pos.y);
-        let sparse = self.all.entry((pos.x, pos.z)).or_insert(Column::EMPTY);
-        if y < sparse.lo || y > sparse.hi {
-            sparse.lo = sparse.lo.min(y);
-            sparse.hi = sparse.hi.max(y);
-            sparse.count += 1;
-        }
-        let Some(i) = self.index(pos.x, pos.z) else {
-            return;
-        };
-        let c = &mut self.columns[i];
+        let (key, i) = page_of(pos.x, pos.z);
+        let page = self.pages.entry(key).or_insert_with(Page::new);
+        let c = &mut page.cols[i];
         if y < c.lo || y > c.hi {
+            if c.is_empty() {
+                page.used += 1;
+            }
             c.lo = c.lo.min(y);
             c.hi = c.hi.max(y);
             c.count += 1;
-            let lz = pos.z - self.bz0;
-            if self.stale_rows.last() != Some(&lz) {
-                self.stale_rows.push(lz);
-            }
+            Self::mark_stale(&mut self.stale_pages, page, key, pos.z);
         }
     }
 
-    fn sum_row(&mut self, lz: i32) {
-        let w = self.w as usize;
-        let from = lz as usize * w;
-        let base = lz as usize * (w + 1);
-        let mut total = 0u32;
-        self.row_sums[base] = 0;
-        for lx in 0..w {
-            total = total.saturating_add(self.columns[from + lx].count);
-            self.row_sums[base + lx + 1] = total;
+    fn mark_stale(stale_pages: &mut Vec<(i32, i32)>, page: &mut Page, key: (i32, i32), bz: i32) {
+        if page.stale == 0 {
+            stale_pages.push(key);
+        }
+        page.stale |= 1u64 << (bz & (PAGE - 1));
+    }
+
+    /// Recomputes the running counts of stale page rows.
+    fn flush_sums(&mut self) {
+        for key in std::mem::take(&mut self.stale_pages) {
+            let Some(page) = self.pages.get_mut(&key) else {
+                continue;
+            };
+            let mut stale = std::mem::take(&mut page.stale);
+            while stale != 0 {
+                let ly = stale.trailing_zeros() as usize;
+                stale &= stale - 1;
+                page.sum_row(ly);
+            }
         }
     }
 
@@ -507,34 +687,53 @@ impl BrickStreamer {
 
     /// Bricks in columns within `rings` of `focus`.
     fn bricks_within(&self, focus: [f32; 2], rings: i64) -> u64 {
-        let w = self.w as usize;
-        (0..self.d)
-            .filter_map(|lz| {
-                let (lo, hi) = self.row_span(self.bz0 + lz, focus, rings)?;
-                let base = lz as usize * (w + 1);
-                let lo = (lo - self.bx0) as usize;
-                let hi = (hi - self.bx0) as usize;
-                Some(u64::from(
-                    self.row_sums[base + hi + 1] - self.row_sums[base + lo],
-                ))
-            })
-            .sum()
+        let mut band = Band::new(self);
+        let mut total = 0u64;
+        for bz in self.rows_near(focus, rings) {
+            let Some((lo, hi)) = self.row_span(bz, focus, rings) else {
+                continue;
+            };
+            let pz = bz >> PAGE_SHIFT;
+            let base = (bz & (PAGE - 1)) as usize * ROW_SUMS;
+            for px in (lo >> PAGE_SHIFT)..=(hi >> PAGE_SHIFT) {
+                let Some(page) = band.get(&self.pages, px, pz) else {
+                    continue;
+                };
+                let x0 = px << PAGE_SHIFT;
+                let a = (lo.max(x0) - x0) as usize;
+                let b = (hi.min(x0 + PAGE - 1) - x0) as usize;
+                total += u64::from(page.sums[base + b + 1] - page.sums[base + a]);
+            }
+        }
+        total
     }
 
-    fn index(&self, bx: i32, bz: i32) -> Option<usize> {
-        let (lx, lz) = (bx - self.bx0, bz - self.bz0);
-        ((0..self.w).contains(&lx) && (0..self.d).contains(&lz))
-            .then(|| (lz * self.w + lx) as usize)
+    /// Grid rows that can hold columns within `rings` of `focus` (the rest
+    /// have no span).
+    fn rows_near(&self, focus: [f32; 2], rings: i64) -> std::ops::Range<i32> {
+        let reach = (rings.max(0) * RING) as f32;
+        let lo = ((focus[1] - reach) / BRICK_SIZE as f32).floor() as i32 - 1;
+        let hi = ((focus[1] + reach) / BRICK_SIZE as f32).ceil() as i32 + 1;
+        lo.max(self.bz0)..(hi + 1).min(self.bz0 + self.d).max(lo.max(self.bz0))
     }
 
+    fn in_grid(&self, bx: i32, bz: i32) -> bool {
+        (0..self.w).contains(&(bx - self.bx0)) && (0..self.d).contains(&(bz - self.bz0))
+    }
+
+    /// Column `(bx, bz)` if it lies in the grid rectangle.
     fn column(&self, bx: i32, bz: i32) -> Option<Column> {
-        self.index(bx, bz).map(|i| self.columns[i])
+        self.in_grid(bx, bz).then(|| self.stored(bx, bz))
+    }
+
+    /// Column `(bx, bz)` wherever it lies.
+    fn stored(&self, bx: i32, bz: i32) -> Column {
+        let (key, i) = page_of(bx, bz);
+        self.pages.get(&key).map_or(Column::EMPTY, |p| p.cols[i])
     }
 
     fn column_bricks(&self, map: &BrickMap, bx: i32, bz: i32, out: &mut Vec<BrickPos>) {
-        let Some(c) = self.column(bx, bz) else {
-            return;
-        };
+        let c = self.stored(bx, bz);
         for by in i32::from(c.lo)..=i32::from(c.hi) {
             let pos = BrickPos::new(bx, by, bz);
             if map.brick(pos).is_some() {
@@ -574,15 +773,47 @@ impl BrickStreamer {
         let dz = far(self.bz0, self.d, focus[1]);
         let mut all = ((dx * dx + dz * dz).sqrt() as i64) / RING + 2;
         if let Some(half) = self.follow {
-            // The window must stay inside the grid after a re-lay (which
+            // The window must stay inside the grid after a re-centre (which
             // happens once the focus drifts 30% of `half` from its centre).
             all = all.min(i64::from(half) * 6 / 10);
         }
         let max = self.max_bricks as u64;
-        if self.bricks_within(focus, all) <= max {
-            return all;
+        let fits = |rings: i64| self.bricks_within(focus, rings) <= max;
+        // Gallop from the current radius (it changes little between
+        // updates), then bisect: a few counts instead of ~12. Counts grow
+        // with the radius, so this finds the same largest fitting radius.
+        let start = self.rings.clamp(0, all);
+        let (mut lo, mut hi);
+        if fits(start) {
+            lo = start;
+            let mut step = 1;
+            loop {
+                if lo == all {
+                    return all;
+                }
+                let r = (lo + step).min(all);
+                if fits(r) {
+                    lo = r;
+                    step *= 2;
+                } else {
+                    hi = r;
+                    break;
+                }
+            }
+        } else {
+            hi = start;
+            let mut step = 1;
+            loop {
+                // Zero rings hold nothing, so this ends.
+                let r = (hi - step).max(0);
+                if fits(r) {
+                    lo = r;
+                    break;
+                }
+                hi = r;
+                step *= 2;
+            }
         }
-        let (mut lo, mut hi) = (0i64, all);
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
             if self.bricks_within(focus, mid) <= max {
@@ -595,48 +826,123 @@ impl BrickStreamer {
     }
 }
 
-/// Calls `f` for each `x` in the inclusive range `a` that is not in `b`.
-fn for_each_outside(a: Option<(i32, i32)>, b: Option<(i32, i32)>, mut f: impl FnMut(i32)) {
+/// The parts (at most two inclusive ranges) of range `a` that are not in `b`.
+fn outside(a: Option<(i32, i32)>, b: Option<(i32, i32)>) -> [Option<(i32, i32)>; 2] {
     let Some((lo, hi)) = a else {
-        return;
+        return [None, None];
     };
+    let part = |lo: i32, hi: i32| (lo <= hi).then_some((lo, hi));
     match b {
-        Some((from, to)) => {
-            (lo..=hi.min(from - 1)).for_each(&mut f);
-            (lo.max(to + 1)..=hi).for_each(&mut f);
-        }
-        None => (lo..=hi).for_each(&mut f),
+        Some((from, to)) => [part(lo, hi.min(from - 1)), part(lo.max(to + 1), hi)],
+        None => [part(lo, hi), None],
     }
 }
 
+type RecordJob = Box<dyn FnOnce() + Send>;
+
+/// Persistent record builders (spawning scoped threads every tick at 60 Hz
+/// cost more than some of the batches they built).
+struct RecordPool {
+    jobs: Mutex<Sender<RecordJob>>,
+    threads: usize,
+}
+
+fn record_pool() -> &'static RecordPool {
+    static POOL: OnceLock<RecordPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        // The calling thread builds one share itself.
+        let want = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 4)
+            - 1;
+        let (tx, rx) = channel::<RecordJob>();
+        let rx = Arc::new(Mutex::new(rx));
+        let mut threads = 0;
+        for i in 0..want {
+            let rx = Arc::clone(&rx);
+            let spawned = std::thread::Builder::new()
+                .name(format!("vx-records-{i}"))
+                .spawn(move || {
+                    loop {
+                        let job = match rx.lock() {
+                            Ok(rx) => rx.recv(),
+                            Err(_) => break,
+                        };
+                        let Ok(job) = job else {
+                            break;
+                        };
+                        job();
+                    }
+                });
+            if spawned.is_ok() {
+                threads += 1;
+            }
+        }
+        RecordPool {
+            jobs: Mutex::new(tx),
+            threads,
+        }
+    })
+}
+
+fn build_owned(bricks: &[(BrickPos, Brick)]) -> Vec<GpuBrickRecord> {
+    bricks
+        .iter()
+        .map(|(pos, b)| GpuBrickRecord::from_brick(*pos, b))
+        .collect()
+}
+
 /// GPU records for `positions` (missing bricks skipped), in order. Large
-/// batches are split across the available cores: building a record copies
-/// and summarises 512 cells, which made each streaming tick cost several
-/// milliseconds on one thread while driving.
+/// batches are split across a small persistent pool (the bricks are copied
+/// out first; a copy is far cheaper than building a record) and the calling
+/// thread: building a record copies and summarises 512 cells, which made
+/// each streaming tick cost several milliseconds on one thread while
+/// driving.
 fn build_records(map: &BrickMap, positions: &[BrickPos]) -> Vec<GpuBrickRecord> {
-    let build = |chunk: &[BrickPos]| -> Vec<GpuBrickRecord> {
-        chunk
+    let pool = record_pool();
+    if positions.len() < PARALLEL_MIN_BRICKS || pool.threads == 0 {
+        return positions
             .iter()
             .filter_map(|&pos| map.brick(pos).map(|b| GpuBrickRecord::from_brick(pos, b)))
-            .collect()
-    };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8);
-    if positions.len() < PARALLEL_MIN_BRICKS || threads == 1 {
-        return build(positions);
-    }
-    let chunk = positions.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = positions
-            .chunks(chunk)
-            .map(|part| scope.spawn(move || build(part)))
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    })
+    }
+    let parts = pool.threads + 1;
+    let chunk = positions.len().div_ceil(parts);
+    let (tx, rx) = channel::<(usize, Vec<GpuBrickRecord>)>();
+    let mut sent = 0;
+    for (i, part) in positions.chunks(chunk).enumerate().skip(1) {
+        let owned: Vec<(BrickPos, Brick)> = part
+            .iter()
+            .filter_map(|&pos| map.brick(pos).map(|b| (pos, b.clone())))
+            .collect();
+        let tx = tx.clone();
+        let job: RecordJob = Box::new(move || {
+            let _ = tx.send((i, build_owned(&owned)));
+        });
+        let ok = pool
+            .jobs
+            .lock()
+            .map(|jobs| jobs.send(job).is_ok())
+            .unwrap_or(false);
+        if !ok {
+            // Pool gone: build every part here.
+            return positions
+                .iter()
+                .filter_map(|&pos| map.brick(pos).map(|b| GpuBrickRecord::from_brick(pos, b)))
+                .collect();
+        }
+        sent += 1;
+    }
+    drop(tx);
+    let mut results: Vec<Vec<GpuBrickRecord>> = vec![Vec::new(); sent + 1];
+    results[0] = positions[..chunk.min(positions.len())]
+        .iter()
+        .filter_map(|&pos| map.brick(pos).map(|b| GpuBrickRecord::from_brick(pos, b)))
+        .collect();
+    for (i, part) in rx.iter().take(sent) {
+        results[i] = part;
+    }
+    results.into_iter().flatten().collect()
 }
 
 fn clamp_y(by: i32) -> i16 {
@@ -787,5 +1093,120 @@ mod tests {
             added.extend(b.updates.iter().filter(|u| !u.removed).map(|u| u.pos));
         }
         assert!(added.contains(&far.brick()));
+    }
+
+    /// Bricks within `rings` summed column by column (the dense reference).
+    fn brute_within(s: &BrickStreamer, focus: [f32; 2], rings: i64) -> u64 {
+        let mut n = 0u64;
+        s.for_each_column_near(focus, rings, |bx, bz, _| {
+            n += u64::from(s.column(bx, bz).map_or(0, |c| c.count));
+        });
+        n
+    }
+
+    /// Writes a tower of `h` bricks at brick column `(bx, bz)` into the map
+    /// and reports it to the streamer as a bulk column.
+    fn add_tower(map: &mut BrickMap, s: &mut BrickStreamer, bx: i32, bz: i32, h: i32) {
+        let (x, z) = (bx * 8, bz * 8);
+        map.fill(
+            VoxelBox::new(
+                VoxelPos::new(x, 16, z),
+                VoxelPos::new(x + 8, 16 + 8 * h, z + 8),
+            ),
+            2,
+        )
+        .unwrap();
+        let _ = map.drain_dirty();
+        s.add_columns([(bx, bz, 2, 1 + h, h as u32)]);
+    }
+
+    #[test]
+    fn paged_grid_matches_the_dense_reference_on_a_long_drive() {
+        let mut map = ground(1600);
+        let mut s = BrickStreamer::new(&map, [1000.0, 20.0, 0.0], 6_000);
+        // The game's ratios: re-centre drift + step + window < half.
+        s.follow_focus(200);
+        let mut resident: HashSet<BrickPos> = s.window_positions(&map).into_iter().collect();
+        let mut peak = resident.len();
+        let mut updates = 0;
+        // Two laps of a 1000-cube circle (the grid re-centres several times).
+        for step in 0..=80 {
+            let a = step as f32 * std::f32::consts::TAU / 40.0;
+            let feet = [1000.0 * a.cos(), 20.0, 1000.0 * a.sin()];
+            if step % 3 == 0 {
+                // New land near the focus (bulk) and forgotten land.
+                let bx = (feet[0] / 8.0) as i32 + 10 - step % 6;
+                let bz = (feet[2] / 8.0) as i32 - 3 + step % 6;
+                add_tower(&mut map, &mut s, bx, bz, 3 + step % 4);
+                let (ox, oz) = (bx - 15, bz + 7);
+                let mut dropped = Vec::new();
+                for by in 0..2 {
+                    let pos = BrickPos::new(ox, by, oz);
+                    if map.brick(pos).is_some() {
+                        map.insert_brick_cells(pos, &[0; voxel_bricks::BRICK_VOXELS]);
+                        dropped.push(pos);
+                    }
+                }
+                let _ = map.drain_dirty();
+                s.forget_column(ox, oz);
+                s.drop_bricks(&dropped);
+            }
+            if s.update(feet) {
+                updates += 1;
+            }
+            // Counts are settled before use (`update`, `add_columns`).
+            s.flush_sums();
+            for rings in [0, 1, 5, 17, s.rings, s.rings + 1, 80] {
+                assert_eq!(
+                    s.bricks_within(s.focus, rings),
+                    brute_within(&s, s.focus, rings),
+                    "step {step} rings {rings}"
+                );
+            }
+            // The chosen radius is the largest that fits.
+            assert!(brute_within(&s, s.focus, s.rings) <= 6_000);
+            assert!(brute_within(&s, s.focus, s.rings + 1) > 6_000);
+            while let Some(batch) = s.take_batch(&map, 700) {
+                apply(&mut resident, &batch);
+                peak = peak.max(resident.len());
+            }
+        }
+        assert!(updates > 20, "updates {updates}");
+        let want: HashSet<BrickPos> = s.window_positions(&map).into_iter().collect();
+        let extra = resident.difference(&want).count();
+        let missing = want.difference(&resident).count();
+        assert_eq!((extra, missing), (0, 0), "resident {}", resident.len());
+        assert!(peak <= 6_000 + 16, "resident set peaked at {peak}");
+        let mut got = HashSet::new();
+        let mut near = HashSet::new();
+        s.for_each_column_near(s.focus, s.rings, |bx, bz, _| {
+            near.insert((bx, bz));
+        });
+        for bz in s.bz0..s.bz0 + s.d {
+            if let Some((lo, hi)) = s.row_span(bz, s.focus, s.rings) {
+                got.extend((lo..=hi).map(|bx| (bx, bz)));
+            }
+        }
+        assert!(got == near, "row spans differ from the per-column test");
+    }
+
+    #[test]
+    fn forgotten_pages_are_freed() {
+        let map = ground(600);
+        let mut s = BrickStreamer::new(&map, [0.0, 20.0, 0.0], 100_000);
+        s.follow_focus(64);
+        let pages = s.table_pages();
+        assert!(pages > 1);
+        assert_eq!(s.column_span(0, 0), Some((0, 1)));
+        for bz in -80..80 {
+            for bx in -80..80 {
+                s.forget_column(bx, bz);
+            }
+        }
+        assert_eq!(s.table_pages(), 0);
+        assert_eq!(s.column_span(0, 0), None);
+        s.add_columns([(5, 5, 0, 3, 4)]);
+        assert_eq!(s.table_pages(), 1);
+        assert_eq!(s.column_span(5, 5), Some((0, 3)));
     }
 }

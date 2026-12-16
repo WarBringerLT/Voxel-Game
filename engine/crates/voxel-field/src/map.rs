@@ -355,158 +355,61 @@ impl FieldMap {
         world: &BrickMap,
         bricks: impl Iterator<Item = (BrickPos, &'a voxel_bricks::Brick)>,
     ) -> ScanStats {
-        // Pass 1: per column, the crop seen (if any) and the highest soil cube.
-        let lut = self.palette.lookup();
-        let mut stats = ScanStats::default();
-        let mut scratch: HashMap<(i32, i32), Box<Tile>> = HashMap::new();
-        let mut cells = [0u8; BRICK_VOXELS];
-        let mut kinds = [0u8; 16];
-        for (bpos, brick) in bricks {
-            stats.bricks += 1;
-            // Classify the brick's ids once: 0 = neither, 1..=7 crop kind,
-            // SEEN_SOIL = field soil.
-            let any = if let Some(id) = brick.constant_id() {
-                kinds[0] = lut.class(id);
-                cells.fill(0);
-                kinds[0] != 0
-            } else if let Some(idx) = brick.cells_u8() {
-                let palette = brick.palette();
-                let mut any = false;
-                for (k, &id) in kinds.iter_mut().zip(palette) {
-                    *k = lut.class(id);
-                    any |= *k != 0;
-                }
-                if any {
-                    cells.copy_from_slice(idx);
-                }
-                any
-            } else {
-                // Raw bricks (palette overflow) are rare: classify per cell.
-                let raw = brick.cells_u16().expect("raw brick");
-                let mut any = false;
-                for (c, &id) in cells.iter_mut().zip(raw.iter()) {
-                    *c = lut.class(id);
-                    any |= *c != 0;
-                }
-                any
-            };
-            if !any {
-                continue;
-            }
-            let raw = brick.cells_u16().is_some();
-            let min = bpos.min_voxel();
-            // A brick (8 × 8 columns) always sits inside one 16 × 16 tile.
-            let (key, base) = tile_key(min.x, min.z);
-            let tile = scratch.entry(key).or_insert_with(Tile::new);
-            for lz in 0..8 {
-                for lx in 0..8 {
-                    let mut crop = 0u8;
-                    let mut soil_y = None;
-                    for ly in 0..8 {
-                        let index =
-                            voxel_bricks::voxel_index_in_brick([lx as u32, ly as u32, lz as u32]);
-                        let class = if raw {
-                            cells[index]
-                        } else {
-                            kinds[cells[index] as usize & 15]
-                        };
-                        if class == SEEN_SOIL {
-                            soil_y = Some(min.y + ly);
-                        } else if class != 0 {
-                            crop = class;
-                        }
-                    }
-                    let i = base + (lx + TILE * lz) as usize;
-                    if crop != 0 {
-                        tile.meta[i] = (tile.meta[i] & SEEN_SOIL) | crop;
-                    }
-                    if let Some(y) = soil_y {
-                        tile.meta[i] |= SEEN_SOIL;
-                        let y = y.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16;
-                        tile.ground[i] = tile.ground[i].max(y);
-                    }
-                }
-            }
-        }
+        let scan = prescan_bricks(&self.palette, bricks);
+        self.settle_prescan(world, scan)
+    }
 
+    /// Classifier for [`ScanClassifier::prescan`] on worker threads.
+    pub fn scan_classifier(&self) -> ScanClassifier {
+        ScanClassifier {
+            palette: self.palette.clone(),
+        }
+    }
+
+    /// Pass 2 of a scan: registers the tiles of `scan` (whose bricks are
+    /// now in `world`) like [`scan_positions`](Self::scan_positions) would
+    /// for the same bricks. Existing columns win.
+    pub fn settle_prescan(&mut self, world: &BrickMap, scan: FieldPrescan) -> ScanStats {
+        let FieldPrescan {
+            tiles: scratch,
+            bricks,
+        } = scan;
+        let mut stats = ScanStats { bricks, columns: 0 };
         // Pass 2: settle each tile into the overlay (existing columns win).
         let dirt = self.palette.dirt;
         for (key, tile) in scratch {
-            let mut votes = [0u32; 8];
-            for &m in &tile.meta {
-                votes[(m & 7) as usize] += 1;
-            }
-            let majority = (1..8)
-                .max_by_key(|&k| votes[k])
-                .filter(|&k| votes[k] > 0)
-                .and_then(|k| CropKind::from_u8(k as u8))
-                .unwrap_or(CropKind::Wheat);
-            let (x0, z0) = (key.0 * TILE, key.1 * TILE);
             let dst = self.tiles.entry(key).or_insert_with(Tile::new);
-            let mut added = 0;
-            let mut field = [false; TILE_COLS];
-            let mut soil_top = [NO_GROUND; TILE_COLS];
-            for i in 0..TILE_COLS {
-                let m = tile.meta[i];
-                let crop = CropKind::from_u8(m & 7);
-                let is_field = if crop.is_some() {
-                    true
-                } else if m & SEEN_SOIL != 0 {
-                    // Bare soil counts only when it is the solid top (not
-                    // under a shed floor, trunk or other solid).
-                    let (x, z) = (x0 + i as i32 % TILE, z0 + i as i32 / TILE);
-                    world.max_solid_y(x, z) == Some(i32::from(tile.ground[i]))
-                } else {
-                    false
-                };
-                if !is_field {
-                    continue;
-                }
-                field[i] = true;
-                if m & SEEN_SOIL != 0 {
-                    soil_top[i] = tile.ground[i];
-                }
-                if dst.meta[i] == 0 {
-                    dst.meta[i] = pack(crop.unwrap_or(majority), Cover::Growing);
-                    dst.ground[i] = NO_GROUND;
-                    added += 1;
-                }
-            }
-            // Furrows: plain dirt at soil height between field columns.
-            let fields = field.iter().filter(|&&f| f).count();
-            if fields * 2 >= TILE_COLS && dirt != 0 {
-                for (i, &is_field) in field.iter().enumerate() {
-                    if is_field || dst.meta[i] != 0 {
-                        continue;
-                    }
-                    let (lx, lz) = (i as i32 % TILE, i as i32 / TILE);
-                    let soil = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                        .into_iter()
-                        .filter_map(|(dx, dz)| {
-                            let (nx, nz) = (lx + dx, lz + dz);
-                            ((0..TILE).contains(&nx) && (0..TILE).contains(&nz))
-                                .then(|| soil_top[(nx + TILE * nz) as usize])
-                        })
-                        .find(|&y| y != NO_GROUND);
-                    let Some(soil) = soil else {
-                        continue;
-                    };
-                    let (x, z) = (x0 + lx, z0 + lz);
-                    let Some(top) = world.max_solid_y(x, z) else {
-                        continue;
-                    };
-                    if (top - i32::from(soil)).abs() <= 1
-                        && world.get(VoxelPos::new(x, top, z)) == dirt
-                    {
-                        dst.meta[i] = pack(majority, Cover::Growing);
-                        dst.ground[i] = NO_GROUND;
-                        added += 1;
-                    }
-                }
-            }
-            if dst.meta.iter().all(|&m| m == 0) {
+            let added = settle_tile(dirt, world, key, &tile, dst);
+            if tile_is_empty(dst) {
                 self.tiles.remove(&key);
             }
+            self.len += added;
+            stats.columns += added;
+        }
+        stats
+    }
+
+    /// Registers tiles settled off the simulation thread
+    /// ([`ScanClassifier::settle`]). `exact` says the world's columns held
+    /// nothing besides the bricks the tiles were settled against; when it is
+    /// false, or a tile is already registered, the scan is settled against
+    /// `world` here instead ([`settle_prescan`](Self::settle_prescan)).
+    pub fn adopt_settled(
+        &mut self,
+        world: &BrickMap,
+        settled: FieldSettled,
+        exact: bool,
+    ) -> ScanStats {
+        let FieldSettled { scan, tiles } = settled;
+        if !exact || tiles.iter().any(|(key, _, _)| self.tiles.contains_key(key)) {
+            return self.settle_prescan(world, scan);
+        }
+        let mut stats = ScanStats {
+            bricks: scan.bricks,
+            columns: 0,
+        };
+        for (key, tile, added) in tiles {
+            self.tiles.insert(key, tile);
             self.len += added;
             stats.columns += added;
         }
@@ -1031,5 +934,274 @@ pub fn surface_id(palette: &CropPalette, cover: Cover) -> BlockId {
         Cover::Mud => palette.soil_mud,
         Cover::Sown => palette.soil_sown,
         Cover::Collected => palette.soil_tilled,
+    }
+}
+
+/// Pass 1 of a field scan, split out so it can run on worker threads for
+/// bricks not yet in the world ([`ScanClassifier::prescan`]).
+#[derive(Clone)]
+pub struct ScanClassifier {
+    palette: CropPalette,
+}
+
+impl ScanClassifier {
+    /// Per column of `bricks`, the crop seen (if any) and the highest soil
+    /// cube. Every brick of a 16 × 16 tile must be in one prescan for the
+    /// result to match a scan of the same bricks.
+    pub fn prescan<'a>(
+        &self,
+        bricks: impl IntoIterator<Item = (BrickPos, &'a voxel_bricks::Brick)>,
+    ) -> FieldPrescan {
+        prescan_bricks(&self.palette, bricks.into_iter())
+    }
+}
+
+/// Tiles seen by [`ScanClassifier::prescan`], waiting for
+/// [`FieldMap::settle_prescan`].
+#[derive(Default)]
+pub struct FieldPrescan {
+    tiles: Vec<((i32, i32), Box<Tile>)>,
+    bricks: usize,
+}
+
+impl FieldPrescan {
+    /// True when no brick held a crop or field soil (settling does nothing).
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty()
+    }
+}
+
+/// A prescan settled off the simulation thread against a chunk-local
+/// world ([`ScanClassifier::settle`]), for [`FieldMap::adopt_settled`].
+#[derive(Default)]
+pub struct FieldSettled {
+    scan: FieldPrescan,
+    /// Non-empty settled tiles and the columns each registers.
+    tiles: Vec<((i32, i32), Box<Tile>, usize)>,
+}
+
+impl FieldSettled {
+    /// True when the prescan saw no field (adopting does nothing).
+    pub fn is_empty(&self) -> bool {
+        self.scan.is_empty()
+    }
+}
+
+impl ScanClassifier {
+    /// Pass 2 of a scan against `world` (a chunk-local map holding the
+    /// prescanned bricks), off the simulation thread.
+    pub fn settle(&self, world: &BrickMap, scan: FieldPrescan) -> FieldSettled {
+        let dirt = self.palette.dirt;
+        let mut tiles = Vec::new();
+        for (key, tile) in &scan.tiles {
+            let mut dst = Tile::new();
+            let added = settle_tile(dirt, world, *key, tile, &mut dst);
+            if !tile_is_empty(&dst) {
+                tiles.push((*key, dst, added));
+            }
+        }
+        FieldSettled { scan, tiles }
+    }
+}
+
+fn tile_is_empty(tile: &Tile) -> bool {
+    let mut i = 0;
+    while i < TILE_COLS {
+        if tile.meta[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Settles one prescanned tile into `dst` (existing columns win). Returns
+/// the columns added. Plain index loops: this runs for every field tile
+/// streamed in and the crate builds unoptimised in dev.
+fn settle_tile(
+    dirt: BlockId,
+    world: &BrickMap,
+    key: (i32, i32),
+    tile: &Tile,
+    dst: &mut Tile,
+) -> usize {
+    let mut votes = [0u32; 8];
+    let mut i = 0;
+    while i < TILE_COLS {
+        votes[(tile.meta[i] & 7) as usize] += 1;
+        i += 1;
+    }
+    // The most voted crop (the last of equals, as `max_by_key`).
+    let mut best = 1;
+    let mut k = 2;
+    while k < 8 {
+        if votes[k] >= votes[best] {
+            best = k;
+        }
+        k += 1;
+    }
+    let majority = if votes[best] > 0 {
+        CropKind::from_u8(best as u8).unwrap_or(CropKind::Wheat)
+    } else {
+        CropKind::Wheat
+    };
+    let (x0, z0) = (key.0 * TILE, key.1 * TILE);
+    let mut added = 0;
+    let mut field = [false; TILE_COLS];
+    let mut fields = 0;
+    let mut soil_top = [NO_GROUND; TILE_COLS];
+    let mut i = 0;
+    while i < TILE_COLS {
+        let m = tile.meta[i];
+        let crop = if m & 7 != 0 {
+            CropKind::from_u8(m & 7)
+        } else {
+            None
+        };
+        let is_field = if crop.is_some() {
+            true
+        } else if m & SEEN_SOIL != 0 {
+            // Bare soil counts only when it is the solid top (not
+            // under a shed floor, trunk or other solid).
+            let (x, z) = (x0 + i as i32 % TILE, z0 + i as i32 / TILE);
+            world.max_solid_y(x, z) == Some(i32::from(tile.ground[i]))
+        } else {
+            false
+        };
+        if is_field {
+            field[i] = true;
+            fields += 1;
+            if m & SEEN_SOIL != 0 {
+                soil_top[i] = tile.ground[i];
+            }
+            if dst.meta[i] == 0 {
+                dst.meta[i] = pack(crop.unwrap_or(majority), Cover::Growing);
+                dst.ground[i] = NO_GROUND;
+                added += 1;
+            }
+        }
+        i += 1;
+    }
+    // Furrows: plain dirt at soil height between field columns.
+    if fields * 2 >= TILE_COLS && dirt != 0 {
+        let mut i = 0;
+        while i < TILE_COLS {
+            let ci = i;
+            i += 1;
+            if field[ci] || dst.meta[ci] != 0 {
+                continue;
+            }
+            let (lx, lz) = (ci as i32 % TILE, ci as i32 / TILE);
+            // First soil among the x-1, x+1, z-1, z+1 neighbours.
+            let mut soil = NO_GROUND;
+            if lx > 0 {
+                soil = soil_top[ci - 1];
+            }
+            if soil == NO_GROUND && lx + 1 < TILE {
+                soil = soil_top[ci + 1];
+            }
+            if soil == NO_GROUND && lz > 0 {
+                soil = soil_top[ci - TILE as usize];
+            }
+            if soil == NO_GROUND && lz + 1 < TILE {
+                soil = soil_top[ci + TILE as usize];
+            }
+            if soil == NO_GROUND {
+                continue;
+            }
+            let (x, z) = (x0 + lx, z0 + lz);
+            let Some(top) = world.max_solid_y(x, z) else {
+                continue;
+            };
+            if (top - i32::from(soil)).abs() <= 1 && world.get(VoxelPos::new(x, top, z)) == dirt {
+                dst.meta[ci] = pack(majority, Cover::Growing);
+                dst.ground[ci] = NO_GROUND;
+                added += 1;
+            }
+        }
+    }
+    added
+}
+
+fn prescan_bricks<'a>(
+    palette: &CropPalette,
+    bricks: impl Iterator<Item = (BrickPos, &'a voxel_bricks::Brick)>,
+) -> FieldPrescan {
+    let lut = palette.lookup();
+    let mut bricks_seen = 0usize;
+    let mut scratch: HashMap<(i32, i32), Box<Tile>> = HashMap::new();
+    let mut cells = [0u8; BRICK_VOXELS];
+    let mut kinds = [0u8; 16];
+    for (bpos, brick) in bricks {
+        bricks_seen += 1;
+        // Classify the brick's ids once: 0 = neither, 1..=7 crop kind,
+        // SEEN_SOIL = field soil.
+        let any = if let Some(id) = brick.constant_id() {
+            kinds[0] = lut.class(id);
+            cells.fill(0);
+            kinds[0] != 0
+        } else if let Some(idx) = brick.cells_u8() {
+            let palette = brick.palette();
+            let mut any = false;
+            for (k, &id) in kinds.iter_mut().zip(palette) {
+                *k = lut.class(id);
+                any |= *k != 0;
+            }
+            if any {
+                cells.copy_from_slice(idx);
+            }
+            any
+        } else {
+            // Raw bricks (palette overflow) are rare: classify per cell.
+            let raw = brick.cells_u16().expect("raw brick");
+            let mut any = false;
+            for (c, &id) in cells.iter_mut().zip(raw.iter()) {
+                *c = lut.class(id);
+                any |= *c != 0;
+            }
+            any
+        };
+        if !any {
+            continue;
+        }
+        let raw = brick.cells_u16().is_some();
+        let min = bpos.min_voxel();
+        // A brick (8 × 8 columns) always sits inside one 16 × 16 tile.
+        let (key, base) = tile_key(min.x, min.z);
+        let tile = scratch.entry(key).or_insert_with(Tile::new);
+        for lz in 0..8 {
+            for lx in 0..8 {
+                let mut crop = 0u8;
+                let mut soil_y = None;
+                for ly in 0..8 {
+                    let index =
+                        voxel_bricks::voxel_index_in_brick([lx as u32, ly as u32, lz as u32]);
+                    let class = if raw {
+                        cells[index]
+                    } else {
+                        kinds[cells[index] as usize & 15]
+                    };
+                    if class == SEEN_SOIL {
+                        soil_y = Some(min.y + ly);
+                    } else if class != 0 {
+                        crop = class;
+                    }
+                }
+                let i = base + (lx + TILE * lz) as usize;
+                if crop != 0 {
+                    tile.meta[i] = (tile.meta[i] & SEEN_SOIL) | crop;
+                }
+                if let Some(y) = soil_y {
+                    tile.meta[i] |= SEEN_SOIL;
+                    let y = y.clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16;
+                    tile.ground[i] = tile.ground[i].max(y);
+                }
+            }
+        }
+    }
+
+    FieldPrescan {
+        tiles: scratch.into_iter().collect(),
+        bricks: bricks_seen,
     }
 }
