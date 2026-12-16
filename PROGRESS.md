@@ -1,25 +1,27 @@
 # PROGRESS
 
 ## Goal
-Restore the fuel-efficiency suffix on the tractor HUD ("Fuel … L (X km/L)"), lost when the per-vehicle status HUD landed. RPM/load-based like the harvester's L/km readout.
+Upgrade the in-game changelog panel (owner feedback) on `feat/changelog-panel-upgrade` (off `origin/main` `ba6cd05`; base feature merged as PR #119): scissor-clip the list so text never escapes the panel, smooth scrolling, accordion (one expanded entry), lime 2px glow border on the latest release, 1px borders on other rows, more header→body padding, taller panel, bottom padding clear of the Okay button.
 
 ## Decisions
-- Mirror the harvester pattern: store game-scale `fuel_lph` on `VehicleState` (0 when engine off), expose `km_per_litre()` = kmh / fuel_lph, 0 when engine off or < 1 km/h.
-- Tractor line format `"{:.0} / {:.0} L  ({:.1} km/L)"` in `machinery.rs::status_stack`.
-- No MP/save impact: all `VehicleState` literals use `..clone()` except `parked`; net snapshots use separate `VehicleHud`.
+- Real scissor clipping: `UiDraw::begin_clip(rect)` routes draws into a dedicated clip vertex buffer; `encode()` draws it in its own render pass with `set_scissor_rect` (wgpu 31) after the normal pass. Header/Okay button stay unclipped.
+- Smooth scroll: wheel feeds `target`; `scroll` eases toward it per tick (`SCROLL_EASE` 12/s exponential, snap < 0.05).
+- Accordion via `ChangelogUi::toggle(i)` (mouse header click + Enter/Space).
+- `theme::LIME` + `theme::rounded_border`; glow = layered translucent strokes inset 6px so it stays inside the clip.
+- No `builder.rs` fix needed here: `origin/main` already carries `#[allow(deprecated)]` on `fetch_update`.
 
 ## Key code
-- `engine/crates/voxel-vehicle/src/sim.rs`: `VehicleState.fuel_lph` field; set in `step_towing` engine+fuel block; `VehicleState::km_per_litre()`.
-- `game/src/machinery.rs`: `status_stack` Fuel row now has the km/L suffix.
-- Reference: harvester `litres_per_km()` in `engine/crates/voxel-vehicle/src/harvester/mod.rs`.
+- `game/src/ui_draw.rs`: `begin_clip`/`clear_clip`/`target()`/`scissor_for()`, clip pass in `encode`/`draw_verts`.
+- `game/src/changelog_ui.rs`: `target` field, `toggle()`, consts `HEADER_GAP`/`PAD_TOP`/`PAD_BOTTOM`/`ROW_BORDER`/`GLOW_INSET`/`SCROLL_EASE`, `panel_rect` h = 0.88 clamp(460,880), `FOOTER` 66, clip around list draw, borders in `draw_release_row`.
+- `game/src/theme.rs`: `LIME`, `rounded_border`.
 
 ## Done
-- Edits in place; `cargo fmt --check` + `cargo clippy -D warnings` clean.
-- `cargo test -p voxel-vehicle --lib`: 47/49 pass. The 2 failures (`drives_off_a_ledge_falls_and_lands`, `drives_up_a_hill_instead_of_hitting_it`) reproduce on the clean tree (git stash) → pre-existing, unrelated to fuel change.
+- Gate on new base: fmt + clippy `-D warnings` green; `cargo test --workspace` green except pre-existing `voxel-vehicle` `drives_up_a_hill_instead_of_hitting_it` (fails on clean origin/main too; known from PR #128; owner chose to open the PR anyway and note it).
+- Visual check via `--ui-screen changelog --capture` 1280×800: bottom row clipped at viewport, lime glow on newest entry, accordion, 1px borders, Okay button and title clear.
+- Tests: accordion assertions in the Enter-toggle test, wheel test ticks to convergence, new `expanding_a_row_collapses_the_others`.
 
 ## Failed
-- History check: tractor HUD never had a km/L suffix (added bare in 690b302); only the harvester got one in 71db192.
-- Pre-existing test failures above (terrain physics, branch 919a8b4) — not fixed here, out of scope.
+- (none)
 
 ## Next
-- Await full `cargo test --workspace`; then commit the fuel HUD fix.
+- Commit, push, open PR; note the pre-existing vehicle failure in the PR body.

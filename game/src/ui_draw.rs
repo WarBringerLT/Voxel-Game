@@ -68,6 +68,7 @@ pub struct UiDraw {
     atlas_bind: wgpu::BindGroup,
     image_bind: wgpu::BindGroup,
     atlas_tex: wgpu::Texture,
+    clip_vertex_buf: wgpu::Buffer,
     sans: Font,
     bold: Font,
     glyphs: HashMap<(Face, u32, char), Glyph>,
@@ -80,8 +81,14 @@ pub struct UiDraw {
     bg_h: u32,
     verts: Vec<Vertex>,
     image_verts: Vec<Vertex>,
+    /// Vertices drawn into the scissored pass (see [`Self::begin_clip`]).
+    clip_verts: Vec<Vertex>,
     /// Alpha multiplier for what is drawn next (fades).
     opacity: f32,
+    /// While set, draws go to `clip_verts` instead of `verts`.
+    clip: Option<(f32, f32, f32, f32)>,
+    /// Scissor rectangle for the clip pass, kept until the next [`Self::begin`].
+    scissor: Option<(f32, f32, f32, f32)>,
 }
 
 impl UiDraw {
@@ -171,6 +178,12 @@ impl UiDraw {
         });
         let image_vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui_image_vertices"),
+            size: (MAX_VERTS * std::mem::size_of::<Vertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let clip_vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ui_clip_vertices"),
             size: (MAX_VERTS * std::mem::size_of::<Vertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -265,6 +278,7 @@ impl UiDraw {
             atlas_bind,
             image_bind,
             atlas_tex,
+            clip_vertex_buf,
             sans,
             bold,
             glyphs: HashMap::new(),
@@ -277,14 +291,44 @@ impl UiDraw {
             bg_h,
             verts: Vec::new(),
             image_verts: Vec::new(),
+            clip_verts: Vec::new(),
             opacity: 1.0,
+            clip: None,
+            scissor: None,
         }
     }
 
     pub fn begin(&mut self) {
         self.verts.clear();
         self.image_verts.clear();
+        self.clip_verts.clear();
         self.opacity = 1.0;
+        self.clip = None;
+        self.scissor = None;
+    }
+
+    /// Routes subsequent draws into a scissored pass: at [`Self::encode`]
+    /// they are drawn clipped to `rect` (screen pixels, top-left origin),
+    /// so scrolling lists never paint outside their viewport. One region
+    /// per frame; pair with [`Self::clear_clip`] to go back to the normal
+    /// pass. The clip pass is drawn after the normal pass.
+    pub fn begin_clip(&mut self, rect: (f32, f32, f32, f32)) {
+        self.clip = Some(rect);
+        self.scissor = Some(rect);
+    }
+
+    /// Ends the scissored region; draws return to the normal pass.
+    pub fn clear_clip(&mut self) {
+        self.clip = None;
+    }
+
+    /// The vertex list new draws go to.
+    fn target(&mut self) -> &mut Vec<Vertex> {
+        if self.clip.is_some() {
+            &mut self.clip_verts
+        } else {
+            &mut self.verts
+        }
     }
 
     /// Fades everything drawn until the next call (1 = opaque).
@@ -321,7 +365,7 @@ impl UiDraw {
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
         let color = self.tint(color);
-        push_solid(&mut self.verts, x, y, w, h, color);
+        push_solid(self.target(), x, y, w, h, color);
     }
 
     /// Axis-aligned panel with quarter-circle corners.
@@ -381,7 +425,7 @@ impl UiDraw {
         let centre = vertex([x + w * 0.5, y + h * 0.5]);
         for i in 0..edge.len() {
             let next = edge[(i + 1) % edge.len()];
-            self.verts
+            self.target()
                 .extend_from_slice(&[centre, vertex(edge[i]), vertex(next)]);
         }
     }
@@ -391,7 +435,7 @@ impl UiDraw {
         let u = -1.0;
         let color = self.tint(color);
         for p in [a, b, c] {
-            self.verts.push(Vertex {
+            self.target().push(Vertex {
                 pos_uv: [p[0], p[1], u, u],
                 color,
             });
@@ -457,7 +501,7 @@ impl UiDraw {
             let gx = cursor + glyph.xmin;
             let gy = y + (size - glyph.ymin - glyph.h);
             push_tex_quad(
-                &mut self.verts,
+                self.target(),
                 gx,
                 gy,
                 glyph.w,
@@ -550,13 +594,41 @@ impl UiDraw {
         );
 
         if !self.image_verts.is_empty() {
-            self.draw_verts(queue, encoder, view, &self.image_verts.clone(), true);
+            self.draw_verts(queue, encoder, view, &self.image_verts.clone(), true, None);
         }
         if !self.verts.is_empty() {
-            self.draw_verts(queue, encoder, view, &self.verts.clone(), false);
+            self.draw_verts(queue, encoder, view, &self.verts.clone(), false, None);
+        }
+        if !self.clip_verts.is_empty() {
+            if let Some(scissor) = self.scissor_for(target) {
+                self.draw_verts(
+                    queue,
+                    encoder,
+                    view,
+                    &self.clip_verts.clone(),
+                    false,
+                    Some(scissor),
+                );
+            }
         }
     }
 
+    /// The clip rectangle in whole pixels, clamped to the render target.
+    fn scissor_for(&self, target: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+        let (x, y, w, h) = self.scissor?;
+        let x0 = x.max(0.0) as u32;
+        let y0 = y.max(0.0) as u32;
+        let x1 = (x + w).min(target.0 as f32).max(x0 as f32) as u32;
+        let y1 = (y + h).min(target.1 as f32).max(y0 as f32) as u32;
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w == 0 || h == 0 {
+            None
+        } else {
+            Some((x0, y0, w, h))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_verts(
         &self,
         queue: &wgpu::Queue,
@@ -564,10 +636,13 @@ impl UiDraw {
         view: &wgpu::TextureView,
         verts: &[Vertex],
         image: bool,
+        scissor: Option<(u32, u32, u32, u32)>,
     ) {
         let count = verts.len().min(MAX_VERTS);
         let buf = if image {
             &self.image_vertex_buf
+        } else if scissor.is_some() {
+            &self.clip_vertex_buf
         } else {
             &self.vertex_buf
         };
@@ -600,6 +675,9 @@ impl UiDraw {
             &[],
         );
         pass.set_vertex_buffer(0, buf.slice(..));
+        if let Some((x, y, w, h)) = scissor {
+            pass.set_scissor_rect(x, y, w, h);
+        }
         pass.draw(0..count as u32, 0..1);
     }
 

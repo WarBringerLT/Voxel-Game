@@ -21,6 +21,8 @@ pub const INK: Color = rgb(244, 241, 232, 1.0);
 pub const MUTED: Color = rgb(170, 180, 178, 1.0);
 pub const GOLD: Color = rgb(255, 205, 92, 1.0);
 pub const GOOD: Color = rgb(110, 214, 122, 1.0);
+/// Vivid lime for highlighting (e.g. the latest changelog entry).
+pub const LIME: Color = rgb(168, 255, 40, 1.0);
 pub const WARN: Color = rgb(255, 170, 56, 1.0);
 pub const BAD: Color = rgb(240, 92, 76, 1.0);
 pub const INFO: Color = rgb(96, 180, 240, 1.0);
@@ -222,6 +224,53 @@ impl State {
             INK
         }
     }
+}
+
+/// Rounded-rectangle outline of `thickness` pixels, straddling the rect
+/// edge: four straight sides plus quarter-circle corners.
+pub fn rounded_border(
+    ui: &mut UiDraw,
+    (x, y, w, h): Rect,
+    radius: f32,
+    thickness: f32,
+    color: Color,
+) {
+    let r = radius.max(thickness).min(w * 0.5).min(h * 0.5);
+    let t = thickness.max(0.5);
+    let half = t * 0.5;
+    ui.line([x + r, y], [x + w - r, y], t, color);
+    ui.line([x + r, y + h], [x + w - r, y + h], t, color);
+    ui.line([x, y + r], [x, y + h - r], t, color);
+    ui.line([x + w, y + r], [x + w, y + h - r], t, color);
+    let pi = std::f32::consts::PI;
+    ui.arc([x + r, y + r], r - half, r + half, pi, pi * 1.5, 6, color);
+    ui.arc(
+        [x + w - r, y + r],
+        r - half,
+        r + half,
+        pi * 1.5,
+        pi * 2.0,
+        6,
+        color,
+    );
+    ui.arc(
+        [x + w - r, y + h - r],
+        r - half,
+        r + half,
+        0.0,
+        pi * 0.5,
+        6,
+        color,
+    );
+    ui.arc(
+        [x + r, y + h - r],
+        r - half,
+        r + half,
+        pi * 0.5,
+        pi,
+        6,
+        color,
+    );
 }
 
 /// List row background; only draws when hovered or selected.

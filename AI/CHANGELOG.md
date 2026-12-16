@@ -822,3 +822,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - **View distance** setting Auto/Near/Normal/Far/Very far/Extreme (1.5/2.6/4.5/7/10 M bricks, land reach ~84/109/144/179/215 m; Auto from NVML VRAM and system RAM; Normal = previous constants). Applies live (`BrickStreamer::set_limits`, runtime frontier radii).
 - **RAM chunk cache** (`game/src/frontier/cache.rs`): workers store compact chunks (~750 KiB, 10× smaller) and serve repeats (hit ~44 ms vs ~230–270 ms generate); idle workers prefetch ahead (1.5× load radius); workers = threads − 3 (≤ 12). Setting "World cache (RAM)": Auto = 25% RAM (1–16 GB).
 - Known unrelated failure on main: `voxel-vehicle` `drives_up_a_hill_instead_of_hitting_it` (from PR #128).
+
+## 2026-12-16 — In-game changelog panel upgrade (clipping, smoothing, accordion, highlight)
+
+- The changelog list is now clipped with a real scissor: `UiDraw::begin_clip(rect)` routes draws into a dedicated vertex buffer that `encode()` draws in its own render pass with `set_scissor_rect`, so scrolling text can never paint over the panel title, the Okay button or the panel edges (previously partially visible rows drew in full).
+- Smooth scrolling: the wheel moves a target offset and the view eases toward it each tick instead of jumping.
+- Accordion: expanding any entry collapses all others (mouse click on a header or Enter/Space); only one release is open at a time.
+- The newest release gets a 2px lime glowing border; every other entry a thin 1px rounded border so rows no longer blend into the panel.
+- Taller panel (0.88 of window height, clamp 460–880), larger header→body gap, and bottom padding so no text renders under the Okay button.
+- `theme::LIME` + `theme::rounded_border` helpers.
+- Branch: `feat/changelog-panel-upgrade`
