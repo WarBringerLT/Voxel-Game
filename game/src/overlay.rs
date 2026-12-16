@@ -30,19 +30,52 @@ pub fn apply_f3_toggle(flag: &AtomicBool, f3_pressed: bool) -> bool {
     }
 }
 
-pub fn player_input_from_step(step: &StepContext<'_>, binds: &ControlBinds) -> PlayerInput {
+pub fn player_input_from_step(
+    step: &StepContext<'_>,
+    binds: &ControlBinds,
+    stick_sensitivity: f32,
+) -> PlayerInput {
+    let device = step.input.device();
+    let stick_y = if device.steer.abs() > 0.12 {
+        device.steer
+    } else {
+        0.0
+    };
     PlayerInput {
-        move_x: step.input.axis(
+        move_x: (step.input.axis(
             binds.key(BindAction::MoveLeft),
             binds.key(BindAction::MoveRight),
-        ),
-        move_z: step.input.axis(
+        ) + stick_y * stick_sensitivity)
+            .clamp(-1.0, 1.0),
+        move_z: (step.input.axis(
             binds.key(BindAction::MoveBack),
             binds.key(BindAction::MoveForward),
-        ),
-        jump: step.input.key_pressed(binds.key(BindAction::Jump)),
+        ) + if device.walk_forward.abs() > 0.12 {
+            device.walk_forward * stick_sensitivity
+        } else {
+            0.0
+        })
+        .clamp(-1.0, 1.0),
+        jump: step.input.key_pressed(binds.key(BindAction::Jump))
+            || step
+                .input
+                .pad_pressed(voxel_engine::input::PadButton::South),
         sprint: step.input.key_down(binds.key(BindAction::Sprint)),
-        look_delta: step.input.mouse_delta(),
+        look_delta: {
+            let (mx, my) = step.input.mouse_delta();
+            (
+                mx + if device.look_x.abs() > 0.12 {
+                    device.look_x * 12.0 * stick_sensitivity
+                } else {
+                    0.0
+                },
+                my - if device.look_y.abs() > 0.12 {
+                    device.look_y * 12.0 * stick_sensitivity
+                } else {
+                    0.0
+                },
+            )
+        },
     }
 }
 

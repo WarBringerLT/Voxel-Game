@@ -756,7 +756,8 @@ fn run_walkable(cli: Cli) -> ExitCode {
                 false,
                 &crate::settings::ControlBinds::default(),
             );
-            let input = player_input_from_step(step, &crate::settings::ControlBinds::default());
+            let input =
+                player_input_from_step(step, &crate::settings::ControlBinds::default(), 1.0);
             self.player.fixed_update(step.dt, &input, &self.world);
             let feet = self.player.feet_position();
             let target = if self.garage_door.contains_xz(feet[0], feet[2], 280.0) {

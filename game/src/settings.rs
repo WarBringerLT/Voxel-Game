@@ -26,6 +26,79 @@ pub enum SettingsCategory {
     Lod,
     Audio,
     Controls,
+    Controller,
+    SteeringWheel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransmissionMode {
+    #[default]
+    Automatic,
+    Sequential,
+    HShifter,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WheelSettings {
+    pub selected_device: Option<String>,
+    pub steering_axis: Option<u8>,
+    pub accelerator_axis: Option<u8>,
+    pub brake_axis: Option<u8>,
+    pub clutch_axis: Option<u8>,
+    pub steering_offset: f32,
+    pub steering_invert: bool,
+    pub button_bindings: Vec<voxel_input::wheel::WheelButtonBinding>,
+    pub accelerator: voxel_input::bindings::PedalConfig,
+    pub brake: voxel_input::bindings::PedalConfig,
+    pub clutch: voxel_input::bindings::PedalConfig,
+    pub steering: voxel_input::bindings::SteerConfig,
+    pub transmission: TransmissionMode,
+    pub ffb: voxel_input::ffb::FfbSettings,
+}
+
+impl WheelSettings {
+    pub fn profile(&self) -> voxel_input::wheel::WheelProfile {
+        voxel_input::wheel::WheelProfile {
+            selected_device: self.selected_device.clone(),
+            steering_axis: self.steering_axis,
+            accelerator_axis: self.accelerator_axis,
+            brake_axis: self.brake_axis,
+            clutch_axis: self
+                .clutch_axis
+                .filter(|_| self.transmission == TransmissionMode::HShifter),
+            accelerator: self.accelerator,
+            brake: self.brake,
+            clutch: self.clutch,
+            steering: self.steering,
+            steering_offset: self.steering_offset,
+            steering_invert: self.steering_invert,
+            button_bindings: self.button_bindings.clone(),
+        }
+    }
+}
+
+// Steering defaults to X. Pedals deliberately remain unbound until captured.
+impl Default for WheelSettings {
+    fn default() -> Self {
+        Self {
+            selected_device: None,
+            steering_axis: Some(0),
+            accelerator_axis: None,
+            brake_axis: None,
+            clutch_axis: None,
+            steering_offset: 0.0,
+            steering_invert: false,
+            button_bindings: Vec::new(),
+            accelerator: Default::default(),
+            brake: Default::default(),
+            clutch: Default::default(),
+            steering: Default::default(),
+            transmission: Default::default(),
+            ffb: Default::default(),
+        }
+    }
 }
 
 /// One rebindable action shown on the Controls tab.
@@ -700,6 +773,14 @@ impl EffectsSettings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
+    #[serde(default)]
+    pub wheel: WheelSettings,
+    #[serde(default = "default_one")]
+    pub controller_sensitivity: f32,
+    /// Physical gamepad button → logical action remap (Controller tab).
+    /// Defaults to the stock mapping; see `voxel_input::bindings`.
+    #[serde(default = "default_pad_bindings")]
+    pub pad_bindings: Vec<voxel_input::bindings::PadButtonBinding>,
     pub vsync: bool,
     pub fullscreen: bool,
     /// Vertical FOV in degrees. Clamped to [`DEFAULT_FOV`]..=[`MAX_FOV`].
@@ -769,9 +850,16 @@ fn default_compass() -> bool {
     true
 }
 
+fn default_pad_bindings() -> Vec<voxel_input::bindings::PadButtonBinding> {
+    voxel_input::bindings::default_pad_bindings()
+}
+
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
+            wheel: WheelSettings::default(),
+            controller_sensitivity: 1.0,
+            pad_bindings: default_pad_bindings(),
             vsync: true,
             fullscreen: false,
             fov: DEFAULT_FOV,
@@ -802,6 +890,43 @@ impl Default for GameSettings {
 
 impl GameSettings {
     pub fn clamp(&mut self) {
+        self.controller_sensitivity = self.controller_sensitivity.clamp(0.2, 2.0);
+        // Old settings files (or an explicit empty list) must not leave the
+        // pad dead: fall back to the stock mapping.
+        if self.pad_bindings.is_empty() {
+            self.pad_bindings = default_pad_bindings();
+        }
+        for pedal in [
+            &mut self.wheel.accelerator,
+            &mut self.wheel.brake,
+            &mut self.wheel.clutch,
+        ] {
+            pedal.range_pct = pedal.range_pct.clamp(10.0, 100.0);
+            pedal.rest_deadzone = pedal.rest_deadzone.clamp(0.0, 0.3);
+            pedal.rest = pedal.rest.clamp(0.0, 1.0);
+        }
+        for axis in [
+            &mut self.wheel.steering_axis,
+            &mut self.wheel.accelerator_axis,
+            &mut self.wheel.brake_axis,
+            &mut self.wheel.clutch_axis,
+        ] {
+            if axis.is_some_and(|id| id >= 8) {
+                *axis = None;
+            }
+        }
+        self.wheel.steering_offset = self.wheel.steering_offset.clamp(-1.0, 1.0);
+        self.wheel
+            .button_bindings
+            .retain(|binding| match binding.control {
+                voxel_input::wheel::WheelControl::Button(_) => true,
+                voxel_input::wheel::WheelControl::Pov { hat, direction } => {
+                    hat < 4 && direction < 8
+                }
+            });
+        self.wheel.steering.max_angle_deg = self.wheel.steering.max_angle_deg.clamp(180.0, 1080.0);
+        self.wheel.steering.sensitivity = self.wheel.steering.sensitivity.clamp(0.2, 2.0);
+        self.wheel.ffb.strength = self.wheel.ffb.strength.clamp(0.0, 1.0);
         self.fov = self.fov.clamp(DEFAULT_FOV, MAX_FOV);
         self.render_distance = self.render_distance.clamp(0.50, 2.00);
         self.far_lod_distance = snap_step(self.far_lod_distance, 0.50, 2.00, 0.05);

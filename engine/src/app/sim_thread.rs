@@ -19,6 +19,7 @@ pub(crate) struct SimThread<S: Simulation> {
     pub slot: Arc<SnapshotSlot<S::Snapshot>>,
     pub workers: Arc<Workers>,
     pub hz: u32,
+    pub wheel_hwnd: Option<isize>,
 }
 
 impl<S: Simulation> SimThread<S> {
@@ -35,6 +36,7 @@ impl<S: Simulation> SimThread<S> {
             slot,
             workers,
             hz,
+            wheel_hwnd,
         } = self;
         let handle = AppHandle {
             shared: Arc::clone(&shared),
@@ -45,6 +47,7 @@ impl<S: Simulation> SimThread<S> {
         let dt = step.as_secs_f32();
         let mut tick: u64 = 0;
         let mut last = Instant::now();
+        let mut controllers = voxel_input::InputManager::new(wheel_hwnd, Arc::clone(&shared.ffb));
 
         while !shared.stop.load(Ordering::Acquire) {
             let now = Instant::now();
@@ -76,7 +79,58 @@ impl<S: Simulation> SimThread<S> {
                     handle.request_exit();
                 }
 
-                let input = lock(&shared.input).take_tick();
+                controllers.poll();
+                let wheels = controllers.wheels().to_vec();
+                if let Ok(mut current) = shared.wheels.try_lock() {
+                    *current = wheels.clone();
+                }
+                let profile = lock(&shared.wheel_profile).clone();
+                let wheel = voxel_input::wheel::map_wheel(&wheels, &profile);
+                let mut device = controllers.primary();
+                // Publish the raw pad buttons for the Controller tab capture
+                // UI before remapping them.
+                if let Ok(mut raw) = shared.pad_raw.try_lock() {
+                    *raw = device.buttons.clone();
+                }
+                // Physical pad buttons → logical actions (Controller tab
+                // remap). Wheel buttons are already logical and are merged
+                // below untouched. An empty binding list keeps the stock
+                // mapping.
+                let bindings = lock(&shared.pad_bindings).clone();
+                let bindings = if bindings.is_empty() {
+                    voxel_input::bindings::default_pad_bindings()
+                } else {
+                    bindings
+                };
+                device.buttons =
+                    voxel_input::bindings::remap_pad_buttons(&device.buttons, &bindings);
+                if wheel.connected {
+                    // Controllers and wheels can coexist. Never let a
+                    // nonselected wheel zero out a held gamepad pedal.
+                    device.throttle =
+                        voxel_input::bindings::merge_pedal(device.throttle, wheel.throttle);
+                    device.brake = voxel_input::bindings::merge_pedal(device.brake, wheel.brake);
+                    device.steer = voxel_input::bindings::merge_steer(device.steer, wheel.steer);
+                    device.clutch = wheel.clutch;
+                    for button in wheel.buttons {
+                        if !device.buttons.contains(&button) {
+                            device.buttons.push(button);
+                        }
+                    }
+                    device.connected = true;
+                    if device.name.is_empty() {
+                        device.name = wheel.name;
+                        device.kind = wheel.kind;
+                    }
+                }
+                let focused;
+                let input = {
+                    let mut collector = lock(&shared.input);
+                    focused = collector.is_focused();
+                    let snapshot = if focused { device } else { Default::default() };
+                    collector.device(snapshot);
+                    collector.take_tick()
+                };
 
                 let started = Instant::now();
                 simulation.fixed_update(&StepContext {
@@ -86,6 +140,13 @@ impl<S: Simulation> SimThread<S> {
                     app: &handle,
                     workers: &workers,
                 });
+                // Focus gating: force feedback must stop whenever the window
+                // loses focus, regardless of what the game logic requested.
+                if let Ok(mut slot) = shared.ffb.try_lock()
+                    && let Some(cmd) = slot.as_mut()
+                {
+                    cmd.active &= focused;
+                }
                 let finished = Instant::now();
 
                 tick += 1;

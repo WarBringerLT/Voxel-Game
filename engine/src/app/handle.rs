@@ -53,6 +53,18 @@ pub(crate) struct Shared {
     pub max_fps: std::sync::atomic::AtomicU32,
 
     pub input: Mutex<InputCollector>,
+    /// Raw DirectInput telemetry, published without waiting on UI reads.
+    pub wheels: Mutex<Vec<voxel_input::wheel::WheelState>>,
+    pub wheel_profile: Mutex<voxel_input::wheel::WheelProfile>,
+    /// Physical pad button → logical action remap, published by the game each
+    /// tick. Empty falls back to the stock mapping in the sim thread.
+    pub pad_bindings: Mutex<Vec<voxel_input::bindings::PadButtonBinding>>,
+    /// Raw physical gamepad buttons (pre-remap), published for the Controller
+    /// tab capture UI.
+    pub pad_raw: Mutex<Vec<voxel_input::PadButton>>,
+    /// Force-feedback intent the sim publishes each tick; the DirectInput
+    /// worker consumes it. `None` keeps effects stopped.
+    pub ffb: voxel_input::ffb::FfbSlot,
     pub stats: Mutex<StatsCollector>,
     /// Scripted input drained by the sim thread. `None` when the run has no
     /// script (interactive play).
@@ -121,6 +133,47 @@ pub struct AppHandle {
 }
 
 impl AppHandle {
+    /// Raw connected wheel telemetry for device selection and calibration UI.
+    pub fn wheel_devices(&self) -> Vec<voxel_input::wheel::WheelState> {
+        self.shared
+            .wheels
+            .try_lock()
+            .map(|v| v.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_wheel_profile(&self, profile: voxel_input::wheel::WheelProfile) {
+        if let Ok(mut current) = self.shared.wheel_profile.try_lock() {
+            *current = profile;
+        }
+    }
+
+    /// Publishes the physical pad button → action remap for the sim thread.
+    /// Called from the simulation thread; never blocks. An empty list keeps
+    /// the stock mapping.
+    pub fn set_pad_bindings(&self, bindings: Vec<voxel_input::bindings::PadButtonBinding>) {
+        if let Ok(mut current) = self.shared.pad_bindings.try_lock() {
+            *current = bindings;
+        }
+    }
+
+    /// Raw physical gamepad buttons pressed this poll (pre-remap), for the
+    /// Controller tab capture UI. Empty when no pad is connected.
+    pub fn pad_buttons(&self) -> Vec<voxel_input::PadButton> {
+        self.shared
+            .pad_raw
+            .try_lock()
+            .map(|v| v.clone())
+            .unwrap_or_default()
+    }
+
+    /// Publishes one tick's force-feedback intent for the DirectInput worker.
+    /// Called from the simulation thread; never blocks.
+    pub fn set_ffb(&self, command: voxel_input::ffb::FfbCommand) {
+        if let Ok(mut slot) = self.shared.ffb.try_lock() {
+            *slot = Some(command);
+        }
+    }
     /// A handle that is not connected to a window, for tests of code that
     /// takes an `AppHandle`. Requests are recorded and can be read back with
     /// [`exit_requested`](Self::exit_requested),

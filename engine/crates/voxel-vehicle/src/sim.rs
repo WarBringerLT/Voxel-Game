@@ -157,8 +157,10 @@ pub struct DriveInput {
     /// `E` edge: start / stop the engine.
     pub toggle_engine: bool,
     /// Analog accelerator 0..1 (pedal, trigger). `None` = keys, full
-    /// throttle. Only read while `forward` or `back` is set.
+    /// throttle. With neither direction key held, accelerates forward.
     pub pedal: Option<f32>,
+    /// Proportional brake 0..1, independent of the digital parking brake.
+    pub analog_brake: f32,
     /// Analog steering -1 (left) .. 1 (right). `None` = `left`/`right`.
     pub wheel: Option<f32>,
 }
@@ -356,8 +358,13 @@ impl VehicleState {
         let mut throttle = 0.0f32;
         let pedal = input.pedal.map_or(1.0, |p| p.clamp(0.0, 1.0));
         let mut speed = v;
-        if input.brake {
-            speed = toward_zero(speed, spec.hard_brake_ms2 * brake_k);
+        let analog_brake = input.analog_brake.clamp(0.0, 1.0);
+        let forward = input.forward || (!input.back && input.pedal.is_some_and(|p| p > 0.0));
+        if input.brake || analog_brake > 0.0 {
+            speed = toward_zero(
+                speed,
+                spec.hard_brake_ms2 * brake_k * if input.brake { 1.0 } else { analog_brake },
+            );
         } else if recoiling {
             // Bouncing off an obstacle: pedals wait, drag fades the recoil.
             let drag = spec.rolling_ms2
@@ -367,7 +374,7 @@ impl VehicleState {
                     0.0
                 };
             speed = toward_zero(speed, drag);
-        } else if input.forward && !input.back {
+        } else if forward && !input.back {
             if v < -0.15 {
                 speed = toward_zero(speed, spec.gentle_brake_ms2 * brake_k);
             } else if self.engine_on {
@@ -405,16 +412,16 @@ impl VehicleState {
         // Working implements drag in the soil (a plough most of all).
         if load.draft_ms2 > 0.0 && speed > 0.0 {
             speed = toward_zero(speed, load.draft_ms2 * (0.3 + speed / max_fwd.max(0.1)));
-            throttle = throttle.max(if input.forward { pedal } else { 0.0 });
+            throttle = throttle.max(if forward { pedal } else { 0.0 });
         }
         // Slopes pull the vehicle (gravity along the pitch), except when
         // braking or stopped with no pedal (parking brake).
-        let parked = speed.abs() < 0.05 && !input.forward && !input.back;
-        if !input.brake && !parked {
+        let parked = speed.abs() < 0.05 && !forward && !input.back;
+        if !input.brake && analog_brake == 0.0 && !parked {
             speed -= 9.81 * self.pitch.sin() * 0.6 * dt;
         }
         self.speed = speed;
-        self.gear = if self.speed > 0.05 || (input.forward && self.engine_on) {
+        self.gear = if self.speed > 0.05 || (forward && self.engine_on) {
             Gear::Forward
         } else if self.speed < -0.05 || (input.back && self.engine_on && v <= 0.15) {
             Gear::Reverse
@@ -742,6 +749,51 @@ mod tests {
         for _ in 0..n {
             state.step(&spec, &input, 1.0 / 60.0, world);
         }
+    }
+
+    #[test]
+    fn analog_accelerator_moves_without_keyboard_and_brake_is_proportional() {
+        let world = ground();
+        let spec = tractor_spec();
+        let mut idle = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        idle.engine_on = true;
+        run(
+            &mut idle,
+            DriveInput {
+                pedal: Some(0.5),
+                ..Default::default()
+            },
+            1.0,
+            &world,
+        );
+        assert!(idle.speed > 0.0);
+        let mut half = idle.clone();
+        let mut full = idle.clone();
+        run(
+            &mut half,
+            DriveInput {
+                analog_brake: 0.5,
+                ..Default::default()
+            },
+            0.2,
+            &world,
+        );
+        run(
+            &mut full,
+            DriveInput {
+                analog_brake: 1.0,
+                ..Default::default()
+            },
+            0.2,
+            &world,
+        );
+        assert!(
+            full.speed < half.speed,
+            "full {} half {}",
+            full.speed,
+            half.speed
+        );
+        assert!(half.speed < idle.speed);
     }
 
     #[test]

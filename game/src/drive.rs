@@ -204,12 +204,24 @@ impl VehicleCamera {
 /// Pedals and engine key this tick.
 pub(crate) fn drive_input(step: &StepContext<'_>, binds: &ControlBinds) -> DriveInput {
     let key = |a: BindAction| step.input.key_down(binds.key(a));
+    let pad = step.input.device();
+    let forward = key(BindAction::MoveForward);
+    let back = key(BindAction::MoveBack);
     DriveInput {
-        // A joystick or wheel/pedal set fills these two.
-        pedal: None,
-        wheel: None,
-        forward: key(BindAction::MoveForward),
-        back: key(BindAction::MoveBack),
+        // Keyboard remains full travel; analog works with no direction key.
+        pedal: (forward || back || pad.throttle > 0.0).then_some(if forward || back {
+            1.0
+        } else {
+            pad.throttle.clamp(0.0, 1.0)
+        }),
+        wheel: (pad.steer.abs() > 0.01).then_some(
+            (pad.steer + f32::from(u8::from(key(BindAction::MoveRight)))
+                - f32::from(u8::from(key(BindAction::MoveLeft))))
+            .clamp(-1.0, 1.0),
+        ),
+        analog_brake: pad.brake,
+        forward,
+        back,
         left: key(BindAction::MoveLeft),
         right: key(BindAction::MoveRight),
         brake: key(BindAction::Jump),

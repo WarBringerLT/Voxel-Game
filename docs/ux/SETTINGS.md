@@ -100,6 +100,14 @@ As before: volumes; invert Y, sensitivity, **capacity display liters (default) /
 
 ### Profile
 
+Controller and Steering Wheel are separate settings tabs. The Controller tab
+provides stick sensitivity; the Steering Wheel tab persists pedal ranges,
+deadzone/invert, steering and transmission/FFB preferences **without wheel
+hardware integration**. See [CONTROLLER.md](CONTROLLER.md),
+[STEERING_WHEEL.md](STEERING_WHEEL.md) and
+[../architecture/INPUT.md](../architecture/INPUT.md) for supported behavior
+and limitations.
+
 - Username (multiplayer): view/change — [../multiplayer/UX.md](../multiplayer/UX.md)
 
 ## Persistence

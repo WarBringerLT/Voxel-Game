@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 # F3 timing table.
 voxel-prof = { path = "crates/voxel-prof" }
+voxel-input = { path = "crates/voxel-input" }
 log = "0.4"
 pollster = "1"
 thiserror = "2"

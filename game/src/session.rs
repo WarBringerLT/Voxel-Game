@@ -409,11 +409,32 @@ impl Simulation for BootSim {
                     step.app.capture_next_frame(path.clone());
                     log::info!("Developer menu capture ({}) → {path}", play.dev.tab.id());
                 }
-                let (binds, sensitivity) = self
+                let (binds, sensitivity, controller_sensitivity, pad_bindings) = self
                     .settings
                     .lock()
-                    .map(|s| (s.binds.clone(), s.mouse_sensitivity))
-                    .unwrap_or_else(|_| (crate::settings::ControlBinds::default(), 1.0));
+                    .map(|s| {
+                        (
+                            s.binds.clone(),
+                            s.mouse_sensitivity,
+                            s.controller_sensitivity,
+                            s.pad_bindings.clone(),
+                        )
+                    })
+                    .unwrap_or_else(|_| {
+                        (
+                            crate::settings::ControlBinds::default(),
+                            1.0,
+                            1.0,
+                            voxel_input::bindings::default_pad_bindings(),
+                        )
+                    });
+                step.app.set_pad_bindings(pad_bindings);
+                step.app.set_wheel_profile(
+                    self.settings
+                        .lock()
+                        .map(|s| s.wheel.profile())
+                        .unwrap_or_default(),
+                );
                 play.time += step.dt;
                 let menus = scope(Probe::Menus);
                 // The welcome modal takes all input until OK.
@@ -633,7 +654,7 @@ impl Simulation for BootSim {
                             step.app.set_cursor_captured(true);
                         }
                     }
-                    let mut input = player_input_from_step(step, &binds);
+                    let mut input = player_input_from_step(step, &binds, controller_sensitivity);
                     if modal || play.map_view.open || play.shop.open.is_some() || play.dev.open {
                         input = voxel_player::PlayerInput::default();
                     }
@@ -767,6 +788,27 @@ impl Simulation for BootSim {
                         } else if crate::farm::at_porch(play.player.feet_position()) {
                             porch(play, step, &binds, interact);
                         }
+                    }
+                    // Force feedback: publish this tick's intent for the
+                    // DirectInput worker (docs/ux/STEERING_WHEEL.md). Every
+                    // tick and every branch: a stale command would keep
+                    // effects running after the player steps out or returns
+                    // to the menu. The sim thread ANDs `active` with window
+                    // focus, and the worker expires commands it stops seeing.
+                    if let Ok(settings) = self.settings.lock() {
+                        let driven = play.machinery.driven_state();
+                        step.app.set_ffb(voxel_input::ffb::FfbCommand {
+                            device_id: settings.wheel.selected_device.clone().unwrap_or_default(),
+                            active: settings.wheel.ffb.enabled && driven.is_some(),
+                            state: voxel_input::ffb::FfbState {
+                                engine_on: driven.is_some_and(|s| s.engine_on),
+                                rpm_frac: play.machinery.driven_rpm_frac(),
+                                plowing_active: play.machinery.working_active(),
+                                impact_impulse: f32::from(driven.is_some_and(|s| s.bumped)),
+                            },
+                            settings: settings.wheel.ffb,
+                            published: std::time::Instant::now(),
+                        });
                     }
                     let feet = play.player.feet_position();
                     if !crate::farm::at_porch(feet) {

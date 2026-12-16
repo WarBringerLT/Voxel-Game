@@ -32,6 +32,8 @@
 //! ```
 
 use std::collections::HashSet;
+use voxel_input::DeviceSnapshot;
+pub use voxel_input::PadButton;
 
 pub use winit::event::MouseButton;
 /// Physical key position (layout-independent): `KeyCode::KeyW` is the key
@@ -52,19 +54,36 @@ pub struct InputState {
     cursor_position: Option<(f32, f32)>,
     cursor_captured: bool,
     focused: bool,
+    device: DeviceSnapshot,
+    pad_keys_down: HashSet<KeyCode>,
+    pad_keys_pressed: HashSet<KeyCode>,
+    pad_buttons_down: HashSet<PadButton>,
+    pad_buttons_pressed: HashSet<PadButton>,
 }
 
 impl InputState {
+    /// Most recently polled controller axes (neutral when unfocused).
+    pub fn device(&self) -> &DeviceSnapshot {
+        &self.device
+    }
+
+    pub fn pad_down(&self, button: PadButton) -> bool {
+        self.pad_buttons_down.contains(&button)
+    }
+
+    pub fn pad_pressed(&self, button: PadButton) -> bool {
+        self.pad_buttons_pressed.contains(&button)
+    }
     /// The key is held at this tick.
     pub fn key_down(&self, key: KeyCode) -> bool {
-        self.keys_down.contains(&key)
+        self.keys_down.contains(&key) || self.pad_keys_down.contains(&key)
     }
 
     /// The key went down since the previous tick. OS key repeat does not
     /// count. A tap shorter than one tick still reports `true` here (and in
     /// [`key_released`](Self::key_released)) while `key_down` is `false`.
     pub fn key_pressed(&self, key: KeyCode) -> bool {
-        self.keys_pressed.contains(&key)
+        self.keys_pressed.contains(&key) || self.pad_keys_pressed.contains(&key)
     }
 
     /// The key went up since the previous tick. Losing window focus releases
@@ -142,6 +161,42 @@ pub struct InputCollector {
 }
 
 impl InputCollector {
+    pub fn is_focused(&self) -> bool {
+        self.state.focused
+    }
+    pub fn device(&mut self, snapshot: DeviceSnapshot) {
+        let pressed: HashSet<_> = snapshot.buttons.iter().copied().collect();
+        self.state.pad_buttons_pressed = pressed
+            .difference(&self.state.pad_buttons_down)
+            .copied()
+            .collect();
+        self.state.pad_buttons_down = pressed;
+        // Menu keys are virtual, not injected into the physical-key set.
+        // Gameplay buttons are handled by context at the game layer.
+        let keys: HashSet<_> = snapshot
+            .buttons
+            .iter()
+            .filter_map(|button| match button {
+                PadButton::Start | PadButton::East => Some(KeyCode::Escape),
+                PadButton::DPadUp => Some(KeyCode::ArrowUp),
+                PadButton::DPadDown => Some(KeyCode::ArrowDown),
+                PadButton::DPadLeft => Some(KeyCode::ArrowLeft),
+                PadButton::DPadRight => Some(KeyCode::ArrowRight),
+                PadButton::South => Some(KeyCode::Enter),
+                PadButton::West => Some(KeyCode::KeyF),
+                PadButton::North => Some(KeyCode::KeyE),
+                PadButton::LeftShoulder => Some(KeyCode::KeyH),
+                PadButton::RightShoulder => Some(KeyCode::KeyV),
+                _ => None,
+            })
+            .collect();
+        self.state.pad_keys_pressed = keys
+            .difference(&self.state.pad_keys_down)
+            .copied()
+            .collect();
+        self.state.pad_keys_down = keys;
+        self.state.device = snapshot;
+    }
     /// A key changed state. Repeats of a key that is already down are ignored.
     pub fn key(&mut self, key: KeyCode, pressed: bool) {
         if pressed {
@@ -193,6 +248,11 @@ impl InputCollector {
     pub fn set_focused(&mut self, focused: bool) {
         self.state.focused = focused;
         if !focused {
+            self.state.device = DeviceSnapshot::default();
+            self.state.pad_keys_down.clear();
+            self.state.pad_keys_pressed.clear();
+            self.state.pad_buttons_down.clear();
+            self.state.pad_buttons_pressed.clear();
             for key in self.state.keys_down.drain() {
                 self.state.keys_released.insert(key);
             }
@@ -232,6 +292,29 @@ impl InputCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pad_edges_and_focus_are_independent_of_keyboard() {
+        let mut collector = InputCollector::default();
+        collector.set_focused(true);
+        let pad = DeviceSnapshot {
+            connected: true,
+            buttons: vec![PadButton::South],
+            ..Default::default()
+        };
+        collector.device(pad.clone());
+        let first = collector.take_tick();
+        assert!(first.pad_pressed(PadButton::South));
+        assert!(first.key_pressed(KeyCode::Enter));
+        assert!(!first.key_pressed(KeyCode::Space));
+        collector.key(KeyCode::Enter, true);
+        collector.device(pad);
+        let second = collector.take_tick();
+        assert!(!second.pad_pressed(PadButton::South));
+        assert!(second.key_pressed(KeyCode::Enter)); // real key edge, not pad repeat
+        collector.set_focused(false);
+        assert!(!collector.take_tick().pad_down(PadButton::South));
+    }
 
     #[test]
     fn held_keys_carry_over_and_edges_last_one_tick() {

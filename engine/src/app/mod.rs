@@ -261,6 +261,19 @@ where
         let frame_limit = self.config.frame_limit;
         let time_limit = self.config.time_limit;
         let render_started_at = Instant::now();
+        #[cfg(windows)]
+        let wheel_hwnd = {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            window
+                .window_handle()
+                .ok()
+                .and_then(|handle| match handle.as_raw() {
+                    RawWindowHandle::Win32(raw) => Some(raw.hwnd.get()),
+                    _ => None,
+                })
+        };
+        #[cfg(not(windows))]
+        let wheel_hwnd = None;
 
         let render_join = thread::Builder::new()
             .name(render_thread::THREAD_NAME.to_owned())
@@ -334,6 +347,7 @@ where
                     slot: slot_s,
                     workers: workers_s,
                     hz: SIM_HZ,
+                    wheel_hwnd,
                 }
                 .run();
             })?;
