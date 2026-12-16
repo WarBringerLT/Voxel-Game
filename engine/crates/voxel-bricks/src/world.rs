@@ -872,6 +872,181 @@ impl BrickMap {
         self.bricks.reserve(additional);
     }
 
+    /// Bulk path for streamed land (open-world chunks built on worker
+    /// threads): inserts the prebuilt bricks of one brick column. A brick
+    /// already at a position is merged (the new cell wins unless air).
+    /// Column heights are raised once per cube column, not once per brick.
+    ///
+    /// Unlike [`insert_brick`](Self::insert_brick) nothing is marked dirty:
+    /// the caller hands the bricks to its own upload path. Returns how many
+    /// positions held no brick before.
+    ///
+    /// Takes a `Vec` (not an iterator) so the body is not instantiated, and
+    /// left unoptimised, in a dev-profile caller.
+    pub fn insert_column_bricks(&mut self, bricks: Vec<(BrickPos, Brick)>) -> u32 {
+        let mut added = 0u32;
+        // Highest solid cube per XZ column of the new bricks, by brick column.
+        let mut tops: Option<((i32, i32), [i32; 64])> = None;
+        // Top-down (callers pass Y order), so cube columns already topped by
+        // a higher brick are skipped.
+        for (pos, brick) in bricks.into_iter().rev() {
+            if brick.is_empty() {
+                continue;
+            }
+            self.brick_y_min = self.brick_y_min.min(pos.y);
+            self.brick_y_max = self.brick_y_max.max(pos.y);
+            let key = (pos.x, pos.z);
+            if tops.as_ref().is_some_and(|(k, _)| *k != key) {
+                let (k, t) = tops.take().expect("checked");
+                self.raise_brick_column(k, &t);
+            }
+            match self.bricks.entry(pos) {
+                Entry::Occupied(mut slot) => {
+                    let old = slot.get();
+                    let mut cells = [AIR; BRICK_VOXELS];
+                    for (i, c) in cells.iter_mut().enumerate() {
+                        let new = brick.get(i);
+                        *c = if new != AIR { new } else { old.get(i) };
+                    }
+                    match Brick::from_cells(&cells) {
+                        Some(merged) => {
+                            slot.insert(merged);
+                        }
+                        None => {
+                            slot.remove();
+                        }
+                    }
+                    self.refresh_brick_columns(pos);
+                }
+                Entry::Vacant(slot) => {
+                    added += 1;
+                    let brick = slot.insert(brick);
+                    let t = &mut tops.get_or_insert((key, [i32::MIN; 64])).1;
+                    let words = *brick.mask().words();
+                    let base = pos.y * BRICK_SIZE;
+                    // Cube columns this brick could still raise.
+                    let mut todo = 0u64;
+                    for (bit, &top) in t.iter().enumerate() {
+                        if top < base + BRICK_SIZE {
+                            todo |= 1u64 << bit;
+                        }
+                    }
+                    for ly in (0..8usize).rev() {
+                        let mut m = words[ly] & todo;
+                        while m != 0 {
+                            let bit = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            if self.solid.is_solid(brick.get(bit + 64 * ly)) {
+                                t[bit] = t[bit].max(base + ly as i32);
+                                todo &= !(1u64 << bit);
+                            }
+                        }
+                        if todo == 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((k, t)) = tops {
+            self.raise_brick_column(k, &t);
+        }
+        added
+    }
+
+    /// Grows the column-height table so `additional` more brick columns fit
+    /// without it rehashing (a streamed world grows it while the player
+    /// drives, and doubling a table of ~10⁶ columns stalls for ~100 ms).
+    /// Done by noting and clearing placeholder columns far outside any map.
+    pub fn reserve_columns(&mut self, additional: usize) {
+        const FAR_Z: i32 = -(1 << 28);
+        let column = |k: usize| ColumnPos::new((k as i32).wrapping_mul(BRICK_SIZE), FAR_Z);
+        for k in 0..additional {
+            self.height.raise(column(k), 0);
+        }
+        for k in 0..additional {
+            self.height.set_max(column(k), None);
+        }
+    }
+
+    /// True when any cube column of brick column `(bx, bz)` holds a solid.
+    pub fn column_has_solids(&self, bx: i32, bz: i32) -> bool {
+        (0..64).any(|bit| {
+            let column = ColumnPos::new(bx * BRICK_SIZE + (bit & 7), bz * BRICK_SIZE + (bit >> 3));
+            self.height.max_solid_y_at(column).is_some()
+        })
+    }
+
+    fn raise_brick_column(&mut self, (bx, bz): (i32, i32), tops: &[i32; 64]) {
+        for (bit, &y) in tops.iter().enumerate() {
+            if y != i32::MIN {
+                let (lx, lz) = (bit as i32 & 7, bit as i32 >> 3);
+                self.height.raise(
+                    ColumnPos::new(bx * BRICK_SIZE + lx, bz * BRICK_SIZE + lz),
+                    y,
+                );
+            }
+        }
+    }
+
+    /// Removes every brick of brick column `(bx, bz)` with Y in
+    /// `by_lo..=by_hi`, freeing it. Each removal is marked dirty as removed
+    /// (revision 0, as an all-air [`insert_brick_cells`](Self::insert_brick_cells)
+    /// does) and appended to `removed`. The column's heights are settled
+    /// once: only cube columns whose top lay in the range are rescanned, and
+    /// only against the bricks below it. Returns the bricks removed.
+    pub fn remove_column_bricks(
+        &mut self,
+        bx: i32,
+        bz: i32,
+        by_lo: i32,
+        by_hi: i32,
+        removed: &mut Vec<BrickPos>,
+    ) -> usize {
+        let mut n = 0;
+        for by in by_lo..=by_hi {
+            let pos = BrickPos::new(bx, by, bz);
+            if self.bricks.remove(&pos).is_some() {
+                self.dirty.insert(pos, 0);
+                removed.push(pos);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return 0;
+        }
+        let (y_lo, y_hi) = (by_lo * BRICK_SIZE, by_hi * BRICK_SIZE + BRICK_SIZE - 1);
+        let mut stack: Option<Vec<(i32, &Brick)>> = None;
+        let mut updates: Vec<(ColumnPos, Option<i32>)> = Vec::new();
+        for bit in 0..64 {
+            let column = ColumnPos::new(bx * BRICK_SIZE + (bit & 7), bz * BRICK_SIZE + (bit >> 3));
+            let Some(max) = self.height.max_solid_y_at(column) else {
+                continue;
+            };
+            if max < y_lo || max > y_hi {
+                continue;
+            }
+            // The top was removed and nothing solid sits above the range
+            // (it would be the top): the new top is below it.
+            let stack = stack.get_or_insert_with(|| {
+                let mut s = Vec::new();
+                let mut by = by_lo - 1;
+                while by >= self.brick_y_min {
+                    if let Some(brick) = self.bricks.get(&BrickPos::new(bx, by, bz)) {
+                        s.push((by, brick));
+                    }
+                    by -= 1;
+                }
+                s
+            });
+            updates.push((column, scan_column_in_stack(column, stack, &self.solid)));
+        }
+        for (column, max_y) in updates {
+            self.height.set_max(column, max_y);
+        }
+        n
+    }
+
     fn refresh_brick_columns(&mut self, pos: BrickPos) {
         let min = pos.min_voxel();
         let mut columns = Vec::with_capacity(64);
@@ -1236,5 +1411,106 @@ mod tests {
         solid.set_solid(20, false);
         map.set_solid_table(solid);
         assert_eq!(map.max_solid_y(0, 0), Some(2));
+    }
+
+    /// Bricks of a small column scene: ground, a post, a non-solid cap.
+    fn column_scene() -> Vec<(BrickPos, Brick)> {
+        let mut src = BrickMap::new();
+        let mut solid = SolidTable::all_non_air();
+        solid.set_solid(20, false);
+        src.set_solid_table(solid);
+        src.fill(
+            VoxelBox::new(VoxelPos::new(0, -8, 0), VoxelPos::new(16, 5, 16)),
+            3,
+        )
+        .unwrap();
+        src.fill(
+            VoxelBox::new(VoxelPos::new(2, 5, 2), VoxelPos::new(4, 30, 4)),
+            4,
+        )
+        .unwrap();
+        src.set(VoxelPos::new(3, 30, 3), 20);
+        let mut v: Vec<_> = src.iter_bricks().map(|(p, b)| (p, b.clone())).collect();
+        v.sort_by_key(|(p, _)| (p.z, p.x, p.y));
+        v
+    }
+
+    fn heights(map: &BrickMap) -> Vec<(ColumnPos, i32)> {
+        let mut h: Vec<_> = map.height_map().iter().collect();
+        h.sort_by_key(|(c, y)| (c.x, c.z, *y));
+        h
+    }
+
+    #[test]
+    fn bulk_column_insert_matches_insert_brick() {
+        let mut solid = SolidTable::all_non_air();
+        solid.set_solid(20, false);
+        let mut a = BrickMap::with_solid(solid.clone());
+        let mut b = BrickMap::with_solid(solid);
+        // A brick already there is merged (new cells win unless air).
+        a.set(VoxelPos::new(1, 1, 1), 9);
+        a.set(VoxelPos::new(1, 7, 1), 9);
+        b.set(VoxelPos::new(1, 1, 1), 9);
+        b.set(VoxelPos::new(1, 7, 1), 9);
+        let _ = a.drain_dirty();
+        let _ = b.drain_dirty();
+        let bricks = column_scene();
+        for (pos, brick) in bricks.clone() {
+            match a.brick(pos) {
+                Some(old) => {
+                    let mut cells = [AIR; BRICK_VOXELS];
+                    for (i, c) in cells.iter_mut().enumerate() {
+                        let new = brick.get(i);
+                        *c = if new != AIR { new } else { old.get(i) };
+                    }
+                    a.insert_brick_cells(pos, &cells);
+                }
+                None => a.insert_brick(pos, brick),
+            }
+        }
+        let added = b.insert_column_bricks(bricks.clone());
+        assert_eq!(added as usize, bricks.len() - 1);
+        assert_eq!(b.dirty_count(), 0, "bulk insert marks nothing dirty");
+        assert_eq!(a.brick_count(), b.brick_count());
+        for (pos, brick) in a.iter_bricks() {
+            let other = b.brick(pos).expect("same bricks");
+            assert!((0..BRICK_VOXELS).all(|i| brick.get(i) == other.get(i)));
+        }
+        assert_eq!(heights(&a), heights(&b));
+    }
+
+    #[test]
+    fn column_remove_frees_bricks_and_settles_heights() {
+        let mut map = BrickMap::new();
+        map.insert_column_bricks(column_scene());
+        // A brick below the removed range stays.
+        map.fill(
+            VoxelBox::new(VoxelPos::new(0, -24, 0), VoxelPos::new(8, -20, 8)),
+            5,
+        )
+        .unwrap();
+        let _ = map.drain_dirty();
+        let mut reference = map.clone();
+        let mut removed = Vec::new();
+        let mut n = 0;
+        for (bx, bz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            n += map.remove_column_bricks(bx, bz, -1, 4, &mut removed);
+        }
+        assert_eq!(n, removed.len());
+        // Reference: the old all-air path.
+        for &pos in &removed {
+            reference.insert_brick_cells(pos, &[AIR; BRICK_VOXELS]);
+        }
+        assert_eq!(map.brick_count(), reference.brick_count());
+        assert!(removed.iter().all(|&p| map.brick(p).is_none()));
+        assert_eq!(heights(&map), heights(&reference));
+        assert_eq!(map.max_solid_y(0, 0), Some(-21));
+        assert_eq!(map.max_solid_y(12, 12), None);
+        let mut dirty = map.drain_dirty();
+        let mut want = reference.drain_dirty();
+        dirty.sort_by_key(|d| (d.pos.x, d.pos.y, d.pos.z));
+        want.sort_by_key(|d| (d.pos.x, d.pos.y, d.pos.z));
+        assert_eq!(dirty, want);
+        assert!(dirty.iter().all(|d| d.revision == 0));
     }
 }
