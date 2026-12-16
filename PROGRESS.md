@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Goal
-Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. FFB done; gamepad button → action remap implemented, gate running, then commit.
+Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. FFB + gamepad remap committed (`8abb4c8`); next: polish + hardware verification.
 
 ## Decisions
 - Hybrid backends in `engine/crates/voxel-input`: gilrs 0.11 (Xbox-style pads) + DirectInput 8 via `windows` 0.62 (`#[cfg(windows)]`) for wheels/FFB. All DirectInput COM on the dedicated `vx-wheel` worker (3 s hotplug, ~16 ms poll); sim/render/UI only clone snapshots. Linux compiles clean (cfg gates).
@@ -18,11 +18,11 @@ Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: anal
 - `game/src/menu.rs`: `MenuSnapshot.pad_capture`, Controller tab binding rows + `pad_button_name()`; `game/src/session.rs`: pushes `set_pad_bindings` each tick.
 
 ## Done
-- Commits `0c737c3` (gamepad analog driving + Controller tab), `483cc60` (DirectInput wheel input + calibration), `90e5b29` (wheel FFB), `1b03d52` (memory).
-- Pad remap implemented: `cargo check` clean; voxel-input 51 tests + voxel_game 109 tests green. Docs `CONTROLLER.md`, `INPUT.md` updated; HANDOFF updated.
+- Commits `0c737c3` (gamepad analog driving + Controller tab), `483cc60` (DirectInput wheel input + calibration), `90e5b29` (wheel FFB), `1b03d52` (memory), `8abb4c8` (gamepad button → action remap + Controller tab capture).
+- Full gate green after `8abb4c8`: fmt, clippy `-D warnings`, workspace tests (voxel-input 51, voxel_game 109), voxelize 46 OK, server 36 OK (1 skipped). Docs `CONTROLLER.md`, `INPUT.md`, `STEERING_WHEEL.md` (unchanged), AI/CHANGELOG + HANDOFF updated.
 
 ## Failed
 - windows-rs 0.62 structs use PascalCase fields, not snake_case — fixed. Clippy OR-pattern `18 | 19 | 20` → `18..=20`. `for &x in [T; 12]` fails in edition 2021 (by-value iteration) — use `for x in`. `PadButton` has no `Ord` — test uniqueness via HashSet, not sort/dedup.
 
 ## Next
-- Finish gate (fmt/clippy/workspace tests/python), commit remap phase. Then polish: hotplug edge cases, hardware verification notes. Negative-coefficient sign + per-device torque need physical wheel verification; pad remap needs physical pad verification.
+- Polish phase: hotplug edge cases, hardware verification notes. Negative-coefficient sign + per-device torque need physical wheel verification; pad remap needs physical pad verification. Manual gearbox logic is a later phase (interface exists; do not claim functional manual shifting).
