@@ -1505,10 +1505,10 @@ impl Machinery {
         let mut rows = vec![(
             "Fuel".to_string(),
             format!(
-                "{:.0} / {:.0} L  ({:.1} km/L)",
+                "{:.0} / {:.0} L  ({:.1} L/km)",
                 s.fuel_l,
                 self.tractor.spec.fuel_capacity_l,
-                s.km_per_litre()
+                s.litres_per_km()
             ),
             if s.fuel_fraction(&self.tractor.spec) < 0.15 {
                 Tone::Warn
