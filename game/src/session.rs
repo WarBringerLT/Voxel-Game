@@ -41,7 +41,7 @@ use crate::ui_draw::UiDraw;
 const STREAM_LEAD_SECONDS: f32 = 3.0;
 /// Most the GPU window leads by (m): the GPU column grid holds the window
 /// radius plus ~45 m of lead (`voxel_march::GPU_GRID_COLUMNS`).
-const STREAM_LEAD_MAX_M: f32 = 40.0;
+pub(crate) const STREAM_LEAD_MAX_M: f32 = 40.0;
 /// Window bricks may wait for the render thread (built, sent, not applied)
 /// before the sim stops taking more: a few frames' worth, so a slow frame
 /// holds streaming back instead of queueing ever older batches.
@@ -195,15 +195,56 @@ struct WalkablePlay {
     seed: u64,
     /// Open-world chunks built and dropped round the player.
     frontier: crate::frontier::FrontierStream,
+    /// View distance applied to the streamer and frontier (`None` until
+    /// the first tick checks the settings).
+    view: Option<crate::settings::ViewParams>,
 }
 
 impl Drop for WalkablePlay {
     /// Leaving play (Main Menu, quit) writes the clock, the fields and the weather.
     fn drop(&mut self) {
+        let c = self.frontier.cache_stats();
+        log::info!(
+            "open-world cache: {} hits, {} misses, {} prefetched ({} used), {} chunks in {} MiB ({} KiB each), {} evicted",
+            c.hits,
+            c.misses,
+            c.prefetched,
+            c.prefetch_hits,
+            c.entries,
+            c.bytes >> 20,
+            c.bytes_per_chunk() >> 10,
+            c.evictions
+        );
         crate::clock::save(&self.clock);
         crate::crop_growth::save(&self.fields);
         crate::weather::save(&self.weather);
         self.story.save(&self.machinery);
+    }
+}
+
+/// Applies the settings that shape the open world to a running session
+/// (cheap when nothing changed: called every tick).
+fn apply_world_settings(play: &mut WalkablePlay, settings: &GameSettings) {
+    play.frontier
+        .set_cache_capacity(settings.world_cache_bytes());
+    // View distance: GPU budget and grid (the window difference streams
+    // under the usual per-tick budget), frontier radii (farther chunks
+    // queue nearest first; insert / drop keep their time slices, so the
+    // tick budget holds at any radius and the outer ring fills in later).
+    let view = settings.view_distance.params();
+    if play.view != Some(view) {
+        if let Some(old) = play.view {
+            log::info!(
+                "view distance: {} ({} → {} bricks, land {:.0} m)",
+                settings.view_distance.label(),
+                old.gpu_bricks,
+                view.gpu_bricks,
+                view.load_m()
+            );
+        }
+        play.view = Some(view);
+        play.streamer.set_limits(view.gpu_bricks, view.grid_half);
+        play.frontier.set_radii(view.load_radius, view.drop_radius);
     }
 }
 
@@ -240,10 +281,16 @@ impl BootSim {
             MenuAction::Quit => {}
         }
         log::info!("Boot session: {action:?} → loading screen (same EventLoop)");
+        let world = self
+            .settings
+            .lock()
+            .map(|s| crate::loading::WorldStart::from_settings(&s))
+            .unwrap_or_default();
         self.mode = SessionMode::Loading(Box::new(Loading::start(
             action,
             self.upload_tx.clone(),
             Arc::clone(&self.gpu_resident),
+            world,
         )));
     }
 
@@ -353,6 +400,7 @@ impl Simulation for BootSim {
                         residue_radius: 8,
                         seed: loaded.seed,
                         frontier: loaded.frontier,
+                        view: None,
                     }));
                 }
             }
@@ -864,6 +912,10 @@ impl Simulation for BootSim {
                         play.garage_open = next_open;
                         let _t = scope(Probe::Garage);
                         apply_garage_door(&mut play.world, play.garage_door, play.garage_open);
+                    }
+                    // Live world settings (cache cap, view distance).
+                    if let Ok(settings) = self.settings.lock() {
+                        apply_world_settings(play, &settings);
                     }
                     // Stream the GPU window with the player (removals and adds
                     // under a per-tick budget). While driving, centre it ahead
@@ -1492,10 +1544,15 @@ pub fn run_boot(
     );
 
     let start_mode = if pause_shot || direct_play {
+        let world = settings
+            .lock()
+            .map(|s| crate::loading::WorldStart::from_settings(&s))
+            .unwrap_or_default();
         SessionMode::Loading(Box::new(Loading::start(
             MenuAction::NewGame,
             upload_tx.clone(),
             Arc::clone(&gpu_resident),
+            world,
         )))
     } else {
         SessionMode::Menu(Box::new(MenuSim::new(

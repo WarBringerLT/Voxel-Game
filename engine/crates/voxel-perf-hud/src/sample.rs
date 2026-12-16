@@ -203,6 +203,23 @@ fn take_sample(cpu: &mut CpuTracker, nvml: &mut Option<gpu_nvml::NvmlHandle>) ->
 
 // --- RAM -------------------------------------------------------------------
 
+/// Physical RAM of this machine in bytes (`None` where it cannot be read).
+/// For sizing caches; reads the same source as the F3 panel.
+pub fn system_ram_bytes() -> Option<u64> {
+    platform::process_rss_and_total()
+        .map(|(_, total)| total)
+        .filter(|&total| total > 0)
+}
+
+/// Total memory of NVIDIA GPU 0 in MiB through NVML (`None` without the
+/// library or an NVIDIA device). Opens and closes NVML: call once.
+pub fn nvml_vram_total_mib() -> Option<f32> {
+    let nvml = gpu_nvml::NvmlHandle::open()?;
+    let total = nvml.sample().and_then(|s| s.vram_total_mib);
+    nvml.shutdown();
+    total
+}
+
 fn ram_sample() -> (MetricValue, MetricValue, MetricValue) {
     match platform::process_rss_and_total() {
         Some((rss, total)) if total > 0 => {

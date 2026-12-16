@@ -14,11 +14,21 @@
 //! slice of the tick is used up, resuming next tick, so a chunk of
 //! 20–40 k bricks no longer lands in one tick. Drops are sliced the same way,
 //! column by column, with each column's Y range taken from the streamer.
+//!
+//! Workers keep a compact copy of every chunk they build in a shared RAM
+//! cache ([`cache`]) and serve repeat requests from it; idle workers
+//! pregenerate chunks just outside the load area (ahead first) into it.
+//! The load / drop radii are runtime values (the "View distance" setting).
 
-use std::collections::HashSet;
+mod cache;
+
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+pub use cache::CacheStats;
+use cache::{ChunkCache, Claim, decode_chunk, encode_chunk};
 
 use voxel_bricks::{BRICK_SIZE, Brick, BrickMap, BrickPos};
 use voxel_field::{CropKind, FIELD_TILE, FieldMap, FieldSettled, GrowthNow, ScanClassifier};
@@ -29,12 +39,26 @@ use voxel_walkable_map::{
 };
 
 /// Chunks whose centre is this close to the focus are built (cubes, ≈ 110 m:
-/// about as far as the GPU window reaches at farm brick density).
+/// about as far as the GPU window reaches at farm brick density). The
+/// "Normal" view distance; the live value comes from the settings.
 pub const LOAD_RADIUS: f32 = 4300.0;
-/// Chunks farther than this are dropped (cubes, ≈ 140 m).
+/// Chunks farther than this are dropped (cubes, ≈ 140 m; "Normal").
 pub const DROP_RADIUS: f32 = 5600.0;
-/// Half size (brick columns) of the GPU streamer's moving column grid.
+/// Half size (brick columns) of the GPU streamer's moving column grid
+/// ("Normal").
 pub const STREAM_GRID_HALF: i32 = 1300;
+/// Idle workers pregenerate chunks whose load cost is up to this fraction
+/// of the load radius beyond it (ahead first: the same direction-weighted
+/// cost as building).
+const PREFETCH_DEPTH: f32 = 0.5;
+/// Ticks between prefetch plans (the list is rebuilt from the focus).
+const PREFETCH_EVERY_TICKS: u32 = 15;
+/// Most chunks one prefetch plan lists.
+const PREFETCH_MAX: usize = 4096;
+/// Chunk size assumed for prefetch room before any chunk is cached.
+const PREFETCH_CHUNK_BYTES: usize = 2 << 20;
+/// Default cache cap when none is given (bytes).
+pub const DEFAULT_CACHE_BYTES: usize = 1 << 30;
 /// Seconds of travel the build focus leads the player by.
 const LEAD_SECONDS: f32 = 2.5;
 /// Below this speed (m/s) chunks are built in a plain circle round the player.
@@ -190,7 +214,11 @@ impl TickLimits {
 
 struct Inner {
     layout: Arc<FrontierLayout>,
-    jobs: Sender<ChunkKey>,
+    jobs: Arc<Jobs>,
+    /// Compact copies of generated chunks (shared with the workers).
+    cache: Arc<ChunkCache>,
+    /// Ticks until the next prefetch plan.
+    prefetch_in: u32,
     done: Receiver<BuiltChunk>,
     in_flight: HashSet<ChunkKey>,
     ready: Vec<BuiltChunk>,
@@ -218,6 +246,208 @@ struct FrontierStats {
     bricks_in: usize,
     insert_time: Duration,
     drop_time: Duration,
+}
+
+impl Drop for Inner {
+    /// The last handle is gone: the workers finish their chunk and exit.
+    fn drop(&mut self) {
+        self.jobs.close();
+    }
+}
+
+/// Work for the worker threads: real requests (sim) first, then prefetches
+/// into the cache while at least one worker stays free for requests.
+struct Jobs {
+    state: Mutex<JobState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct JobState {
+    requests: VecDeque<ChunkKey>,
+    /// Nearest (cheapest) first; replaced by each prefetch plan.
+    prefetch: VecDeque<ChunkKey>,
+    /// Workers building a prefetch now, and the most allowed at once.
+    prefetching: usize,
+    max_prefetch: usize,
+    /// Highest `prefetching` seen (tests).
+    peak_prefetching: usize,
+    closed: bool,
+}
+
+enum Task {
+    Request(ChunkKey),
+    Prefetch(ChunkKey),
+}
+
+impl Jobs {
+    fn new(workers: usize) -> Self {
+        Self {
+            state: Mutex::new(JobState {
+                // One worker always stays free for real requests, so a
+                // prefetch never delays one (none on a single worker).
+                max_prefetch: workers.saturating_sub(1),
+                ..JobState::default()
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, JobState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Blocks for the next task; `None` once closed.
+    fn next(&self) -> Option<Task> {
+        let mut s = self.lock();
+        loop {
+            if s.closed {
+                return None;
+            }
+            if let Some(key) = s.requests.pop_front() {
+                return Some(Task::Request(key));
+            }
+            if s.prefetching < s.max_prefetch
+                && let Some(key) = s.prefetch.pop_front()
+            {
+                s.prefetching += 1;
+                s.peak_prefetching = s.peak_prefetching.max(s.prefetching);
+                return Some(Task::Prefetch(key));
+            }
+            s = self.wake.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn request(&self, key: ChunkKey) {
+        self.lock().requests.push_back(key);
+        self.wake.notify_one();
+    }
+
+    fn set_prefetch(&self, keys: Vec<ChunkKey>) {
+        let mut s = self.lock();
+        let any = !keys.is_empty();
+        s.prefetch = keys.into();
+        drop(s);
+        if any {
+            self.wake.notify_all();
+        }
+    }
+
+    fn prefetch_done(&self) {
+        let mut s = self.lock();
+        s.prefetching = s.prefetching.saturating_sub(1);
+        drop(s);
+        self.wake.notify_one();
+    }
+
+    fn max_prefetch(&self) -> usize {
+        self.lock().max_prefetch
+    }
+
+    fn close(&self) {
+        self.lock().closed = true;
+        self.wake.notify_all();
+    }
+}
+
+/// Ends a cache build claim even if generation panics (waiters would
+/// otherwise wait forever).
+struct BuildClaim<'a> {
+    cache: &'a ChunkCache,
+    key: ChunkKey,
+    prefetched: bool,
+    blob: Option<Vec<u8>>,
+}
+
+impl Drop for BuildClaim<'_> {
+    fn drop(&mut self) {
+        self.cache
+            .finish(self.key, self.blob.take(), self.prefetched);
+    }
+}
+
+/// Generates `key` and stores its compact copy (the claim must be `Build`).
+fn build_into_cache(
+    layout: &FrontierLayout,
+    cache: &ChunkCache,
+    key: ChunkKey,
+    prefetched: bool,
+) -> Vec<(BrickPos, Brick)> {
+    let mut claim = BuildClaim {
+        cache,
+        key,
+        prefetched,
+        blob: None,
+    };
+    let bricks = build_frontier_chunk(layout, key.0, key.1);
+    let t = Instant::now();
+    claim.blob = Some(encode_chunk(&bricks));
+    cache.note_encode(t.elapsed());
+    bricks
+}
+
+/// A real request on a worker: from the cache when it holds the chunk,
+/// else generated (and cached), then prepared for insertion.
+fn serve_request(
+    layout: &FrontierLayout,
+    cache: &ChunkCache,
+    classifier: &ScanClassifier,
+    key: ChunkKey,
+) -> BuiltChunk {
+    let bricks = match cache.claim_request(key) {
+        Claim::Hit(blob) => {
+            let t = Instant::now();
+            let decoded = decode_chunk(&blob);
+            cache.note_decode(t.elapsed());
+            decoded.unwrap_or_else(|| {
+                log::warn!("frontier cache: chunk {key:?} did not decode; regenerating");
+                build_frontier_chunk(layout, key.0, key.1)
+            })
+        }
+        Claim::Build | Claim::Skip => build_into_cache(layout, cache, key, false),
+    };
+    prepare_chunk(key, bricks, Some(classifier))
+}
+
+/// A prefetch on an idle worker: generated into the cache only.
+fn serve_prefetch(layout: &FrontierLayout, cache: &ChunkCache, key: ChunkKey) {
+    if let Claim::Build = cache.claim_prefetch(key) {
+        drop(build_into_cache(layout, cache, key, true));
+        cache.note_prefetched();
+    }
+}
+
+fn worker_loop(
+    jobs: &Jobs,
+    cache: &ChunkCache,
+    done: &Sender<BuiltChunk>,
+    layout: &FrontierLayout,
+    classifier: &ScanClassifier,
+) {
+    while let Some(task) = jobs.next() {
+        match task {
+            Task::Request(key) => {
+                let built = serve_request(layout, cache, classifier, key);
+                if done.send(built).is_err() {
+                    break;
+                }
+            }
+            Task::Prefetch(key) => {
+                serve_prefetch(layout, cache, key);
+                jobs.prefetch_done();
+            }
+        }
+    }
+}
+
+/// Frontier worker threads for this machine: every hardware thread but
+/// the sim, render and upload-builder ones, at most 12.
+pub fn default_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .saturating_sub(3)
+        .clamp(1, 12)
 }
 
 /// Shared handle (the play state is `Clone`).
@@ -559,46 +789,44 @@ impl Inner {
 }
 
 impl FrontierStream {
-    /// Starts the worker threads for `layout`.
-    pub fn new(layout: Arc<FrontierLayout>) -> Self {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .saturating_sub(2)
-            .clamp(1, 6);
+    /// Starts the worker threads for `layout` with a chunk cache of
+    /// `cache_bytes`.
+    pub fn new(layout: Arc<FrontierLayout>, cache_bytes: usize) -> Self {
+        Self::with_workers(layout, cache_bytes, default_workers())
+    }
+
+    /// [`Self::new`] with `workers` threads.
+    pub fn with_workers(layout: Arc<FrontierLayout>, cache_bytes: usize, workers: usize) -> Self {
+        let workers = workers.max(1);
         let classifier = FieldMap::from_builtin().scan_classifier();
-        let (job_tx, job_rx) = channel::<ChunkKey>();
+        let jobs = Arc::new(Jobs::new(workers));
+        let cache = Arc::new(ChunkCache::new(cache_bytes));
         let (done_tx, done_rx) = channel::<BuiltChunk>();
-        let job_rx = Arc::new(Mutex::new(job_rx));
         for i in 0..workers {
-            let (rx, tx, layout) = (Arc::clone(&job_rx), done_tx.clone(), Arc::clone(&layout));
+            let (jobs, cache, tx, layout) = (
+                Arc::clone(&jobs),
+                Arc::clone(&cache),
+                done_tx.clone(),
+                Arc::clone(&layout),
+            );
             let classifier = classifier.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("vx-frontier-{i}"))
-                .spawn(move || {
-                    loop {
-                        let job = match rx.lock() {
-                            Ok(rx) => rx.recv(),
-                            Err(_) => break,
-                        };
-                        let Ok(key) = job else {
-                            break;
-                        };
-                        let bricks = build_frontier_chunk(&layout, key.0, key.1);
-                        let built = prepare_chunk(key, bricks, Some(&classifier));
-                        if tx.send(built).is_err() {
-                            break;
-                        }
-                    }
-                });
+                .spawn(move || worker_loop(&jobs, &cache, &tx, &layout, &classifier));
             if let Err(error) = spawned {
                 log::warn!("frontier worker {i}: {error}");
             }
         }
+        log::info!(
+            "open world: {workers} chunk workers, chunk cache {} MiB",
+            cache_bytes >> 20
+        );
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 layout,
-                jobs: job_tx,
+                jobs,
+                cache,
+                prefetch_in: 0,
                 done: done_rx,
                 in_flight: HashSet::new(),
                 ready: Vec::new(),
@@ -618,12 +846,23 @@ impl FrontierStream {
         Arc::clone(&self.lock().layout)
     }
 
-    /// Overrides the build / drop radii (headless tests).
-    #[cfg(test)]
-    fn set_radii(&self, load: f32, drop: f32) {
+    /// Sets the build / drop radii (cubes; the view distance). Applies
+    /// from the next tick: farther chunks are queued nearest first and
+    /// chunks past a smaller drop radius leave under the drop slice.
+    pub fn set_radii(&self, load: f32, drop: f32) {
         let mut inner = self.lock();
-        inner.load_radius = load;
-        inner.drop_radius = drop;
+        inner.load_radius = load.max(FRONTIER_CHUNK as f32);
+        inner.drop_radius = drop.max(inner.load_radius);
+    }
+
+    /// Caps the chunk cache (bytes; old chunks are evicted when it shrinks).
+    pub fn set_cache_capacity(&self, bytes: usize) {
+        self.lock().cache.set_capacity(bytes);
+    }
+
+    /// Cache totals (hits, misses, bytes, …).
+    pub fn cache_stats(&self) -> CacheStats {
+        self.lock().cache.stats()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -641,6 +880,7 @@ impl FrontierStream {
         progress: &dyn Fn(f32),
     ) -> usize {
         let layout = self.layout();
+        let cache = Arc::clone(&self.lock().cache);
         let keys: Vec<ChunkKey> = chunks_within(centre, radius)
             .into_iter()
             .map(|(_, k)| k)
@@ -655,7 +895,7 @@ impl FrontierStream {
         let mut done = 0usize;
         std::thread::scope(|scope| {
             for _ in 0..threads {
-                let (tx, next, keys, layout) = (tx.clone(), &next, &keys, &layout);
+                let (tx, next, keys, layout, cache) = (tx.clone(), &next, &keys, &layout, &cache);
                 scope.spawn(move || {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -663,6 +903,9 @@ impl FrontierStream {
                             break;
                         };
                         let bricks = build_frontier_chunk(layout, key.0, key.1);
+                        // Kept for later: driving back near the spawn
+                        // decodes instead of regenerating.
+                        cache.store(key, encode_chunk(&bricks));
                         if tx.send(prepare_chunk(key, bricks, None)).is_err() {
                             break;
                         }
@@ -746,6 +989,14 @@ impl FrontierStream {
             let _ = world.drain_dirty();
         }
 
+        // Idle workers pregenerate round the load area (a few times a
+        // second: the list follows the focus).
+        if inner.prefetch_in == 0 {
+            inner.prefetch_in = PREFETCH_EVERY_TICKS;
+            inner.plan_prefetch(focus);
+        }
+        inner.prefetch_in -= 1;
+
         // Queue the nearest missing chunks, a few per worker.
         let room = (inner.workers * 2).saturating_sub(inner.in_flight.len());
         if room == 0 {
@@ -771,12 +1022,41 @@ impl FrontierStream {
             {
                 continue;
             }
-            if inner.jobs.send(key).is_err() {
-                break;
-            }
+            inner.jobs.request(key);
             inner.in_flight.insert(key);
             sent += 1;
         }
+    }
+}
+
+impl Inner {
+    /// Lists chunks for idle workers to pregenerate into the cache: those
+    /// not loaded, queued or cached whose load cost is within
+    /// [`PREFETCH_DEPTH`] × the load radius past it (and the ones inside
+    /// it not yet queued), cheapest (ahead) first, at most half the cache.
+    fn plan_prefetch(&mut self, focus: Focus) {
+        if self.jobs.max_prefetch() == 0 {
+            return;
+        }
+        let reach = self.load_radius * (1.0 + PREFETCH_DEPTH);
+        let mut wanted: Vec<(f32, ChunkKey)> = chunks_within(focus.here, reach + focus.lead)
+            .into_iter()
+            .map(|(_, k)| (focus.load_cost(k), k))
+            .filter(|&(cost, k)| {
+                cost <= reach && !self.loaded.contains(&k) && !self.in_flight.contains(&k)
+            })
+            .collect();
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut keys: Vec<ChunkKey> = wanted.into_iter().map(|(_, k)| k).collect();
+        self.cache.retain_missing(&mut keys);
+        let stats = self.cache.stats();
+        let per_chunk = if stats.entries == 0 {
+            PREFETCH_CHUNK_BYTES
+        } else {
+            stats.bytes_per_chunk().max(1)
+        };
+        keys.truncate((stats.capacity / 2 / per_chunk).min(PREFETCH_MAX));
+        self.jobs.set_prefetch(keys);
     }
 }
 
@@ -993,7 +1273,7 @@ mod tests {
         }
 
         // Whole chunks per tick vs a few hundred bricks per tick.
-        let whole = FrontierStream::new(Arc::clone(&layout));
+        let whole = FrontierStream::new(Arc::clone(&layout), DEFAULT_CACHE_BYTES);
         let (mut w_a, mut f_a, mut s_a) = make();
         let ticks_a = insert_all(
             &whole,
@@ -1003,7 +1283,7 @@ mod tests {
             built(&layout, &classifier),
             limits(usize::MAX, usize::MAX),
         );
-        let sliced = FrontierStream::new(Arc::clone(&layout));
+        let sliced = FrontierStream::new(Arc::clone(&layout), DEFAULT_CACHE_BYTES);
         let (mut w_b, mut f_b, mut s_b) = make();
         let ticks_b = insert_all(
             &sliced,
@@ -1106,6 +1386,95 @@ mod tests {
         assert!(w_a.brick_count() < 200, "{} bricks left", w_a.brick_count());
     }
 
+    /// A chunk served from the cache (decode + prepare on the worker path)
+    /// inserts exactly the world, heights, fields and streamer columns a
+    /// freshly generated one does.
+    #[test]
+    fn cached_chunks_insert_the_identical_world() {
+        let layout = Arc::new(FrontierLayout::new(SEED, 100));
+        let classifier = FieldMap::from_builtin().scan_classifier();
+        let cache = ChunkCache::new(1 << 30);
+        let serve = |k| serve_request(&layout, &cache, &classifier, k);
+        let fresh: Vec<BuiltChunk> = test_keys().into_iter().map(serve).collect();
+        let s = cache.stats();
+        assert_eq!((s.misses, s.hits, s.entries), (7, 0, 7), "{s:?}");
+        let cached: Vec<BuiltChunk> = test_keys().into_iter().map(serve).collect();
+        let s = cache.stats();
+        assert_eq!((s.misses, s.hits), (7, 7), "second pass is all hits");
+        let mut worlds = Vec::new();
+        for chunks in [fresh, cached] {
+            let frontier = FrontierStream::with_workers(Arc::clone(&layout), 0, 1);
+            let mut world = seeded_world();
+            let mut fields = FieldMap::from_builtin();
+            let mut streamer = BrickStreamer::new(&world, [0.0, 0.0, 0.0], 50_000_000);
+            streamer.follow_focus(STREAM_GRID_HALF);
+            insert_all(
+                &frontier,
+                &mut world,
+                &mut fields,
+                &mut streamer,
+                chunks,
+                limits(500, 40),
+            );
+            worlds.push((world, fields, streamer));
+        }
+        let (a, b) = (&worlds[0], &worlds[1]);
+        let snap = snapshot(&a.0);
+        assert!(snap.len() > 20_000);
+        assert!(snap == snapshot(&b.0), "bricks differ");
+        assert_eq!(heights(&a.0), heights(&b.0));
+        let fields = field_summary(&a.1);
+        assert!(!fields.is_empty());
+        assert_eq!(fields, field_summary(&b.1));
+        for (bx, bz) in test_keys().into_iter().flat_map(chunk_columns) {
+            assert_eq!(a.2.column_span(bx, bz), b.2.column_span(bx, bz));
+        }
+    }
+
+    /// Idle workers prefetch into the cache only, never with every worker,
+    /// so a real request is served while a long prefetch list is still
+    /// being worked through; a single worker never prefetches.
+    #[test]
+    fn prefetch_never_blocks_real_requests() {
+        let layout = Arc::new(FrontierLayout::new(SEED, 100));
+        let single = FrontierStream::with_workers(Arc::clone(&layout), 1 << 30, 1);
+        assert_eq!(single.lock().jobs.max_prefetch(), 0);
+        let frontier = FrontierStream::with_workers(Arc::clone(&layout), 1 << 30, 3);
+        let far: Vec<ChunkKey> = (0..100).map(|i| (-90 - i, -60)).collect();
+        let jobs = Arc::clone(&frontier.lock().jobs);
+        jobs.set_prefetch(far.clone());
+        // Both prefetch slots busy.
+        let t = Instant::now();
+        while jobs.lock().prefetching < 2 {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "prefetch never started"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let key = test_keys()[0];
+        jobs.request(key);
+        let built = frontier
+            .lock()
+            .done
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the request was served");
+        assert_eq!(built.key, key);
+        let s = frontier.cache_stats();
+        assert!(
+            s.prefetched < far.len() as u64,
+            "served after the prefetch: {s:?}"
+        );
+        assert_eq!(jobs.lock().peak_prefetching, 2, "one worker stays free");
+        // Prefetched chunks went to the cache, not to the sim.
+        assert!(frontier.lock().done.try_recv().is_err());
+        let cached = far
+            .iter()
+            .filter(|&&k| frontier.lock().cache.contains(k))
+            .count();
+        assert!(cached as u64 >= s.prefetched);
+    }
+
     /// Per-chunk sim-side costs of the field chunks of [`test_keys`].
     /// `cargo test -p voxel_game chunk_costs -- --ignored --nocapture`
     #[test]
@@ -1149,40 +1518,90 @@ mod tests {
                 world.remove_column_bricks(bx, bz, -1, 8, &mut removed, &mut Vec::new());
             }
         }
+        let remove_t = t.elapsed();
         let n = test_keys().len() as u32;
         println!(
             "worker: generate {:?}/chunk, prepare {:?}/chunk",
             gen_t / n,
             prep_t / n
         );
+        // Cache: compact size and the hit path (decode + prepare).
+        let raw: Vec<_> = test_keys()
+            .into_iter()
+            .map(|k| (k, build_frontier_chunk(&layout, k.0, k.1)))
+            .collect();
+        let payload: usize = raw
+            .iter()
+            .flat_map(|(_, b)| b.iter())
+            .map(|(_, b)| b.payload_bytes() + std::mem::size_of::<(BrickPos, Brick)>())
+            .sum();
+        let t = Instant::now();
+        let blobs: Vec<_> = raw.iter().map(|(k, b)| (*k, encode_chunk(b))).collect();
+        let enc_t = t.elapsed();
+        let bytes: usize = blobs.iter().map(|(_, b)| b.len()).sum();
+        let t = Instant::now();
+        let decoded: Vec<_> = blobs
+            .iter()
+            .map(|(k, b)| (*k, decode_chunk(b).expect("decodes")))
+            .collect();
+        let dec_t = t.elapsed();
+        let t = Instant::now();
+        for (k, bricks) in decoded {
+            drop(prepare_chunk(k, bricks, Some(&classifier)));
+        }
+        let hit_t = dec_t + t.elapsed();
+        println!(
+            "cache: {} KiB/chunk ({:.0} B/brick, {:.1}× smaller than in RAM), encode {:?}/chunk, hit (decode {:?} + prepare) {:?}/chunk vs miss {:?}/chunk",
+            (bytes / n as usize) >> 10,
+            bytes as f64 / bricks.max(1) as f64,
+            payload as f64 / bytes.max(1) as f64,
+            enc_t / n,
+            dec_t / n,
+            hit_t / n,
+            (gen_t + prep_t) / n,
+        );
         println!(
             "{bricks} bricks: insert {:?}/chunk, settle {:?}/chunk, remove {:?}/chunk ({} bricks)",
             ins / n,
             set / n,
-            t.elapsed() / n,
+            remove_t / n,
             removed.len()
         );
     }
 
-    /// Headless drive through the open world at 50 km/h, ticking the sim's
-    /// streaming sequence like `session.rs` and timing each tick.
+    /// Headless drive through the open world at 50 km/h, out and back
+    /// (`DRIVE_BACK=0`: out only), ticking the sim's streaming sequence like
+    /// `session.rs` and timing each tick. `DRIVE_WORKERS` overrides the
+    /// worker count (prefetch needs 2+), `DRIVE_CACHE_MB` the cache cap,
+    /// `DRIVE_VIEW` the view distance (near … extreme; default normal).
     /// `cargo test -p voxel_game drive_harness -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn drive_harness() {
-        let km: f32 = std::env::var("DRIVE_KM")
+        let env = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f32>().ok());
+        let km = env("DRIVE_KM").unwrap_or(1.0);
+        let legs = if std::env::var("DRIVE_BACK").is_ok_and(|v| v == "0") {
+            1
+        } else {
+            2
+        };
+        let workers = env("DRIVE_WORKERS").map_or_else(default_workers, |n| n as usize);
+        let cache_bytes =
+            env("DRIVE_CACHE_MB").map_or(DEFAULT_CACHE_BYTES, |mb| (mb as usize) << 20);
+        let view = std::env::var("DRIVE_VIEW")
             .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(1.0);
+            .and_then(|v| crate::settings::ViewDistance::parse(&v))
+            .unwrap_or(crate::settings::ViewDistance::Normal)
+            .params();
         let layout = Arc::new(FrontierLayout::new(0x5eed_f00d_1234_5678, 100));
-        let frontier = FrontierStream::new(Arc::clone(&layout));
+        let frontier = FrontierStream::with_workers(Arc::clone(&layout), cache_bytes, workers);
         // Half the radii (a quarter of the bricks) keeps RSS near 1 GB; the
         // per-chunk and per-re-lay costs are unchanged.
         let scale = 0.5;
         // Same drop margin as the game (the lead reaches past the load ring).
         frontier.set_radii(
-            LOAD_RADIUS * scale,
-            LOAD_RADIUS * scale + DROP_RADIUS - LOAD_RADIUS,
+            view.load_radius * scale,
+            view.load_radius * scale + view.drop_radius - view.load_radius,
         );
         let mut world = BrickMap::with_solid(voxel_walkable_map::walkable_solid_table());
         let start = [-45_000.0f32, 40.0, -25_000.0];
@@ -1190,12 +1609,12 @@ mod tests {
         let chunks = frontier.pregenerate(
             &mut world,
             [start[0], start[2]],
-            LOAD_RADIUS * scale,
+            view.load_radius * scale,
             &|_| {},
         );
         let _ = world.drain_dirty();
         println!(
-            "pregenerated {chunks} chunks, {} bricks, {} MB payload in {:.1?}",
+            "{workers} workers; pregenerated {chunks} chunks, {} bricks, {} MB payload in {:.1?}",
             world.brick_count(),
             world.payload_bytes() >> 20,
             t.elapsed()
@@ -1203,10 +1622,15 @@ mod tests {
         let mut fields = FieldMap::from_builtin();
         fields.scan_world(&world);
         let t = Instant::now();
-        let mut streamer = BrickStreamer::new(&world, start, crate::loading::GPU_BRICK_WINDOW / 4);
-        streamer.follow_focus(STREAM_GRID_HALF);
+        let mut streamer = BrickStreamer::new(&world, start, view.gpu_bricks / 4);
+        streamer.follow_focus(view.grid_half);
         let _ = streamer.window_positions(&world);
-        println!("streamer built in {:.1?}", t.elapsed());
+        println!(
+            "streamer built in {:.1?}: window {} bricks within {:.0} m",
+            t.elapsed(),
+            streamer.window_bricks(),
+            streamer.radius_cubes() * voxel_bricks::VOXEL_SIZE_M
+        );
         let mut queue = UploadQueue::with_default_budget();
         // Like the game: copies here, records on the builder thread; the
         // receiver stands in for the render thread (applies at once).
@@ -1224,85 +1648,107 @@ mod tests {
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
         let mut feet = start;
         let wall = Instant::now();
-        // Shortest stretch of loaded land seen ahead of the driver (m).
-        let mut ahead_min = f32::MAX;
-        let mut ahead_sum = 0.0f32;
-        let mut ahead_n = 0u32;
         let reach = frontier.lock().load_radius;
-        for tick in 0..ticks {
-            feet[0] += v * dt;
-            let lead = speed_m * 1.5 / voxel_bricks::VOXEL_SIZE_M;
-            let focus = [feet[0] + lead, feet[1], feet[2]];
-            let t0 = Instant::now();
-            streamer.update(focus);
-            let t1 = Instant::now();
-            if sync {
-                // Old path (A/B): records built on this thread.
-                if let Some(batch) =
-                    streamer.take_batch(&world, crate::loading::STREAM_BRICKS_PER_TICK)
-                {
-                    delivered += batch.updates.len();
-                }
-            } else if voxel_march::bricks_in_flight() < 4 * crate::loading::STREAM_BRICKS_PER_TICK
-                && let Some(batch) =
-                    streamer.take_batch_owned(&world, crate::loading::STREAM_BRICKS_PER_TICK)
-            {
-                builder.send_owned(batch);
-            }
-            let t2 = Instant::now();
-            while let Ok(batch) = gpu.try_recv() {
-                delivered += batch.updates.len();
-                voxel_march::note_bricks_applied(batch.updates.len());
-            }
-            queue.enqueue_dirty(&mut world);
-            frontier.tick(&mut world, &mut fields, &mut streamer, feet, [v, 0.0]);
-            let t3 = Instant::now();
-            builder.send(streamer.filter(queue.take_budgeted()));
-            let t4 = Instant::now();
-            total.push(ms(t4 - t0));
-            upd.push(ms(t1 - t0));
-            take.push(ms(t2 - t1));
-            fr.push(ms(t3 - t2));
-            filt.push(ms(t4 - t3));
-            if tick > 600 && tick % 30 == 0 {
-                let inner = frontier.lock();
-                let c = FRONTIER_CHUNK as f32;
-                let mut d = 0.0;
-                while d < reach {
-                    let key = (
-                        ((feet[0] + d) / c).floor() as i32,
-                        (feet[2] / c).floor() as i32,
-                    );
-                    if !inner.loaded.contains(&key)
-                        && !frontier_chunk_rects(key.0, key.1).is_empty()
+        for leg in 0..legs {
+            let dir = if leg == 0 { 1.0 } else { -1.0 };
+            let before = frontier.cache_stats();
+            // Shortest stretch of loaded land seen ahead of the driver (m).
+            let mut ahead_min = f32::MAX;
+            let mut ahead_sum = 0.0f32;
+            let mut ahead_n = 0u32;
+            for tick in 0..ticks {
+                feet[0] += dir * v * dt;
+                let lead = speed_m * 1.5 / voxel_bricks::VOXEL_SIZE_M;
+                let focus = [feet[0] + dir * lead, feet[1], feet[2]];
+                let t0 = Instant::now();
+                streamer.update(focus);
+                let t1 = Instant::now();
+                if sync {
+                    // Old path (A/B): records built on this thread.
+                    if let Some(batch) =
+                        streamer.take_batch(&world, crate::loading::STREAM_BRICKS_PER_TICK)
                     {
-                        break;
+                        delivered += batch.updates.len();
                     }
-                    d += 64.0;
+                } else if voxel_march::bricks_in_flight()
+                    < 4 * crate::loading::STREAM_BRICKS_PER_TICK
+                    && let Some(batch) =
+                        streamer.take_batch_owned(&world, crate::loading::STREAM_BRICKS_PER_TICK)
+                {
+                    builder.send_owned(batch);
                 }
-                let m = d * voxel_bricks::VOXEL_SIZE_M;
-                ahead_min = ahead_min.min(m);
-                ahead_sum += m;
-                ahead_n += 1;
+                let t2 = Instant::now();
+                while let Ok(batch) = gpu.try_recv() {
+                    delivered += batch.updates.len();
+                    voxel_march::note_bricks_applied(batch.updates.len());
+                }
+                queue.enqueue_dirty(&mut world);
+                frontier.tick(&mut world, &mut fields, &mut streamer, feet, [dir * v, 0.0]);
+                let t3 = Instant::now();
+                builder.send(streamer.filter(queue.take_budgeted()));
+                let t4 = Instant::now();
+                total.push(ms(t4 - t0));
+                upd.push(ms(t1 - t0));
+                take.push(ms(t2 - t1));
+                fr.push(ms(t3 - t2));
+                filt.push(ms(t4 - t3));
+                if tick > 600 && tick % 30 == 0 {
+                    let inner = frontier.lock();
+                    let c = FRONTIER_CHUNK as f32;
+                    let mut d = 0.0;
+                    while d < reach {
+                        let key = (
+                            ((feet[0] + dir * d) / c).floor() as i32,
+                            (feet[2] / c).floor() as i32,
+                        );
+                        if !inner.loaded.contains(&key)
+                            && !frontier_chunk_rects(key.0, key.1).is_empty()
+                        {
+                            break;
+                        }
+                        d += 64.0;
+                    }
+                    let m = d * voxel_bricks::VOXEL_SIZE_M;
+                    ahead_min = ahead_min.min(m);
+                    ahead_sum += m;
+                    ahead_n += 1;
+                }
+                // Tick like the game: never wait on the workers, but keep ~60 Hz.
+                let elapsed = t4 - t0;
+                if elapsed < Duration::from_secs_f32(dt) {
+                    std::thread::sleep(Duration::from_secs_f32(dt) - elapsed);
+                }
             }
-            // Tick like the game: never wait on the workers, but keep ~60 Hz.
-            let elapsed = t4 - t0;
-            if elapsed < Duration::from_secs_f32(dt) {
-                std::thread::sleep(Duration::from_secs_f32(dt) - elapsed);
-            }
+            let c = frontier.cache_stats();
+            println!(
+                "leg {} ({}): land loaded ahead min {ahead_min:.0} m, mean {:.0} m (reach {:.0} m); cache hits {} misses {} prefetched {} (used {}), {} chunks {} MiB ({} KiB/chunk), evictions {}",
+                leg + 1,
+                if dir > 0.0 { "out" } else { "back" },
+                ahead_sum / ahead_n.max(1) as f32,
+                reach * voxel_bricks::VOXEL_SIZE_M,
+                c.hits - before.hits,
+                c.misses - before.misses,
+                c.prefetched - before.prefetched,
+                c.prefetch_hits - before.prefetch_hits,
+                c.entries,
+                c.bytes >> 20,
+                c.bytes_per_chunk() >> 10,
+                c.evictions,
+            );
         }
         let inner = frontier.lock();
+        let c = inner.cache.stats();
         println!(
-            "land loaded ahead: min {ahead_min:.0} m, mean {:.0} m (reach {:.0} m)",
-            ahead_sum / ahead_n.max(1) as f32,
-            reach * voxel_bricks::VOXEL_SIZE_M
+            "cache: encode {:?}, decode {:?} in total",
+            c.encode_time, c.decode_time
         );
         println!(
             "window updates delivered: {delivered} ({:.0}/s)",
             delivered as f64 / wall.elapsed().as_secs_f64()
         );
         println!(
-            "drove {km} km in {ticks} ticks ({:.1?} wall); loaded {} chunks, ready {}, in flight {}, world {} bricks, pending {:?}",
+            "drove {km} km × {legs} in {} ticks ({:.1?} wall); loaded {} chunks, ready {}, in flight {}, world {} bricks, pending {:?}",
+            ticks * legs,
             wall.elapsed(),
             inner.loaded.len(),
             inner.ready.len(),

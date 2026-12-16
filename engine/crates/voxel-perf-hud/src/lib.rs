@@ -50,7 +50,7 @@ pub mod stats;
 
 pub use panel::{DisplayInfo, OverlayCost, PanelModel};
 pub use render::{PanelRenderer, TextBlock, TextLine};
-pub use sample::{HostSample, HostSampler, MetricValue};
+pub use sample::{HostSample, HostSampler, MetricValue, nvml_vram_total_mib, system_ram_bytes};
 pub use stats::{FrameStats, FrameTimeWindow};
 
 use std::time::{Duration, Instant};
