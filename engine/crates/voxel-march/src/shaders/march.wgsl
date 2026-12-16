@@ -2,6 +2,9 @@ const BRICK_SIZE: f32 = 8.0;
 const MAX_STEPS: u32 = 512u;
 /// Coarse air-skip tiles (must match `voxel_march::skip::TILE_BRICKS`).
 const TILE_BRICKS: u32 = 8u;
+/// Cube columns per side of the residue window (must match
+/// `voxel_march::renderer::RESIDUE_COLS`; a power of two).
+const RESIDUE_COLS: u32 = 8192u;
 // One byte per cube, four per word; slots split over sixteen 2^18-brick parts
 // (128 MiB each: the portable per-binding storage limit).
 const CELLS_WORDS_PER_BRICK: u32 = 128u;
@@ -64,8 +67,9 @@ struct FrameUniforms {
     shadow_distance: f32,
     /// Fine silhouette range in cube units. 0 disables the HQ close band.
     hq_shadow_range: f32,
-    _shadow_pad0: f32,
-    _shadow_pad1: f32,
+    /// Residue window origin (bricks); see `RESIDUE_COLS`.
+    residue_origin_bx: i32,
+    residue_origin_bz: i32,
     /// Far LOD: x = brick-box ring (8×) enter, y = field proxy start (both
     /// cube units, 0 = off), z = proxy start dither (fraction), w = reserved.
     far_lod: vec4<f32>,
@@ -460,16 +464,21 @@ fn skip_canopy() -> bool {
     return (frame.skip_flags & 4u) != 0u;
 }
 
-/// Residue byte of cube column (x, z). Plane sits after the skip words.
+/// Residue byte of cube column (x, z). The residue window sits after the
+/// skip words: a toroidal `RESIDUE_COLS²` byte plane, cube column (x, z) at
+/// `(z mod RESIDUE_COLS) * RESIDUE_COLS + (x mod RESIDUE_COLS)` while inside
+/// the logical window at `residue_origin * 8`.
 fn residue_byte(x: i32, z: i32) -> u32 {
-    let cx = x - frame.height_origin_bx * 8;
-    let cz = z - frame.height_origin_bz * 8;
-    let cols_x = i32(frame.height_size_x) * 8;
-    let cols_z = i32(frame.height_size_z) * 8;
-    if (cx < 0 || cz < 0 || cx >= cols_x || cz >= cols_z) {
+    if (frame.weather_anim.w < 0.5) {
         return 0u;
     }
-    let i = u32(cx + cz * cols_x);
+    let cx = x - frame.residue_origin_bx * 8;
+    let cz = z - frame.residue_origin_bz * 8;
+    if (cx < 0 || cz < 0 || cx >= i32(RESIDUE_COLS) || cz >= i32(RESIDUE_COLS)) {
+        return 0u;
+    }
+    let m = RESIDUE_COLS - 1u;
+    let i = (bitcast<u32>(z) & m) * RESIDUE_COLS + (bitcast<u32>(x) & m);
     let base = frame.height_size_x * frame.height_size_z * 2u + frame.tiles_x * frame.tiles_z;
     let word = u32(column_skips[base + i / 4u]);
     return (word >> ((i & 3u) * 8u)) & 255u;
@@ -498,13 +507,22 @@ fn residue_slab_h(byte: u32, x: i32, z: i32) -> f32 {
     return clamp(base + (h01 - 0.5) * (0.5 / 16.0), 1.0 / 32.0, 3.5 / 16.0);
 }
 
+/// Euclidean `v mod n` (`voxel_march::skip::wrap_index`).
+fn wrap_index(v: i32, n: u32) -> u32 {
+    let m = v % i32(n);
+    return u32(select(m, m + i32(n), m < 0));
+}
+
+/// Column skip words of brick column (bx, bz). The grid is a toroidal
+/// window: physical slot `(bx mod size_x, bz mod size_z)`, valid while the
+/// column lies in the logical rect `[height_origin, height_origin + size)`.
 fn column_at(bx: i32, bz: i32) -> vec2<i32> {
-    let ix = bx - frame.height_origin_bx;
-    let iz = bz - frame.height_origin_bz;
-    if (ix < 0 || iz < 0 || u32(ix) >= frame.height_size_x || u32(iz) >= frame.height_size_z) {
+    if (!column_in_grid(bx, bz)) {
         return vec2<i32>(2147483647, -2147483648);
     }
-    let idx = (u32(iz) * frame.height_size_x + u32(ix)) * 2u;
+    let px = wrap_index(bx, frame.height_size_x);
+    let pz = wrap_index(bz, frame.height_size_z);
+    let idx = (pz * frame.height_size_x + px) * 2u;
     return vec2<i32>(column_skips[idx], column_skips[idx + 1u]);
 }
 
@@ -770,22 +788,22 @@ fn column_in_grid(bx: i32, bz: i32) -> bool {
 /// Exit `t` of the coarse tile under `brick` when the ray stays above the
 /// tile's max solid Y across it; otherwise `t` (no skip).
 fn tile_skip_t(origin: vec3<f32>, dir: vec3<f32>, brick: vec3<i32>, t: f32) -> f32 {
-    let ix = brick.x - frame.height_origin_bx;
-    let iz = brick.z - frame.height_origin_bz;
-    if (ix < 0 || iz < 0) {
+    // Origin and size are tile multiples, so a tile is wholly in or out of
+    // the logical rect and never straddles the wrap seam.
+    if (!column_in_grid(brick.x, brick.z)) {
         return t;
     }
-    let tx = u32(ix) / TILE_BRICKS;
-    let tz = u32(iz) / TILE_BRICKS;
-    if (tx >= frame.tiles_x || tz >= frame.tiles_z) {
-        return t;
-    }
+    let px = wrap_index(brick.x, frame.height_size_x);
+    let pz = wrap_index(brick.z, frame.height_size_z);
+    let tx = px / TILE_BRICKS;
+    let tz = pz / TILE_BRICKS;
     let base = frame.height_size_x * frame.height_size_z * 2u;
     let top = f32(column_skips[base + tz * frame.tiles_x + tx]) + 1.0;
     let tile_bricks_f = f32(TILE_BRICKS);
     let tile_cubes = tile_bricks_f * BRICK_SIZE;
-    let x0 = f32(frame.height_origin_bx + i32(tx * TILE_BRICKS)) * BRICK_SIZE;
-    let z0 = f32(frame.height_origin_bz + i32(tz * TILE_BRICKS)) * BRICK_SIZE;
+    // World bounds from the absolute tile (`px mod TILE == bx mod TILE`).
+    let x0 = f32(brick.x - i32(px % TILE_BRICKS)) * BRICK_SIZE;
+    let z0 = f32(brick.z - i32(pz % TILE_BRICKS)) * BRICK_SIZE;
     var t_exit = 1e30;
     if (abs(dir.x) > 1e-8) {
         let xe = select(x0, x0 + tile_cubes, dir.x > 0.0);

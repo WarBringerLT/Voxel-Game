@@ -58,6 +58,12 @@ fn hash3(i: u32, salt: u32) -> vec3<f32> {
     return vec3<f32>(f32(a & 0xFFFFFFu), f32(b & 0xFFFFFFu), f32(c & 0xFFFFFFu)) / 16777216.0;
 }
 
+/// Euclidean `v mod n` as an index (`n > 0`).
+fn wrap_index(v: i32, n: i32) -> u32 {
+    let m = v % n;
+    return u32(select(m, m + n, m < 0));
+}
+
 fn wrap(x: vec3<f32>, b: f32) -> vec3<f32> {
     return x - b * floor(x / b);
 }
@@ -65,12 +71,17 @@ fn wrap(x: vec3<f32>, b: f32) -> vec3<f32> {
 /// Top solid cube Y + 1 of the brick column under `p` (very low when empty
 /// or outside the resident grid).
 fn column_top(p: vec3<f32>) -> f32 {
-    let ix = i32(floor(p.x / BRICK)) - u.grid.x;
-    let iz = i32(floor(p.z / BRICK)) - u.grid.y;
+    let bx = i32(floor(p.x / BRICK));
+    let bz = i32(floor(p.z / BRICK));
+    let ix = bx - u.grid.x;
+    let iz = bz - u.grid.y;
     if (ix < 0 || iz < 0 || ix >= u.grid.z || iz >= u.grid.w) {
         return -1.0e9;
     }
-    let idx = (u32(iz) * u32(u.grid.z) + u32(ix)) * 2u;
+    // Toroidal grid: physical slot is the column mod the window size.
+    let px = wrap_index(bx, u.grid.z);
+    let pz = wrap_index(bz, u.grid.w);
+    let idx = (pz * u32(u.grid.z) + px) * 2u;
     let mx = column_skips[idx + 1u];
     if (mx < -1000000) {
         return -1.0e9;

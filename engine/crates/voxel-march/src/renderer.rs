@@ -25,6 +25,8 @@ const SHADER: &str = include_str!("shaders/march.wgsl");
 pub const MARCH_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Near plane in cube units; must match `DEPTH_NEAR` in `march.wgsl`.
 pub const MARCH_DEPTH_NEAR: f32 = 1.0;
+/// Cubes per brick edge, as a float (camera → brick column).
+const BRICK_CUBES: f32 = voxel_bricks::BRICK_SIZE as f32;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
@@ -78,8 +80,9 @@ struct FrameUniforms {
     tiles_z: u32,
     shadow_distance: f32,
     hq_shadow_range: f32,
-    _shadow_pad0: f32,
-    _shadow_pad1: f32,
+    /// Residue window origin in bricks (see `ResidueWindow`).
+    residue_origin_bx: i32,
+    residue_origin_bz: i32,
     /// Far LOD (see [`FarLod`]): x = brick-box ring enter (cubes, 0 = off),
     /// y = field proxy start (cubes, 0 = off), z = per-column dither of the
     /// proxy start (fraction), w = reserved.
@@ -305,20 +308,13 @@ pub struct MarchRenderer {
     precip: crate::precip::PrecipPass,
     /// Animation clock for clouds and falling particles.
     started: std::time::Instant,
-    /// Residue bytes for the current skip grid (one per cube column).
-    residue_plane: Vec<u8>,
-    /// Packed residue words last written, four columns per word.
-    residue_words: Vec<i32>,
-    residue_plane_dirty: bool,
-    /// Rewrite every residue word (grid change, visibility, or a full plane).
-    residue_upload_all: bool,
-    /// Word spans inside the residue section that changed since the last write.
-    residue_word_spans: Vec<(usize, usize)>,
-    residue_sync_gen: Option<u64>,
-    residue_sync_grid: Option<(i32, i32, u32, u32)>,
-    residue_sync_tiles: Vec<((i32, i32), [u8; 256])>,
-    /// F8: draw residue slabs. Off uploads zeros.
+    /// Residue bytes (one per cube column) in a toroidal window that
+    /// follows the column grid; stored after the grid words in `column_buf`.
+    residue: ResidueWindow,
+    /// F8: draw residue slabs (the shader hides them; data stays).
     residue_visible: bool,
+    /// Camera brick column of the last drawn frame: the grid window centre.
+    focus: Option<(i32, i32)>,
     work: crate::work::WorkPass,
 }
 
@@ -407,8 +403,11 @@ impl MarchRenderer {
         });
         upload_block_colors(queue, &colors_buf, blocks);
 
-        // Placeholder column grid (2 i32 words + 1 tile word).
-        let column_capacity_words = 4u64;
+        // Column grid + tiles + residue window: fixed for the renderer's
+        // lifetime (both are toroidal windows), so it is allocated once.
+        let resident = ResidentBricks::new();
+        let column_capacity_words =
+            (resident.column_grid().gpu_word_count() + RESIDUE_WORDS) as u64;
         let column_buf = storage_buffer(
             device,
             "voxel_march_column_skips",
@@ -482,7 +481,7 @@ impl MarchRenderer {
             atlas_capacity,
             page_capacity: PAGE_TABLE_SIZE,
             page_len: PAGE_TABLE_SIZE,
-            resident: ResidentBricks::new(),
+            resident,
             upload_rx,
             hud: MarchHudCounters {
                 shadow_technique: ShadowTechnique::Cascades.pack(),
@@ -517,15 +516,9 @@ impl MarchRenderer {
             forest: None,
             precip,
             started: std::time::Instant::now(),
-            residue_plane: Vec::new(),
-            residue_words: Vec::new(),
-            residue_plane_dirty: true,
-            residue_upload_all: true,
-            residue_word_spans: Vec::new(),
-            residue_sync_gen: None,
-            residue_sync_grid: None,
-            residue_sync_tiles: Vec::new(),
+            residue: ResidueWindow::new(RESIDUE_WINDOW_BRICKS),
             residue_visible: true,
+            focus: None,
             work: crate::work::WorkPass::new(device, surface.format),
         }
     }
@@ -845,9 +838,15 @@ impl MarchRenderer {
             u64::from(self.resident.brick_count),
         );
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
-        // Only when something changed: writes are incremental, but the column
-        // grid upload is whole-grid.
-        if changed || self.residue_plane_dirty {
+        // Follow the camera: the grid / residue windows move in tile steps
+        // and only the columns that enter or leave are rewritten.
+        let moved = match self.focus {
+            Some((bx, bz)) => self.resident.set_focus(bx, bz),
+            None => false,
+        };
+        self.place_residue();
+        // Only when something changed (every write is incremental).
+        if changed || moved || self.residue.has_dirty() {
             let _t = voxel_prof::scope(voxel_prof::Probe::UploadWrite);
             self.write_brick_buffers(device, queue);
         }
@@ -974,11 +973,13 @@ impl MarchRenderer {
             .max_solid_y()
             .unwrap_or(i32::MIN / 2);
         let grid = self.resident.column_grid();
-        let residue_words = residue_word_count(grid.size_x, grid.size_z);
-        let need = (grid.gpu_word_count() + residue_words).max(4) as u64;
+        let grid_words = grid.gpu_word_count();
+        let need = (grid_words + RESIDUE_WORDS) as u64;
         let mut whole = ranges.is_none();
         if need > self.column_capacity_words {
-            self.column_capacity_words = need.next_power_of_two();
+            // Not reached in play: both windows are fixed-size.
+            log::warn!("column buffer too small ({need} words); reallocating");
+            self.column_capacity_words = need;
             self.column_buf = storage_buffer(
                 device,
                 "voxel_march_column_skips",
@@ -1002,54 +1003,23 @@ impl MarchRenderer {
                 );
             }
         }
-        if whole || self.residue_plane_dirty || rebind {
-            let expect = residue_word_count(grid.size_x, grid.size_z);
-            if self.residue_words.len() != expect {
-                // The grid was re-laid. Rebuild the plane for the new grid
-                // here, so `sync_residue_tiles` does not send it all again.
-                let dims = (grid.origin_bx, grid.origin_bz, grid.size_x, grid.size_z);
-                if self.residue_sync_grid.is_some() {
-                    self.residue_plane = residue_plane_from_tiles(
-                        &self.residue_sync_tiles,
-                        dims.0,
-                        dims.1,
-                        dims.2,
-                        dims.3,
-                    );
-                    self.residue_sync_grid = Some(dims);
-                }
-                self.residue_words = pack_residue_words(
-                    &self.residue_plane,
-                    grid.size_x,
-                    grid.size_z,
-                    self.residue_visible,
+        // Residue window: changed spans only (the buffer starts zeroed).
+        let offset = grid_words as u64 * 4;
+        let spans = self.residue.take_spans();
+        if rebind && !self.residue.words.is_empty() {
+            staged.write(
+                &self.column_buf,
+                offset,
+                bytemuck::cast_slice(&self.residue.words),
+            );
+        } else {
+            for (start, end) in spans {
+                staged.write(
+                    &self.column_buf,
+                    offset + start as u64 * 4,
+                    bytemuck::cast_slice(&self.residue.words[start..end]),
                 );
-                self.residue_upload_all = true;
             }
-            let offset = grid.gpu_word_count() as u64 * 4;
-            if self.residue_upload_all || whole || rebind {
-                if !self.residue_words.is_empty() {
-                    staged.write(
-                        &self.column_buf,
-                        offset,
-                        bytemuck::cast_slice(&self.residue_words),
-                    );
-                }
-            } else {
-                for &(start, end) in &self.residue_word_spans {
-                    if start >= end || end > self.residue_words.len() {
-                        continue;
-                    }
-                    staged.write(
-                        &self.column_buf,
-                        offset + start as u64 * 4,
-                        bytemuck::cast_slice(&self.residue_words[start..end]),
-                    );
-                }
-            }
-            self.residue_plane_dirty = false;
-            self.residue_upload_all = false;
-            self.residue_word_spans.clear();
         }
         staged.flush();
         if rebind {
@@ -1081,6 +1051,10 @@ impl MarchRenderer {
         let up = camera.up();
         let light = self.lighting;
         let sun = light.sun_dir.normalize_or(Vec3::Y);
+        self.focus = Some((
+            (camera.eye[0] / BRICK_CUBES).floor() as i32,
+            (camera.eye[2] / BRICK_CUBES).floor() as i32,
+        ));
         let grid = self.resident.column_grid();
         let aspect = aspect.max(0.01);
         let tan_half = (self.fov_y * 0.5).tan();
@@ -1147,8 +1121,8 @@ impl MarchRenderer {
             shadow_quality: self.shadow_quality.pack(),
             shadow_distance: self.shadow_distance,
             hq_shadow_range: self.hq_shadow_range,
-            _shadow_pad0: 0.0,
-            _shadow_pad1: 0.0,
+            residue_origin_bx: self.residue.origin_bx,
+            residue_origin_bz: self.residue.origin_bz,
             far_lod: [
                 box_enter * far_scale,
                 proxy_start * far_scale,
@@ -1262,77 +1236,28 @@ impl MarchRenderer {
         (g.origin_bx, g.origin_bz, g.size_x, g.size_z)
     }
 
-    /// Upload residue bytes (one per cube column of the current grid).
-    pub fn set_residue_plane(&mut self, plane: Vec<u8>, visible: bool) {
-        if self.residue_visible != visible {
-            self.residue_visible = visible;
-            self.residue_plane_dirty = true;
-            self.residue_upload_all = true;
-        }
-        if self.residue_plane != plane {
-            self.residue_plane = plane;
-            self.residue_plane_dirty = true;
-            self.residue_upload_all = true;
-        }
-        if self.residue_plane_dirty {
-            let (_, _, sx, sz) = self.column_grid_dims();
-            self.residue_words =
-                pack_residue_words(&self.residue_plane, sx, sz, self.residue_visible);
-        }
+    /// Keeps the residue window centred on the column grid window.
+    fn place_residue(&mut self) {
+        let (cx, cz) = self.resident.grid_centre();
+        let half = (self.residue.window_bricks() / 2) as i32;
+        self.residue.move_origin(cx - half, cz - half);
     }
 
     /// Keep the residue plane in step with the field snapshot.
     ///
-    /// A mowing pass changes a handful of 16×16 tiles. Those columns are
-    /// patched in the plane and in the packed words. The full plane is
-    /// rebuilt only when the column grid or visibility changes.
+    /// A mowing pass changes a handful of 16×16 tiles: only their changed
+    /// bytes inside the residue window are patched and uploaded. The window
+    /// itself follows the column grid (only entering strips are rebuilt).
+    /// Visibility is a uniform; it never rewrites data.
     pub fn sync_residue_tiles(
         &mut self,
         tiles: &[((i32, i32), [u8; 256])],
         generation: u64,
         visible: bool,
     ) {
-        let grid = self.column_grid_dims();
-        let grid_changed = self.residue_sync_grid != Some(grid);
-        let vis_changed = self.residue_visible != visible;
-        if !grid_changed
-            && !vis_changed
-            && self.residue_sync_gen == Some(generation)
-            && !self.residue_words.is_empty()
-        {
-            return;
-        }
-        let cols = grid.2 as usize * 8 * grid.3 as usize * 8;
-        if grid_changed || self.residue_plane.len() != cols || vis_changed {
-            self.residue_visible = visible;
-            self.residue_plane = residue_plane_from_tiles(tiles, grid.0, grid.1, grid.2, grid.3);
-            self.residue_words = pack_residue_words(&self.residue_plane, grid.2, grid.3, visible);
-            self.residue_upload_all = true;
-            self.residue_word_spans.clear();
-            self.residue_plane_dirty = true;
-        } else {
-            let mut dirty = Vec::new();
-            patch_residue_tiles(
-                &mut self.residue_plane,
-                &mut self.residue_words,
-                grid.0,
-                grid.1,
-                grid.2,
-                grid.3,
-                &self.residue_sync_tiles,
-                tiles,
-                visible,
-                &mut dirty,
-            );
-            if !dirty.is_empty() {
-                self.residue_word_spans = coalesce_words(dirty);
-                self.residue_plane_dirty = true;
-                self.residue_upload_all = false;
-            }
-        }
-        self.residue_sync_gen = Some(generation);
-        self.residue_sync_grid = Some(grid);
-        self.residue_sync_tiles = tiles.to_vec();
+        self.residue_visible = visible;
+        self.place_residue();
+        self.residue.sync(tiles, generation);
     }
 
     /// Draw field-work particles against the march depth.
@@ -1358,173 +1283,217 @@ impl MarchRenderer {
     }
 }
 
-fn residue_word_count(size_x: u32, size_z: u32) -> usize {
-    let cols = size_x as usize * 8 * size_z as usize * 8;
-    cols.div_ceil(4)
-}
+/// Brick columns per side of the residue window (8192² cube columns, one
+/// byte each = 64 MiB on the GPU). Residue slabs are 1/16-cube stubble,
+/// invisible past ~100 m, so this is smaller than the column grid.
+pub const RESIDUE_WINDOW_BRICKS: u32 = 1024;
+/// Cube columns per side of the GPU residue window. Must match
+/// `RESIDUE_COLS` in `shaders/march.wgsl` (a power of two).
+const RESIDUE_COLS: u32 = RESIDUE_WINDOW_BRICKS * 8;
+/// GPU words of the residue window (four cube columns per word).
+const RESIDUE_WORDS: usize = (RESIDUE_COLS as usize * RESIDUE_COLS as usize) / 4;
 
-fn residue_plane_from_tiles(
-    tiles: &[((i32, i32), [u8; 256])],
+/// Residue bytes (one per cube column) in a fixed toroidal window that
+/// follows the column grid: cube column `(x, z)` lives at byte
+/// `(z mod cols) * cols + (x mod cols)` while `[origin*8, origin*8 + cols)`
+/// holds it. Moving rebuilds only the strips that entered.
+struct ResidueWindow {
+    /// Logical origin in bricks.
     origin_bx: i32,
     origin_bz: i32,
-    size_x: u32,
-    size_z: u32,
-) -> Vec<u8> {
-    let cols_x = size_x as usize * 8;
-    let cols_z = size_z as usize * 8;
-    let mut out = vec![0u8; cols_x.saturating_mul(cols_z)];
-    if cols_x == 0 {
-        return out;
+    /// Cube columns per side (power of two, multiple of 8).
+    cols: u32,
+    /// Physical bytes packed four per word, first column in the low byte.
+    /// Empty until the first non-empty residue arrives (GPU starts zeroed).
+    words: Vec<i32>,
+    /// Word spans to upload, unordered (coalesced on take).
+    spans: Vec<(usize, usize)>,
+    /// Field tiles last synced (16 × 16 cube columns each).
+    tiles: Vec<((i32, i32), [u8; 256])>,
+    generation: Option<u64>,
+}
+
+impl ResidueWindow {
+    fn new(window_bricks: u32) -> Self {
+        let cols = window_bricks * 8;
+        debug_assert!(cols.is_power_of_two());
+        Self {
+            origin_bx: 0,
+            origin_bz: 0,
+            cols,
+            words: Vec::new(),
+            spans: Vec::new(),
+            tiles: Vec::new(),
+            generation: None,
+        }
     }
-    let x0 = origin_bx * 8;
-    let z0 = origin_bz * 8;
-    for &((tx, tz), ref bytes) in tiles {
-        let bx = tx * 16;
-        let bz = tz * 16;
+
+    fn word_count(&self) -> usize {
+        self.cols as usize * self.cols as usize / 4
+    }
+
+    fn window_bricks(&self) -> u32 {
+        self.cols / 8
+    }
+
+    fn contains(&self, x: i32, z: i32) -> bool {
+        let cx = x.wrapping_sub(self.origin_bx * 8);
+        let cz = z.wrapping_sub(self.origin_bz * 8);
+        cx >= 0 && cz >= 0 && (cx as u32) < self.cols && (cz as u32) < self.cols
+    }
+
+    /// Physical byte index of cube column `(x, z)` (the shader's lookup).
+    fn byte_index(&self, x: i32, z: i32) -> usize {
+        let m = self.cols - 1;
+        ((z as u32 & m) * self.cols + (x as u32 & m)) as usize
+    }
+
+    /// Byte of cube column `(x, z)`; 0 outside the window.
+    #[cfg(test)]
+    fn byte(&self, x: i32, z: i32) -> u8 {
+        if !self.contains(x, z) || self.words.is_empty() {
+            return 0;
+        }
+        let i = self.byte_index(x, z);
+        (self.words[i / 4] >> ((i & 3) * 8)) as u8
+    }
+
+    fn set_byte(&mut self, x: i32, z: i32, byte: u8) {
+        if !self.contains(x, z) {
+            return;
+        }
+        if self.words.is_empty() {
+            if byte == 0 {
+                return;
+            }
+            self.words = vec![0; self.word_count()];
+        }
+        let i = self.byte_index(x, z);
+        let shift = (i & 3) * 8;
+        let w = &mut self.words[i / 4];
+        let next = (*w & !(0xff << shift)) | (i32::from(byte) << shift);
+        if next != *w {
+            *w = next;
+            self.spans.push((i / 4, i / 4 + 1));
+        }
+    }
+
+    /// Writes the bytes of `tile` that fall in cube rect `r` (`[x0, z0,
+    /// x1, z1)`, or everywhere with `None`), skipping zeros.
+    fn write_tile(&mut self, key: (i32, i32), bytes: &[u8; 256], r: Option<[i32; 4]>) {
         for (i, &byte) in bytes.iter().enumerate() {
             if byte == 0 {
                 continue;
             }
-            let x = bx + (i as i32 % 16);
-            let z = bz + (i as i32 / 16);
-            let cx = x - x0;
-            let cz = z - z0;
-            if cx < 0 || cz < 0 || cx >= cols_x as i32 || cz >= cols_z as i32 {
+            let x = key.0 * 16 + (i as i32 % 16);
+            let z = key.1 * 16 + (i as i32 / 16);
+            let outside = r.is_some_and(|r| x < r[0] || x >= r[2] || z < r[1] || z >= r[3]);
+            if outside {
                 continue;
             }
-            out[cx as usize + cz as usize * cols_x] = byte;
+            self.set_byte(x, z, byte);
         }
     }
-    out
-}
 
-#[allow(clippy::too_many_arguments)]
-fn patch_residue_tiles(
-    plane: &mut [u8],
-    words: &mut [i32],
-    origin_bx: i32,
-    origin_bz: i32,
-    size_x: u32,
-    size_z: u32,
-    previous: &[((i32, i32), [u8; 256])],
-    next: &[((i32, i32), [u8; 256])],
-    visible: bool,
-    dirty: &mut Vec<usize>,
-) {
-    let mut old = std::collections::HashMap::with_capacity(previous.len());
-    for &(key, bytes) in previous {
-        old.insert(key, bytes);
-    }
-    for &(key, bytes) in next {
-        match old.remove(&key) {
-            Some(prev) if prev == bytes => {}
-            Some(prev) => patch_tile(
-                plane, words, origin_bx, origin_bz, size_x, size_z, key, &prev, &bytes, visible,
-                dirty,
-            ),
-            None => patch_tile(
-                plane, words, origin_bx, origin_bz, size_x, size_z, key, &[0; 256], &bytes,
-                visible, dirty,
-            ),
+    /// Moves the logical window to `(origin_bx, origin_bz)` (bricks): clears
+    /// the cube strips that left and refills them from the synced tiles.
+    fn move_origin(&mut self, origin_bx: i32, origin_bz: i32) {
+        let old = (self.origin_bx, self.origin_bz);
+        let new = (origin_bx, origin_bz);
+        if old == new {
+            return;
         }
-    }
-    for (key, prev) in old {
-        patch_tile(
-            plane, words, origin_bx, origin_bz, size_x, size_z, key, &prev, &[0; 256], visible,
-            dirty,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn patch_tile(
-    plane: &mut [u8],
-    words: &mut [i32],
-    origin_bx: i32,
-    origin_bz: i32,
-    size_x: u32,
-    size_z: u32,
-    key: (i32, i32),
-    previous: &[u8; 256],
-    next: &[u8; 256],
-    visible: bool,
-    dirty: &mut Vec<usize>,
-) {
-    let cols_x = size_x as i32 * 8;
-    let cols_z = size_z as i32 * 8;
-    let x0 = origin_bx * 8;
-    let z0 = origin_bz * 8;
-    for i in 0..256 {
-        if previous[i] == next[i] {
-            continue;
+        let bricks = self.window_bricks();
+        let rects = crate::skip::window_entering(old, new, bricks, bricks);
+        self.origin_bx = origin_bx;
+        self.origin_bz = origin_bz;
+        if self.words.is_empty() {
+            return;
         }
-        let x = key.0 * 16 + (i as i32 % 16);
-        let z = key.1 * 16 + (i as i32 / 16);
-        let cx = x - x0;
-        let cz = z - z0;
-        if cx < 0 || cz < 0 || cx >= cols_x || cz >= cols_z {
-            continue;
-        }
-        let index = cx as usize + cz as usize * cols_x as usize;
-        if index >= plane.len() {
-            continue;
-        }
-        plane[index] = next[i];
-        if !visible {
-            continue;
-        }
-        let word = index / 4;
-        if word >= words.len() {
-            continue;
-        }
-        let shift = (index & 3) * 8;
-        let mask = !(0xffi32 << shift);
-        words[word] = (words[word] & mask) | ((next[i] as i32) << shift);
-        dirty.push(word);
-    }
-}
-
-fn coalesce_words(mut words: Vec<usize>) -> Vec<(usize, usize)> {
-    words.sort_unstable();
-    words.dedup();
-    let mut spans = Vec::new();
-    let mut start = None;
-    let mut end = 0usize;
-    for word in words {
-        match start {
-            None => {
-                start = Some(word);
-                end = word + 1;
-            }
-            Some(_) if word == end => end = word + 1,
-            Some(s) => {
-                spans.push((s, end));
-                start = Some(word);
-                end = word + 1;
+        let cols = self.cols;
+        let rects: Vec<[i32; 4]> = rects.iter().map(|r| r.map(|v| v * 8)).collect();
+        for r in &rects {
+            for z in r[1]..r[3] {
+                let row = (z as u32 & (cols - 1)) as usize * cols as usize;
+                for (a, b) in crate::skip::wrap_runs(r[0], r[2], cols) {
+                    if a == b {
+                        continue;
+                    }
+                    // Brick-aligned runs: whole words (4 | 8).
+                    let (w0, w1) = ((row + a) / 4, (row + b) / 4);
+                    if self.words[w0..w1].iter().any(|&w| w != 0) {
+                        self.words[w0..w1].fill(0);
+                        self.spans.push((w0, w1));
+                    }
+                }
             }
         }
+        let tiles = std::mem::take(&mut self.tiles);
+        for (key, bytes) in &tiles {
+            let (tx0, tz0) = (key.0 * 16, key.1 * 16);
+            for r in &rects {
+                if tx0 + 16 > r[0] && tx0 < r[2] && tz0 + 16 > r[1] && tz0 < r[3] {
+                    self.write_tile(*key, bytes, Some(*r));
+                }
+            }
+        }
+        self.tiles = tiles;
     }
-    if let Some(s) = start {
-        spans.push((s, end));
-    }
-    spans
-}
 
-fn pack_residue_words(plane: &[u8], size_x: u32, size_z: u32, visible: bool) -> Vec<i32> {
-    let n = residue_word_count(size_x, size_z);
-    let mut words = vec![0i32; n];
-    if !visible {
-        return words;
+    /// Patches the window to a new field snapshot (only changed bytes).
+    fn sync(&mut self, tiles: &[((i32, i32), [u8; 256])], generation: u64) {
+        if self.generation == Some(generation) {
+            return;
+        }
+        let mut old: std::collections::HashMap<(i32, i32), [u8; 256]> =
+            self.tiles.iter().copied().collect();
+        for &(key, bytes) in tiles {
+            match old.remove(&key) {
+                Some(prev) if prev == bytes => {}
+                Some(prev) => {
+                    for i in 0..256 {
+                        if prev[i] != bytes[i] {
+                            let x = key.0 * 16 + (i as i32 % 16);
+                            let z = key.1 * 16 + (i as i32 / 16);
+                            self.set_byte(x, z, bytes[i]);
+                        }
+                    }
+                }
+                None => self.write_tile(key, &bytes, None),
+            }
+        }
+        for (key, prev) in old {
+            for (i, &byte) in prev.iter().enumerate() {
+                if byte != 0 {
+                    self.set_byte(
+                        key.0 * 16 + (i as i32 % 16),
+                        key.1 * 16 + (i as i32 / 16),
+                        0,
+                    );
+                }
+            }
+        }
+        self.tiles = tiles.to_vec();
+        self.generation = Some(generation);
     }
-    // Four bytes a word, first column in the low byte. A grid holds hundreds
-    // of millions of columns, so this is a block copy, not a byte loop.
-    let out: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
-    let len = plane
-        .len()
-        .min(size_x as usize * 8 * size_z as usize * 8)
-        .min(out.len());
-    out[..len].copy_from_slice(&plane[..len]);
-    words
+
+    fn has_dirty(&self) -> bool {
+        !self.spans.is_empty()
+    }
+
+    /// Changed word spans since the last call, sorted and merged.
+    fn take_spans(&mut self) -> Vec<(usize, usize)> {
+        let mut spans = std::mem::take(&mut self.spans);
+        spans.sort_unstable();
+        let mut out: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+        for (s, e) in spans {
+            match out.last_mut() {
+                Some(last) if s <= last.1 => last.1 = last.1.max(e),
+                _ => out.push((s, e)),
+            }
+        }
+        out
+    }
 }
 
 impl<S> Renderer<S> for MarchRenderer
@@ -1770,6 +1739,73 @@ mod size_checks {
     #[test]
     fn frame_uniforms_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<FrameUniforms>() as u64, UNIFORM_SIZE);
+    }
+
+    #[test]
+    fn residue_cols_match_shader() {
+        let wgsl = include_str!("shaders/march.wgsl");
+        assert!(wgsl.contains(&format!("const RESIDUE_COLS: u32 = {RESIDUE_COLS}u;")));
+        assert!(RESIDUE_COLS.is_power_of_two());
+    }
+
+    /// Residue bytes of a field: tile (tx, tz) holds `tx ^ tz` (non-zero).
+    fn field_tiles(t0: i32, t1: i32) -> Vec<((i32, i32), [u8; 256])> {
+        let mut out = Vec::new();
+        for tz in t0..t1 {
+            for tx in t0..t1 {
+                let mut bytes = [0u8; 256];
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b = (((tx ^ tz) as u8) & 0x0f) | 0x10 | ((i % 3) as u8) << 5;
+                }
+                out.push(((tx, tz), bytes));
+            }
+        }
+        out
+    }
+
+    fn expect_byte(tiles: &[((i32, i32), [u8; 256])], x: i32, z: i32) -> u8 {
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        let i = (x.rem_euclid(16) + 16 * z.rem_euclid(16)) as usize;
+        tiles.iter().find(|t| t.0 == key).map_or(0, |t| t.1[i])
+    }
+
+    /// The residue window wraps: after many moves (and a field edit) a GPU
+    /// mirror patched only by the dirty spans matches the CPU words, every
+    /// byte in the window reads back the field, and outside reads 0.
+    #[test]
+    fn residue_window_wraps() {
+        let mut win = ResidueWindow::new(16); // 128² cube columns
+        let mut tiles = field_tiles(-40, 40); // 1280² cubes
+        let mut generation = 1;
+        win.sync(&tiles, generation);
+        let mut gpu = vec![0i32; win.word_count()];
+        let moves = (0..30)
+            .map(|i| (i * 3 - 40, 20 - i * 2))
+            .chain([(-70, 50), (-69, 50)]);
+        for (step, (ox, oz)) in moves.enumerate() {
+            win.move_origin(ox, oz);
+            if step == 10 {
+                // A mowing pass inside the window.
+                generation += 1;
+                let x = ox * 8;
+                let key = (x.div_euclid(16) + 1, (oz * 8).div_euclid(16) + 1);
+                tiles.iter_mut().find(|t| t.0 == key).unwrap().1 = [0x23; 256];
+                tiles.retain(|t| t.0 != (key.0 + 1, key.1));
+                win.sync(&tiles, generation);
+            }
+            for (a, b) in win.take_spans() {
+                gpu[a..b].copy_from_slice(&win.words[a..b]);
+            }
+            assert_eq!(gpu, win.words, "move to ({ox},{oz})");
+            let (x0, z0) = (ox * 8, oz * 8);
+            for z in z0 - 4..z0 + 132 {
+                for x in x0 - 4..x0 + 132 {
+                    let inside = x >= x0 && x < x0 + 128 && z >= z0 && z < z0 + 128;
+                    let want = if inside { expect_byte(&tiles, x, z) } else { 0 };
+                    assert_eq!(win.byte(x, z), want, "({x},{z}) window ({ox},{oz})");
+                }
+            }
+        }
     }
 
     #[test]
