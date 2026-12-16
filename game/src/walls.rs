@@ -1,16 +1,17 @@
-//! The map edge as an invisible wall: everything past the playable rectangle
-//! counts as solid, so the player and vehicles stop there instead of walking
-//! into the void.
+//! The world edge as an invisible wall: everything past the world limits
+//! (the open world, 10× the designed farm per axis) counts as solid, so the
+//! player and vehicles stop there instead of walking into the void. The
+//! farm's own edge has no wall any more: the open world continues there.
 
 use voxel_bricks::{Aabb, BrickMap, VoxelPos};
 use voxel_player::SolidWorld;
-use voxel_walkable_map::{MAP_BOUNDS_MAX, MAP_BOUNDS_MIN};
+use voxel_walkable_map::{WORLD_BOUNDS_MAX as MAP_BOUNDS_MAX, WORLD_BOUNDS_MIN as MAP_BOUNDS_MIN};
 
 /// How far (cubes) past an edge or above the sky counts as truly lost.
 const LOST_SIDE: f32 = 200.0;
 const LOST_ABOVE: f32 = 4_000.0;
 
-/// The brick world walled in at the map edges.
+/// The brick world walled in at the world edges.
 pub(crate) struct Walled<'a>(pub &'a BrickMap);
 
 impl SolidWorld for Walled<'_> {

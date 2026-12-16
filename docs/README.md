@@ -13,7 +13,7 @@
 | [architecture/INPUT.md](architecture/INPUT.md) | Controller implementation and gaps |
 | [ux/](ux/) | Menus, map UI, saves, settings |
 | [ux/CONTROLLER.md](ux/CONTROLLER.md) · [ux/STEERING_WHEEL.md](ux/STEERING_WHEEL.md) | Controller and wheel status |
-| [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades |
+| [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades, [machine condition](gameplay/MACHINE_CONDITION.md) |
 | [content/](content/) | Blocks / palette |
 | [art/](art/) | Art direction + reference stills |
 | [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto) |

@@ -13,7 +13,7 @@
 #   - Keep docs/content/BLOCKS.md in step. This fails if the two differ:
 #       cargo test --manifest-path engine/crates/voxel-blocks/Cargo.toml
 
-content_version = 4
+content_version = 5
 
 blocks = [
   { id = 0,  name = "air",              flags = [], mass_g = 0, sell_price = 0 },
@@ -21,7 +21,7 @@ blocks = [
   { id = 2,  name = "grass_top",        base_color = "#3F7D3A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE", "REPLACEABLE"], mass_g = 200, sell_price = 1 },
   { id = 3,  name = "scrub",            base_color = "#4B631C", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 250, sell_price = 2 },
   { id = 4,  name = "wood_log",         base_color = "#8B5A2B", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 800, sell_price = 4 },
-  { id = 5,  name = "leaves",           base_color = "#8DA135", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 80, sell_price = 1 },
+  { id = 5,  name = "leaves",           base_color = "#8DA135", flags = ["CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 80, sell_price = 1 },
   { id = 6,  name = "stone",            base_color = "#7A7A7A", flags = ["SOLID"], mass_g = 2000, sell_price = 0 },
   { id = 7,  name = "gravel",           base_color = "#9A9080", flags = ["SOLID", "REPLACEABLE", "GATHERABLE"], mass_g = 1400, sell_price = 0 },
   { id = 8,  name = "sand",             base_color = "#C2B280", flags = ["SOLID", "REPLACEABLE"], mass_g = 1300, sell_price = 0 },
@@ -49,9 +49,9 @@ blocks = [
   { id = 30, name = "soil_ploughed",    base_color = "#3A2416", flags = ["SOLID", "REPLACEABLE"], mass_g = 1250, sell_price = 0 },
   { id = 31, name = "soil_harrowed",    base_color = "#6B4A32", flags = ["SOLID", "REPLACEABLE"], mass_g = 1180, sell_price = 0 },
   { id = 32, name = "soil_mud",         base_color = "#3D2E22", flags = ["SOLID", "REPLACEABLE"], mass_g = 1400, sell_price = 0 },
-  { id = 33, name = "crop_carrot_leaf", base_color = "#3F8A3A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
+  { id = 33, name = "crop_carrot_leaf", base_color = "#3F8A3A", flags = ["CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
   { id = 34, name = "crop_carrot",      base_color = "#E07020", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 80, sell_price = 3 },
-  { id = 35, name = "crop_potato_leaf", base_color = "#4B7A32", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
+  { id = 35, name = "crop_potato_leaf", base_color = "#4B7A32", flags = ["CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
   { id = 36, name = "crop_potato",      base_color = "#C2A36B", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 90, sell_price = 3 },
   { id = 37, name = "crop_hay",         base_color = "#6B8F3A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 50, sell_price = 1 },
   { id = 38, name = "crop_hay_ripe",    base_color = "#C4B15A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 60, sell_price = 2 },
@@ -59,7 +59,7 @@ blocks = [
   { id = 40, name = "crop_cane_ripe",   base_color = "#D8C878", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 90, sell_price = 4 },
   { id = 41, name = "crop_sunflower_stem", base_color = "#4E7A32", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 60, sell_price = 1 },
   { id = 42, name = "crop_sunflower_head", base_color = "#E8C43A", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 50, sell_price = 4 },
-  { id = 43, name = "bush_leaf",        base_color = "#3A6B32", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 70, sell_price = 1 },
+  { id = 43, name = "bush_leaf",        base_color = "#3A6B32", flags = ["CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 70, sell_price = 1 },
   { id = 44, name = "silo_grate",       base_color = "#5A6168", flags = ["SOLID"], mass_g = 2400, sell_price = 0 },
   { id = 45, name = "soil_sown",        base_color = "#6A4C34", flags = ["SOLID", "REPLACEABLE"], mass_g = 1150, sell_price = 0 },
   { id = 46, name = "soil_seed_row",    base_color = "#40291A", flags = ["SOLID", "REPLACEABLE"], mass_g = 1150, sell_price = 0 },
@@ -69,7 +69,7 @@ blocks = [
   { id = 50, name = "flower_white",    base_color = "#F4F0E4", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 40, sell_price = 1 },
   { id = 51, name = "crop_sunflower_center", base_color = "#5A3418", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 50, sell_price = 4 },
   { id = 52, name = "field_residue", base_color = "#C4B15A", flags = [], mass_g = 40, sell_price = 0 },
-  { id = 53, name = "crop_cane_leaf",   base_color = "#86B83C", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 30, sell_price = 1 },
+  { id = 53, name = "crop_cane_leaf",   base_color = "#86B83C", flags = ["CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 30, sell_price = 1 },
   { id = 54, name = "crop_cane_joint",  base_color = "#7C5A38", flags = ["SOLID", "CUTTABLE", "GATHERABLE", "PILEABLE"], mass_g = 70, sell_price = 1 },
   { id = 55,  name = "barn_red",        base_color = "#94302A", flags = ["SOLID"], mass_g = 900, sell_price = 0 },
   { id = 56,  name = "paint_white",     base_color = "#E4DFD4", flags = ["SOLID"], mass_g = 900, sell_price = 0 },

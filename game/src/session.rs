@@ -67,7 +67,8 @@ struct PlaySnapshot {
     tractor_kind: voxel_vehicle::TractorKind,
     extra_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
     implements: Vec<voxel_vehicle::ImplementState>,
-    implement_hud: Option<crate::machinery::ImplementHud>,
+    /// Vehicle + attachment status boxes while driving.
+    status_hud: Option<crate::hud::StatusStack>,
     notice: Option<(String, f32)>,
     /// The player's character (CHARACTERS.md P3): the first-person body.
     character: CharacterBody,
@@ -91,8 +92,6 @@ struct PlaySnapshot {
     combine: Option<(voxel_vehicle::Harvester, f32)>,
     /// Headers standing in the world.
     headers: Vec<voxel_vehicle::DetachedHeader>,
-    /// Set while driving the harvester.
-    combine_hud: Option<crate::combine::CombineHud>,
     /// Grandpa's feet, facing and pose.
     npc: ([f32; 3], f32, voxel_character::CharacterPose),
     /// Set while the Farm panel is open.
@@ -180,6 +179,12 @@ struct WalkablePlay {
     residue_kind: u8,
     residue_amount: u8,
     residue_radius: i32,
+    /// The save's world seed (open world). The multiplayer host sends it
+    /// to joiners (`world_sync::world_info`) once the session lands.
+    #[allow(dead_code)]
+    seed: u64,
+    /// Open-world chunks built and dropped round the player.
+    frontier: crate::frontier::FrontierStream,
 }
 
 impl Drop for WalkablePlay {
@@ -288,12 +293,14 @@ impl Simulation for BootSim {
                     let interactive = self.allow_mouse_lock
                         && crate::shots::PLAY_SHOTS.get().is_none()
                         && crate::tractor_shots::TRACTOR_SHOTS.get().is_none();
-                    let story = crate::story::Story::load(
+                    let mut story = crate::story::Story::load(
                         &mut machinery,
                         loaded.silo_grate,
                         [yard[0], yard[2]],
                         interactive,
                     );
+                    story.set_pumps(&loaded.refuel_spots);
+                    story.garage = Some(loaded.garage_door);
                     let grandpa = crate::farm::Grandpa::new(&loaded.world);
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
                         grandpa,
@@ -333,6 +340,8 @@ impl Simulation for BootSim {
                         residue_kind: 1,
                         residue_amount: 2,
                         residue_radius: 8,
+                        seed: loaded.seed,
+                        frontier: loaded.frontier,
                     }));
                 }
             }
@@ -902,6 +911,20 @@ impl Simulation for BootSim {
                     drop(timer);
                     let _t = scope(Probe::DirtyUpload);
                     play.upload_queue.enqueue_dirty(&mut play.world);
+                    // Open world: build / drop chunks round the player, ahead
+                    // of a moving vehicle. Must follow `enqueue_dirty`.
+                    let velocity = play.machinery.driven_state().map_or([0.0; 2], |s| {
+                        let v = s.speed / voxel_bricks::VOXEL_SIZE_M;
+                        let f = s.forward_xz();
+                        [f[0] * v, f[1] * v]
+                    });
+                    play.frontier.tick(
+                        &mut play.world,
+                        &mut play.fields,
+                        &mut play.streamer,
+                        feet,
+                        velocity,
+                    );
                     // Edits outside the window stay off the GPU (the window
                     // uploads them fresh when it reaches them).
                     let batch = play.streamer.filter(play.upload_queue.take_budgeted());
@@ -1013,20 +1036,13 @@ impl Simulation for BootSim {
                         .iter()
                         .map(|i| i.state.clone())
                         .collect(),
-                    implement_hud: play
-                        .machinery
-                        .implement_hud()
-                        .filter(|_| play.machinery.driven_combine().is_none()),
+                    status_hud: play.machinery.status_stack(&settings.binds),
                     combine: play
                         .machinery
                         .combine
                         .as_ref()
                         .map(|c| (c.h.clone(), c.beacon_phase())),
                     headers: play.machinery.headers.iter().map(|w| w.header).collect(),
-                    combine_hud: play
-                        .machinery
-                        .driven_combine()
-                        .map(|c| c.hud(&settings.binds)),
                     npc: (
                         play.grandpa.feet,
                         play.grandpa.yaw,
@@ -1305,11 +1321,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 draw_minimap_overlay(&mut self.ui, &t, &play.map_data, &play.markers);
                 if let Some(hud) = &play.vehicle_hud {
                     crate::hud::draw_vehicle_hud(&mut self.ui, screen, hud);
-                    if let Some(imp) = &play.implement_hud {
-                        crate::hud::draw_implement_hud(&mut self.ui, screen, imp);
-                    }
-                    if let Some(combine) = &play.combine_hud {
-                        crate::hud::draw_combine_hud(&mut self.ui, screen, combine);
+                    if let Some(stack) = &play.status_hud {
+                        crate::hud::draw_status_stack(&mut self.ui, screen, stack);
                     }
                 } else {
                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
@@ -1657,6 +1670,8 @@ mod tests {
                     ids: vec![0],
                     plots: Vec::new(),
                 },
+                frontier: None,
+                pois: Vec::new(),
             }),
             map_view: MapView::default(),
             markers: MapMarkers {
@@ -1670,7 +1685,7 @@ mod tests {
             tractor_kind: voxel_vehicle::TractorKind::Mid,
             extra_tractors: Vec::new(),
             implements: Vec::new(),
-            implement_hud: None,
+            status_hud: None,
             notice: None,
             character: CharacterBody::new(1),
             player_feet: Vec3::ZERO,
@@ -1694,7 +1709,6 @@ mod tests {
             },
             field: None,
             combine: None,
-            combine_hud: None,
             headers: Vec::new(),
             npc: ([0.0; 3], 0.0, CharacterBody::new(2).pose()),
             farm_panel: None,

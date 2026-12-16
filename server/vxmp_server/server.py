@@ -9,17 +9,28 @@ from typing import Dict, Optional
 
 from .protocol import (
     DEFAULT_PORT,
+    FLAG_CHUNK,
+    MAX_MAP_IMAGE_BYTES,
+    MAX_WORLD_STATUS_BYTES,
     MAX_PLAYERS,
     PREFIX_LEN,
     BadMagic,
+    ChunkAssembler,
     Frame,
+    Opcode,
     ProtocolError,
     RejectReason,
+    WorldInfo,
+    WorldMsgError,
     decode_hello,
     encode_hello_ack,
     encode_hello_reject,
     parse_frame,
     parse_prefix,
+    split_into_chunk_frames,
+    decode_world_info,
+    decode_world_ready,
+    validate_world_status,
 )
 
 log = logging.getLogger("vxmp_server")
@@ -55,6 +66,12 @@ class VxmpServer:
         self._players: Dict[int, str] = {}
         self._pending = 0
         self._connections: Dict[asyncio.Task, asyncio.StreamWriter] = {}
+        # Open-world sync state. The host is the first admitted client that sends
+        # WorldInfo; its data lives only while it stays connected.
+        self._host_peer: Optional[int] = None
+        self._world_info: Optional[WorldInfo] = None
+        self._map_image: Optional[bytes] = None
+        self._world_status: Optional[bytes] = None
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -108,8 +125,14 @@ class VxmpServer:
         try:
             writer.write(encode_hello_ack(peer_id, self.session_id))
             await writer.drain()
-            await self._run_session(reader, peer)
+            await self._run_session(reader, writer, peer, peer_id)
         finally:
+            if self._host_peer == peer_id:
+                log.info("%s: host left, world state dropped", peer)
+                self._host_peer = None
+                self._world_info = None
+                self._map_image = None
+                self._world_status = None
             username = self._players.pop(peer_id)
             log.info(
                 "%s: %s (peer %d) left, %d/%d players",
@@ -163,23 +186,97 @@ class VxmpServer:
         )
         return peer_id
 
-    async def _run_session(self, reader: asyncio.StreamReader, peer: str) -> None:
-        """Hold the player's slot until the connection ends.
+    async def _run_session(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        peer: str,
+        peer_id: int,
+    ) -> None:
+        """Serve world sync until the connection ends or the peer misbehaves.
 
-        WP-N01 defines nothing after HelloAck, so any further frame is a
-        protocol error. WP-N01b replaces this with the ClientEphemeral step.
+        Host: the first client to send WorldInfo while no host exists. It then
+        uploads the map image (MapImageChunk) and pushes WorldStatus, both
+        chunked. Joiners get WorldInfo right after HelloAck (if a host world
+        exists) and may send MapImageRequest, WorldReady, WorldStatusRequest;
+        requests with nothing stored are ignored. Anything else disconnects.
         """
+        seq = 1  # HelloAck used seq 1
+        map_asm = ChunkAssembler(MAX_MAP_IMAGE_BYTES)
+        status_asm = ChunkAssembler(MAX_WORLD_STATUS_BYTES)
+        ready = False
+
+        async def send(frames: list) -> None:
+            for raw in frames:
+                writer.write(raw)
+                await writer.drain()
+
+        def next_frames(opcode: int, body: bytes, chunked: bool) -> list:
+            nonlocal seq
+            if chunked:
+                frames = split_into_chunk_frames(opcode, body, self.session_id, seq + 1)
+                seq += len(frames)
+                return frames
+            seq += 1
+            return [Frame(opcode, body, session_id=self.session_id, seq=seq).encode()]
+
+        if self._world_info is not None:
+            await send(next_frames(Opcode.WORLD_INFO, self._world_info.encode(), False))
         try:
-            frame = await read_frame(reader)
-        except asyncio.IncompleteReadError:
-            return
-        except (BadMagic, ProtocolError) as exc:
+            while True:
+                try:
+                    frame = await read_frame(reader)
+                except asyncio.IncompleteReadError:
+                    return
+                if frame.session_id != self.session_id:
+                    log.warning("%s: disconnecting, wrong session_id", peer)
+                    return
+                is_host = self._host_peer == peer_id
+                op = frame.opcode
+                chunked = bool(frame.flags & FLAG_CHUNK)
+                if op == Opcode.WORLD_INFO and not chunked:
+                    if self._host_peer is not None:
+                        log.warning("%s: disconnecting, a host already exists", peer)
+                        return
+                    self._world_info = decode_world_info(frame.payload)
+                    self._host_peer = peer_id
+                    self._map_image = None
+                    self._world_status = None
+                    log.info("%s: peer %d is the host", peer, peer_id)
+                elif op == Opcode.MAP_IMAGE_CHUNK and chunked and is_host:
+                    body = map_asm.push(frame.payload)
+                    if body is not None:
+                        assert self._world_info is not None
+                        if len(body) != self._world_info.map_image_len:
+                            raise WorldMsgError("map image length != WorldInfo")
+                        self._map_image = body
+                elif op == Opcode.WORLD_STATUS and chunked and is_host:
+                    body = status_asm.push(frame.payload)
+                    if body is not None:
+                        validate_world_status(body)
+                        self._world_status = body
+                elif op == Opcode.MAP_IMAGE_REQUEST and not is_host:
+                    if self._map_image is not None:
+                        await send(
+                            next_frames(Opcode.MAP_IMAGE_CHUNK, self._map_image, True)
+                        )
+                elif op == Opcode.WORLD_READY and not is_host and not chunked:
+                    decode_world_ready(frame.payload)
+                    ready = True
+                elif op == Opcode.WORLD_STATUS_REQUEST and not is_host:
+                    # Status is only served after WorldReady.
+                    if ready and self._world_status is not None:
+                        await send(
+                            next_frames(Opcode.WORLD_STATUS, self._world_status, True)
+                        )
+                else:
+                    log.warning(
+                        "%s: disconnecting, opcode %#06x not valid here", peer, op
+                    )
+                    return
+        except (BadMagic, ProtocolError, WorldMsgError) as exc:
             log.warning("%s: disconnecting, %s", peer, exc)
             return
-        log.warning(
-            "%s: disconnecting, opcode %#06x is not supported after HelloAck",
-            peer, frame.opcode,
-        )
 
     async def _reject(
         self,

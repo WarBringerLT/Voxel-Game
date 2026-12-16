@@ -2268,6 +2268,7 @@ dependencies = [
  "voxel-field",
  "voxel-input",
  "voxel-march",
+ "voxel-net",
  "voxel-perf-hud",
  "voxel-player",
  "voxel-prof",

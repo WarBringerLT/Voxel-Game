@@ -40,6 +40,10 @@ const FARM_REACH: f32 = 900.0;
 const SHOP_APRON: f32 = 700.0;
 /// Sprayer this close to the trailer can be refilled (cubes, ≈ 10 m).
 const REFILL_REACH: f32 = 400.0;
+/// Vehicle this close to a petrol pump can refuel (cubes, ≈ 7 m).
+const PUMP_REACH: f32 = 280.0;
+/// At a petrol station any tank not (nearly) full offers a refuel.
+const STATION_REFUEL_BELOW: f32 = 0.98;
 /// Fuel below this share of the tank offers a refuel.
 const REFUEL_BELOW: f32 = 0.7;
 /// Delivered to a tractor that ran dry away from the pumps.
@@ -62,6 +66,9 @@ struct SaveFile {
     harvester: Option<CombineSave>,
     /// Headers standing in the world.
     headers: Vec<HeaderSave>,
+    /// Wear of every machine (`Machinery::condition_book` keys); missing
+    /// entries (older saves) mean new.
+    condition: std::collections::BTreeMap<String, f32>,
 }
 
 /// Deletes the story, wallet and inventory of the previous game.
@@ -179,6 +186,8 @@ pub enum Action {
     RefillSprayer,
     RefillDrill,
     Refuel(f32),
+    /// Repair everything standing in the garage for this many pence.
+    Repair(i64),
 }
 
 /// Quest HUD and alpha modal, copied into the render snapshot.
@@ -213,6 +222,10 @@ pub struct Story {
     gating: bool,
     silo_grate: [f32; 2],
     yard: [f32; 2],
+    /// Petrol station pumps (open world), `(x, z)` cubes.
+    pumps: Vec<[f32; 2]>,
+    /// The mechanic garage's door; machines near it can be repaired.
+    pub garage: Option<voxel_walkable_map::GarageDoorSpec>,
 }
 
 fn dist(a: [f32; 3], b: [f32; 2]) -> f32 {
@@ -254,6 +267,7 @@ impl Story {
         }
         machinery.combine = saved.harvester.map(Combine::restore);
         machinery.restore_headers(&saved.headers);
+        machinery.apply_condition_book(&saved.condition);
         let status = WorldStatus::default();
         let story = Self {
             modal: interactive && !saved.quest.alpha_modal_shown(),
@@ -270,6 +284,8 @@ impl Story {
             gating: interactive,
             silo_grate,
             yard,
+            pumps: Vec::new(),
+            garage: None,
         };
         // A new farm (or a save from before the story) needs enough to lease
         // the first two attachments.
@@ -307,6 +323,7 @@ impl Story {
                 .filter(|c| !c.dev)
                 .map(Combine::save),
             headers: machinery.saved_headers(),
+            condition: machinery.condition_book(),
         };
         let path = save_path();
         if let Some(dir) = path.parent() {
@@ -470,12 +487,38 @@ impl Story {
             );
             return Some((Action::RefillDrill, text));
         }
+        if let Some(inside) = self.garage_zone()
+            && inside(at)
+        {
+            let bills = machinery.repairs(&inside);
+            let total: i64 = bills.iter().map(|b| b.2).sum();
+            if total > 0 {
+                let what = if bills.len() == 1 {
+                    format!("the {}", bills[0].0.to_lowercase())
+                } else {
+                    format!("{} machines", bills.len())
+                };
+                let worst = bills.iter().map(|b| b.1).fold(1.0, f32::min);
+                let text = format!(
+                    "Press F to repair {what} ({:.0}% → 100%) for {}",
+                    worst * 100.0,
+                    format_money(total)
+                );
+                return Some((Action::Repair(total), text));
+            }
+        }
         if !seated {
             return None;
         }
         let (tank, fuel) = machinery.driven_tank();
+        let at_station = self.pumps.iter().any(|&p| dist(at, p) <= PUMP_REACH);
         let at_pump = dist(at, self.yard) <= FARM_REACH || near_shop(at);
-        if at_pump && fuel < tank * REFUEL_BELOW && money_pence > 0 {
+        let below = if at_station {
+            STATION_REFUEL_BELOW
+        } else {
+            REFUEL_BELOW
+        };
+        if (at_pump || at_station) && fuel < tank * below && money_pence > 0 {
             let fill = refuel(tank - fuel, money_pence);
             let text = format!(
                 "Press F to refuel {:.0} L for {}",
@@ -538,8 +581,44 @@ impl Story {
                 machinery.refuel_driven(litres);
                 machinery.notice(format!("Refuelled {litres:.0} L"));
             }
+            Action::Repair(cost) => {
+                let Some(inside) = self.garage_zone() else {
+                    return;
+                };
+                let Some(next) = profile::try_spend(cost) else {
+                    machinery.notice(format!(
+                        "Repairs cost {}: not enough money",
+                        format_money(cost)
+                    ));
+                    return;
+                };
+                *money_pence = next;
+                let n = machinery.repair_all(inside);
+                machinery.notice(format!(
+                    "Repaired {n} machine{} for {}",
+                    if n == 1 { "" } else { "s" },
+                    format_money(cost)
+                ));
+            }
         }
         self.save(machinery);
+    }
+
+    /// Petrol station refuel spots (cubes) from the open-world layout.
+    pub fn set_pumps(&mut self, spots: &[[f32; 3]]) {
+        self.pumps = spots.iter().map(|p| [p[0], p[2]]).collect();
+    }
+
+    /// Test for "standing at the garage" (the apron and the bay), when the
+    /// map has one.
+    fn garage_zone(&self) -> Option<impl Fn([f32; 3]) -> bool + use<>> {
+        let door = self.garage?;
+        Some(move |p: [f32; 3]| {
+            let cx = (door.x0 + door.x1) as f32 * 0.5;
+            // The door sits in the south wall; the bay runs toward +Z.
+            let bay = [cx, door.z as f32 + crate::condition::GARAGE_REACH * 0.4];
+            dist(p, bay) <= crate::condition::GARAGE_REACH
+        })
     }
 
     pub fn hud(&self) -> StoryHud {

@@ -18,6 +18,7 @@ mod particles;
 mod progress;
 mod residue;
 mod stamp;
+mod stream;
 mod work;
 
 pub use calendar::{
@@ -41,6 +42,7 @@ pub use residue::{
     residue_color, residue_effect, residue_kind, residue_kind_for, slab_height,
 };
 pub use stamp::{FURROW_WIDTH, SEED_ROW_SPACING, cover_surface, support_y};
+pub use stream::{FIELD_TILE, TileSummary};
 pub use work::{AttachmentKind, AttachmentSpec, DrivePose, HarvestReport, WorkReport};
 
 /// Default plough working width (~3.0 m).

@@ -6,7 +6,7 @@
 //! | Seed drill | Trailed pneumatic combination drill (disc harrow, tyre packer, double-disc coulters, seed hopper with central distributor head) | 4.0 m | 0.5 m wings flip over onto the frame: 3.0 m transport (3.5 s) |
 //! | Sprayer | Trailed field sprayer with a 2 500 L tank (liquid fertilizer) | 8.0 m | booms lift out of the transport cradles, swing out, lower (5 s) |
 //! | Front mower | Front-mounted disc mower on the tractor nose | 2.2 m | deck lifts for transport |
-//! | Grass collector | Trailed pickup that loads cut hay into an 800 L hopper | 2.0 m | pickup lowers to work |
+//! | Grass collector | Trailed pickup collector with an 800 L hopper and a rear discharge elevator (U) that pours into a trailer | 2.0 m | pickup lowers to work (raise / lower) |
 //! | Trailer | Trailed box for grass, grain and bags (20 000 L) | — | hitch only |
 //!
 //! Frame of every implement: origin on the ground under its axle (the
@@ -89,6 +89,35 @@ impl ImplementKind {
         }
     }
 
+    /// Powered tools have their own On / Off switch (rotor or discs): they
+    /// cut only while lowered AND on.
+    pub fn needs_power(self) -> bool {
+        matches!(self, Self::FrontMower)
+    }
+
+    /// Verbs for the X key: (open, close) — "unfold"/"fold", or "lower"/"raise" for tools that only lift.
+    pub fn fold_verbs(self) -> (&'static str, &'static str) {
+        match self {
+            Self::FrontMower | Self::GrassCollector => ("lower", "raise"),
+            Self::GrassTrailer => ("", ""),
+            _ => ("unfold", "fold"),
+        }
+    }
+
+    /// Words for the pose: (open, closed), e.g. ("Unfolded", "Folded (transport)") or ("Lowered", "Raised (transport)").
+    pub fn pose_words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::FrontMower | Self::GrassCollector => ("Lowered", "Raised (transport)"),
+            Self::GrassTrailer => ("", ""),
+            _ => ("Unfolded", "Folded (transport)"),
+        }
+    }
+
+    /// Has a discharge elevator that unloads into a trailer.
+    pub fn unloads(self) -> bool {
+        matches!(self, Self::GrassCollector)
+    }
+
     pub fn mount(self) -> HitchMount {
         match self {
             Self::FrontMower => HitchMount::Front,
@@ -129,6 +158,11 @@ pub struct ImplementSpec {
     pub capacity_l: f32,
     /// Optional rear pin so a trailer can chain behind this implement.
     pub rear_hitch: Option<[f32; 3]>,
+    /// Discharge mouth: part index and the point authored on that part; posed
+    /// with aux = 1 it is where unloading pours.
+    pub spout: Option<(usize, [f32; 3])>,
+    /// Seconds to swing the discharge out / in.
+    pub unload_secs: f32,
 }
 
 impl ImplementSpec {
@@ -238,7 +272,8 @@ fn wheel(
     r: f32,
     outer_left: bool,
 ) {
-    m.cylinder_x(x0, x1, cy, cz, r - 1.5, p.tyre);
+    // Tyre carcass reaches the tread blocks so none float.
+    m.cylinder_x(x0, x1, cy, cz, r - 1.0, p.tyre);
     // Tread blocks.
     let n = (r * 0.9) as i32;
     for k in 0..n {
@@ -248,8 +283,8 @@ fn wheel(
         for x in x0 + off..(x0 + off + (x1 - x0) * 2 / 3).min(x1) {
             m.set(
                 x,
-                (cy + s * (r - 0.5)) as i32,
-                (cz + c * (r - 0.5)) as i32,
+                (cy + s * (r - 0.5)).floor() as i32,
+                (cz + c * (r - 0.5)).floor() as i32,
                 p.black,
             );
         }
@@ -281,7 +316,7 @@ fn eye(m: &mut VoxelModel, p: &Paint, x: f32, y: f32, z: f32) {
 
 /// Folding parking jack (stand) under the drawbar.
 fn jack(m: &mut VoxelModel, p: &Paint, x: f32, z: f32, top: i32) {
-    m.cylinder_y(6, top, x, z, 2.2, p.steel);
+    m.cylinder_y(3, top, x, z, 2.2, p.steel);
     m.cylinder_y(top - 10, top + 2, x, z, 3.0, p.frame_dark);
     m.block(
         [x as i32 - 5, 0, z as i32 - 5],
@@ -512,6 +547,8 @@ fn plough() -> (Articulated, ImplementSpec) {
         mount: HitchMount::Rear,
         capacity_l: 0.0,
         rear_hitch: None,
+        spout: None,
+        unload_secs: 0.0,
     };
     (a, spec)
 }
@@ -756,6 +793,8 @@ fn seed_drill() -> (Articulated, ImplementSpec) {
         mount: HitchMount::Rear,
         capacity_l: 0.0,
         rear_hitch: None,
+        spout: None,
+        unload_secs: 0.0,
     };
     (a, spec)
 }
@@ -1029,6 +1068,8 @@ fn sprayer() -> (Articulated, ImplementSpec) {
         mount: HitchMount::Rear,
         capacity_l: 0.0,
         rear_hitch: None,
+        spout: None,
+        unload_secs: 0.0,
     };
     (a, spec)
 }
@@ -1107,7 +1148,7 @@ fn front_mower() -> (Articulated, ImplementSpec) {
             p.steel,
         );
     }
-    body.block([-22, 24, -22], [22, 30, -8], p.frame_dark);
+    body.block([-22, 22, -22], [22, 30, -8], p.frame_dark);
     // Deck with a yellow stripe and side skirts.
     body.block([-MOWER_HALF, 10, -16], [MOWER_HALF, 22, 28], p.frame);
     body.block([-MOWER_HALF, 18, -16], [MOWER_HALF, 21, 28], p.accent);
@@ -1138,7 +1179,7 @@ fn front_mower() -> (Articulated, ImplementSpec) {
         );
     }
     jack(&mut body, &p, -10.0, MOWER_HITCH_Z + 16.0, 24);
-    warning_board(&mut body, &p, -12, 12, 24, 34, -18, true);
+    warning_board(&mut body, &p, -12, 12, 24, 34, -17, true);
     let deck = a.push(Part::new("deck", body, [0.0; 3]).shadow().stage(
         Motion::Move {
             closed: [0.0, 14.0, 0.0],
@@ -1169,32 +1210,93 @@ fn front_mower() -> (Articulated, ImplementSpec) {
         mount: HitchMount::Front,
         capacity_l: 0.0,
         rear_hitch: None,
+        spout: None,
+        unload_secs: 0.0,
     };
     (a, spec)
 }
 
+/// Pivot of the discharge elevator on the hopper's rear rim brackets.
+const ELEVATOR_PIVOT: [f32; 3] = [0.0, 87.0, -54.0];
+/// Far (upper) end of the elevator when deployed.
+const ELEVATOR_END: [f32; 3] = [0.0, 112.0, -171.0];
+/// Mouth of the discharge hood, authored on the elevator part.
+const SPOUT_POINT: [f32; 3] = [0.0, 98.0, -171.0];
+
 fn grass_collector() -> (Articulated, ImplementSpec) {
     let (pal, p) = palette([46, 120, 62], [30, 78, 42], [238, 196, 40]);
     let mut a = Articulated::default();
-    let mut c = part_grid([-48, -2, -96], [49, 92, 128], [0.0; 3], &pal);
+
+    // ---- Chassis: axle, rails, tub, hopper, gooseneck, feed duct. ----
+    let mut c = part_grid([-52, -2, -100], [52, 100, 130], [0.0; 3], &pal);
+    // Axle reaching the wheel hubs.
+    c.cylinder_x(-27, 28, 18.0, 0.0, 3.5, p.steel);
+    // Frame rails resting on the axle, with cross members.
+    c.block([-22, 20, -60], [-18, 26, 52], p.frame_dark);
+    c.block([18, 20, -60], [22, 26, 52], p.frame_dark);
+    for (z0, z1) in [(-60, -58), (-2, 2), (48, 52)] {
+        c.block([-22, 20, z0], [22, 26, z1], p.frame_dark);
+    }
+    // Lower tub between the wheels, upper hopper overhanging them.
+    c.block([-24, 22, -56], [24, 38, 46], p.frame);
+    c.block([-36, 38, -56], [36, 78, 46], p.frame);
+    // Mudguards under the upper body, with an outer lip.
+    for side in [-1i32, 1] {
+        let (x0, x1) = if side < 0 { (-40, -26) } else { (26, 40) };
+        c.block([x0, 37, -22], [x1, 38, 22], p.frame_dark);
+        let (l0, l1) = if side < 0 { (-40, -39) } else { (39, 40) };
+        c.block([l0, 31, -22], [l1, 38, 22], p.frame_dark);
+    }
+    // Yellow accent band around the upper body (front left to the duct).
+    c.block([-37, 56, -57], [-37, 60, 47], p.accent);
+    c.block([37, 56, -57], [37, 60, 47], p.accent);
+    c.block([-37, 56, -57], [37, 60, -57], p.accent);
+    c.block([-37, 56, 47], [37, 60, 47], p.accent);
+    // Side slats and level windows, one voxel proud of the walls.
+    for x in [-37i32, 37] {
+        c.block([x, 66, -48], [x, 67, 38], p.steel);
+        c.block([x, 70, -48], [x, 71, 38], p.steel);
+        c.block([x, 44, -30], [x, 52, 30], p.white);
+        for z in [-48, -24, 0, 24, 38] {
+            c.block([x, 44, z], [x, 54, z + 1], p.steel);
+        }
+    }
+    // Top rim: four bars around the open hopper.
+    c.block([-37, 76, -58], [37, 80, -56], p.frame_dark);
+    c.block([-37, 76, 46], [37, 80, 48], p.frame_dark);
+    c.block([-37, 76, -58], [-35, 80, 48], p.frame_dark);
+    c.block([35, 76, -58], [37, 80, 48], p.frame_dark);
+    // Rear warning board on the rear wall, lamps touching the wall.
+    warning_board(&mut c, &p, -20, 20, 40, 52, -57, true);
+    // Feed duct on the front face with a hood and the elevator's rest.
+    c.block([-18, 20, 46], [18, 78, 56], p.frame_dark);
+    c.block([-20, 76, 44], [20, 79, 58], p.frame);
+    c.block([-9, 80, 46], [9, 80, 54], p.steel);
+    c.block([-9, 81, 46], [-9, 83, 54], p.steel);
+    c.block([9, 81, 46], [9, 83, 54], p.steel);
+    // Gooseneck drawbar: two beams in from the front of the body, one neck
+    // down to the eye, so the pickup fits underneath.
+    for side in [-1.0f32, 1.0] {
+        c.line(
+            [side * 20.0, 44.0, 48.0],
+            [0.0, 44.0, 92.0],
+            2.5,
+            p.frame_dark,
+        );
+    }
+    c.line([0.0, 44.0, 92.0], [0.0, 24.0, 114.0], 3.0, p.frame_dark);
     eye(&mut c, &p, 0.0, 24.0, 118.0);
-    c.line([0.0, 24.0, 112.0], [0.0, 34.0, 70.0], 3.0, p.frame);
-    jack(&mut c, &p, 8.0, 96.0, 28);
-    // Hopper box with a yellow band and level window.
-    c.block([-34, 36, -48], [34, 78, 52], p.frame);
-    c.block([-36, 78, -50], [36, 82, 54], p.frame_dark);
-    c.block([-35, 58, -49], [35, 63, 53], p.accent);
-    c.block([-35, 44, 50], [-35, 74, 52], p.white);
-    // Axle and wheels.
-    c.cylinder_x(-28, 28, 18.0, 0.0, 3.0, p.steel);
-    // Discharge chute toward the trailer pin.
-    c.block([-8, 48, -78], [8, 62, -50], p.frame_dark);
-    c.block([-6, 52, -90], [6, 58, -76], p.steel);
-    // Rear hitch for the trailer.
+    jack(&mut c, &p, 0.0, 100.0, 34);
+    // Rear trailer pin: two beams from the rear cross member to the eye.
+    for side in [-1.0f32, 1.0] {
+        c.line([side * 18.0, 23.0, -58.0], [0.0, 22.0, -84.0], 2.5, p.steel);
+    }
     eye(&mut c, &p, 0.0, 22.0, -88.0);
-    c.block([-6, 18, -86], [6, 24, -70], p.steel);
-    warning_board(&mut c, &p, -20, 20, 40, 52, -50, true);
+    // Hinge brackets for the discharge elevator on the rear rim.
+    c.block([12, 78, -58], [16, 92, -50], p.frame_dark);
+    c.block([-16, 78, -58], [-12, 92, -50], p.frame_dark);
     let chassis = a.push(Part::new("hopper", c, [0.0; 3]).shadow());
+
     for side in [-1i32, 1] {
         let cx = side as f32 * 32.0;
         let mut w = part_grid(
@@ -1227,26 +1329,90 @@ fn grass_collector() -> (Articulated, ImplementSpec) {
             .wheel(18.0),
         );
     }
-    // Pickup reel in front of the hopper; drops to the ground when open.
-    let mut reel = part_grid([-42, -2, 52], [43, 28, 86], [0.0, 16.0, 62.0], &pal);
-    reel.cylinder_x(-38, 38, 12.0, 68.0, 8.0, p.frame_dark);
-    let mut x = -36;
-    while x <= 36 {
-        reel.line([x as f32, 12.0, 68.0], [x as f32, 2.0, 78.0], 0.7, p.steel);
+
+    // ---- Pickup: authored lowered; raising tips its nose up. ----
+    let hinge = [0.0, 24.0, 54.0];
+    let mut u = part_grid([-52, -2, 50], [52, 34, 90], hinge, &pal);
+    u.cylinder_x(-44, 45, 24.0, 56.0, 3.0, p.steel);
+    u.block([41, 6, 54], [44, 28, 82], p.frame_dark);
+    u.block([-44, 6, 54], [-41, 28, 82], p.frame_dark);
+    // Reel on its shaft between the plates, cover over it.
+    u.cylinder_x(-40, 41, 14.0, 70.0, 7.0, p.frame_dark);
+    u.cylinder_x(-42, 43, 14.0, 70.0, 2.0, p.steel);
+    u.block([-42, 22, 58], [42, 26, 80], p.frame);
+    // Spring tines reaching the ground.
+    let mut x = -40;
+    while x <= 40 {
+        u.line([x as f32, 14.0, 70.0], [x as f32, 1.5, 79.0], 0.7, p.steel);
         x += 4;
     }
-    let pickup = a.push(
-        Part::new("pickup", reel, [0.0, 16.0, 62.0])
+    // Gauge wheels outside the plates on stub axles.
+    for side in [-1i32, 1] {
+        let (x0, x1) = if side < 0 { (-49, -45) } else { (45, 49) };
+        if side < 0 {
+            u.cylinder_x(-49, -40, 6.0, 76.0, 1.5, p.steel);
+        } else {
+            u.cylinder_x(41, 50, 6.0, 76.0, 1.5, p.steel);
+        }
+        wheel(&mut u, &p, x0, x1, 6.0, 76.0, 6.0, side < 0);
+    }
+    let pickup = a.push(Part::new("pickup", u, hinge).child_of(chassis).stage(
+        Motion::RotX {
+            closed: -0.32,
+            open: 0.0,
+        },
+        0.0,
+        1.0,
+    ));
+
+    // ---- Discharge elevator: authored deployed, stows along the roof. ----
+    let [px, py, pz] = ELEVATOR_PIVOT;
+    let mut e = part_grid([-20, 76, -185], [20, 124, -44], ELEVATOR_PIVOT, &pal);
+    e.line(ELEVATOR_PIVOT, ELEVATOR_END, 6.0, p.frame);
+    // Belt along the top of the tube.
+    e.line(
+        [px, py + 5.5, pz - 4.0],
+        [
+            ELEVATOR_END[0],
+            ELEVATOR_END[1] + 5.5,
+            ELEVATOR_END[2] + 4.0,
+        ],
+        1.5,
+        p.frame_dark,
+    );
+    // Side rails and cross ribs.
+    for side in [-1.0f32, 1.0] {
+        e.line(
+            [side * 7.0, py + 1.0, pz - 6.0],
+            [side * 7.0, ELEVATOR_END[1] - 1.0, ELEVATOR_END[2] + 5.0],
+            1.5,
+            p.steel,
+        );
+    }
+    for k in 1..=9 {
+        let t = k as f32 / 10.0;
+        let y = py + (ELEVATOR_END[1] - py) * t;
+        let z = pz + (ELEVATOR_END[2] - pz) * t;
+        e.line([-7.0, y, z], [7.0, y, z], 1.0, p.frame_dark);
+    }
+    // Pivot pin through the chassis brackets.
+    e.cylinder_x(-16, 17, py, pz, 3.0, p.steel);
+    // Discharge hood around the far end, mouth pointing down.
+    e.block([-8, 96, -178], [8, 116, -164], p.frame_dark);
+    e.block([-5, 96, -175], [5, 100, -167], 0);
+    let elevator = a.push(
+        Part::new("elevator", e, ELEVATOR_PIVOT)
             .child_of(chassis)
-            .stage(
-                Motion::Move {
-                    closed: [0.0, 12.0, 0.0],
-                    open: [0.0; 3],
+            .aux_stage(
+                Motion::RotX {
+                    closed: 2.932,
+                    open: 0.0,
                 },
                 0.0,
                 1.0,
             ),
     );
+
     let spec = ImplementSpec {
         kind: ImplementKind::GrassCollector,
         mass_kg: 980.0,
@@ -1261,14 +1427,16 @@ fn grass_collector() -> (Articulated, ImplementSpec) {
             [COLLECTOR_HALF as f32, 0.0, 74.0],
         ],
         tool_part: pickup,
-        half_width_closed: 42.0,
-        half_width_open: 44.0,
-        z_range: [-94.0, 122.0],
-        height: 86.0,
+        half_width_closed: 46.0,
+        half_width_open: 49.0,
+        z_range: [-94.0, 124.0],
+        height: 106.0,
         wheel_radius: 18.0,
         mount: HitchMount::Rear,
         capacity_l: 800.0,
         rear_hitch: Some([0.0, 22.0, -88.0]),
+        spout: Some((elevator, SPOUT_POINT)),
+        unload_secs: 3.0,
     };
     (a, spec)
 }
@@ -1278,8 +1446,8 @@ fn grass_trailer() -> (Articulated, ImplementSpec) {
     let mut a = Articulated::default();
     let mut c = part_grid([-52, -2, -90], [53, 78, 148], [0.0; 3], &pal);
     eye(&mut c, &p, 0.0, 24.0, 136.0);
-    c.line([0.0, 24.0, 130.0], [0.0, 32.0, 78.0], 3.0, p.frame);
-    jack(&mut c, &p, -8.0, 110.0, 28);
+    c.line([0.0, 24.0, 130.0], [0.0, 32.0, 70.0], 3.0, p.frame);
+    jack(&mut c, &p, -3.0, 110.0, 28);
     // Box sides, floor, and a cream top rail.
     c.block(
         [-TRAILER_HALF, 28, -78],
@@ -1308,7 +1476,7 @@ fn grass_trailer() -> (Articulated, ImplementSpec) {
             p.steel,
         );
     }
-    warning_board(&mut c, &p, -16, 16, 40, 52, -80, true);
+    warning_board(&mut c, &p, -16, 16, 40, 52, -79, true);
     let chassis = a.push(Part::new("box", c, [0.0; 3]).shadow());
     for (name, z, left) in [
         ("axle_front_l", 22.0, true),
@@ -1359,6 +1527,8 @@ fn grass_trailer() -> (Articulated, ImplementSpec) {
         mount: HitchMount::Rear,
         capacity_l: 20_000.0,
         rear_hitch: None,
+        spout: None,
+        unload_secs: 0.0,
     };
     (a, spec)
 }
@@ -1385,6 +1555,12 @@ pub struct ImplementState {
     pub rolled: f32,
     /// World XZ of the tool bar ends last tick while working.
     pub last_bar: Option<[[f32; 2]; 2]>,
+    /// Wear 0..1 (1 = new).
+    pub condition: f32,
+    /// Discharge pose: 0 = stowed, 1 = out.
+    pub unload: f32,
+    /// Where the discharge is heading (U toggles it).
+    pub unload_target: f32,
 }
 
 impl ImplementState {
@@ -1400,6 +1576,9 @@ impl ImplementState {
             attached: false,
             rolled: 0.0,
             last_bar: None,
+            condition: 1.0,
+            unload: 0.0,
+            unload_target: 0.0,
         }
     }
 
@@ -1420,6 +1599,11 @@ impl ImplementState {
         self.fold >= 0.999
     }
 
+    /// Doing field work: in working pose and, for powered tools, switched on.
+    pub fn cutting(&self, powered: bool, needs_power: bool) -> bool {
+        self.working_pose() && (powered || !needs_power)
+    }
+
     /// True while folding or unfolding.
     pub fn moving(&self) -> bool {
         (self.fold - self.fold_target).abs() > 1e-4
@@ -1433,6 +1617,56 @@ impl ImplementState {
         } else {
             self.fold = (self.fold - step).max(self.fold_target);
         }
+        if spec.spout.is_some() {
+            let step = dt / spec.unload_secs.max(0.1);
+            if self.unload < self.unload_target {
+                self.unload = (self.unload + step).min(self.unload_target);
+            } else {
+                self.unload = (self.unload - step).max(self.unload_target);
+            }
+        }
+    }
+
+    /// Toggles the discharge elevator (U). Returns the new target.
+    pub fn toggle_unload(&mut self) -> f32 {
+        self.unload_target = if self.unload_target > 0.5 { 0.0 } else { 1.0 };
+        self.unload_target
+    }
+
+    /// Discharge fully out and wanted out: unloading may pour.
+    pub fn unloading_pose(&self) -> bool {
+        self.unload >= 0.999 && self.unload_target > 0.5
+    }
+
+    /// Discharge mouth in world space with the elevator fully out.
+    pub fn spout_world(&self, spec: &ImplementSpec, parts: &Articulated) -> Option<[f32; 3]> {
+        let (part, point) = spec.spout?;
+        let pose = PoseInput {
+            fold: self.fold,
+            rolled: 0.0,
+            steer: 0.0,
+            aux: 1.0,
+        };
+        Some(self.to_world(parts.posed_point(part, point, pose)))
+    }
+
+    /// True when the discharge mouth is over the open box of `trailer`.
+    pub fn spout_over(
+        &self,
+        spec: &ImplementSpec,
+        parts: &Articulated,
+        trailer: &ImplementState,
+    ) -> bool {
+        if trailer.kind != ImplementKind::GrassTrailer {
+            return false;
+        }
+        let Some(w) = self.spout_world(spec, parts) else {
+            return false;
+        };
+        let p = trailer.matrix().inverse().transform_point3(Vec3::from(w));
+        p.x.abs() <= (TRAILER_HALF + 8) as f32
+            && (-86.0..=80.0).contains(&p.z)
+            && (50.0..=160.0).contains(&p.y)
     }
 
     /// Toggles folding (X). Returns the new target.
@@ -1577,6 +1811,7 @@ impl ImplementState {
             fold: self.fold,
             rolled: self.rolled,
             steer: 0.0,
+            aux: self.unload,
         };
         let a = self.to_world(parts.posed_point(spec.tool_part, spec.tool_bar[0], pose));
         let b = self.to_world(parts.posed_point(spec.tool_part, spec.tool_bar[1], pose));
@@ -1640,6 +1875,7 @@ impl ImplementState {
             fold: self.fold,
             rolled: self.rolled,
             steer: 0.0,
+            aux: self.unload,
         }
     }
 }
@@ -1688,6 +1924,7 @@ mod tests {
                 fold,
                 rolled: 0.0,
                 steer: 0.0,
+                aux: 0.0,
             };
             let d = parts.deltas(pose)[wheel];
             let axle = d.transform_vector3(Vec3::X);

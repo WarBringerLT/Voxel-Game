@@ -136,7 +136,7 @@ fn classify_reply(frame: &Frame) -> Result<Reply, HelloError> {
     match Opcode::from_u16(frame.opcode) {
         Some(Opcode::HelloAck) => Ok(Reply::Ack(decode_hello_ack(frame)?)),
         Some(Opcode::HelloReject) => Ok(Reply::Reject(decode_hello_reject(frame)?)),
-        Some(Opcode::Hello) | None => Err(MalformedReply::UnexpectedOpcode(frame.opcode).into()),
+        Some(_) | None => Err(MalformedReply::UnexpectedOpcode(frame.opcode).into()),
     }
 }
 

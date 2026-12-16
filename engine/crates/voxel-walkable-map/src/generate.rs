@@ -19,6 +19,8 @@ use voxel_bricks::{
 };
 
 mod farmstead;
+pub(crate) mod frontier;
+pub(crate) mod petrol;
 
 use crate::crops::{
     CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, TALL_REACH, assign_plot,
@@ -612,6 +614,26 @@ pub fn shop_stand(id: &str) -> Option<ShopStand> {
     shop_stands().into_iter().find(|s| s.id == id)
 }
 
+/// Map-icon sites on the designed farm: `(kind, x, z)` in cubes.
+pub(crate) fn core_poi_sites() -> Vec<(crate::PoiKind, f32, f32)> {
+    use crate::PoiKind as K;
+    let mid = |r: (i32, i32, i32, i32)| ((r.0 + r.1) as f32 * 0.5, (r.2 + r.3) as f32 * 0.5);
+    let yard = |y: Yard| ((y.x0 + y.x1) as f32 * 0.5, (y.z0 + y.z1) as f32 * 0.5);
+    let (hx, hz) = mid(farmstead::HOUSE);
+    let mut out = vec![(K::Home, hx, hz)];
+    for (kind, (x, z)) in [
+        (K::SeedShop, mid(SEED_SHOP)),
+        (K::TractorShop, mid(TRACTOR_SHOP)),
+        (K::AttachmentShop, mid(ATTACH_SHOP)),
+        (K::Garage, mid(GARAGE)),
+        (K::GrainDepot, yard(SILO_PAD)),
+        (K::CropDepot, yard(INTAKE_PAD)),
+    ] {
+        out.push((kind, x, z));
+    }
+    out
+}
+
 fn on_shop_pad(x: i32, z: i32) -> bool {
     SHOP_PADS.iter().any(|pad| pad.contains(x, z))
 }
@@ -634,6 +656,26 @@ struct Fields {
     /// without a road or track split it into several keys; folding them
     /// here gives every stock field one crop, stage and row direction.
     canon: std::collections::HashMap<u32, u32>,
+}
+
+/// What the ground passes need from a layout: the designed farm
+/// ([`Fields`]) and the open-world frontier share them.
+trait GroundLayout: Sync {
+    fn surface(&self, x: i32, z: i32) -> Surface;
+    fn ground_top(&self, x: i32, z: i32) -> i32;
+    fn seed(&self) -> u64;
+}
+
+impl GroundLayout for Fields {
+    fn surface(&self, x: i32, z: i32) -> Surface {
+        Fields::surface(self, x, z)
+    }
+    fn ground_top(&self, x: i32, z: i32) -> i32 {
+        Fields::ground_top(self, x, z)
+    }
+    fn seed(&self) -> u64 {
+        self.seed
+    }
 }
 
 /// Marks every cube along `curve(t)` for `t` in `t0..t1` (step ½ cube).
@@ -898,10 +940,12 @@ impl Fields {
     }
 
     fn surface(&self, x: i32, z: i32) -> Surface {
-        if Self::border(x, z) < 0 && !HOME.contains(x, z) {
+        let i = Self::idx(x, z);
+        // Roads run on through the woodland belt into the open world.
+        let through = self.road_ew[i].min(self.road_ns[i]) <= ROAD_HALF + VERGE;
+        if Self::border(x, z) < 0 && !HOME.contains(x, z) && !through {
             return Surface::Wood;
         }
-        let i = Self::idx(x, z);
         let (ew, ns) = (self.road_ew[i], self.road_ns[i]);
         if ew <= ROAD_HALF || ns <= ROAD_HALF {
             let paint = if ew <= ns {
@@ -982,17 +1026,11 @@ impl Fields {
     /// the longest swell remains (no cross-fall on the carriageway); the yard
     /// is flattened.
     fn terrain(&self, x: i32, z: i32) -> i32 {
-        let fx = x as f32;
-        let fz = z as f32;
-        let long = 36.0 * (fx * 0.00028 + 0.7).sin() * (fz * 0.00038 - 0.4).cos();
-        let detail = 14.0 * (fx * 0.0007 - fz * 0.00055 + 1.3).sin()
-            + 8.0 * (fx * 0.00033 + fz * 0.0010).cos();
-        let dip = -18.0 * (fx * 0.00022 - 0.4).cos() * (fz * 0.00026 + 0.8).sin();
         // Carriageways are dead level (no 1-cube steps to slice the asphalt);
         // the land eases back into its swells beyond the verge.
         let near_road = self.road_d(x, z) as f32;
         let keep = smoothstep(118.0, 300.0, near_road);
-        let h = 24.0 + (long + detail + dip) * keep;
+        let h = 24.0 + swell(x, z) * keep;
         // The whole home property is flat.
         let t = smoothstep(0.0, 700.0, HOME.outside(x, z));
         let mut y = HOME.y as f32 * (1.0 - t) + h * t;
@@ -1018,6 +1056,19 @@ impl Fields {
             _ => h,
         }
     }
+}
+
+/// Natural long, low swells of the land (cubes above / below the base
+/// level 24). Defined everywhere, so the open world continues the farm's
+/// hills without a seam.
+fn swell(x: i32, z: i32) -> f32 {
+    let fx = x as f32;
+    let fz = z as f32;
+    let long = 36.0 * (fx * 0.00028 + 0.7).sin() * (fz * 0.00038 - 0.4).cos();
+    let detail =
+        14.0 * (fx * 0.0007 - fz * 0.00055 + 1.3).sin() + 8.0 * (fx * 0.00033 + fz * 0.0010).cos();
+    let dip = -18.0 * (fx * 0.00022 - 0.4).cos() * (fz * 0.00026 + 0.8).sin();
+    long + detail + dip
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -1131,7 +1182,14 @@ impl Column {
     }
 }
 
-fn column(f: &Fields, p: &Palette, x: i32, z: i32, top: i32, lowest_neighbour: i32) -> Column {
+fn column<L: GroundLayout + ?Sized>(
+    f: &L,
+    p: &Palette,
+    x: i32,
+    z: i32,
+    top: i32,
+    lowest_neighbour: i32,
+) -> Column {
     // Ground shell just deep enough that no side face shows a gap.
     let bottom = top - (top - lowest_neighbour).clamp(0, 14);
     let mut c = Column {
@@ -1238,8 +1296,8 @@ pub(crate) fn worker_count() -> usize {
 }
 
 /// Encodes the ground bricks of one brick column into `out`.
-fn ground_column_bricks(
-    f: &Fields,
+fn ground_column_bricks<L: GroundLayout + ?Sized>(
+    f: &L,
     p: &Palette,
     bx: i32,
     bz: i32,
@@ -1303,9 +1361,9 @@ fn ground_column_bricks(
 /// Builds every ground brick of the map. Worker threads lay and encode
 /// brick columns in parallel; this thread inserts them (the map itself is
 /// single-writer) as chunks arrive.
-fn lay_ground(
+fn lay_ground<L: GroundLayout>(
     world: &mut BrickMap,
-    f: &Fields,
+    f: &L,
     p: &Palette,
     region: &MapRegion,
     progress: &mut dyn FnMut(f32),
@@ -1981,7 +2039,7 @@ fn build_attachment_shop(world: &mut BrickMap, p: &Palette, y0: i32) -> VoxelPos
 }
 
 /// True when this column rolled a wildflower in [`column`].
-fn flower_roll(f: &Fields, x: i32, z: i32) -> bool {
+fn flower_roll<L: GroundLayout + ?Sized>(f: &L, x: i32, z: i32) -> bool {
     let h = |salt| hash01(x, 0, z, salt);
     match f.surface(x, z) {
         Surface::Wood => h(10) >= 0.18 && h(10) < 0.182,
@@ -2015,7 +2073,12 @@ fn put_leaf(world: &mut BrickMap, x: i32, y: i32, z: i32, id: BlockId) {
 
 /// Stamp spaced crop plants. Each site grows one [`PlantRecipe`]: stem,
 /// leaves and a head or root hint, with soil left visible between plants.
-fn plant_crops(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
+fn plant_crops<L: GroundLayout + ?Sized>(
+    world: &mut BrickMap,
+    f: &L,
+    p: &Palette,
+    region: &MapRegion,
+) {
     let blocks = p.crops();
     // Tall crops come in a few variants; build each shape once.
     let mut tall = std::collections::HashMap::new();
@@ -2114,11 +2177,17 @@ fn plant_priority(seed: u64, plot_id: u32, x: i32, z: i32) -> u32 {
 /// A site wins when no other column of the same plot, closer than the crop's
 /// exclusion radius, has a higher priority. Priorities come from the world
 /// seed, so the scatter is stable and is not locked to a pitch grid.
-fn scattered_site(f: &Fields, x: i32, z: i32, crop: CropKind, plot_id: u32) -> bool {
+fn scattered_site<L: GroundLayout + ?Sized>(
+    f: &L,
+    x: i32,
+    z: i32,
+    crop: CropKind,
+    plot_id: u32,
+) -> bool {
     let radius = scatter_radius(crop);
     let radius_sq = radius * radius;
     let reach = radius.ceil() as i32;
-    let mine = plant_priority(f.seed, plot_id, x, z);
+    let mine = plant_priority(f.seed(), plot_id, x, z);
     for dz in -reach..=reach {
         for dx in -reach..=reach {
             if dx == 0 && dz == 0 {
@@ -2141,7 +2210,7 @@ fn scattered_site(f: &Fields, x: i32, z: i32, crop: CropKind, plot_id: u32) -> b
             if other != plot_id || other_crop != crop {
                 continue;
             }
-            let theirs = plant_priority(f.seed, plot_id, nx, nz);
+            let theirs = plant_priority(f.seed(), plot_id, nx, nz);
             if theirs > mine || (theirs == mine && (nx, nz) < (x, z)) {
                 return false;
             }
@@ -2163,7 +2232,12 @@ fn jittered_cell_site(x: i32, z: i32, spacing: i32) -> bool {
 
 /// Minecraft-like wildflowers: varied stem, a small bloom, a visible center,
 /// and one or two leaves. Sparse enough to scatter on the 3060.
-fn plant_flowers(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
+fn plant_flowers<L: GroundLayout + ?Sized>(
+    world: &mut BrickMap,
+    f: &L,
+    p: &Palette,
+    region: &MapRegion,
+) {
     for &[x0, z0, x1, z1] in region.rects() {
         for z in z0..z1 {
             for x in x0..x1 {
@@ -2238,7 +2312,13 @@ fn plant_flowers(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegi
 
 /// Cut neighboring grass blades down to two cubes so a flower stem and its
 /// leaves read above the lawn. Does not change the ground block.
-fn trim_blades_beside_flower(world: &mut BrickMap, f: &Fields, p: &Palette, x: i32, z: i32) {
+fn trim_blades_beside_flower<L: GroundLayout + ?Sized>(
+    world: &mut BrickMap,
+    f: &L,
+    p: &Palette,
+    x: i32,
+    z: i32,
+) {
     for dz in -2..=2 {
         for dx in -2..=2 {
             if dx == 0 && dz == 0 {
@@ -2263,7 +2343,12 @@ fn trim_blades_beside_flower(world: &mut BrickMap, f: &Fields, p: &Palette, x: i
 }
 
 /// Sparse stones on the verge. Does not touch road, plot, or yard ground.
-fn scatter_verge_pebbles(world: &mut BrickMap, f: &Fields, p: &Palette, region: &MapRegion) {
+fn scatter_verge_pebbles<L: GroundLayout + ?Sized>(
+    world: &mut BrickMap,
+    f: &L,
+    p: &Palette,
+    region: &MapRegion,
+) {
     for &[x0, z0, x1, z1] in region.rects() {
         for z in (z0..z1).step_by(3) {
             for x in (x0..x1).step_by(3) {

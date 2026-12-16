@@ -29,7 +29,7 @@ use crate::{MAP_SIZE_X, MAP_SIZE_Z, STOCK_MAP_ID, walkable_solid_table};
 const MAGIC: &[u8; 4] = b"VXWC";
 const FORMAT_VERSION: u32 = 1;
 /// Bump whenever generation output changes for the same seed.
-pub const GENERATOR_VERSION: u32 = 31;
+pub const GENERATOR_VERSION: u32 = 32;
 /// Bricks per compressed chunk.
 const CHUNK_BRICKS: usize = 32_768;
 

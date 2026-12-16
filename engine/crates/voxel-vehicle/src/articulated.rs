@@ -41,11 +41,18 @@ pub struct Stage {
     pub motion: Motion,
     pub t0: f32,
     pub t1: f32,
+    /// True = driven by `PoseInput::aux` instead of `fold`.
+    pub aux: bool,
 }
 
 impl Stage {
     pub fn new(motion: Motion, t0: f32, t1: f32) -> Self {
-        Self { motion, t0, t1 }
+        Self {
+            motion,
+            t0,
+            t1,
+            aux: false,
+        }
     }
 
     fn matrix(&self, fold: f32) -> Mat4 {
@@ -113,6 +120,14 @@ impl Part {
         self
     }
 
+    /// A stage driven by the auxiliary channel (`PoseInput::aux`).
+    pub fn aux_stage(mut self, motion: Motion, t0: f32, t1: f32) -> Self {
+        let mut st = Stage::new(motion, t0, t1);
+        st.aux = true;
+        self.stages.push(st);
+        self
+    }
+
     pub fn wheel(mut self, radius: f32) -> Self {
         self.joint.wheel_radius = Some(radius);
         self
@@ -137,6 +152,8 @@ pub struct PoseInput {
     pub rolled: f32,
     /// Steering angle (radians, + = right).
     pub steer: f32,
+    /// Second animation channel (e.g. a collector's discharge elevator), 0..1.
+    pub aux: f32,
 }
 
 /// Parts of one vehicle, parents before children.
@@ -166,7 +183,7 @@ impl Articulated {
             let h = Vec3::from(part.hinge);
             let mut local = Mat4::IDENTITY;
             for stage in &part.stages {
-                local *= stage.matrix(pose.fold);
+                local *= stage.matrix(if stage.aux { pose.aux } else { pose.fold });
             }
             if part.joint.steers {
                 // Steer +right turns the wheel's front (+z) toward +x.

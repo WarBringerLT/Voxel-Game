@@ -21,7 +21,7 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 2 | grass_top | `#3F7D3A` | S C G P R | 200 | 1 | Meadow / early field |
 | 3 | scrub | `#4B631C` | S C G P | 250 | 2 | Wild brush |
 | 4 | wood_log | `#8B5A2B` | S C G P | 800 | 4 | Trunks |
-| 5 | leaves | `#8DA135` | S C G P | 80 | 1 | Canopy / willow |
+| 5 | leaves | `#8DA135` | C G P | 80 | 1 | Canopy / willow; walk-through |
 | 6 | stone | `#7A7A7A` | S | 2000 | 0 | Non-cuttable early |
 | 7 | gravel | `#9A9080` | S R G | 1400 | 0 | Path bed |
 | 8 | sand | `#C2B280` | S R | 1300 | 0 | Optional banks |
@@ -49,9 +49,9 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 30 | soil_ploughed | `#3A2416` | S R | 1250 | 0 | Fresh plough: raised, dark, uneven |
 | 31 | soil_harrowed | `#6B4A32` | S R | 1180 | 0 | Harrowed seedbed: smoother than plough |
 | 32 | soil_mud | `#3D2E22` | S R | 1400 | 0 | Wet field mud; tyres sink |
-| 33 | crop_carrot_leaf | `#3F8A3A` | S C G P | 40 | 1 | Carrot tops |
+| 33 | crop_carrot_leaf | `#3F8A3A` | C G P | 40 | 1 | Carrot tops; walk-through |
 | 34 | crop_carrot | `#E07020` | S C G P | 80 | 3 | Carrot crown |
-| 35 | crop_potato_leaf | `#4B7A32` | S C G P | 40 | 1 | Potato haulm |
+| 35 | crop_potato_leaf | `#4B7A32` | C G P | 40 | 1 | Potato haulm; walk-through |
 | 36 | crop_potato | `#C2A36B` | S C G P | 90 | 3 | Potato hill |
 | 37 | crop_hay | `#6B8F3A` | S C G P | 50 | 1 | Hay grass |
 | 38 | crop_hay_ripe | `#C4B15A` | S C G P | 60 | 2 | Dry hay grass |
@@ -59,7 +59,7 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 40 | crop_cane_ripe | `#D8C878` | S C G P | 90 | 4 | Ripe cane |
 | 41 | crop_sunflower_stem | `#4E7A32` | S C G P | 60 | 1 | Sunflower stalk |
 | 42 | crop_sunflower_head | `#E8C43A` | S C G P | 50 | 4 | Sunflower head |
-| 43 | bush_leaf | `#3A6B32` | S C G P | 70 | 1 | Walk-through bush |
+| 43 | bush_leaf | `#3A6B32` | C G P | 70 | 1 | Walk-through bush |
 | 44 | silo_grate | `#5A6168` | S | 2400 | 0 | Silo dump grate |
 | 45 | soil_sown | `#6A4C34` | S R | 1150 | 0 | Sown seedbed (fine, raked) |
 | 46 | soil_seed_row | `#40291A` | S R | 1150 | 0 | Drilled seed row |
@@ -69,7 +69,7 @@ Bit values of the flags, and what counts as solid for collision: [DATA.md](../ar
 | 50 | flower_white | `#F4F0E4` | S C G P | 40 | 1 | Wildflower bloom / pale center |
 | 51 | crop_sunflower_center | `#5A3418` | S C G P | 50 | 4 | Sunflower seed disk |
 | 52 | field_residue | `#C4B15A` | — | 40 | 0 | Crop residue slab (walk-through; height from the residue amount) |
-| 53 | crop_cane_leaf | `#86B83C` | S C G P | 30 | 1 | Sugarcane blade |
+| 53 | crop_cane_leaf | `#86B83C` | C G P | 30 | 1 | Sugarcane blade; walk-through |
 | 54 | crop_cane_joint | `#7C5A38` | S C G P | 70 | 1 | Cane joint ring |
 | 55 | barn_red | `#94302A` | S | 900 | 0 | Painted red boards |
 | 56 | paint_white | `#E4DFD4` | S | 900 | 0 | White trim |

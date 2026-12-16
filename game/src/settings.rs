@@ -127,7 +127,8 @@ pub enum BindAction {
     Auger,
     /// Harvester header down / up.
     LowerHeader,
-    /// Pour the harvester tank through the auger.
+    /// Pour the harvester tank through the auger, or swing the grass
+    /// collector's discharge elevator out / in.
     Dump,
     /// At the house: skip forward until the wheat is ripe.
     WaitRipe,
@@ -199,12 +200,12 @@ impl BindAction {
             BindAction::Engine => "Vehicle Engine On / Off",
             BindAction::VehicleCamera => "Vehicle Camera",
             BindAction::Hitch => "Attach / Detach Implement or Header",
-            BindAction::Fold => "Fold / Unfold Implement",
+            BindAction::Fold => "Fold / Unfold (Raise / Lower) Implement",
             BindAction::SeedType => "Seed Type (Seed Drill)",
-            BindAction::Header => "Harvester Header On / Off",
+            BindAction::Header => "Harvester Header / Implement On / Off",
             BindAction::Auger => "Harvester Unloading Auger",
             BindAction::LowerHeader => "Harvester Header Lower / Raise",
-            BindAction::Dump => "Harvester Dump Tank",
+            BindAction::Dump => "Unload (Harvester Dump / Collector Elevator)",
             BindAction::WaitRipe => "Wait Until Ripe (House)",
             BindAction::FarmPanel => "Farm Panel",
             BindAction::QuestLog => "Quest Log",

@@ -15,6 +15,7 @@ mod error;
 mod frame;
 mod hello;
 mod username;
+mod world;
 
 pub use client::{AdmittedSession, HelloTimeouts, exchange_raw_hello, hello, hello_with_timeouts};
 pub use error::{HelloError, MalformedReply, UsernameError};
@@ -30,3 +31,11 @@ pub use username::{USERNAME_MAX, USERNAME_MIN, Username, is_valid_username, vali
 
 /// Default TCP port for the Python session server (**LOCKED**).
 pub const DEFAULT_PORT: u16 = 43933;
+
+pub use world::{
+    CHUNK_DATA_MAX, CHUNK_HEADER_LEN, ChunkAssembler, FIELD_STATUS_LEN, FieldStatus, MAX_FIELDS,
+    MAX_LAYOUT_BYTES, MAX_MAP_IMAGE_BYTES, MAX_WORLD_STATUS_BYTES, WORLD_INFO_LEN, WORLD_READY_LEN,
+    WorldInfo, WorldMsgError, WorldReady, WorldStatus, decode_chunk_payload, decode_world_info,
+    decode_world_ready, decode_world_status, encode_world_info, encode_world_ready,
+    encode_world_status, split_into_chunk_frames,
+};

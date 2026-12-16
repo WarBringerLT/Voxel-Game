@@ -10,9 +10,12 @@ use voxel_field::FieldMap;
 use voxel_march::{BrickStreamer, BrickUploadBatch, UPLOAD_CHUNK_BRICKS, batch_brick_positions};
 use voxel_player::PlayerController;
 use voxel_walkable_map::{
-    BuildStage, MapRegion, OverviewImage, SpawnPose, WalkableMap, build_walkable_map_region,
-    build_walkable_map_with_progress, load_world_cache, render_overview, save_world_cache,
+    BuildStage, FrontierLayout, FrontierOverview, MapRegion, OverviewImage, SpawnPose, WalkableMap,
+    build_walkable_map_region, build_walkable_map_with_progress, load_world_cache, render_overview,
+    save_world_cache,
 };
+
+use crate::frontier::FrontierStream;
 
 use crate::map_ui::MapData;
 
@@ -38,7 +41,7 @@ pub const STREAM_BRICKS_PER_TICK: usize = 4_000;
 const LOAD_CHUNK_BRICKS: usize = 32_768;
 
 /// Broad steps shown on the loading screen, in order.
-const STEPS: [&str; 11] = [
+const STEPS: [&str; 13] = [
     "Loading save",
     "Loading the stored farm",
     "Surveying roads and plots",
@@ -47,15 +50,19 @@ const STEPS: [&str; 11] = [
     "Loading vehicles",
     "Growing trees",
     "Drawing the farm map",
+    "Mapping the open world",
+    "Generating the land around you",
     "Preparing the world",
     "Sending the world to the graphics card",
     "Spawning player",
 ];
 const STEP_CACHE: usize = 1;
 const STEP_MAP: usize = 7;
-const STEP_PREPARE: usize = 8;
-const STEP_UPLOAD: usize = 9;
-const STEP_SPAWN: usize = 10;
+const STEP_WORLD_MAP: usize = 8;
+const STEP_PREGEN: usize = 9;
+const STEP_PREPARE: usize = 10;
+const STEP_UPLOAD: usize = 11;
+const STEP_SPAWN: usize = 12;
 
 fn stage_step(stage: BuildStage) -> usize {
     match stage {
@@ -103,8 +110,93 @@ pub fn world_cache_path() -> std::path::PathBuf {
         .unwrap_or_else(|| file.into())
 }
 
+/// The stored farm for `seed` (one file per world seed, beside the
+/// shared cache location).
+fn world_cache_path_for(seed: u64) -> std::path::PathBuf {
+    let base = world_cache_path();
+    let name = format!("{}-{seed:016x}.vxw", voxel_walkable_map::STOCK_MAP_ID);
+    base.with_file_name(name)
+}
+
+/// The stored world map image for `seed` (also served to multiplayer joiners).
+pub fn world_map_path_for(seed: u64) -> std::path::PathBuf {
+    world_cache_path_for(seed).with_extension("vxmap")
+}
+
+/// Keeps the newest few stored farms (each is hundreds of MB).
+fn prune_world_caches(keep: &std::path::Path) {
+    let Some(dir) = keep.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{}-", voxel_walkable_map::STOCK_MAP_ID);
+    let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p != keep
+                && p.extension().is_some_and(|e| e == "vxw" || e == "vxmap")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+        })
+        .filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p)))
+        .collect();
+    found.sort();
+    // Two older worlds (farm + map files) stay for quick switching back.
+    while found.len() > 4 {
+        let (_, p) = found.remove(0);
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+/// Loads the world map for `seed` from disk, or renders and stores it.
+fn load_or_render_world_map(
+    layout: &FrontierLayout,
+    core_overview: &OverviewImage,
+    seed: u64,
+) -> FrontierOverview {
+    let path = world_map_path_for(seed);
+    if !REGEN_MAP.load(Ordering::Relaxed)
+        && let Ok(bytes) = std::fs::read(&path)
+        && let Some(map) = FrontierOverview::from_bytes(&bytes, seed)
+    {
+        log::info!("world map: loaded {}", path.display());
+        return map;
+    }
+    let started = std::time::Instant::now();
+    let mut map = FrontierOverview::render(layout);
+    map.paint_core(core_overview);
+    log::info!(
+        "world map: rendered {}×{} with {} fields and {} petrol stations in {:.1?}",
+        map.image.width,
+        map.image.height,
+        map.plots.len(),
+        map.pois.len(),
+        started.elapsed()
+    );
+    if !crate::clock::saving_disabled() {
+        let bytes = map.to_bytes();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(error) = std::fs::write(&path, &bytes) {
+            log::warn!("could not store the world map: {error}");
+        }
+    }
+    map
+}
+
 /// Built world + player, handed from the worker to the sim.
 pub struct Loaded {
+    /// The save's world seed (map generator; multiplayer joiners use it).
+    pub seed: u64,
+    /// Open-world chunk generation round the player.
+    pub frontier: FrontierStream,
+    /// Where vehicles refuel (petrol station pumps), cubes.
+    pub refuel_spots: Vec<[f32; 3]>,
     pub world: BrickMap,
     pub player: PlayerController,
     /// Field overlay scanned from the stock map. Growing columns keep stock look.
@@ -132,13 +224,10 @@ pub struct Loaded {
 }
 
 /// Loads the stored farm, or builds it (and stores it for next time).
-fn load_or_build(
-    action: MenuAction,
-    set: &(impl Fn(usize, f32) + Sync),
-) -> (WalkableMap, OverviewImage) {
+fn load_or_build(seed: u64, set: &(impl Fn(usize, f32) + Sync)) -> (WalkableMap, OverviewImage) {
     if TEST_MAP.load(Ordering::Relaxed) {
         log::info!("--test-map: building the small landmarks region only");
-        let map = build_walkable_map_region(0, MapRegion::landmarks());
+        let map = build_walkable_map_region(seed, MapRegion::landmarks());
         set(STEP_MAP, 0.0);
         let (width, height, rgba) = render_overview(&map.world);
         return (
@@ -150,12 +239,12 @@ fn load_or_build(
             },
         );
     }
-    let path = world_cache_path();
+    let path = world_cache_path_for(seed);
     if !REGEN_MAP.load(Ordering::Relaxed) && path.is_file() {
         set(STEP_CACHE, 0.0);
         let started = std::time::Instant::now();
         match load_world_cache(&path, |t| set(STEP_CACHE, t)) {
-            Ok(loaded) => {
+            Ok(loaded) if loaded.0.meta.world_seed == seed => {
                 log::info!(
                     "world cache: loaded {} bricks from {} in {:.1?}",
                     loaded.0.world.brick_count(),
@@ -164,17 +253,10 @@ fn load_or_build(
                 );
                 return loaded;
             }
+            Ok(_) => log::warn!("world cache holds another seed; regenerating the farm"),
             Err(error) => log::warn!("{error}; regenerating the farm"),
         }
     }
-    let seed = if action == MenuAction::NewGame {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(1)
-    } else {
-        0
-    };
     let started = std::time::Instant::now();
     let map = build_walkable_map_with_progress(seed, |stage, t| set(stage_step(stage), t));
     log::info!(
@@ -199,6 +281,7 @@ fn load_or_build(
         ),
         Err(error) => log::warn!("could not store the world cache: {error}"),
     }
+    prune_world_caches(&path);
     (map, overview)
 }
 
@@ -260,7 +343,39 @@ impl Loading {
                 if action == MenuAction::Continue {
                     log::info!("Continue: no save system yet — loading the stored farm");
                 }
-                let (WalkableMap { mut world, meta }, overview) = load_or_build(action, &set);
+                let seed = crate::world_seed::for_action(action);
+                let (WalkableMap { mut world, meta }, overview) = load_or_build(seed, &set);
+                // Open world round the farm: layout, map image, nearby land.
+                set(STEP_WORLD_MAP, 0.0);
+                let first_field = meta
+                    .plots
+                    .plots
+                    .iter()
+                    .map(|p| p.number)
+                    .max()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                let layout = Arc::new(FrontierLayout::new(seed, first_field));
+                let world_map = Arc::new(load_or_render_world_map(&layout, &overview, seed));
+                let refuel_spots = layout.refuel_spots();
+                let frontier = FrontierStream::new(Arc::clone(&layout));
+                set(STEP_PREGEN, 0.0);
+                let pregen_start = std::time::Instant::now();
+                let spawn_xz = [meta.spawn.position_voxels[0], meta.spawn.position_voxels[2]];
+                let chunks = frontier.pregenerate(
+                    &mut world,
+                    spawn_xz,
+                    crate::frontier::LOAD_RADIUS,
+                    &|t| set(STEP_PREGEN, t),
+                );
+                // Pre-built land ships with the initial window, not as edits.
+                let _ = world.drain_dirty();
+                log::info!(
+                    "open world: seed 0x{seed:016x}, {} fields, {} petrol stations, {chunks} chunks round the spawn in {:.1?}",
+                    layout.fields().len(),
+                    layout.stations().len(),
+                    pregen_start.elapsed()
+                );
                 log::info!(
                     "map id={} bricks={} spawn feet={:?} plots={}",
                     meta.stock_map_id,
@@ -284,13 +399,16 @@ impl Loading {
                     &mut fields,
                     &mut world,
                     &meta.plots,
+                    Some(&layout),
                     &clock,
                     action,
                     meta.spawn.position_voxels,
                 );
                 let weather = crate::weather::load_for(action, &clock);
-                let streamer =
+                let mut streamer =
                     BrickStreamer::new(&world, meta.spawn.position_voxels, GPU_BRICK_WINDOW);
+                // The column grid follows the player across the open world.
+                streamer.follow_focus(crate::frontier::STREAM_GRID_HALF);
                 let gpu_bricks = streamer.window_positions(&world);
                 log::info!(
                     "GPU window: {} of {} bricks within {:.0} m",
@@ -334,12 +452,21 @@ impl Loading {
                     player.is_grounded(),
                     player.feet_position()[1]
                 );
+                let mut pois = voxel_walkable_map::core_pois();
+                pois.extend(world_map.pois.iter().cloned());
                 let _ = tx.send(Loaded {
+                    seed,
+                    frontier,
+                    refuel_spots,
                     world,
                     player,
                     fields,
                     spawn: (spawn.position_voxels, spawn.yaw_radians),
-                    bounds: meta.bounds,
+                    // Playable volume: the whole open world, not just the farm.
+                    bounds: voxel_bricks::VoxelBox::new(
+                        voxel_bricks::VoxelPos::from_array(voxel_walkable_map::WORLD_BOUNDS_MIN),
+                        voxel_bricks::VoxelPos::from_array(voxel_walkable_map::WORLD_BOUNDS_MAX),
+                    ),
                     streamer,
                     garage_door: meta.garage_door,
                     silo_grate: [
@@ -349,6 +476,8 @@ impl Loading {
                     map_data: Arc::new(MapData {
                         overview,
                         plots: meta.plots,
+                        frontier: Some(world_map),
+                        pois,
                     }),
                     tractor_spawn: meta.tractor_spawn,
                     implement_spawns: meta.implement_spawns,

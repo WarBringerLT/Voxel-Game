@@ -141,17 +141,17 @@ pub struct CropStatus {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Growth {
     now: Option<GrowthNow>,
-    sowings: Vec<Sowing>,
+    pub(crate) sowings: Vec<Sowing>,
     /// Tiles that were given each sowing (may hold stale keys; filtered on use).
-    tiles_of: Vec<Vec<(i32, i32)>>,
+    pub(crate) tiles_of: Vec<Vec<(i32, i32)>>,
     queue: NearQueue,
     last_update: Option<f64>,
-    force: bool,
+    pub(crate) force: bool,
     focus: [f32; 2],
     refused: Option<(CropKind, u8)>,
     last_new: Option<usize>,
     /// Tiles that may hold mown grass waiting to regrow.
-    mown: BTreeSet<(i32, i32)>,
+    pub(crate) mown: BTreeSet<(i32, i32)>,
     /// Where the player walks; stalks near it are never left out.
     detail: Option<[f32; 2]>,
     /// Interior tiles stamped as tops only.
@@ -885,10 +885,18 @@ impl FieldMap {
     /// Encodes every tile changed since the scan (covers, crops, sowings)
     /// for the save (`fields.bin`, format in CROPS_AND_SEASONS.md).
     pub fn save_growth_bytes(&self) -> Vec<u8> {
+        self.save_growth_bytes_where(&|_| true)
+    }
+
+    /// [`save_growth_bytes`](Self::save_growth_bytes) limited to the tiles
+    /// `keep(tile_key)` accepts (multiplayer: the exact sown pattern of
+    /// fields that are only partly sown). Same format; loads with
+    /// [`load_growth_bytes`](Self::load_growth_bytes).
+    pub fn save_growth_bytes_where(&self, keep: &dyn Fn((i32, i32)) -> bool) -> Vec<u8> {
         let mut keys: Vec<(i32, i32)> = self
             .tiles
             .iter()
-            .filter(|(_, t)| t.touched)
+            .filter(|(k, t)| t.touched && keep(**k))
             .map(|(k, _)| *k)
             .collect();
         keys.sort_unstable();
@@ -901,6 +909,37 @@ impl FieldMap {
                 remap.insert(s, sowings.len() as u32);
             }
         }
+        // Saved tiles whose ground is not built right now go back out too.
+        let mut pending_keys: Vec<(i32, i32)> = self
+            .pending
+            .keys()
+            .filter(|k| !self.tiles.contains_key(k) && keep(**k))
+            .copied()
+            .collect();
+        pending_keys.sort_unstable();
+        let mut pending_sow: Vec<u32> = Vec::with_capacity(pending_keys.len());
+        for k in &pending_keys {
+            let idx = match self.pending[k].sowing {
+                None => 0,
+                Some(sw) => {
+                    let same = |o: &Sowing| {
+                        o.crop == sw.crop
+                            && o.stock == sw.stock
+                            && o.factor.to_bits() == sw.factor.to_bits()
+                            && o.sown_elapsed.to_bits() == sw.sown_elapsed.to_bits()
+                            && o.sown_day.to_bits() == sw.sown_day.to_bits()
+                    };
+                    match sowings.iter().position(same) {
+                        Some(i) => i as u32 + 1,
+                        None => {
+                            sowings.push(sw);
+                            sowings.len() as u32
+                        }
+                    }
+                }
+            };
+            pending_sow.push(idx);
+        }
         let mut out = Vec::with_capacity(16 + keys.len() * 24);
         out.extend_from_slice(SAVE_MAGIC);
         out.extend_from_slice(&SAVE_VERSION.to_le_bytes());
@@ -912,7 +951,20 @@ impl FieldMap {
             out.extend_from_slice(&s.sown_elapsed.to_le_bytes());
             out.extend_from_slice(&s.sown_day.to_le_bytes());
         }
-        out.extend_from_slice(&(keys.len() as u32).to_le_bytes());
+        out.extend_from_slice(&((keys.len() + pending_keys.len()) as u32).to_le_bytes());
+        for (k, &s) in pending_keys.iter().zip(&pending_sow) {
+            let t = &self.pending[k];
+            out.extend_from_slice(&k.0.to_le_bytes());
+            out.extend_from_slice(&k.1.to_le_bytes());
+            out.extend_from_slice(&s.to_le_bytes());
+            let rle = rle_encode(&t.meta);
+            out.extend_from_slice(&(rle.len() as u16).to_le_bytes());
+            out.extend_from_slice(&rle);
+            let residue = rle_encode(&t.residue);
+            out.extend_from_slice(&(residue.len() as u16).to_le_bytes());
+            out.extend_from_slice(&residue);
+            out.extend_from_slice(&t.mown_at.unwrap_or(f64::NAN).to_le_bytes());
+        }
         for k in &keys {
             let t = &self.tiles[k];
             out.extend_from_slice(&k.0.to_le_bytes());
@@ -1001,6 +1053,17 @@ impl FieldMap {
         };
         for (key, s, saved, residue, mown_at) in decoded {
             let Some(tile) = self.tiles.get_mut(&key) else {
+                // Not built yet (open world out of range): keep for later.
+                let sowing = (s != 0).then(|| self.growth.sowings[base + s as usize - 1]);
+                self.pending.insert(
+                    key,
+                    crate::stream::PendingTile {
+                        meta: *saved,
+                        residue: residue.map(|r| *r).unwrap_or([0; TILE_COLS]),
+                        mown_at,
+                        sowing,
+                    },
+                );
                 continue;
             };
             let mut worked = false;
@@ -1051,7 +1114,7 @@ const SAVE_MAGIC: &[u8; 4] = b"VXFS";
 const SAVE_VERSION: u16 = 3;
 
 /// A cut (or cut and collected) grass column.
-fn is_mown(meta: u8) -> bool {
+pub(crate) fn is_mown(meta: u8) -> bool {
     meta & 7 == CropKind::Hay as u8
         && matches!(
             Cover::from_u8((meta >> 3) & 7),
@@ -1059,7 +1122,7 @@ fn is_mown(meta: u8) -> bool {
         )
 }
 
-fn stock_sowing(crop: CropKind, stage: u32, start: GrowthNow) -> Sowing {
+pub(crate) fn stock_sowing(crop: CropKind, stage: u32, start: GrowthNow) -> Sowing {
     let cal = calendar(crop);
     let mut growth = f64::from(stock_progress(stage)) * f64::from(cal.growth_months);
     if stage >= 3 {

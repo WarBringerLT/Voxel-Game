@@ -413,6 +413,7 @@ pub fn lerp_implement(
         pitch: l(a.pitch, b.pitch),
         roll: l(a.roll, b.roll),
         fold: l(a.fold, b.fold),
+        unload: l(a.unload, b.unload),
         rolled: l(a.rolled, b.rolled),
         ..b.clone()
     }

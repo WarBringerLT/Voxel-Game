@@ -140,6 +140,8 @@ pub struct Harvester {
     /// Tank drain right now, litres per real hour.
     pub fuel_lph: f32,
     pub header_on: bool,
+    /// Wear 0..1 of the fitted header.
+    pub header_condition: f32,
     /// Where the header is heading: down to cut, or up.
     pub header_down: bool,
     /// Header position: 0 = raised, 1 = lowered.
@@ -168,6 +170,7 @@ impl Harvester {
             header: None,
             fuel_lph: 0.0,
             header_on: false,
+            header_condition: 1.0,
             header_down: false,
             lower: 0.0,
             auger: 0.0,
@@ -194,6 +197,7 @@ impl Harvester {
             });
         }
         self.header = Some(header);
+        self.header_condition = 1.0;
         self.header_on = false;
         self.header_down = false;
         self.lower = 0.0;
@@ -207,6 +211,7 @@ impl Harvester {
         // Power and occupancy are reported even from a distance.
         let mut next = self.clone();
         next.fit_header(header.spec)?;
+        next.header_condition = header.condition;
         if !self.lined_up(header) {
             return Err(AttachError::NotLinedUp);
         }
@@ -235,7 +240,9 @@ impl Harvester {
         self.header_down = false;
         self.lower = 0.0;
         self.last_bar = None;
-        Some(DetachedHeader::new(spec, pos, self.state.yaw))
+        let mut out = DetachedHeader::new(spec, pos, self.state.yaw);
+        out.condition = self.header_condition;
+        Some(out)
     }
 
     /// Lowers or raises the fitted header.
@@ -327,13 +334,25 @@ impl Harvester {
         let blocked = self.state.body_hits(&spec, world) > before.body_hits(&spec, world)
             || self.header_hits(&self.state, world) > self.header_hits(&before, world);
         if blocked {
-            let (fuel_l, engine_on, rpm) =
-                (self.state.fuel_l, self.state.engine_on, self.state.rpm);
+            let (fuel_l, engine_on, rpm, v) = (
+                self.state.fuel_l,
+                self.state.engine_on,
+                self.state.rpm,
+                self.state.speed,
+            );
+            // Bounce off like the shared sim, unless already recoiling.
+            let bounce = v.abs() >= 0.4 && before.recoil_s <= 0.0;
             self.state = VehicleState {
                 fuel_l,
                 engine_on,
                 rpm,
-                speed: 0.0,
+                speed: if bounce {
+                    -v.signum() * (v.abs() * crate::sim::RESTITUTION).clamp(0.0, 2.5)
+                } else {
+                    0.0
+                },
+                recoil_s: if bounce { 0.35 } else { 0.0 },
+                last_impact_ms: if bounce { v.abs() } else { 0.0 },
                 bumped: true,
                 ..before
             };
@@ -534,6 +553,7 @@ impl Harvester {
             fold: self.auger,
             rolled: self.state.rolled,
             steer: -self.state.steer,
+            aux: 0.0,
         }
     }
 

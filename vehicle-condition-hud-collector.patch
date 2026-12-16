@@ -1,0 +1,3297 @@
+diff --git a/AI/CHANGELOG.md b/AI/CHANGELOG.md
+index 8601b5b..74443ef 100644
+--- a/AI/CHANGELOG.md
++++ b/AI/CHANGELOG.md
+@@ -2,6 +2,15 @@
+ 
+ Append-only. **Newest entries at the bottom** (avoids every parallel worker conflicting on the first heading).
+ 
++## 2026-12-16 — Machine condition, grass collector rebuild, vehicle/attachment HUD
++
++- Every tractor, harvester, implement and header has condition 0–100 % (new = 100 %). Wear from driving, engine hours, field work and towing; impact damage above 1.5 m/s, capped at 30 % per hit.
++- Yield scales with condition (floor 20 %). Below 10 % an attachment refuses to lower, turn on or unload; below 20 % the HUD shows a red alert.
++- Repair at the mechanic garage (F, within ~9 m): 15 % of buy price × missing condition, min £5. Condition saved in `progress.json` under `condition`; old saves load at 100 %. F8 → Vehicles → Condition sets 100/50/15/5 %.
++- Grass collector rebuilt (no floating voxels, gooseneck drawbar, rear discharge elevator). X raises/lowers the pickup; U swings the elevator over a trailer and pours 120 L/s; collects while reversing.
++- HUD: vehicle status box bottom-right for every driven vehicle; each attachment gets its own box above with condition, yield and only the keys usable now.
++- Docs: new `docs/gameplay/MACHINE_CONDITION.md`, linked from `docs/README.md`.
++
+ ## 2026-12-11 — WP-E05-min / WP-E06 ray marcher (`voxel-march`)
+ 
+ - New crate `engine/crates/voxel-march`: walkable-minimum GPU brick upload (page table + expanded cells), primary WGSL ray marcher into E04 `RenderTarget`, `CameraSnapshot` / `MarchView` for P00, upload channel for I01, CPU `trace_brick_map` for tests.
+diff --git a/docs/README.md b/docs/README.md
+index 8f59ce8..4a9905b 100644
+--- a/docs/README.md
++++ b/docs/README.md
+@@ -11,7 +11,7 @@
+ |---|---|
+ | [architecture/](architecture/) | Engine, perf, streaming, worlds, physics, layout |
+ | [ux/](ux/) | Menus, map UI, saves, settings |
+-| [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades |
++| [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades, [machine condition](gameplay/MACHINE_CONDITION.md) |
+ | [content/](content/) | Blocks / palette |
+ | [art/](art/) | Art direction + reference stills |
+ | [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto) |
+diff --git a/docs/gameplay/MACHINE_CONDITION.md b/docs/gameplay/MACHINE_CONDITION.md
+new file mode 100644
+index 0000000..5bd8cdf
+--- /dev/null
++++ b/docs/gameplay/MACHINE_CONDITION.md
+@@ -0,0 +1,124 @@
++# Machine condition
++
++Every machine wears out. Condition is a 0–100 % stat. Work it down, fix it at a garage.
++
++## Scope
++
++| Machine | Has condition |
++|---|---|
++| Tractor | Yes |
++| Harvester | Yes |
++| Implement (front / rear / towed) | Yes |
++| Harvester header | Yes |
++
++New or spawned machines start at **100 %**.
++
++## Wear
++
++| Source | Rate |
++|---|---|
++| Vehicle driven | 0.4 % per km |
++| Vehicle engine running | 3 % per real hour |
++| Attachment doing field work | 100 % over 5 real hours (≈ 0.0056 % per second) |
++| Attachment towed | 0.2 % per km |
++| Harvester header | Wears while cutting |
++
++A new attachment takes about 5 h of field work to reach scrap.
++
++## Impact damage
++
++- A hit above **1.5 m/s** (≈ 5 km/h) costs **3 %** per m/s over that limit.
++- One hit caps at **30 %**.
++- Cooldown between hits: **0.6 s**.
++- Implement hits a wall: the implement takes the damage, the tractor takes 30 % of it.
++- Harvester header hits a wall: the header takes **50 %** of it.
++
++## Yield
++
++| Attachment type | Output |
++|---|---|
++| Grass collector, harvester header | Litres collected or harvested × yield |
++| Plough, seed drill, sprayer, mower | Working width × yield |
++
++Yield follows condition: 100 % condition gives full output. It never drops below **20 %**.
++
++## Thresholds
++
++| Condition | Effect |
++|---|---|
++| Below 20 % | HUD shows a red "badly worn" alert |
++| Below 10 % | Attachment will not lower or unfold, turn on, or unload |
++| Below 10 % mid-work | Attachment raises itself |
++| Below 10 % | Still hitches, unhitches and tows |
++
++## Repair
++
++1. Stand or park within **~9 m** of the mechanic garage door or bay.
++2. Press **F**. The prompt shows `repair N machines for £X`.
++3. Confirm. Everything standing there is repaired:
++   - the driven vehicle
++   - its attachments
++   - parked machines
++   - harvester headers
++
++Cost = **15 % of the buy price × missing condition**, minimum **£5**.
++
++## Saving
++
++Condition is stored in `progress.json` under `condition`.
++
++| Key | Machine |
++|---|---|
++| `tractor:<id>` | Tractor |
++| `implement:<name>` | Implement |
++| `harvester` | Harvester |
++| `header:<id>` | Harvester header |
++
++Old saves load with every machine at 100 %.
++
++## Developer menu
++
++F8 → Vehicles → Condition sets all machines to:
++
++- 100 %
++- 50 %
++- 15 %
++- 5 %
++
++## Grass collector
++
++The model is rebuilt. No floating voxels.
++
++| Part | Detail |
++|---|---|
++| Drawbar | Gooseneck |
++| Pickup | Gauge wheels |
++| Hopper | Sits over the wheels |
++| Discharge | Rear elevator |
++
++Controls:
++
++| Key | Action |
++|---|---|
++| X | Raise / lower the pickup (mower uses the same wording) |
++| U | Swing the rear elevator out over a trailer and pour 120 L/s. Press again to stow it. |
++
++The trailer can be chained on the rear pin, or parked under the mouth.
++
++U is shared with the harvester dump.
++
++The collector picks up while reversing too.
++
++## HUD
++
++| Box | Position | Shows |
++|---|---|---|
++| Vehicle status | Bottom-right, every driven vehicle | Condition bar, fuel, other stats, available keys as chips |
++| Attachment box | Stacked above the vehicle box, one per attachment | Condition, yield, only the keys usable right now |
++
++Attachments that get a box:
++
++- front or rear implement
++- chained trailer
++- harvester header
++- trailer under the auger
+diff --git a/engine/crates/voxel-vehicle/src/articulated.rs b/engine/crates/voxel-vehicle/src/articulated.rs
+index 2759501..d829af9 100644
+--- a/engine/crates/voxel-vehicle/src/articulated.rs
++++ b/engine/crates/voxel-vehicle/src/articulated.rs
+@@ -41,11 +41,18 @@ pub struct Stage {
+     pub motion: Motion,
+     pub t0: f32,
+     pub t1: f32,
++    /// True = driven by `PoseInput::aux` instead of `fold`.
++    pub aux: bool,
+ }
+ 
+ impl Stage {
+     pub fn new(motion: Motion, t0: f32, t1: f32) -> Self {
+-        Self { motion, t0, t1 }
++        Self {
++            motion,
++            t0,
++            t1,
++            aux: false,
++        }
+     }
+ 
+     fn matrix(&self, fold: f32) -> Mat4 {
+@@ -113,6 +120,14 @@ impl Part {
+         self
+     }
+ 
++    /// A stage driven by the auxiliary channel (`PoseInput::aux`).
++    pub fn aux_stage(mut self, motion: Motion, t0: f32, t1: f32) -> Self {
++        let mut st = Stage::new(motion, t0, t1);
++        st.aux = true;
++        self.stages.push(st);
++        self
++    }
++
+     pub fn wheel(mut self, radius: f32) -> Self {
+         self.joint.wheel_radius = Some(radius);
+         self
+@@ -137,6 +152,8 @@ pub struct PoseInput {
+     pub rolled: f32,
+     /// Steering angle (radians, + = right).
+     pub steer: f32,
++    /// Second animation channel (e.g. a collector's discharge elevator), 0..1.
++    pub aux: f32,
+ }
+ 
+ /// Parts of one vehicle, parents before children.
+@@ -166,7 +183,7 @@ impl Articulated {
+             let h = Vec3::from(part.hinge);
+             let mut local = Mat4::IDENTITY;
+             for stage in &part.stages {
+-                local *= stage.matrix(pose.fold);
++                local *= stage.matrix(if stage.aux { pose.aux } else { pose.fold });
+             }
+             if part.joint.steers {
+                 // Steer +right turns the wheel's front (+z) toward +x.
+diff --git a/engine/crates/voxel-vehicle/src/harvester/header.rs b/engine/crates/voxel-vehicle/src/harvester/header.rs
+index 67c038d..eb06101 100644
+--- a/engine/crates/voxel-vehicle/src/harvester/header.rs
++++ b/engine/crates/voxel-vehicle/src/harvester/header.rs
+@@ -154,11 +154,18 @@ pub struct DetachedHeader {
+     pub pos: [f32; 3],
+     /// Heading of the combine that would pick it up.
+     pub yaw: f32,
++    /// Wear 0..1.
++    pub condition: f32,
+ }
+ 
+ impl DetachedHeader {
+     pub fn new(spec: &'static HeaderSpec, pos: [f32; 3], yaw: f32) -> Self {
+-        Self { spec, pos, yaw }
++        Self {
++            spec,
++            pos,
++            yaw,
++            condition: 1.0,
++        }
+     }
+ 
+     /// Player collision box.
+diff --git a/engine/crates/voxel-vehicle/src/harvester/mod.rs b/engine/crates/voxel-vehicle/src/harvester/mod.rs
+index 6efddaa..6c8a64b 100644
+--- a/engine/crates/voxel-vehicle/src/harvester/mod.rs
++++ b/engine/crates/voxel-vehicle/src/harvester/mod.rs
+@@ -140,6 +140,8 @@ pub struct Harvester {
+     /// Tank drain right now, litres per real hour.
+     pub fuel_lph: f32,
+     pub header_on: bool,
++    /// Wear 0..1 of the fitted header.
++    pub header_condition: f32,
+     /// Where the header is heading: down to cut, or up.
+     pub header_down: bool,
+     /// Header position: 0 = raised, 1 = lowered.
+@@ -168,6 +170,7 @@ impl Harvester {
+             header: None,
+             fuel_lph: 0.0,
+             header_on: false,
++            header_condition: 1.0,
+             header_down: false,
+             lower: 0.0,
+             auger: 0.0,
+@@ -194,6 +197,7 @@ impl Harvester {
+             });
+         }
+         self.header = Some(header);
++        self.header_condition = 1.0;
+         self.header_on = false;
+         self.header_down = false;
+         self.lower = 0.0;
+@@ -207,6 +211,7 @@ impl Harvester {
+         // Power and occupancy are reported even from a distance.
+         let mut next = self.clone();
+         next.fit_header(header.spec)?;
++        next.header_condition = header.condition;
+         if !self.lined_up(header) {
+             return Err(AttachError::NotLinedUp);
+         }
+@@ -235,7 +240,9 @@ impl Harvester {
+         self.header_down = false;
+         self.lower = 0.0;
+         self.last_bar = None;
+-        Some(DetachedHeader::new(spec, pos, self.state.yaw))
++        let mut out = DetachedHeader::new(spec, pos, self.state.yaw);
++        out.condition = self.header_condition;
++        Some(out)
+     }
+ 
+     /// Lowers or raises the fitted header.
+@@ -546,6 +553,7 @@ impl Harvester {
+             fold: self.auger,
+             rolled: self.state.rolled,
+             steer: -self.state.steer,
++            aux: 0.0,
+         }
+     }
+ 
+diff --git a/engine/crates/voxel-vehicle/src/implements.rs b/engine/crates/voxel-vehicle/src/implements.rs
+index 6903c05..928f510 100644
+--- a/engine/crates/voxel-vehicle/src/implements.rs
++++ b/engine/crates/voxel-vehicle/src/implements.rs
+@@ -6,7 +6,7 @@
+ //! | Seed drill | Trailed pneumatic combination drill (disc harrow, tyre packer, double-disc coulters, seed hopper with central distributor head) | 4.0 m | 0.5 m wings flip over onto the frame: 3.0 m transport (3.5 s) |
+ //! | Sprayer | Trailed field sprayer with a 2 500 L tank (liquid fertilizer) | 8.0 m | booms lift out of the transport cradles, swing out, lower (5 s) |
+ //! | Front mower | Front-mounted disc mower on the tractor nose | 2.2 m | deck lifts for transport |
+-//! | Grass collector | Trailed pickup that loads cut hay into an 800 L hopper | 2.0 m | pickup lowers to work |
++//! | Grass collector | Trailed pickup collector with an 800 L hopper and a rear discharge elevator (U) that pours into a trailer | 2.0 m | pickup lowers to work (raise / lower) |
+ //! | Trailer | Trailed box for grass, grain and bags (20 000 L) | — | hitch only |
+ //!
+ //! Frame of every implement: origin on the ground under its axle (the
+@@ -95,6 +95,29 @@ impl ImplementKind {
+         matches!(self, Self::FrontMower)
+     }
+ 
++    /// Verbs for the X key: (open, close) — "unfold"/"fold", or "lower"/"raise" for tools that only lift.
++    pub fn fold_verbs(self) -> (&'static str, &'static str) {
++        match self {
++            Self::FrontMower | Self::GrassCollector => ("lower", "raise"),
++            Self::GrassTrailer => ("", ""),
++            _ => ("unfold", "fold"),
++        }
++    }
++
++    /// Words for the pose: (open, closed), e.g. ("Unfolded", "Folded (transport)") or ("Lowered", "Raised (transport)").
++    pub fn pose_words(self) -> (&'static str, &'static str) {
++        match self {
++            Self::FrontMower | Self::GrassCollector => ("Lowered", "Raised (transport)"),
++            Self::GrassTrailer => ("", ""),
++            _ => ("Unfolded", "Folded (transport)"),
++        }
++    }
++
++    /// Has a discharge elevator that unloads into a trailer.
++    pub fn unloads(self) -> bool {
++        matches!(self, Self::GrassCollector)
++    }
++
+     pub fn mount(self) -> HitchMount {
+         match self {
+             Self::FrontMower => HitchMount::Front,
+@@ -135,6 +158,11 @@ pub struct ImplementSpec {
+     pub capacity_l: f32,
+     /// Optional rear pin so a trailer can chain behind this implement.
+     pub rear_hitch: Option<[f32; 3]>,
++    /// Discharge mouth: part index and the point authored on that part; posed
++    /// with aux = 1 it is where unloading pours.
++    pub spout: Option<(usize, [f32; 3])>,
++    /// Seconds to swing the discharge out / in.
++    pub unload_secs: f32,
+ }
+ 
+ impl ImplementSpec {
+@@ -244,7 +272,8 @@ fn wheel(
+     r: f32,
+     outer_left: bool,
+ ) {
+-    m.cylinder_x(x0, x1, cy, cz, r - 1.5, p.tyre);
++    // Tyre carcass reaches the tread blocks so none float.
++    m.cylinder_x(x0, x1, cy, cz, r - 1.0, p.tyre);
+     // Tread blocks.
+     let n = (r * 0.9) as i32;
+     for k in 0..n {
+@@ -254,8 +283,8 @@ fn wheel(
+         for x in x0 + off..(x0 + off + (x1 - x0) * 2 / 3).min(x1) {
+             m.set(
+                 x,
+-                (cy + s * (r - 0.5)) as i32,
+-                (cz + c * (r - 0.5)) as i32,
++                (cy + s * (r - 0.5)).floor() as i32,
++                (cz + c * (r - 0.5)).floor() as i32,
+                 p.black,
+             );
+         }
+@@ -287,7 +316,7 @@ fn eye(m: &mut VoxelModel, p: &Paint, x: f32, y: f32, z: f32) {
+ 
+ /// Folding parking jack (stand) under the drawbar.
+ fn jack(m: &mut VoxelModel, p: &Paint, x: f32, z: f32, top: i32) {
+-    m.cylinder_y(6, top, x, z, 2.2, p.steel);
++    m.cylinder_y(3, top, x, z, 2.2, p.steel);
+     m.cylinder_y(top - 10, top + 2, x, z, 3.0, p.frame_dark);
+     m.block(
+         [x as i32 - 5, 0, z as i32 - 5],
+@@ -518,6 +547,8 @@ fn plough() -> (Articulated, ImplementSpec) {
+         mount: HitchMount::Rear,
+         capacity_l: 0.0,
+         rear_hitch: None,
++        spout: None,
++        unload_secs: 0.0,
+     };
+     (a, spec)
+ }
+@@ -762,6 +793,8 @@ fn seed_drill() -> (Articulated, ImplementSpec) {
+         mount: HitchMount::Rear,
+         capacity_l: 0.0,
+         rear_hitch: None,
++        spout: None,
++        unload_secs: 0.0,
+     };
+     (a, spec)
+ }
+@@ -1035,6 +1068,8 @@ fn sprayer() -> (Articulated, ImplementSpec) {
+         mount: HitchMount::Rear,
+         capacity_l: 0.0,
+         rear_hitch: None,
++        spout: None,
++        unload_secs: 0.0,
+     };
+     (a, spec)
+ }
+@@ -1113,7 +1148,7 @@ fn front_mower() -> (Articulated, ImplementSpec) {
+             p.steel,
+         );
+     }
+-    body.block([-22, 24, -22], [22, 30, -8], p.frame_dark);
++    body.block([-22, 22, -22], [22, 30, -8], p.frame_dark);
+     // Deck with a yellow stripe and side skirts.
+     body.block([-MOWER_HALF, 10, -16], [MOWER_HALF, 22, 28], p.frame);
+     body.block([-MOWER_HALF, 18, -16], [MOWER_HALF, 21, 28], p.accent);
+@@ -1144,7 +1179,7 @@ fn front_mower() -> (Articulated, ImplementSpec) {
+         );
+     }
+     jack(&mut body, &p, -10.0, MOWER_HITCH_Z + 16.0, 24);
+-    warning_board(&mut body, &p, -12, 12, 24, 34, -18, true);
++    warning_board(&mut body, &p, -12, 12, 24, 34, -17, true);
+     let deck = a.push(Part::new("deck", body, [0.0; 3]).shadow().stage(
+         Motion::Move {
+             closed: [0.0, 14.0, 0.0],
+@@ -1175,32 +1210,93 @@ fn front_mower() -> (Articulated, ImplementSpec) {
+         mount: HitchMount::Front,
+         capacity_l: 0.0,
+         rear_hitch: None,
++        spout: None,
++        unload_secs: 0.0,
+     };
+     (a, spec)
+ }
+ 
++/// Pivot of the discharge elevator on the hopper's rear rim brackets.
++const ELEVATOR_PIVOT: [f32; 3] = [0.0, 87.0, -54.0];
++/// Far (upper) end of the elevator when deployed.
++const ELEVATOR_END: [f32; 3] = [0.0, 112.0, -171.0];
++/// Mouth of the discharge hood, authored on the elevator part.
++const SPOUT_POINT: [f32; 3] = [0.0, 98.0, -171.0];
++
+ fn grass_collector() -> (Articulated, ImplementSpec) {
+     let (pal, p) = palette([46, 120, 62], [30, 78, 42], [238, 196, 40]);
+     let mut a = Articulated::default();
+-    let mut c = part_grid([-48, -2, -96], [49, 92, 128], [0.0; 3], &pal);
++
++    // ---- Chassis: axle, rails, tub, hopper, gooseneck, feed duct. ----
++    let mut c = part_grid([-52, -2, -100], [52, 100, 130], [0.0; 3], &pal);
++    // Axle reaching the wheel hubs.
++    c.cylinder_x(-27, 28, 18.0, 0.0, 3.5, p.steel);
++    // Frame rails resting on the axle, with cross members.
++    c.block([-22, 20, -60], [-18, 26, 52], p.frame_dark);
++    c.block([18, 20, -60], [22, 26, 52], p.frame_dark);
++    for (z0, z1) in [(-60, -58), (-2, 2), (48, 52)] {
++        c.block([-22, 20, z0], [22, 26, z1], p.frame_dark);
++    }
++    // Lower tub between the wheels, upper hopper overhanging them.
++    c.block([-24, 22, -56], [24, 38, 46], p.frame);
++    c.block([-36, 38, -56], [36, 78, 46], p.frame);
++    // Mudguards under the upper body, with an outer lip.
++    for side in [-1i32, 1] {
++        let (x0, x1) = if side < 0 { (-40, -26) } else { (26, 40) };
++        c.block([x0, 37, -22], [x1, 38, 22], p.frame_dark);
++        let (l0, l1) = if side < 0 { (-40, -39) } else { (39, 40) };
++        c.block([l0, 31, -22], [l1, 38, 22], p.frame_dark);
++    }
++    // Yellow accent band around the upper body (front left to the duct).
++    c.block([-37, 56, -57], [-37, 60, 47], p.accent);
++    c.block([37, 56, -57], [37, 60, 47], p.accent);
++    c.block([-37, 56, -57], [37, 60, -57], p.accent);
++    c.block([-37, 56, 47], [37, 60, 47], p.accent);
++    // Side slats and level windows, one voxel proud of the walls.
++    for x in [-37i32, 37] {
++        c.block([x, 66, -48], [x, 67, 38], p.steel);
++        c.block([x, 70, -48], [x, 71, 38], p.steel);
++        c.block([x, 44, -30], [x, 52, 30], p.white);
++        for z in [-48, -24, 0, 24, 38] {
++            c.block([x, 44, z], [x, 54, z + 1], p.steel);
++        }
++    }
++    // Top rim: four bars around the open hopper.
++    c.block([-37, 76, -58], [37, 80, -56], p.frame_dark);
++    c.block([-37, 76, 46], [37, 80, 48], p.frame_dark);
++    c.block([-37, 76, -58], [-35, 80, 48], p.frame_dark);
++    c.block([35, 76, -58], [37, 80, 48], p.frame_dark);
++    // Rear warning board on the rear wall, lamps touching the wall.
++    warning_board(&mut c, &p, -20, 20, 40, 52, -57, true);
++    // Feed duct on the front face with a hood and the elevator's rest.
++    c.block([-18, 20, 46], [18, 78, 56], p.frame_dark);
++    c.block([-20, 76, 44], [20, 79, 58], p.frame);
++    c.block([-9, 80, 46], [9, 80, 54], p.steel);
++    c.block([-9, 81, 46], [-9, 83, 54], p.steel);
++    c.block([9, 81, 46], [9, 83, 54], p.steel);
++    // Gooseneck drawbar: two beams in from the front of the body, one neck
++    // down to the eye, so the pickup fits underneath.
++    for side in [-1.0f32, 1.0] {
++        c.line(
++            [side * 20.0, 44.0, 48.0],
++            [0.0, 44.0, 92.0],
++            2.5,
++            p.frame_dark,
++        );
++    }
++    c.line([0.0, 44.0, 92.0], [0.0, 24.0, 114.0], 3.0, p.frame_dark);
+     eye(&mut c, &p, 0.0, 24.0, 118.0);
+-    c.line([0.0, 24.0, 112.0], [0.0, 34.0, 70.0], 3.0, p.frame);
+-    jack(&mut c, &p, 8.0, 96.0, 28);
+-    // Hopper box with a yellow band and level window.
+-    c.block([-34, 36, -48], [34, 78, 52], p.frame);
+-    c.block([-36, 78, -50], [36, 82, 54], p.frame_dark);
+-    c.block([-35, 58, -49], [35, 63, 53], p.accent);
+-    c.block([-35, 44, 50], [-35, 74, 52], p.white);
+-    // Axle and wheels.
+-    c.cylinder_x(-28, 28, 18.0, 0.0, 3.0, p.steel);
+-    // Discharge chute toward the trailer pin.
+-    c.block([-8, 48, -78], [8, 62, -50], p.frame_dark);
+-    c.block([-6, 52, -90], [6, 58, -76], p.steel);
+-    // Rear hitch for the trailer.
++    jack(&mut c, &p, 0.0, 100.0, 34);
++    // Rear trailer pin: two beams from the rear cross member to the eye.
++    for side in [-1.0f32, 1.0] {
++        c.line([side * 18.0, 23.0, -58.0], [0.0, 22.0, -84.0], 2.5, p.steel);
++    }
+     eye(&mut c, &p, 0.0, 22.0, -88.0);
+-    c.block([-6, 18, -86], [6, 24, -70], p.steel);
+-    warning_board(&mut c, &p, -20, 20, 40, 52, -50, true);
++    // Hinge brackets for the discharge elevator on the rear rim.
++    c.block([12, 78, -58], [16, 92, -50], p.frame_dark);
++    c.block([-16, 78, -58], [-12, 92, -50], p.frame_dark);
+     let chassis = a.push(Part::new("hopper", c, [0.0; 3]).shadow());
++
+     for side in [-1i32, 1] {
+         let cx = side as f32 * 32.0;
+         let mut w = part_grid(
+@@ -1233,26 +1329,90 @@ fn grass_collector() -> (Articulated, ImplementSpec) {
+             .wheel(18.0),
+         );
+     }
+-    // Pickup reel in front of the hopper; drops to the ground when open.
+-    let mut reel = part_grid([-42, -2, 52], [43, 28, 86], [0.0, 16.0, 62.0], &pal);
+-    reel.cylinder_x(-38, 38, 12.0, 68.0, 8.0, p.frame_dark);
+-    let mut x = -36;
+-    while x <= 36 {
+-        reel.line([x as f32, 12.0, 68.0], [x as f32, 2.0, 78.0], 0.7, p.steel);
++
++    // ---- Pickup: authored lowered; raising tips its nose up. ----
++    let hinge = [0.0, 24.0, 54.0];
++    let mut u = part_grid([-52, -2, 50], [52, 34, 90], hinge, &pal);
++    u.cylinder_x(-44, 45, 24.0, 56.0, 3.0, p.steel);
++    u.block([41, 6, 54], [44, 28, 82], p.frame_dark);
++    u.block([-44, 6, 54], [-41, 28, 82], p.frame_dark);
++    // Reel on its shaft between the plates, cover over it.
++    u.cylinder_x(-40, 41, 14.0, 70.0, 7.0, p.frame_dark);
++    u.cylinder_x(-42, 43, 14.0, 70.0, 2.0, p.steel);
++    u.block([-42, 22, 58], [42, 26, 80], p.frame);
++    // Spring tines reaching the ground.
++    let mut x = -40;
++    while x <= 40 {
++        u.line([x as f32, 14.0, 70.0], [x as f32, 1.5, 79.0], 0.7, p.steel);
+         x += 4;
+     }
+-    let pickup = a.push(
+-        Part::new("pickup", reel, [0.0, 16.0, 62.0])
++    // Gauge wheels outside the plates on stub axles.
++    for side in [-1i32, 1] {
++        let (x0, x1) = if side < 0 { (-49, -45) } else { (45, 49) };
++        if side < 0 {
++            u.cylinder_x(-49, -40, 6.0, 76.0, 1.5, p.steel);
++        } else {
++            u.cylinder_x(41, 50, 6.0, 76.0, 1.5, p.steel);
++        }
++        wheel(&mut u, &p, x0, x1, 6.0, 76.0, 6.0, side < 0);
++    }
++    let pickup = a.push(Part::new("pickup", u, hinge).child_of(chassis).stage(
++        Motion::RotX {
++            closed: -0.32,
++            open: 0.0,
++        },
++        0.0,
++        1.0,
++    ));
++
++    // ---- Discharge elevator: authored deployed, stows along the roof. ----
++    let [px, py, pz] = ELEVATOR_PIVOT;
++    let mut e = part_grid([-20, 76, -185], [20, 124, -44], ELEVATOR_PIVOT, &pal);
++    e.line(ELEVATOR_PIVOT, ELEVATOR_END, 6.0, p.frame);
++    // Belt along the top of the tube.
++    e.line(
++        [px, py + 5.5, pz - 4.0],
++        [
++            ELEVATOR_END[0],
++            ELEVATOR_END[1] + 5.5,
++            ELEVATOR_END[2] + 4.0,
++        ],
++        1.5,
++        p.frame_dark,
++    );
++    // Side rails and cross ribs.
++    for side in [-1.0f32, 1.0] {
++        e.line(
++            [side * 7.0, py + 1.0, pz - 6.0],
++            [side * 7.0, ELEVATOR_END[1] - 1.0, ELEVATOR_END[2] + 5.0],
++            1.5,
++            p.steel,
++        );
++    }
++    for k in 1..=9 {
++        let t = k as f32 / 10.0;
++        let y = py + (ELEVATOR_END[1] - py) * t;
++        let z = pz + (ELEVATOR_END[2] - pz) * t;
++        e.line([-7.0, y, z], [7.0, y, z], 1.0, p.frame_dark);
++    }
++    // Pivot pin through the chassis brackets.
++    e.cylinder_x(-16, 17, py, pz, 3.0, p.steel);
++    // Discharge hood around the far end, mouth pointing down.
++    e.block([-8, 96, -178], [8, 116, -164], p.frame_dark);
++    e.block([-5, 96, -175], [5, 100, -167], 0);
++    let elevator = a.push(
++        Part::new("elevator", e, ELEVATOR_PIVOT)
+             .child_of(chassis)
+-            .stage(
+-                Motion::Move {
+-                    closed: [0.0, 12.0, 0.0],
+-                    open: [0.0; 3],
++            .aux_stage(
++                Motion::RotX {
++                    closed: 2.932,
++                    open: 0.0,
+                 },
+                 0.0,
+                 1.0,
+             ),
+     );
++
+     let spec = ImplementSpec {
+         kind: ImplementKind::GrassCollector,
+         mass_kg: 980.0,
+@@ -1267,14 +1427,16 @@ fn grass_collector() -> (Articulated, ImplementSpec) {
+             [COLLECTOR_HALF as f32, 0.0, 74.0],
+         ],
+         tool_part: pickup,
+-        half_width_closed: 42.0,
+-        half_width_open: 44.0,
+-        z_range: [-94.0, 122.0],
+-        height: 86.0,
++        half_width_closed: 46.0,
++        half_width_open: 49.0,
++        z_range: [-94.0, 124.0],
++        height: 106.0,
+         wheel_radius: 18.0,
+         mount: HitchMount::Rear,
+         capacity_l: 800.0,
+         rear_hitch: Some([0.0, 22.0, -88.0]),
++        spout: Some((elevator, SPOUT_POINT)),
++        unload_secs: 3.0,
+     };
+     (a, spec)
+ }
+@@ -1284,8 +1446,8 @@ fn grass_trailer() -> (Articulated, ImplementSpec) {
+     let mut a = Articulated::default();
+     let mut c = part_grid([-52, -2, -90], [53, 78, 148], [0.0; 3], &pal);
+     eye(&mut c, &p, 0.0, 24.0, 136.0);
+-    c.line([0.0, 24.0, 130.0], [0.0, 32.0, 78.0], 3.0, p.frame);
+-    jack(&mut c, &p, -8.0, 110.0, 28);
++    c.line([0.0, 24.0, 130.0], [0.0, 32.0, 70.0], 3.0, p.frame);
++    jack(&mut c, &p, -3.0, 110.0, 28);
+     // Box sides, floor, and a cream top rail.
+     c.block(
+         [-TRAILER_HALF, 28, -78],
+@@ -1314,7 +1476,7 @@ fn grass_trailer() -> (Articulated, ImplementSpec) {
+             p.steel,
+         );
+     }
+-    warning_board(&mut c, &p, -16, 16, 40, 52, -80, true);
++    warning_board(&mut c, &p, -16, 16, 40, 52, -79, true);
+     let chassis = a.push(Part::new("box", c, [0.0; 3]).shadow());
+     for (name, z, left) in [
+         ("axle_front_l", 22.0, true),
+@@ -1365,6 +1527,8 @@ fn grass_trailer() -> (Articulated, ImplementSpec) {
+         mount: HitchMount::Rear,
+         capacity_l: 20_000.0,
+         rear_hitch: None,
++        spout: None,
++        unload_secs: 0.0,
+     };
+     (a, spec)
+ }
+@@ -1391,6 +1555,12 @@ pub struct ImplementState {
+     pub rolled: f32,
+     /// World XZ of the tool bar ends last tick while working.
+     pub last_bar: Option<[[f32; 2]; 2]>,
++    /// Wear 0..1 (1 = new).
++    pub condition: f32,
++    /// Discharge pose: 0 = stowed, 1 = out.
++    pub unload: f32,
++    /// Where the discharge is heading (U toggles it).
++    pub unload_target: f32,
+ }
+ 
+ impl ImplementState {
+@@ -1406,6 +1576,9 @@ impl ImplementState {
+             attached: false,
+             rolled: 0.0,
+             last_bar: None,
++            condition: 1.0,
++            unload: 0.0,
++            unload_target: 0.0,
+         }
+     }
+ 
+@@ -1444,6 +1617,56 @@ impl ImplementState {
+         } else {
+             self.fold = (self.fold - step).max(self.fold_target);
+         }
++        if spec.spout.is_some() {
++            let step = dt / spec.unload_secs.max(0.1);
++            if self.unload < self.unload_target {
++                self.unload = (self.unload + step).min(self.unload_target);
++            } else {
++                self.unload = (self.unload - step).max(self.unload_target);
++            }
++        }
++    }
++
++    /// Toggles the discharge elevator (U). Returns the new target.
++    pub fn toggle_unload(&mut self) -> f32 {
++        self.unload_target = if self.unload_target > 0.5 { 0.0 } else { 1.0 };
++        self.unload_target
++    }
++
++    /// Discharge fully out and wanted out: unloading may pour.
++    pub fn unloading_pose(&self) -> bool {
++        self.unload >= 0.999 && self.unload_target > 0.5
++    }
++
++    /// Discharge mouth in world space with the elevator fully out.
++    pub fn spout_world(&self, spec: &ImplementSpec, parts: &Articulated) -> Option<[f32; 3]> {
++        let (part, point) = spec.spout?;
++        let pose = PoseInput {
++            fold: self.fold,
++            rolled: 0.0,
++            steer: 0.0,
++            aux: 1.0,
++        };
++        Some(self.to_world(parts.posed_point(part, point, pose)))
++    }
++
++    /// True when the discharge mouth is over the open box of `trailer`.
++    pub fn spout_over(
++        &self,
++        spec: &ImplementSpec,
++        parts: &Articulated,
++        trailer: &ImplementState,
++    ) -> bool {
++        if trailer.kind != ImplementKind::GrassTrailer {
++            return false;
++        }
++        let Some(w) = self.spout_world(spec, parts) else {
++            return false;
++        };
++        let p = trailer.matrix().inverse().transform_point3(Vec3::from(w));
++        p.x.abs() <= (TRAILER_HALF + 8) as f32
++            && (-86.0..=80.0).contains(&p.z)
++            && (50.0..=160.0).contains(&p.y)
+     }
+ 
+     /// Toggles folding (X). Returns the new target.
+@@ -1588,6 +1811,7 @@ impl ImplementState {
+             fold: self.fold,
+             rolled: self.rolled,
+             steer: 0.0,
++            aux: self.unload,
+         };
+         let a = self.to_world(parts.posed_point(spec.tool_part, spec.tool_bar[0], pose));
+         let b = self.to_world(parts.posed_point(spec.tool_part, spec.tool_bar[1], pose));
+@@ -1651,6 +1875,7 @@ impl ImplementState {
+             fold: self.fold,
+             rolled: self.rolled,
+             steer: 0.0,
++            aux: self.unload,
+         }
+     }
+ }
+@@ -1699,6 +1924,7 @@ mod tests {
+                 fold,
+                 rolled: 0.0,
+                 steer: 0.0,
++                aux: 0.0,
+             };
+             let d = parts.deltas(pose)[wheel];
+             let axle = d.transform_vector3(Vec3::X);
+diff --git a/engine/crates/voxel-vehicle/src/sim.rs b/engine/crates/voxel-vehicle/src/sim.rs
+index 9e37f89..47ca729 100644
+--- a/engine/crates/voxel-vehicle/src/sim.rs
++++ b/engine/crates/voxel-vehicle/src/sim.rs
+@@ -210,6 +210,8 @@ pub struct VehicleState {
+     pub recoil_s: f32,
+     /// Hull samples inside solids at the last move (0 = free).
+     pub hull_hits: u32,
++    /// Wear state 0..1 (1 = new); the game wears and repairs it.
++    pub condition: f32,
+ }
+ 
+ impl VehicleState {
+@@ -231,6 +233,7 @@ impl VehicleState {
+             last_impact_ms: 0.0,
+             recoil_s: 0.0,
+             hull_hits: 0,
++            condition: 1.0,
+         }
+     }
+ 
+diff --git a/game/src/combine.rs b/game/src/combine.rs
+index 7cc1a14..65b458e 100644
+--- a/game/src/combine.rs
++++ b/game/src/combine.rs
+@@ -25,11 +25,14 @@ use voxel_vehicle::{
+ };
+ use voxel_walkable_map::starter_field_rects;
+ 
++use crate::condition;
+ use crate::drive::{
+     VehicleCamera, VehicleHud, drive_input, exit_vehicle, free_look, vehicle_camera, vehicle_hud,
+ };
++use crate::hud::{StatusBox, StatusStack, Tone};
+ use crate::machinery::Machinery;
+ use crate::settings::{BindAction, ControlBinds, key_label};
++use crate::theme::Icon;
+ 
+ /// A header this close (cubes) to the combine is offered to the driver.
+ const HEADER_GUIDE: f32 = 500.0;
+@@ -72,26 +75,6 @@ pub struct WorldHeader {
+     pub dev: bool,
+ }
+ 
+-/// Header, auger and tank readout.
+-#[derive(Debug, Clone, PartialEq)]
+-pub struct CombineHud {
+-    /// The trailer under the open auger.
+-    pub trailer: Option<TrailerHud>,
+-    /// Fitted header's name.
+-    pub header: Option<&'static str>,
+-    pub fuel_l: f32,
+-    pub fuel_capacity_l: f32,
+-    pub l_per_km: f32,
+-    pub lowered: bool,
+-    pub header_on: bool,
+-    pub auger_open: bool,
+-    pub dumping: bool,
+-    pub tank_l: f32,
+-    pub capacity_l: f32,
+-    pub crop: Option<&'static str>,
+-    pub keys: [String; 2],
+-}
+-
+ /// What the trailer under the auger holds.
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct TrailerHud {
+@@ -115,11 +98,13 @@ pub struct Combine {
+     /// Spawned from the F8 developer menu without owning one (never saved).
+     pub dev: bool,
+     /// The fitted header came from the developer menu.
+-    header_dev: bool,
++    pub(crate) header_dev: bool,
+     camera: VehicleCamera,
+     look_yaw: f32,
+     look_pitch: f32,
+     beacon_t: f32,
++    /// Seconds until another impact counts.
++    impact_cd: f32,
+ }
+ 
+ impl Combine {
+@@ -149,6 +134,7 @@ impl Combine {
+             look_yaw: 0.0,
+             look_pitch: -0.08,
+             beacon_t: 0.0,
++            impact_cd: 0.0,
+         }
+     }
+ 
+@@ -224,15 +210,23 @@ impl Combine {
+             if pressed(BindAction::VehicleCamera) {
+                 self.camera = self.camera.toggled();
+             }
++            let header_broken =
++                self.h.header().is_some() && condition::broken(self.h.header_condition);
+             if pressed(BindAction::Header) {
+                 note = self.need_header();
+-                if !self.h.toggle_header() && note.is_none() {
++                if header_broken && !self.h.header_on {
++                    note = Some("The header is broken down: repair it at the garage".into());
++                } else if !self.h.toggle_header() && note.is_none() {
+                     note = Some("Please lower the harvester attachment first".into());
+                 }
+             }
+             if pressed(BindAction::LowerHeader) {
+                 note = self.need_header();
+-                self.h.toggle_lower();
++                if header_broken && !self.h.header_down {
++                    note = Some("The header is broken down: repair it at the garage".into());
++                } else {
++                    self.h.toggle_lower();
++                }
+             }
+             if pressed(BindAction::Auger) {
+                 self.h.toggle_auger();
+@@ -303,47 +297,48 @@ impl Combine {
+         vehicle_hud(&self.h.state, &harvester_spec(), self.camera)
+     }
+ 
+-    pub fn hud(&self, binds: &ControlBinds) -> CombineHud {
+-        let key = |a| key_label(binds.key(a));
+-        CombineHud {
+-            trailer: self.trailer,
+-            header: self.h.header().map(|s| s.name),
+-            fuel_l: self.h.state.fuel_l,
+-            fuel_capacity_l: harvester_spec().fuel_capacity_l,
+-            l_per_km: self.l_per_km,
+-            lowered: self.h.header_down,
+-            header_on: self.h.header_on,
+-            auger_open: self.h.auger_target > 0.5,
+-            dumping: self.h.dumping,
+-            tank_l: self.h.tank_l,
+-            capacity_l: self.h.spec.tank_l,
+-            crop: self.h.tank_crop().map(CropKind::label),
+-            keys: [
++    /// Normal wear (distance, engine hours, cutting) and impact damage
++    /// after a tick that started at `before`. Returns a message on a hit
++    /// or a breakdown.
++    pub fn wear(&mut self, before: &voxel_vehicle::VehicleState, dt: f32) -> Option<String> {
++        self.impact_cd = (self.impact_cd - dt).max(0.0);
++        let s = &mut self.h.state;
++        let km = (s.odometer_m - before.odometer_m).abs() / 1000.0;
++        let mut worn = km * condition::VEHICLE_WEAR_PER_KM;
++        if s.engine_on {
++            worn += condition::VEHICLE_WEAR_PER_ENGINE_HOUR * dt / 3600.0;
++        }
++        condition::wear(&mut s.condition, worn);
++        let mut note = None;
++        if self.h.cutting() && self.h.state.speed > 0.05 {
++            condition::wear(
++                &mut self.h.header_condition,
++                condition::WORK_WEAR_PER_SEC * dt,
++            );
++        }
++        if self.h.header().is_some() && condition::broken(self.h.header_condition) {
++            if self.h.header_on || self.h.header_down {
++                note = Some("The header broke down: take it to the garage for repair".into());
++            }
++            self.h.header_on = false;
++            self.h.header_down = false;
++        }
++        if self.h.state.bumped && self.impact_cd <= 0.0 {
++            let damage = condition::impact_damage(before.speed);
++            if damage > 0.0 {
++                self.impact_cd = condition::IMPACT_COOLDOWN;
++                condition::wear(&mut self.h.state.condition, damage);
+                 if self.h.header().is_some() {
+-                    format!(
+-                        "{} turn {}   {} {}   {} detach",
+-                        key(BindAction::Header),
+-                        if self.h.header_on { "off" } else { "on" },
+-                        key(BindAction::LowerHeader),
+-                        if self.h.header_down { "raise" } else { "lower" },
+-                        key(BindAction::Hitch)
+-                    )
+-                } else {
+-                    format!("{} attach", key(BindAction::Hitch))
+-                },
+-                format!(
+-                    "{} {} auger   {} {}",
+-                    key(BindAction::Auger),
+-                    if self.h.auger_target > 0.5 {
+-                        "collapse"
+-                    } else {
+-                        "extend"
+-                    },
+-                    key(BindAction::Dump),
+-                    if self.h.dumping { "stop dump" } else { "dump" }
+-                ),
+-            ],
++                    condition::wear(&mut self.h.header_condition, damage * 0.5);
++                }
++                note = Some(format!(
++                    "Impact at {:.0} km/h: −{:.0}% condition",
++                    before.speed.abs() * 3.6,
++                    damage * 100.0
++                ));
++            }
+         }
++        note
+     }
+ 
+     pub fn beacon_phase(&self) -> f32 {
+@@ -519,6 +514,188 @@ impl Machinery {
+         })
+     }
+ 
++    /// Status boxes while driving the combine: the harvester, its header
++    /// (when fitted) and the trailer under the auger (when there is one).
++    pub(crate) fn combine_stack(&self, c: &Combine, binds: &ControlBinds) -> StatusStack {
++        let key = |a| key_label(binds.key(a));
++        let h = &c.h;
++        let s = &h.state;
++        let full = h.tank_l >= h.spec.tank_l - 1.0;
++        let auger = if h.auger_target > 0.5 && h.auger < 0.999 {
++            ("Extending", Tone::Warn)
++        } else if h.auger_target < 0.5 && h.auger > 0.001 {
++            ("Collapsing", Tone::Warn)
++        } else if h.dumping {
++            ("Dumping", Tone::Good)
++        } else if h.auger_open() {
++            ("Extended", Tone::Ink)
++        } else {
++            ("Collapsed", Tone::Dim)
++        };
++        let fuel_capacity = harvester_spec().fuel_capacity_l;
++        let rows = vec![
++            (
++                "Fuel".to_string(),
++                format!(
++                    "{:.0} / {:.0} L  ({:.1} L/km)",
++                    s.fuel_l, fuel_capacity, c.l_per_km
++                ),
++                if s.fuel_l < fuel_capacity * 0.15 {
++                    Tone::Warn
++                } else {
++                    Tone::Ink
++                },
++            ),
++            ("Auger".to_string(), auger.0.to_string(), auger.1),
++            (
++                "Tank".to_string(),
++                format!("{:.0} / {:.0} L", h.tank_l, h.spec.tank_l),
++                if full { Tone::Warn } else { Tone::Ink },
++            ),
++            (
++                "Crop".to_string(),
++                h.tank_crop().map_or("Empty", CropKind::label).to_string(),
++                Tone::Ink,
++            ),
++        ];
++        let mut keys = vec![(
++            key(BindAction::Engine),
++            if s.engine_on {
++                "Stop engine"
++            } else {
++                "Start engine"
++            }
++            .to_string(),
++        )];
++        keys.push((
++            key(BindAction::Auger),
++            if h.auger_target > 0.5 {
++                "Collapse auger"
++            } else {
++                "Extend auger"
++            }
++            .to_string(),
++        ));
++        if h.dumping {
++            keys.push((key(BindAction::Dump), "Stop dumping".to_string()));
++        } else if h.auger_open() && h.tank_l > 0.0 {
++            keys.push((key(BindAction::Dump), "Dump".to_string()));
++        }
++        if h.header().is_none() && self.header_target(h).is_some() {
++            keys.push((key(BindAction::Hitch), "Attach header".to_string()));
++        }
++        keys.push((key(BindAction::VehicleCamera), "Camera".to_string()));
++        keys.push((key(BindAction::Interact), "Get out".to_string()));
++        let vehicle = StatusBox {
++            icon: Icon::Harvester,
++            title: h.spec.name.to_string(),
++            status: Some(if s.engine_on {
++                ("Engine on".to_string(), Tone::Good)
++            } else if s.fuel_l <= 0.0 {
++                ("Out of fuel".to_string(), Tone::Bad)
++            } else {
++                ("Engine off".to_string(), Tone::Dim)
++            }),
++            condition: Some(s.condition),
++            yield_pct: None,
++            rows,
++            keys,
++            alert: condition::alert(s.condition)
++                .map(|_| "Worn out: drive it to the garage for repair".to_string()),
++        };
++        let mut attachments = Vec::new();
++        if let Some(spec) = h.header() {
++            let worn = h.header_condition;
++            let broken = condition::broken(worn);
++            let status = if broken {
++                ("Broken down", Tone::Bad)
++            } else if h.cutting() && s.speed > 0.05 {
++                ("Cutting", Tone::Good)
++            } else if h.header_running() {
++                ("Running", Tone::Good)
++            } else if h.header_down && h.lower < 0.999 {
++                ("Lowering", Tone::Warn)
++            } else if !h.header_down && h.lower > 0.001 {
++                ("Raising", Tone::Warn)
++            } else if h.lowered() {
++                ("Lowered", Tone::Ink)
++            } else {
++                ("Raised", Tone::Dim)
++            };
++            let crops: Vec<&str> = spec.crops.iter().map(|c| c.label()).collect();
++            let rows = vec![
++                (
++                    "Working width".to_string(),
++                    format!("{:.1} m", spec.width_m),
++                    Tone::Ink,
++                ),
++                ("Crops".to_string(), crops.join(", "), Tone::Ink),
++                (
++                    "Power need".to_string(),
++                    format!("{:.0} kW", spec.required_kw),
++                    Tone::Dim,
++                ),
++            ];
++            let mut keys = Vec::new();
++            if h.header_on {
++                keys.push((key(BindAction::Header), "Turn off".to_string()));
++            } else if h.lowered() && !broken {
++                keys.push((key(BindAction::Header), "Turn on".to_string()));
++            }
++            if h.header_down {
++                keys.push((key(BindAction::LowerHeader), "Raise".to_string()));
++            } else if !broken {
++                keys.push((key(BindAction::LowerHeader), "Lower".to_string()));
++            }
++            keys.push((key(BindAction::Hitch), "Detach".to_string()));
++            attachments.push(StatusBox {
++                icon: Icon::Wheat,
++                title: spec.name.to_string(),
++                status: Some((status.0.to_string(), status.1)),
++                condition: Some(worn),
++                yield_pct: Some(condition::yield_factor(worn) * 100.0),
++                rows,
++                keys,
++                alert: condition::alert(worn),
++            });
++        }
++        if let Some(t) = &c.trailer {
++            let holds = match t.produce {
++                Some(Produce::Grass) => "Grass",
++                Some(Produce::Wheat) => "Wheat",
++                Some(Produce::Sunflower) => "Sunflower",
++                None if t.bags > 0 => "Bags",
++                None => "Empty",
++            };
++            let tone = match t.status {
++                "Filling" => Tone::Good,
++                "Ready to fill" => Tone::Ink,
++                _ => Tone::Warn,
++            };
++            attachments.push(StatusBox {
++                icon: Icon::Cart,
++                title: "Trailer under the auger".to_string(),
++                status: Some((t.status.to_string(), tone)),
++                condition: None,
++                yield_pct: None,
++                rows: vec![
++                    ("Holds".to_string(), holds.to_string(), Tone::Ink),
++                    (
++                        "Load".to_string(),
++                        format!("{:.0} / {:.0} L", t.litres, t.capacity_l),
++                        Tone::Ink,
++                    ),
++                ],
++                keys: Vec::new(),
++                alert: None,
++            });
++        }
++        StatusStack {
++            vehicle: Some(vehicle),
++            attachments,
++        }
++    }
++
+     /// Developer menu: brings the combine to `pos`, spawning one with the
+     /// starter header if there is none.
+     pub fn spawn_dev_combine(&mut self, pos: [f32; 3], yaw: f32) -> String {
+@@ -526,9 +703,10 @@ impl Machinery {
+             if c.occupied {
+                 return "Get out of the combine first".into();
+             }
+-            let fuel_l = c.h.state.fuel_l;
++            let (fuel_l, worn) = (c.h.state.fuel_l, c.h.state.condition);
+             c.h.state = Harvester::parked(pos, yaw).state;
+             c.h.state.fuel_l = fuel_l;
++            c.h.state.condition = worn;
+             return "Combine moved to you".into();
+         }
+         let mut c = Combine::new(Harvester::parked(pos, yaw));
+diff --git a/game/src/condition.rs b/game/src/condition.rs
+new file mode 100644
+index 0000000..b5fd1bf
+--- /dev/null
++++ b/game/src/condition.rs
+@@ -0,0 +1,133 @@
++//! Machine condition (wear): every tractor, harvester, implement and header
++//! starts at 100 % when bought or spawned, wears with normal use, takes
++//! impact damage when it hits something at speed, and is repaired at the
++//! mechanic garage (F, for a price).
++//!
++//! | Condition | Effect |
++//! |---|---|
++//! | 100 % → 20 % | attachment yield falls in step, 100 % → 20 % |
++//! | below 20 % | attachment yield stays at 20 % |
++//! | below 10 % | attachment refuses to work: hitch / unhitch only, tow it to the garage |
++
++use voxel_vehicle::{HeaderSpec, ImplementKind, TractorKind};
++
++/// Under this an attachment refuses to start or work.
++pub const BROKEN_BELOW: f32 = 0.10;
++/// The yield floor (reached at this condition and below).
++pub const YIELD_FLOOR: f32 = 0.20;
++
++/// Vehicle wear per kilometre driven (≈ 250 km from new to scrap).
++pub const VEHICLE_WEAR_PER_KM: f32 = 0.004;
++/// Vehicle wear per real hour with the engine running.
++pub const VEHICLE_WEAR_PER_ENGINE_HOUR: f32 = 0.03;
++/// Attachment wear per real second of field work (≈ 5 h of work to scrap).
++pub const WORK_WEAR_PER_SEC: f32 = 1.0 / (5.0 * 3600.0);
++/// Attachment wear per kilometre towed or carried.
++pub const TOW_WEAR_PER_KM: f32 = 0.002;
++
++/// Impacts slower than this do no damage (m/s, ≈ 5 km/h).
++pub const IMPACT_MIN_MS: f32 = 1.5;
++/// Damage per m/s above [`IMPACT_MIN_MS`].
++pub const IMPACT_PER_MS: f32 = 0.03;
++/// Most one hit can take.
++pub const IMPACT_MAX: f32 = 0.30;
++/// Seconds after a hit before the next one counts (pushing against a wall
++/// is one hit, not one per tick).
++pub const IMPACT_COOLDOWN: f32 = 0.6;
++
++/// Share of the buy price a full repair from 0 % costs.
++const REPAIR_SHARE: f64 = 0.15;
++/// Smallest repair bill (pence).
++const MIN_REPAIR_PENCE: i64 = 500;
++/// Within this of the garage door (cubes, ≈ 9 m) machines can be repaired.
++pub const GARAGE_REACH: f32 = 360.0;
++
++/// Attachment output multiplier: equal to the condition, never below 20 %.
++pub fn yield_factor(condition: f32) -> f32 {
++    condition.clamp(YIELD_FLOOR, 1.0)
++}
++
++/// Too worn to start or work.
++pub fn broken(condition: f32) -> bool {
++    condition < BROKEN_BELOW
++}
++
++/// Damage for a hit at `speed_ms` (absolute), 0 when too slow to matter.
++pub fn impact_damage(speed_ms: f32) -> f32 {
++    ((speed_ms.abs() - IMPACT_MIN_MS) * IMPACT_PER_MS).clamp(0.0, IMPACT_MAX)
++}
++
++/// Takes `amount` off `condition`, clamped to 0..1.
++pub fn wear(condition: &mut f32, amount: f32) {
++    *condition = (*condition - amount.max(0.0)).clamp(0.0, 1.0);
++}
++
++/// Repair bill (pence) to bring `condition` back to 100 % on a machine that
++/// costs `buy_pence` new. 0 when nothing needs doing.
++pub fn repair_pence(buy_pence: i64, condition: f32) -> i64 {
++    let missing = (1.0 - condition.clamp(0.0, 1.0)) as f64;
++    if missing < 0.005 {
++        return 0;
++    }
++    ((buy_pence as f64 * REPAIR_SHARE * missing).round() as i64).max(MIN_REPAIR_PENCE)
++}
++
++/// New price of a tractor model.
++pub fn tractor_price(kind: TractorKind) -> i64 {
++    voxel_vehicle::tractor_def(kind).price_pence
++}
++
++/// New price of an implement.
++pub fn implement_price(kind: ImplementKind) -> i64 {
++    crate::shop::equipment_of(kind).buy_pence()
++}
++
++/// New price of the harvester.
++pub fn harvester_price() -> i64 {
++    voxel_economy::HARVESTER_BUY_PENCE
++}
++
++/// New price of a header.
++pub fn header_price(spec: &HeaderSpec) -> i64 {
++    spec.price_pence
++}
++
++/// Alert line for a box, when the machine needs attention.
++pub fn alert(condition: f32) -> Option<String> {
++    if broken(condition) {
++        Some("Broken down: tow it to the garage for repair".into())
++    } else if condition < YIELD_FLOOR {
++        Some("Badly worn: repair it at the garage".into())
++    } else {
++        None
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn yield_follows_condition_down_to_the_floor() {
++        assert!((yield_factor(1.0) - 1.0).abs() < 1e-6);
++        assert!((yield_factor(0.6) - 0.6).abs() < 1e-6);
++        assert!((yield_factor(0.15) - YIELD_FLOOR).abs() < 1e-6);
++        assert!(broken(0.05) && !broken(0.15));
++    }
++
++    #[test]
++    fn slow_bumps_are_free_and_hard_hits_are_capped() {
++        assert_eq!(impact_damage(1.0), 0.0);
++        assert!(impact_damage(5.0) > 0.0);
++        assert!((impact_damage(100.0) - IMPACT_MAX).abs() < 1e-6);
++    }
++
++    #[test]
++    fn repairs_cost_more_the_worse_it_is() {
++        assert_eq!(repair_pence(1_000_000, 1.0), 0);
++        let half = repair_pence(1_000_000, 0.5);
++        assert_eq!(half, 75_000);
++        assert!(repair_pence(1_000_000, 0.0) > half);
++        assert_eq!(repair_pence(1_000, 0.9), MIN_REPAIR_PENCE);
++    }
++}
+diff --git a/game/src/dev_menu.rs b/game/src/dev_menu.rs
+index 73ad0cd..52d8a37 100644
+--- a/game/src/dev_menu.rs
++++ b/game/src/dev_menu.rs
+@@ -151,6 +151,8 @@ pub enum DevAction {
+     SpawnHeader(usize),
+     RecoverTractor,
+     BringImplement(usize),
++    /// Sets every machine's condition to this percent.
++    SetCondition(u8),
+     DespawnSpawned,
+     // Teleport.
+     Teleport(TeleportTarget),
+@@ -1385,6 +1387,19 @@ fn vehicle_rows(play: &WalkablePlay) -> Vec<DevRow> {
+                 .collect(),
+         ),
+     ]);
++    rows.push(DevRow::heading("Condition"));
++    rows.push(DevRow::buttons(
++        "All machines",
++        vec![
++            btn("100%", DevAction::SetCondition(100)),
++            btn("50%", DevAction::SetCondition(50)),
++            btn("15%", DevAction::SetCondition(15)),
++            btn("5%", DevAction::SetCondition(5)),
++        ],
++    ));
++    rows.push(DevRow::info(
++        "Under 20% an attachment's yield drops; under 10% it refuses to work until repaired at the garage.",
++    ));
+     rows.push(DevRow::buttons(
+         format!("Spawned  {spawned}"),
+         vec![btn("Despawn all spawned", DevAction::DespawnSpawned)],
+@@ -1651,6 +1666,10 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
+                 Err(e) => e,
+             }
+         }
++        DevAction::SetCondition(pct) => {
++            let n = play.machinery.set_condition_all(f32::from(pct) / 100.0);
++            format!("Condition set to {pct}% on {n} machines")
++        }
+         DevAction::BringImplement(k) => match place_ahead(play) {
+             Ok((pos, yaw)) => {
+                 play.machinery.bring_implement(k, pos, yaw);
+diff --git a/game/src/drive.rs b/game/src/drive.rs
+index fbc8d08..0450089 100644
+--- a/game/src/drive.rs
++++ b/game/src/drive.rs
+@@ -401,6 +401,7 @@ pub fn lerp_implement(
+         pitch: l(a.pitch, b.pitch),
+         roll: l(a.roll, b.roll),
+         fold: l(a.fold, b.fold),
++        unload: l(a.unload, b.unload),
+         rolled: l(a.rolled, b.rolled),
+         ..b.clone()
+     }
+diff --git a/game/src/hud.rs b/game/src/hud.rs
+index ff1c692..43daf3b 100644
+--- a/game/src/hud.rs
++++ b/game/src/hud.rs
+@@ -4,7 +4,6 @@
+ use crate::drive::VehicleHud;
+ use crate::theme::{self, Icon};
+ use crate::ui_draw::UiDraw;
+-use voxel_economy::Produce;
+ 
+ const INK: [f32; 4] = theme::INK;
+ const DIM: [f32; 4] = theme::MUTED;
+@@ -306,9 +305,9 @@ pub fn draw_crosshair(ui: &mut UiDraw, screen: (u32, u32), active: bool) {
+     ui.arc(c, 0.0, 2.0, 0.0, std::f32::consts::TAU, 12, color);
+ }
+ 
+-/// Where the implement / harvester panel goes: left of the minimap, or on
++/// Where the vehicle status panel goes: left of the minimap, or on
+ /// top of it when the window is too narrow to clear the dials.
+-fn side_panel_origin(screen: (u32, u32), w: f32, h: f32) -> (f32, f32) {
++pub(crate) fn side_panel_origin(screen: (u32, u32), w: f32, h: f32) -> (f32, f32) {
+     let k = theme::scale(screen);
+     let (sw, sh) = (screen.0 as f32, screen.1 as f32);
+     let margin = 22.0 * k;
+@@ -323,192 +322,324 @@ fn side_panel_origin(screen: (u32, u32), w: f32, h: f32) -> (f32, f32) {
+     }
+ }
+ 
+-/// Hitched implement: name, fold state, width, speed limit, keys, work done.
+-pub fn draw_implement_hud(
+-    ui: &mut UiDraw,
+-    screen: (u32, u32),
+-    hud: &crate::machinery::ImplementHud,
+-) {
+-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+-    // Wide enough for the name and state side by side.
+-    let state_text = if hud.working { hud.effect } else { &hud.state };
+-    let title_w = ui.text_width(true, 19.0 * k, hud.name)
+-        + ui.text_width(false, 15.0 * k, state_text)
+-        + 64.0 * k;
+-    let w = title_w.max(300.0 * k);
+-    let line = 22.0 * k;
+-    let rows_n = 5.0 + hud.seed.is_some() as u8 as f32 + hud.fill_l.is_some() as u8 as f32;
+-    let h = line * rows_n + 22.0 * k;
+-    let (x, y) = side_panel_origin(screen, w, h);
+-    theme::card(ui, (x, y, w, h), k);
+-    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
+-    let pad = 12.0 * k;
+-    let mut ty = y + pad;
+-    theme::icon(
+-        ui,
+-        Icon::Implement,
+-        [x + pad + 10.0 * k, ty + 10.0 * k],
+-        22.0 * k,
+-    );
+-    ui.text(true, 19.0 * k, x + pad + 28.0 * k, ty, hud.name, INK);
+-    let (status, color) = if hud.working {
+-        (hud.effect.to_string(), GREEN)
+-    } else if hud.state.starts_with("Folded") || hud.state.starts_with("Raised") {
+-        (hud.state.clone(), DIM)
+-    } else {
+-        (hud.state.clone(), AMBER)
+-    };
+-    let sw = ui.text_width(false, 15.0 * k, &status);
+-    ui.text(
+-        false,
+-        15.0 * k,
+-        x + w - pad - sw,
+-        ty + 3.0 * k,
+-        &status,
+-        color,
+-    );
+-    ty += line + 4.0 * k;
+-    let mut rows = vec![
+-        format!("Working width  {:.1} m", hud.width_m),
+-        format!("Speed limit    {:.0} km/h", hud.limit_kmh),
+-        format!(
+-            "Worked         {:.2} ha  ({:.0} m²)",
+-            hud.worked_ha,
+-            hud.worked_ha * 10_000.0
+-        ),
+-        "X fold / unfold    H detach".to_string(),
+-    ];
+-    if let Some(seed) = hud.seed {
+-        rows.insert(3, format!("Seed           {seed}  (G)"));
+-    }
+-    if let Some((fill, cap)) = hud.fill_l {
+-        rows.insert(3, format!("Load           {fill:.0} / {cap:.0} L"));
++/// Text colour role inside a status box.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Tone {
++    Ink,
++    Dim,
++    Good,
++    Warn,
++    Bad,
++}
++
++impl Tone {
++    fn color(self) -> [f32; 4] {
++        match self {
++            Tone::Ink => INK,
++            Tone::Dim => DIM,
++            Tone::Good => GREEN,
++            Tone::Warn => AMBER,
++            Tone::Bad => RED,
++        }
+     }
+-    let keys_row = rows.len() - 1;
+-    for (i, r) in rows.iter().enumerate() {
+-        let c = if i == keys_row { DIM } else { INK };
+-        ui.text(false, 15.0 * k, x + pad, ty, r, c);
+-        ty += line;
++}
++
++/// One HUD box: a vehicle or one of its attachments.
++#[derive(Debug, Clone, PartialEq)]
++pub struct StatusBox {
++    pub icon: Icon,
++    pub title: String,
++    /// Right-aligned in the title row (e.g. "Lowered", "Collecting").
++    pub status: Option<(String, Tone)>,
++    /// Wear 0..1, drawn as a labelled bar "Condition  87%".
++    pub condition: Option<f32>,
++    /// Extra line under the condition bar, e.g. "Yield 64%".
++    pub yield_pct: Option<f32>,
++    /// Label / value rows, e.g. ("Load", "420 / 800 L").
++    pub rows: Vec<(String, String, Tone)>,
++    /// Available keys only: (key label, action), e.g. ("X", "Lower").
++    pub keys: Vec<(String, String)>,
++    /// Red banner, e.g. "Needs repair: take it to the garage".
++    pub alert: Option<String>,
++}
++
++/// The driven vehicle's box with its attachments' boxes stacked above it
++/// (first attachment directly above the vehicle box).
++#[derive(Debug, Clone, PartialEq, Default)]
++pub struct StatusStack {
++    pub vehicle: Option<StatusBox>,
++    pub attachments: Vec<StatusBox>,
++}
++
++/// A key chip placed inside a box (offsets from the keys block origin).
++struct Chip {
++    x: f32,
++    y: f32,
++    key_w: f32,
++}
++
++/// Measured layout of one box, shared by sizing and drawing.
++#[derive(Default)]
++struct BoxLayout {
++    h: f32,
++    cond_y: f32,
++    yield_y: f32,
++    rows_y: f32,
++    label_w: f32,
++    alert_y: f32,
++    alert_h: f32,
++    alert_lines: Vec<String>,
++    keys_y: f32,
++    chips: Vec<Chip>,
++}
++
++const PAD: f32 = 12.0;
++const LINE: f32 = 22.0;
++const CHIP_H: f32 = 20.0;
++const CHIP_ROW: f32 = 26.0;
++const CHIP_GAP: f32 = 14.0;
++
++fn pct(frac: f32) -> String {
++    format!("{:.0}%", (frac * 100.0).clamp(0.0, 100.0))
++}
++
++/// Widest row label (and "Yield" when shown), for the value column.
++fn label_width(ui: &mut UiDraw, b: &StatusBox, k: f32) -> f32 {
++    let mut w = b
++        .rows
++        .iter()
++        .map(|(label, _, _)| ui.text_width(false, 15.0 * k, label))
++        .fold(0.0, f32::max);
++    if b.yield_pct.is_some() {
++        w = w.max(ui.text_width(false, 15.0 * k, "Yield"));
+     }
++    w
+ }
+ 
+-/// Harvester: header and its power need, auger, tank and the keys (where the
+-/// implement panel sits).
+-pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combine::CombineHud) {
+-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+-    let line = 22.0 * k;
+-    let pad = 12.0 * k;
+-    let name = hud.header.unwrap_or("No header");
+-    let fuel = format!(
+-        "Fuel           {:.0}/{:.0} L ({:.1} L/km)",
+-        hud.fuel_l, hud.fuel_capacity_l, hud.l_per_km
+-    );
+-    let lowered = if hud.lowered { "lowered" } else { "raised" };
+-    let on = if hud.header_on { "on" } else { "off" };
+-    let auger = if hud.auger_open {
+-        "extended"
+-    } else {
+-        "collapsed"
+-    };
+-    let dumping = if hud.dumping { ", dumping" } else { "" };
+-    let tank = if hud.tank_l >= hud.capacity_l - 1.0 {
+-        AMBER
+-    } else {
+-        INK
+-    };
+-    let mut rows = vec![(name.to_string(), INK), (fuel, INK)];
+-    if hud.header.is_some() {
+-        rows.push((
+-            format!("Header         {lowered}, {on}"),
+-            if hud.header_on && hud.lowered {
+-                GREEN
+-            } else {
+-                INK
+-            },
+-        ));
++/// Chip width: key cap, a small gap, then the action text.
++fn chip_size(ui: &mut UiDraw, key: &str, action: &str, k: f32) -> (f32, f32) {
++    let key_w = (ui.text_width(true, 13.0 * k, key) + 12.0 * k).max(20.0 * k);
++    let w = key_w + 6.0 * k + ui.text_width(false, 14.0 * k, action);
++    (key_w, w)
++}
++
++/// Width this box's content needs without wrapping.
++fn min_width(ui: &mut UiDraw, b: &StatusBox, k: f32) -> f32 {
++    let mut need = 28.0 * k + ui.text_width(true, 19.0 * k, &b.title);
++    if let Some((text, _)) = &b.status {
++        need += 20.0 * k + ui.text_width(false, 15.0 * k, text);
+     }
+-    rows.extend([
+-        (
+-            format!("Auger          {auger}{dumping}"),
+-            if hud.dumping { GREEN } else { INK },
+-        ),
+-        (
+-            format!("Tank           {:.0} / {:.0} L", hud.tank_l, hud.capacity_l),
+-            tank,
+-        ),
+-        (
+-            format!("Crop           {}", hud.crop.unwrap_or("empty")),
+-            tank,
+-        ),
+-    ]);
+-    rows.extend(hud.keys.iter().map(|keys| (keys.clone(), DIM)));
+-    let widest = rows
++    let value_w = b
++        .rows
+         .iter()
+-        .map(|(row, _)| ui.text_width(false, 15.0 * k, row))
++        .map(|(_, value, _)| ui.text_width(false, 15.0 * k, value))
+         .fold(0.0, f32::max);
+-    let w = (widest + 2.0 * pad).max(300.0 * k);
+-    let h = line * (rows.len() + 1) as f32 + 22.0 * k;
+-    let (x, y) = side_panel_origin(screen, w, h);
+-    theme::card(ui, (x, y, w, h), k);
+-    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
+-    let mut ty = y + pad;
+-    theme::icon(
+-        ui,
+-        Icon::Harvester,
+-        [x + pad + 11.0 * k, ty + 10.0 * k],
+-        24.0 * k,
+-    );
+-    ui.text(true, 19.0 * k, x + pad + 30.0 * k, ty, "Harvester", INK);
+-    ty += line + 4.0 * k;
+-    for (row, color) in &rows {
+-        ui.text(false, 15.0 * k, x + pad, ty, row, *color);
+-        ty += line;
++    let label_w = label_width(ui, b, k);
++    if value_w > 0.0 {
++        need = need.max(label_w + 16.0 * k + value_w);
+     }
+-    if let Some(t) = &hud.trailer {
+-        draw_trailer_box(ui, (x, y, w), k, t);
++    for (key, action) in &b.keys {
++        need = need.max(chip_size(ui, key, action, k).1);
+     }
++    need + 2.0 * PAD * k
+ }
+ 
+-/// What the trailer under the auger holds, stacked above the harvester box
+-/// whose `(left, top, width)` is `below`.
+-fn draw_trailer_box(
++/// Positions every section of `b` inside a box `w` wide.
++fn layout(ui: &mut UiDraw, b: &StatusBox, w: f32, k: f32) -> BoxLayout {
++    let (pad, line) = (PAD * k, LINE * k);
++    let mut l = BoxLayout {
++        label_w: label_width(ui, b, k),
++        ..BoxLayout::default()
++    };
++    let mut y = pad + line + 4.0 * k;
++    if b.condition.is_some() {
++        l.cond_y = y;
++        y += line + 10.0 * k;
++    }
++    if b.yield_pct.is_some() {
++        l.yield_y = y;
++        y += line;
++    }
++    l.rows_y = y;
++    y += line * b.rows.len() as f32;
++    if let Some(text) = &b.alert {
++        l.alert_lines = theme::wrap(ui, false, 14.0 * k, text, w - 2.0 * pad - 34.0 * k);
++        l.alert_y = y + 2.0 * k;
++        l.alert_h = (l.alert_lines.len() as f32 * 18.0 * k + 12.0 * k).max(28.0 * k);
++        y = l.alert_y + l.alert_h + 6.0 * k;
++    }
++    if !b.keys.is_empty() {
++        l.keys_y = y + 2.0 * k;
++        let avail = w - 2.0 * pad;
++        let (mut cx, mut row) = (0.0_f32, 0.0_f32);
++        for (key, action) in &b.keys {
++            let (key_w, cw) = chip_size(ui, key, action, k);
++            if cx > 0.0 && cx + cw > avail {
++                row += 1.0;
++                cx = 0.0;
++            }
++            l.chips.push(Chip {
++                x: cx,
++                y: row * CHIP_ROW * k,
++                key_w,
++            });
++            cx += cw + CHIP_GAP * k;
++        }
++        y = l.keys_y + (row + 1.0) * CHIP_ROW * k;
++    }
++    l.h = y + 8.0 * k;
++    l
++}
++
++/// Draws one measured box at `(x, y)`.
++fn draw_box(
+     ui: &mut UiDraw,
+-    below: (f32, f32, f32),
++    b: &StatusBox,
++    l: &BoxLayout,
++    at: (f32, f32, f32),
+     k: f32,
+-    t: &crate::combine::TrailerHud,
++    accent: [f32; 4],
+ ) {
+-    let line = 22.0 * k;
+-    let pad = 12.0 * k;
+-    let (x, top, w) = below;
+-    let h = line * 4.0 + 22.0 * k;
+-    let y = top - h - 8.0 * k;
+-    let holds = match t.produce {
+-        Some(Produce::Grass) => "Grass",
+-        Some(Produce::Wheat) => "Wheat",
+-        Some(Produce::Sunflower) => "Sunflower",
+-        None if t.bags > 0 => "Bags",
+-        None => "Empty",
+-    };
+-    let status = match t.status {
+-        "Filling" => GREEN,
+-        "Ready to fill" => INK,
+-        _ => AMBER,
+-    };
+-    theme::card(ui, (x, y, w, h), k);
+-    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
+-    ui.text(true, 19.0 * k, x + pad, y + pad, "Trailer", INK);
+-    let rows = [
+-        (format!("Holds          {holds}"), INK),
+-        (
+-            format!("Load           {:.0} / {:.0} L", t.litres, t.capacity_l),
++    let (x, y, w) = at;
++    let (pad, line) = (PAD * k, LINE * k);
++    let rect = (x, y, w, l.h);
++    theme::card(ui, rect, k);
++    theme::accent(ui, rect, k, accent);
++    let ty = y + pad;
++    theme::icon(ui, b.icon, [x + pad + 11.0 * k, ty + 11.0 * k], 24.0 * k);
++    ui.text(true, 19.0 * k, x + pad + 30.0 * k, ty, &b.title, INK);
++    if let Some((text, tone)) = &b.status {
++        let sw = ui.text_width(false, 15.0 * k, text);
++        ui.text(
++            false,
++            15.0 * k,
++            x + w - pad - sw,
++            ty + 3.0 * k,
++            text,
++            tone.color(),
++        );
++    }
++    let value_x = x + pad + l.label_w + 16.0 * k;
++    let right = x + w - pad;
++    if let Some(c) = b.condition {
++        let cy = y + l.cond_y;
++        let color = if c >= 0.5 {
++            GREEN
++        } else if c >= 0.2 {
++            AMBER
++        } else {
++            RED
++        };
++        ui.text(false, 15.0 * k, x + pad, cy, "Condition", DIM);
++        let p = pct(c);
++        let pw = ui.text_width(true, 15.0 * k, &p);
++        ui.text(true, 15.0 * k, right - pw, cy, &p, color);
++        theme::progress(
++            ui,
++            (x + pad, cy + line - 1.0 * k, w - 2.0 * pad, 7.0 * k),
++            c,
++            color,
++            None,
++        );
++    }
++    if let Some(yp) = b.yield_pct {
++        let cy = y + l.yield_y;
++        ui.text(false, 15.0 * k, x + pad, cy, "Yield", DIM);
++        let tone = if yp < 0.995 { AMBER } else { INK };
++        ui.text(false, 15.0 * k, value_x, cy, &pct(yp), tone);
++    }
++    for (i, (label, value, tone)) in b.rows.iter().enumerate() {
++        let ry = y + l.rows_y + i as f32 * line;
++        ui.text(false, 15.0 * k, x + pad, ry, label, DIM);
++        ui.text(false, 15.0 * k, value_x, ry, value, tone.color());
++    }
++    if b.alert.is_some() {
++        let (ax, ay, aw) = (x + pad, y + l.alert_y, w - 2.0 * pad);
++        let r = 7.0 * k;
++        ui.rounded_rect(ax, ay, aw, l.alert_h, r, theme::fade(RED, 0.8));
++        ui.rounded_rect(
++            ax + 1.5,
++            ay + 1.5,
++            aw - 3.0,
++            l.alert_h - 3.0,
++            r - 1.0,
++            theme::rgb(92, 26, 22, 0.92),
++        );
++        theme::icon(
++            ui,
++            Icon::Warning,
++            [ax + 16.0 * k, ay + l.alert_h * 0.5],
++            20.0 * k,
++        );
++        for (i, text) in l.alert_lines.iter().enumerate() {
++            ui.text(
++                false,
++                14.0 * k,
++                ax + 32.0 * k,
++                ay + 6.0 * k + i as f32 * 18.0 * k,
++                text,
++                INK,
++            );
++        }
++    }
++    for (chip, (key, action)) in l.chips.iter().zip(&b.keys) {
++        let (cx, cy) = (x + pad + chip.x, y + l.keys_y + chip.y);
++        let ch = CHIP_H * k;
++        ui.rounded_rect(cx, cy, chip.key_w, ch, 5.0 * k, [1.0, 1.0, 1.0, 0.45]);
++        ui.rounded_rect(
++            cx + 1.2,
++            cy + 1.2,
++            chip.key_w - 2.4,
++            ch - 2.4,
++            4.0 * k,
++            theme::rgb(22, 30, 34, 1.0),
++        );
++        theme::text_center(
++            ui,
++            true,
++            13.0 * k,
++            [cx + chip.key_w * 0.5, cy + ch * 0.5],
++            key,
+             INK,
+-        ),
+-        (t.status.to_string(), status),
+-    ];
+-    let mut ty = y + pad + line + 4.0 * k;
+-    for (row, color) in &rows {
+-        ui.text(false, 15.0 * k, x + pad, ty, row, *color);
+-        ty += line;
++        );
++        theme::text_left(
++            ui,
++            false,
++            14.0 * k,
++            cx + chip.key_w + 6.0 * k,
++            cy + ch * 0.5,
++            action,
++            DIM,
++        );
++    }
++}
++
++/// Draws the vehicle box at the side-panel spot with attachment boxes
++/// stacked upwards above it, all sharing one width. Draws nothing for an
++/// empty stack.
++pub fn draw_status_stack(ui: &mut UiDraw, screen: (u32, u32), stack: &StatusStack) {
++    let k = theme::scale(screen);
++    // Bottom-up: vehicle first, then each attachment.
++    let boxes: Vec<(&StatusBox, [f32; 4])> = stack
++        .vehicle
++        .iter()
++        .map(|b| (b, theme::GOLD))
++        .chain(stack.attachments.iter().map(|b| (b, theme::INFO)))
++        .collect();
++    if boxes.is_empty() {
++        return;
++    }
++    let w = boxes
++        .iter()
++        .map(|(b, _)| min_width(ui, b, k))
++        .fold(300.0 * k, f32::max);
++    let layouts: Vec<BoxLayout> = boxes.iter().map(|(b, _)| layout(ui, b, w, k)).collect();
++    let (x, mut y) = side_panel_origin(screen, w, layouts[0].h);
++    for (i, ((b, accent), l)) in boxes.iter().zip(&layouts).enumerate() {
++        if i > 0 {
++            y -= l.h + 8.0 * k;
++        }
++        draw_box(ui, b, l, (x, y, w), k, *accent);
+     }
+ }
+ 
+diff --git a/game/src/machinery.rs b/game/src/machinery.rs
+index e66c431..887b1a9 100644
+--- a/game/src/machinery.rs
++++ b/game/src/machinery.rs
+@@ -20,10 +20,15 @@ use voxel_vehicle::{
+ };
+ use voxel_walkable_map::SpawnPose;
+ 
+-use crate::combine::TrailerHud;
+-use crate::combine::{Combine, WorldHeader};
++use crate::combine::{Combine, TrailerHud, WorldHeader};
++use crate::condition;
+ use crate::drive::Tractor;
+-use crate::settings::{BindAction, ControlBinds};
++use crate::hud::{StatusBox, StatusStack, Tone};
++use crate::settings::{BindAction, ControlBinds, key_label};
++use crate::theme::Icon;
++
++/// Litres per second the collector's discharge elevator pours.
++pub const COLLECTOR_UNLOAD_LPS: f32 = 120.0;
+ 
+ /// Drawbar eye within this of the tractor hitch (cubes, ≈ 1.1 m) attaches.
+ pub const HITCH_REACH: f32 = 44.0;
+@@ -139,22 +144,26 @@ pub struct Machinery {
+     pub combine: Option<Combine>,
+     /// Combine headers standing in the world.
+     pub headers: Vec<WorldHeader>,
++    /// Seconds until the tractor train can take another impact.
++    impact_cd: f32,
++    /// Condition of machines not in play yet (bought tractors restored
++    /// later), keyed like [`Self::condition_book`].
++    pub pending_condition: std::collections::BTreeMap<String, f32>,
+ }
+ 
+-/// Implement status for the HUD.
+-#[derive(Debug, Clone, PartialEq)]
+-pub struct ImplementHud {
+-    pub name: &'static str,
+-    pub state: String,
+-    pub working: bool,
+-    pub width_m: f32,
+-    pub limit_kmh: f32,
+-    pub worked_ha: f32,
+-    pub effect: &'static str,
+-    /// Seed drill only: the crop it sows.
+-    pub seed: Option<&'static str>,
+-    /// Hopper / trailer fill, when the implement stores grass.
+-    pub fill_l: Option<(f32, f32)>,
++/// Why the collector's elevator is or is not pouring (HUD).
++fn collector_unload_status(
++    unloading: bool,
++    hopper_l: f32,
++    trailer_can_take: Option<bool>,
++) -> (&'static str, Tone) {
++    match (unloading, trailer_can_take) {
++        (false, _) => ("Stowed", Tone::Dim),
++        (true, None) => ("No trailer under the elevator", Tone::Warn),
++        (true, Some(false)) => ("Trailer full or holds something else", Tone::Warn),
++        (true, Some(_)) if hopper_l < 1.0 => ("Hopper empty", Tone::Ink),
++        (true, Some(_)) => ("Unloading", Tone::Good),
++    }
+ }
+ 
+ impl Machinery {
+@@ -197,6 +206,8 @@ impl Machinery {
+             uses_supplies: false,
+             combine: None,
+             headers: Vec::new(),
++            impact_cd: 0.0,
++            pending_condition: std::collections::BTreeMap::new(),
+         }
+     }
+ 
+@@ -365,6 +376,7 @@ impl Machinery {
+         state.engine_on = old.engine_on;
+         state.fuel_l = old.fuel_l;
+         state.odometer_m = old.odometer_m;
++        state.condition = old.condition;
+         self.tractor.state = state;
+         self.notice("Tractor recovered");
+     }
+@@ -387,8 +399,11 @@ impl Machinery {
+         // East of the hall, nose toward the west road.
+         let pos = [-3080.0 + n * 90.0, 26.0, -1420.0 - n * 20.0];
+         let yaw = -std::f32::consts::FRAC_PI_2;
+-        self.bought_tractors
+-            .push((kind, voxel_vehicle::VehicleState::parked(&spec, pos, yaw)));
++        let mut state = voxel_vehicle::VehicleState::parked(&spec, pos, yaw);
++        if let Some(c) = self.pending_condition.remove(&tractor_key(kind)) {
++            state.condition = c;
++        }
++        self.bought_tractors.push((kind, state));
+         self.notice(format!(
+             "{} parked at the tractor shop",
+             voxel_vehicle::tractor_def(kind).name
+@@ -400,6 +415,8 @@ impl Machinery {
+         for (kind, state) in &mut self.bought_tractors {
+             let spec = voxel_vehicle::spec_of(*kind);
+             let mut parked = voxel_vehicle::VehicleState::parked(&spec, state.pos, state.yaw);
++            parked.condition = state.condition;
++            parked.fuel_l = state.fuel_l;
+             if let Some(y) = world.max_solid_y(state.pos[0] as i32, state.pos[2] as i32) {
+                 parked.pos[1] = y as f32 + 1.0;
+             }
+@@ -669,6 +686,7 @@ impl Machinery {
+ 
+     /// Litres of `produce` the farm trailer can take: none while it holds
+     /// another produce or bags, or is not leased or owned.
++    #[cfg(test)]
+     pub fn trailer_room(&self, produce: Produce) -> f32 {
+         if self.locked.contains(&ImplementKind::GrassTrailer) {
+             return 0.0;
+@@ -679,6 +697,7 @@ impl Machinery {
+ 
+     /// Puts up to `litres` of `produce` in the farm trailer and returns what
+     /// fitted.
++    #[cfg(test)]
+     pub fn load_trailer(&mut self, produce: Produce, litres: f32) -> f32 {
+         let take = litres.min(self.trailer_room(produce)).max(0.0);
+         if take > 0.0
+@@ -833,12 +852,18 @@ impl Machinery {
+             let note = self.hitch_header(&mut c, world);
+             self.notice(note);
+         }
++        let before = c.h.state.clone();
+         if let Some(note) = c.tick(controls, world, dt) {
+             self.notice(note);
+         }
++        if let Some(note) = c.wear(&before, dt) {
++            self.notice(note);
++        }
++        // A worn header leaves crop behind: the tank gets its yield share.
++        let output = condition::yield_factor(c.h.header_condition);
+         c.h.harvest(|prev, cur, yaw, room, crops| {
+-            let report = fields.harvest_bar(prev, cur, yaw, room, crops);
+-            report.crop.map(|crop| (crop, report.liters))
++            let report = fields.harvest_bar(prev, cur, yaw, room / output, crops);
++            report.crop.map(|crop| (crop, report.liters * output))
+         });
+         let blocked = self.unload_combine(&mut c, dt);
+         let prompt = controls
+@@ -894,8 +919,15 @@ impl Machinery {
+                             self.notice("That hitch is already in use");
+                         } else {
+                             self.implements[k].state.attached = true;
+-                            let name = self.implements[k].spec.kind.name();
+-                            self.notice(format!("{name} attached — X folds / unfolds"));
++                            let kind = self.implements[k].spec.kind;
++                            let (open, close) = kind.fold_verbs();
++                            let key = key_label(binds.key(BindAction::Fold));
++                            let name = kind.name();
++                            if open.is_empty() {
++                                self.notice(format!("{name} attached"));
++                            } else {
++                                self.notice(format!("{name} attached — {key} {open}s / {close}s"));
++                            }
+                         }
+                     } else if self.implements[k].spec.mount == HitchMount::Front {
+                         self.notice("Drive the front hitch up to the mower");
+@@ -904,32 +936,78 @@ impl Machinery {
+                     }
+                 }
+             }
+-            // X: fold / unfold every hitched working implement.
++            // X: fold / unfold (raise / lower) every hitched working
++            // implement. A broken one only closes.
+             if step.input.key_pressed(binds.key(BindAction::Fold)) {
+                 let mut notes = Vec::new();
+                 for i in &mut self.implements {
+                     if !i.state.attached || i.spec.kind == ImplementKind::GrassTrailer {
+                         continue;
+                     }
++                    let (open_verb, close_verb) = i.spec.kind.fold_verbs();
++                    let opening = i.state.fold_target < 0.5;
++                    if opening && condition::broken(i.state.condition) {
++                        notes.push(format!(
++                            "{}: broken down, repair it at the garage",
++                            i.spec.kind.name()
++                        ));
++                        continue;
++                    }
+                     let open = i.state.toggle_fold() > 0.5;
+-                    let power_key = binds.key(BindAction::Header);
+-                    let power = i.spec.kind.needs_power();
+-                    notes.push(match (power, open) {
+-                        (true, true) => format!(
+-                            "{}: lowering — press {} to start",
+-                            i.spec.kind.name(),
+-                            crate::settings::key_label(power_key)
+-                        ),
+-                        (true, false) => format!("{}: raising", i.spec.kind.name()),
+-                        (false, _) => format!(
+-                            "{}: {}",
+-                            i.spec.kind.name(),
+-                            if open { "unfolding" } else { "folding" }
+-                        ),
+-                    });
++                    let verb = if open { open_verb } else { close_verb };
++                    let verb = match verb {
++                        "raise" => "raising",
++                        "lower" => "lowering",
++                        "fold" => "folding",
++                        _ => "unfolding",
++                    };
++                    if i.spec.kind.needs_power() && open {
++                        // Lowered is not cutting: the discs need R too.
++                        let key = key_label(binds.key(BindAction::Header));
++                        notes.push(format!(
++                            "{}: {verb} — press {key} to start",
++                            i.spec.kind.name()
++                        ));
++                    } else {
++                        notes.push(format!("{}: {verb}", i.spec.kind.name()));
++                    }
++                }
++                if notes.is_empty() {
++                    self.notice("Nothing attached to fold or lower");
++                } else {
++                    for n in notes {
++                        self.notice(n);
++                    }
++                }
++            }
++            // U: swing the collector's discharge elevator out / in.
++            if step.input.key_pressed(binds.key(BindAction::Dump)) {
++                let mut notes = Vec::new();
++                for i in &mut self.implements {
++                    if !i.state.attached || !i.spec.kind.unloads() {
++                        continue;
++                    }
++                    let out = i.state.unload_target < 0.5;
++                    if out && condition::broken(i.state.condition) {
++                        notes.push(format!(
++                            "{}: broken down, repair it at the garage",
++                            i.spec.kind.name()
++                        ));
++                        continue;
++                    }
++                    i.state.toggle_unload();
++                    notes.push(format!(
++                        "{}: {}",
++                        i.spec.kind.name(),
++                        if out {
++                            "unloading into the trailer"
++                        } else {
++                            "elevator stowed"
++                        }
++                    ));
+                 }
+                 if notes.is_empty() {
+-                    self.notice("Nothing attached to fold");
++                    self.notice("Nothing attached that unloads");
+                 } else {
+                     for n in notes {
+                         self.notice(n);
+@@ -943,8 +1021,12 @@ impl Machinery {
+                 let mut notes = Vec::new();
+                 for i in &mut self.implements {
+                     if i.state.attached && i.spec.kind.needs_power() {
+-                        let down = i.state.toggle_fold() > 0.5;
+                         let name = i.spec.kind.name();
++                        if i.state.fold_target < 0.5 && condition::broken(i.state.condition) {
++                            notes.push(format!("{name}: broken down, repair it at the garage"));
++                            continue;
++                        }
++                        let down = i.state.toggle_fold() > 0.5;
+                         notes.push(if down {
+                             format!(
+                                 "{name}: lowering — press {} to start",
+@@ -964,8 +1046,12 @@ impl Machinery {
+                 let mut notes = Vec::new();
+                 for i in &mut self.implements {
+                     if i.state.attached && i.spec.kind.needs_power() {
+-                        i.powered = !i.powered;
+                         let name = i.spec.kind.name();
++                        if !i.powered && condition::broken(i.state.condition) {
++                            notes.push(format!("{name}: broken down, repair it at the garage"));
++                            continue;
++                        }
++                        i.powered = !i.powered;
+                         notes.push(match (i.powered, i.state.working_pose()) {
+                             (true, true) => format!("{name} on"),
+                             (true, false) => format!("{name} on — lower it to cut"),
+@@ -1029,7 +1115,8 @@ impl Machinery {
+         for i in &self.implements {
+             if i.state.attached {
+                 let working = i.state.cutting(i.powered, i.spec.kind.needs_power())
+-                    && self.tractor.state.speed > 0.1;
++                    && !condition::broken(i.state.condition)
++                    && working_speed(i.spec.kind, self.tractor.state.speed, 0.1);
+                 load = load.combine(i.spec.load(i.state.fold, working));
+             }
+         }
+@@ -1047,6 +1134,7 @@ impl Machinery {
+             .map(|(k, _)| k)
+             .collect();
+         let mut blocked = false;
++        let mut hit: Vec<usize> = Vec::new();
+         for k in attached {
+             let hitch = self.hitch_for_implement(k);
+             let yaw = if self.implements[k].spec.kind == ImplementKind::GrassTrailer
+@@ -1062,10 +1150,15 @@ impl Machinery {
+             let before = i.state.clone();
+             let world = &crate::walls::Walled(world);
+             let hits = before.body_hits(parts, world);
+-            i.state.follow(&i.spec, hitch, yaw, world, dt);
++            let moved = i.state.follow(&i.spec, hitch, yaw, world, dt);
+             if i.state.body_hits(parts, world) > hits {
+                 i.state = before;
+                 blocked = true;
++                hit.push(k);
++            } else {
++                // Towing wears the running gear a little.
++                let km = moved.abs() * VOXEL_SIZE_M / 1000.0;
++                condition::wear(&mut i.state.condition, km * condition::TOW_WEAR_PER_KM);
+             }
+         }
+         if blocked {
+@@ -1074,8 +1167,10 @@ impl Machinery {
+             let fuel = self.tractor.state.fuel_l;
+             let impact = self.tractor.state.speed;
+             let recoiling = tractor_before.recoil_s > 0.0;
+-            self.tractor.state = tractor_before;
++            let worn = self.tractor.state.condition;
++            self.tractor.state = tractor_before.clone();
+             self.tractor.state.fuel_l = fuel;
++            self.tractor.state.condition = worn;
+             if recoiling {
+                 self.tractor.state.speed = 0.0;
+                 self.tractor.state.recoil_s = 0.0;
+@@ -1085,18 +1180,19 @@ impl Machinery {
+             }
+         }
+         drop(timer);
++        self.wear_tractor(&tractor_before, &hit, dt);
+         // Fold animations and parked implements on their stands.
+         let timer = scope(Probe::ImplementAnim);
+-        for (k, i) in self.implements.iter_mut().enumerate() {
++        for i in self.implements.iter_mut() {
+             i.state.animate(&i.spec, dt);
+             if !i.state.attached {
+                 i.state.settle(&i.spec, None, world, dt);
+             }
+-            let _ = k;
+         }
+         drop(timer);
+-        // Field work for every attached working tool.
+-        let moving_forward = self.tractor.state.speed > 0.05;
++        // Field work for every attached working tool. The collector also
++        // picks up while reversing.
++        let speed = self.tractor.state.speed;
+         let mut refused = None;
+         let workers: Vec<usize> = self
+             .implements
+@@ -1108,10 +1204,23 @@ impl Machinery {
+         let mut working = 0;
+         let mut dry = false;
+         let mut no_seed = false;
++        let mut broke = Vec::new();
+         for k in workers {
+             let parts = &self.parts[k];
+             let i = &mut self.implements[k];
+-            if i.state.cutting(i.powered, i.spec.kind.needs_power()) && moving_forward {
++            let broken = condition::broken(i.state.condition);
++            if broken && i.state.fold_target > 0.5 && i.spec.kind != ImplementKind::GrassTrailer {
++                // Broke down mid-work: it lifts, switches off and stays up
++                // until repaired.
++                i.state.fold_target = 0.0;
++                i.state.unload_target = 0.0;
++                i.powered = false;
++                broke.push(i.spec.kind.name());
++            }
++            if i.state.cutting(i.powered, i.spec.kind.needs_power())
++                && !broken
++                && working_speed(i.spec.kind, speed, 0.05)
++            {
+                 working += 1;
+                 let _t = match i.spec.kind.effect() {
+                     ToolEffect::Mow => Some(scope(Probe::Mowing)),
+@@ -1121,7 +1230,16 @@ impl Machinery {
+                     ToolEffect::Fertilize => Some(scope(Probe::Fertilizing)),
+                     ToolEffect::Carry => None,
+                 };
+-                let bar = i.state.bar_world(&i.spec, parts);
++                let output = condition::yield_factor(i.state.condition);
++                let full_bar = i.state.bar_world(&i.spec, parts);
++                // A worn soil tool covers less of its width.
++                let bar = match i.spec.kind.effect() {
++                    ToolEffect::Collect | ToolEffect::Carry => full_bar,
++                    _ => narrow_bar(full_bar, output),
++                };
++                if i.spec.kind.effect() != ToolEffect::Carry {
++                    condition::wear(&mut i.state.condition, condition::WORK_WEAR_PER_SEC * dt);
++                }
+                 if let Some(last) = i.state.last_bar {
+                     match i.spec.kind.effect() {
+                         ToolEffect::Mow => {
+@@ -1132,8 +1250,9 @@ impl Machinery {
+                         }
+                         ToolEffect::Collect => {
+                             let room = (i.spec.capacity_l - i.hopper_l).max(0.0);
+-                            let (report, liters) = fields.collect_bar(last, bar, i.state.yaw, room);
+-                            i.hopper_l = (i.hopper_l + liters).min(i.spec.capacity_l);
++                            let (report, liters) =
++                                fields.collect_bar(last, bar, i.state.yaw, room / output);
++                            i.hopper_l = (i.hopper_l + liters * output).min(i.spec.capacity_l);
+                             i.worked_ha +=
+                                 report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
+                         }
+@@ -1183,6 +1302,11 @@ impl Machinery {
+                 i.state.last_bar = None;
+             }
+         }
++        for name in broke {
++            self.notice(format!(
++                "{name} broke down: tow it to the garage for repair"
++            ));
++        }
+         if let Some((crop, month)) = refused {
+             // Out of the sowing window: the drill stays shut (FS style).
+             let text = crate::crop_growth::refusal_notice(crop, month);
+@@ -1200,10 +1324,52 @@ impl Machinery {
+             self.notice(empty);
+         }
+         gauge(Gauge::ActiveImplements, working);
+-        self.transfer_to_trailer(dt);
++        self.unload_collectors(dt);
+         self.tick_combine(controls, world, fields, dt).or(prompt)
+     }
+ 
++    /// Normal wear of the tractor (distance, engine hours) and impact
++    /// damage when it or an implement in `hit` struck something this tick.
++    fn wear_tractor(&mut self, before: &voxel_vehicle::VehicleState, hit: &[usize], dt: f32) {
++        self.impact_cd = (self.impact_cd - dt).max(0.0);
++        let s = &mut self.tractor.state;
++        let km = (s.odometer_m - before.odometer_m).abs() / 1000.0;
++        let mut worn = km * condition::VEHICLE_WEAR_PER_KM;
++        if s.engine_on {
++            worn += condition::VEHICLE_WEAR_PER_ENGINE_HOUR * dt / 3600.0;
++        }
++        condition::wear(&mut s.condition, worn);
++        if !s.bumped || self.impact_cd > 0.0 {
++            return;
++        }
++        // The sim records the speed it bounced off at; slower nudges fall
++        // back to the speed before the tick.
++        let speed = if s.last_impact_ms > 0.0 {
++            s.last_impact_ms
++        } else {
++            before.speed.abs()
++        };
++        let damage = condition::impact_damage(speed);
++        if damage <= 0.0 {
++            return;
++        }
++        self.impact_cd = condition::IMPACT_COOLDOWN;
++        if hit.is_empty() {
++            condition::wear(&mut s.condition, damage);
++        } else {
++            // The implement took the blow; the tractor feels some of it.
++            condition::wear(&mut s.condition, damage * 0.3);
++            for &k in hit {
++                condition::wear(&mut self.implements[k].state.condition, damage);
++            }
++        }
++        self.notice(format!(
++            "Impact at {:.0} km/h: −{:.0}% condition",
++            speed * 3.6,
++            damage * 100.0
++        ));
++    }
++
+     fn detach_target(&self) -> Option<usize> {
+         if let Some(t) = self.trailer_index()
+             && self.implements[t].state.attached
+@@ -1213,83 +1379,570 @@ impl Machinery {
+         self.hitched()
+     }
+ 
+-    /// Collector pours into a trailer hitched on its rear pin.
+-    fn transfer_to_trailer(&mut self, dt: f32) {
+-        let Some(c) = self.collector_index() else {
+-            return;
+-        };
+-        let Some(t) = self.trailer_index() else {
+-            return;
+-        };
+-        if !self.implements[c].state.attached || !self.implements[t].state.attached {
+-            return;
++    /// Trailer under collector `c`'s discharge mouth: its index and whether
++    /// it can take grass now.
++    fn trailer_under_spout(&self, c: usize) -> Option<(usize, bool)> {
++        let col = &self.implements[c];
++        let t = self.implements.iter().enumerate().position(|(k, t)| {
++            k != c && col.state.spout_over(&col.spec, &self.parts[c], &t.state)
++        })?;
++        let can = !self.is_locked(t) && room_for(&self.implements[t], Produce::Grass) > 0.0;
++        Some((t, can))
++    }
++
++    /// Collectors with the elevator out pour into the trailer under it
++    /// (chained on the rear pin or parked there).
++    fn unload_collectors(&mut self, dt: f32) {
++        for c in 0..self.implements.len() {
++            let i = &self.implements[c];
++            if !i.spec.kind.unloads()
++                || !i.state.unloading_pose()
++                || i.hopper_l <= 0.0
++                || condition::broken(i.state.condition)
++            {
++                continue;
++            }
++            let Some((t, true)) = self.trailer_under_spout(c) else {
++                continue;
++            };
++            let room = room_for(&self.implements[t], Produce::Grass);
++            let pour = self.implements[c]
++                .hopper_l
++                .min(COLLECTOR_UNLOAD_LPS * dt)
++                .min(room);
++            if pour <= 0.0 {
++                continue;
++            }
++            self.implements[c].hopper_l -= pour;
++            let trailer = &mut self.implements[t];
++            trailer.cargo.produce = Some(Produce::Grass);
++            trailer.hopper_l += pour;
+         }
+-        let pour = self.implements[c].hopper_l.min(80.0 * dt);
+-        if pour <= 0.0 {
+-            return;
++    }
++
++    /// Attached implements in HUD order: front, rear, then what the rear
++    /// one tows.
++    fn attached_in_order(&self) -> Vec<usize> {
++        let mut out: Vec<usize> = Vec::new();
++        out.extend(self.hitched_on(HitchMount::Front));
++        let rear: Vec<usize> = self
++            .implements
++            .iter()
++            .enumerate()
++            .filter(|(_, i)| i.state.attached && i.spec.mount == HitchMount::Rear)
++            .map(|(k, _)| k)
++            .collect();
++        // The chained trailer goes last.
++        let (chained, direct): (Vec<usize>, Vec<usize>) = rear.into_iter().partition(|&k| {
++            self.implements[k].spec.kind == ImplementKind::GrassTrailer
++                && self
++                    .collector_index()
++                    .is_some_and(|c| self.implements[c].state.attached)
++        });
++        out.extend(direct);
++        out.extend(chained);
++        out
++    }
++
++    /// Status boxes for the driven vehicle and its attachments.
++    pub fn status_stack(&self, binds: &ControlBinds) -> Option<StatusStack> {
++        if let Some(c) = self.driven_combine() {
++            return Some(self.combine_stack(c, binds));
+         }
+-        let taken = self.load_trailer(Produce::Grass, pour);
+-        self.implements[c].hopper_l -= taken;
++        if !self.tractor.occupied {
++            return None;
++        }
++        let key = |a| key_label(binds.key(a));
++        let s = &self.tractor.state;
++        let attached = self.attached_in_order();
++        let mut rows = vec![(
++            "Fuel".to_string(),
++            format!(
++                "{:.0} / {:.0} L",
++                s.fuel_l, self.tractor.spec.fuel_capacity_l
++            ),
++            if s.fuel_fraction(&self.tractor.spec) < 0.15 {
++                Tone::Warn
++            } else {
++                Tone::Ink
++            },
++        )];
++        let limit = attached
++            .iter()
++            .map(|&k| {
++                let i = &self.implements[k];
++                if i.state.fold > 0.001 {
++                    i.spec.max_kmh_open
++                } else {
++                    i.spec.max_kmh_closed
++                }
++            })
++            .fold(f32::INFINITY, f32::min);
++        if limit.is_finite() {
++            rows.push(("Speed limit".into(), format!("{limit:.0} km/h"), Tone::Ink));
++        }
++        rows.push((
++            "Odometer".into(),
++            format!("{:.1} km", s.odometer_m / 1000.0),
++            Tone::Dim,
++        ));
++        let mut keys = vec![
++            (
++                key(BindAction::Engine),
++                if s.engine_on {
++                    "Stop engine"
++                } else {
++                    "Start engine"
++                }
++                .to_string(),
++            ),
++            (key(BindAction::VehicleCamera), "Camera".to_string()),
++            (key(BindAction::Interact), "Get out".to_string()),
++        ];
++        if let Some((k, d)) = self.nearest_unhitched()
++            && d <= HITCH_REACH
++            && !self.mount_taken(k)
++            && !self.is_locked(k)
++        {
++            keys.push((
++                key(BindAction::Hitch),
++                format!(
++                    "Attach {}",
++                    self.implements[k].spec.kind.name().to_lowercase()
++                ),
++            ));
++        }
++        let vehicle = StatusBox {
++            icon: Icon::Tractor,
++            title: self.tractor.kind.name().to_string(),
++            status: Some(if s.engine_on {
++                ("Engine on".to_string(), Tone::Good)
++            } else if s.fuel_l <= 0.0 {
++                ("Out of fuel".to_string(), Tone::Bad)
++            } else {
++                ("Engine off".to_string(), Tone::Dim)
++            }),
++            condition: Some(s.condition),
++            yield_pct: None,
++            rows,
++            keys,
++            alert: condition::alert(s.condition)
++                .map(|_| "Worn out: drive it to the garage for repair".to_string()),
++        };
++        let attachments = attached
++            .into_iter()
++            .map(|k| self.implement_box(k, binds))
++            .collect();
++        Some(StatusStack {
++            vehicle: Some(vehicle),
++            attachments,
++        })
+     }
+ 
+-    /// HUD block for the hitched implement.
+-    pub fn implement_hud(&self) -> Option<ImplementHud> {
+-        let k = self.hitched()?;
++    /// One attachment's HUD box, with only the keys that work now.
++    fn implement_box(&self, k: usize, binds: &ControlBinds) -> StatusBox {
++        let key = |a| key_label(binds.key(a));
+         let i = &self.implements[k];
+         let s = &i.state;
+-        let state = if s.moving() {
+-            format!(
+-                "{} {:.0}%",
+-                if s.fold_target > 0.5 {
+-                    "Unfolding"
+-                } else {
+-                    "Folding"
+-                },
+-                s.fold * 100.0
+-            )
+-        } else if i.spec.kind.needs_power() {
+-            let pos = if s.working_pose() {
+-                "Lowered"
++        let kind = i.spec.kind;
++        let broken = condition::broken(s.condition);
++        let trailer = kind == ImplementKind::GrassTrailer;
++        let output = condition::yield_factor(s.condition);
++        let (open_word, closed_word) = kind.pose_words();
++        let (open_verb, close_verb) = kind.fold_verbs();
++        let powered = kind.needs_power();
++        let working = s.cutting(i.powered, powered)
++            && !broken
++            && working_speed(kind, self.tractor.state.speed, 0.05);
++        let effect = match kind.effect() {
++            ToolEffect::Plough => "Ploughing",
++            ToolEffect::Seed => "Sowing",
++            ToolEffect::Fertilize => "Fertilizing",
++            ToolEffect::Mow => "Mowing",
++            ToolEffect::Collect => "Collecting",
++            ToolEffect::Carry => "Hauling",
++        };
++        let status = if trailer {
++            None
++        } else if broken {
++            Some(("Broken down".to_string(), Tone::Bad))
++        } else if s.moving() {
++            let verb = if s.fold_target > 0.5 {
++                open_verb
+             } else {
+-                "Raised"
++                close_verb
+             };
+-            format!("{pos} · {}", if i.powered { "On" } else { "Off" })
++            let mut verb = verb.to_string();
++            if let Some(first) = verb.get_mut(..1) {
++                first.make_ascii_uppercase();
++            }
++            Some((format!("{verb} {:.0}%", s.fold * 100.0), Tone::Warn))
++        } else if working {
++            Some((effect.to_string(), Tone::Good))
++        } else if powered && s.working_pose() {
++            let on = if i.powered { "On" } else { "Off" };
++            Some((format!("{open_word} · {on}"), Tone::Ink))
++        } else if powered && i.powered {
++            Some((format!("{closed_word} · On"), Tone::Ink))
+         } else if s.working_pose() {
+-            "Unfolded".to_string()
++            Some((open_word.to_string(), Tone::Ink))
+         } else {
+-            "Folded (transport)".to_string()
++            Some((closed_word.to_string(), Tone::Dim))
+         };
+-        let working =
+-            s.cutting(i.powered, i.spec.kind.needs_power()) && self.tractor.state.speed > 0.05;
+-        Some(ImplementHud {
+-            name: i.spec.kind.name(),
+-            state,
+-            working,
+-            width_m: i.spec.working_width_m(&self.parts[k]),
+-            limit_kmh: if s.fold > 0.001 {
++        let mut rows: Vec<(String, String, Tone)> = Vec::new();
++        if !trailer {
++            let width = i.spec.working_width_m(&self.parts[k]);
++            let shown = match kind.effect() {
++                ToolEffect::Collect => width,
++                _ => width * output,
++            };
++            let tone = if shown < width - 0.01 {
++                Tone::Warn
++            } else {
++                Tone::Ink
++            };
++            rows.push(("Working width".into(), format!("{shown:.1} m"), tone));
++            let limit = if s.fold > 0.001 {
+                 i.spec.max_kmh_open
+             } else {
+                 i.spec.max_kmh_closed
+-            },
+-            worked_ha: i.worked_ha,
+-            seed: (i.spec.kind == ImplementKind::Seeder).then(|| self.seed.label()),
+-            effect: match i.spec.kind.effect() {
+-                ToolEffect::Plough => "Ploughing",
+-                ToolEffect::Seed => "Sowing",
+-                ToolEffect::Fertilize => "Fertilizing",
+-                ToolEffect::Mow => "Mowing",
+-                ToolEffect::Collect => "Collecting",
+-                ToolEffect::Carry => "Hauling",
+-            },
+-            fill_l: if i.spec.kind == ImplementKind::Sprayer && self.uses_supplies {
+-                Some((i.hopper_l, SPRAYER_TANK_L))
+-            } else if i.spec.kind == ImplementKind::Seeder && self.uses_supplies {
+-                bag_slot(self.seed).map(|s| (i.seed_l[s], DRILL_TANK_L))
++            };
++            rows.push(("Speed limit".into(), format!("{limit:.0} km/h"), Tone::Ink));
++            rows.push(("Worked".into(), format!("{:.2} ha", i.worked_ha), Tone::Ink));
++        }
++        if kind == ImplementKind::Seeder {
++            rows.push(("Seed".into(), self.seed.label().to_string(), Tone::Ink));
++        }
++        let fill = if kind == ImplementKind::Sprayer && self.uses_supplies {
++            Some((i.hopper_l, SPRAYER_TANK_L))
++        } else if kind == ImplementKind::Seeder && self.uses_supplies {
++            bag_slot(self.seed).map(|slot| (i.seed_l[slot], DRILL_TANK_L))
++        } else {
++            (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l))
++        };
++        if trailer {
++            let holds = match i.cargo.produce {
++                Some(Produce::Grass) if i.hopper_l > 0.0 => "Grass",
++                Some(Produce::Wheat) if i.hopper_l > 0.0 => "Wheat",
++                Some(Produce::Sunflower) if i.hopper_l > 0.0 => "Sunflower",
++                _ if i.cargo.bags() > 0 => "Bags",
++                _ => "Empty",
++            };
++            rows.push(("Holds".into(), holds.to_string(), Tone::Ink));
++            if i.cargo.bags() > 0 {
++                rows.push((
++                    "Bags".into(),
++                    format!(
++                        "{} seed · {} grass · {} fertilizer",
++                        i.cargo.seed_bags, i.cargo.grass_bags, i.cargo.fert_bags
++                    ),
++                    Tone::Ink,
++                ));
++            }
++        }
++        if let Some((l, cap)) = fill {
++            let tone = if l >= cap - 0.5 {
++                Tone::Warn
+             } else {
+-                (i.spec.capacity_l > 0.0).then_some((i.hopper_l, i.spec.capacity_l))
+-            },
+-        })
++                Tone::Ink
++            };
++            rows.push(("Load".into(), format!("{l:.0} / {cap:.0} L"), tone));
++        }
++        if kind.unloads() {
++            let elevator = if s.unload_target > 0.5 && s.unload < 0.999 {
++                ("Swinging out".to_string(), Tone::Warn)
++            } else if s.unload_target < 0.5 && s.unload > 0.001 {
++                ("Stowing".to_string(), Tone::Warn)
++            } else {
++                let under = self.trailer_under_spout(k).map(|(_, can)| can);
++                let (text, tone) = collector_unload_status(s.unloading_pose(), i.hopper_l, under);
++                (text.to_string(), tone)
++            };
++            rows.push(("Elevator".into(), elevator.0, elevator.1));
++        }
++        let mut keys = Vec::new();
++        if !trailer && !open_verb.is_empty() {
++            let open = s.fold_target > 0.5;
++            if open || !broken {
++                let verb = if open { close_verb } else { open_verb };
++                keys.push((key(BindAction::Fold), capitalise(verb)));
++            }
++        }
++        if powered {
++            if i.powered {
++                keys.push((key(BindAction::Header), "Turn off".to_string()));
++            } else if !broken {
++                keys.push((key(BindAction::Header), "Turn on".to_string()));
++            }
++        }
++        if kind == ImplementKind::Seeder && !broken {
++            keys.push((key(BindAction::SeedType), "Seed type".to_string()));
++        }
++        if kind.unloads() {
++            let out = s.unload_target > 0.5;
++            if out || !broken {
++                keys.push((
++                    key(BindAction::Dump),
++                    if out { "Stop unloading" } else { "Unload" }.to_string(),
++                ));
++            }
++        }
++        if self.detach_target() == Some(k) {
++            keys.push((key(BindAction::Hitch), "Detach".to_string()));
++        }
++        StatusBox {
++            icon: if trailer { Icon::Cart } else { Icon::Implement },
++            title: kind.name().to_string(),
++            status,
++            condition: Some(s.condition),
++            yield_pct: (!trailer).then_some(output * 100.0),
++            rows,
++            keys,
++            alert: condition::alert(s.condition),
++        }
++    }
++
++    /// Every machine's condition, keyed for the save: `tractor:<id>`,
++    /// `implement:<name>` (farm units), `harvester`, `header:<id>`.
++    pub fn condition_book(&self) -> std::collections::BTreeMap<String, f32> {
++        let mut book = self.pending_condition.clone();
++        if !self.active_is_dev {
++            book.insert(tractor_key(self.tractor.kind), self.tractor.state.condition);
++        }
++        for (kind, state) in &self.bought_tractors {
++            book.insert(tractor_key(*kind), state.condition);
++        }
++        for i in self.implements.iter().filter(|i| !i.dev_spawned) {
++            book.insert(implement_key(i.spec.kind), i.state.condition);
++        }
++        if let Some(c) = self.combine.as_ref().filter(|c| !c.dev) {
++            book.insert("harvester".into(), c.h.state.condition);
++            if let Some(spec) = c.h.header()
++                && !c.header_dev
++            {
++                book.insert(header_key(spec.id), c.h.header_condition);
++            }
++        }
++        for w in self.headers.iter().filter(|w| !w.dev) {
++            book.insert(header_key(w.header.spec.id), w.header.condition);
++        }
++        book
++    }
++
++    /// Restores [`Self::condition_book`] onto the machines in play; the
++    /// rest waits in [`Self::pending_condition`].
++    pub fn apply_condition_book(&mut self, book: &std::collections::BTreeMap<String, f32>) {
++        let mut pending = book.clone();
++        let mut take = |key: String| pending.remove(&key).map(|c| c.clamp(0.0, 1.0));
++        if let Some(c) = take(tractor_key(self.tractor.kind)) {
++            self.tractor.state.condition = c;
++        }
++        for (kind, state) in &mut self.bought_tractors {
++            if let Some(c) = take(tractor_key(*kind)) {
++                state.condition = c;
++            }
++        }
++        for i in self.implements.iter_mut().filter(|i| !i.dev_spawned) {
++            if let Some(c) = take(implement_key(i.spec.kind)) {
++                i.state.condition = c;
++            }
++        }
++        if let Some(c) = self.combine.as_mut().filter(|c| !c.dev) {
++            if let Some(v) = take("harvester".into()) {
++                c.h.state.condition = v;
++            }
++            if let Some(spec) = c.h.header()
++                && let Some(v) = take(header_key(spec.id))
++            {
++                c.h.header_condition = v;
++            }
++        }
++        for w in self.headers.iter_mut().filter(|w| !w.dev) {
++            if let Some(v) = take(header_key(w.header.spec.id)) {
++                w.header.condition = v;
++            }
++        }
++        self.pending_condition = pending;
+     }
++
++    /// Developer menu: every machine's condition to `condition`.
++    pub fn set_condition_all(&mut self, condition: f32) -> usize {
++        let c = condition.clamp(0.0, 1.0);
++        let mut n = 1 + self.bought_tractors.len() + self.dev_tractors.len();
++        self.tractor.state.condition = c;
++        for (_, s) in self
++            .bought_tractors
++            .iter_mut()
++            .chain(&mut self.dev_tractors)
++        {
++            s.condition = c;
++        }
++        for i in &mut self.implements {
++            i.state.condition = c;
++            n += 1;
++        }
++        if let Some(h) = self.combine.as_mut().map(|c| &mut c.h) {
++            h.state.condition = c;
++            n += 1;
++            if h.header().is_some() {
++                h.header_condition = c;
++                n += 1;
++            }
++        }
++        for w in &mut self.headers {
++            w.header.condition = c;
++            n += 1;
++        }
++        n
++    }
++
++    /// Machines standing where `inside` says (the garage), with the repair
++    /// bill for each: `(name, condition, pence)`.
++    pub fn repairs(&self, inside: impl Fn([f32; 3]) -> bool) -> Vec<(String, f32, i64)> {
++        let mut out = Vec::new();
++        let mut push = |name: String, c: f32, price: i64| {
++            let pence = condition::repair_pence(price, c);
++            if pence > 0 {
++                out.push((name, c, pence));
++            }
++        };
++        if inside(self.tractor.state.pos) {
++            push(
++                self.tractor.kind.name().to_string(),
++                self.tractor.state.condition,
++                condition::tractor_price(self.tractor.kind),
++            );
++        }
++        for (kind, s) in self.bought_tractors.iter().chain(&self.dev_tractors) {
++            if inside(s.pos) {
++                push(
++                    kind.name().to_string(),
++                    s.condition,
++                    condition::tractor_price(*kind),
++                );
++            }
++        }
++        for i in &self.implements {
++            if inside(i.state.pos) {
++                push(
++                    i.spec.kind.name().to_string(),
++                    i.state.condition,
++                    condition::implement_price(i.spec.kind),
++                );
++            }
++        }
++        if let Some(c) = &self.combine
++            && inside(c.h.state.pos)
++        {
++            push(
++                "Harvester".into(),
++                c.h.state.condition,
++                condition::harvester_price(),
++            );
++            if let Some(spec) = c.h.header() {
++                push(
++                    spec.name.to_string(),
++                    c.h.header_condition,
++                    condition::header_price(spec),
++                );
++            }
++        }
++        for w in &self.headers {
++            if inside(w.header.pos) {
++                push(
++                    w.header.spec.name.to_string(),
++                    w.header.condition,
++                    condition::header_price(w.header.spec),
++                );
++            }
++        }
++        out
++    }
++
++    /// Repairs every machine where `inside` says to 100 %. Returns how many.
++    pub fn repair_all(&mut self, inside: impl Fn([f32; 3]) -> bool) -> usize {
++        let mut n = 0;
++        let mut fix = |c: &mut f32| {
++            if *c < 0.995 {
++                *c = 1.0;
++                n += 1;
++            }
++        };
++        if inside(self.tractor.state.pos) {
++            fix(&mut self.tractor.state.condition);
++        }
++        for (_, s) in self
++            .bought_tractors
++            .iter_mut()
++            .chain(&mut self.dev_tractors)
++        {
++            if inside(s.pos) {
++                fix(&mut s.condition);
++            }
++        }
++        for i in &mut self.implements {
++            if inside(i.state.pos) {
++                fix(&mut i.state.condition);
++            }
++        }
++        if let Some(c) = &mut self.combine
++            && inside(c.h.state.pos)
++        {
++            fix(&mut c.h.state.condition);
++            if c.h.header().is_some() {
++                fix(&mut c.h.header_condition);
++            }
++        }
++        for w in &mut self.headers {
++            if inside(w.header.pos) {
++                fix(&mut w.header.condition);
++            }
++        }
++        n
++    }
++}
++
++/// Save key of a tractor model.
++pub(crate) fn tractor_key(kind: voxel_vehicle::TractorKind) -> String {
++    format!("tractor:{}", kind.id())
++}
++
++fn implement_key(kind: ImplementKind) -> String {
++    format!("implement:{}", kind.name())
++}
++
++pub(crate) fn header_key(id: &str) -> String {
++    format!("header:{id}")
++}
++
++fn capitalise(s: &str) -> String {
++    let mut out = s.to_string();
++    if let Some(first) = out.get_mut(..1) {
++        first.make_ascii_uppercase();
++    }
++    out
++}
++
++/// Fast enough (m/s) for `kind` to work: forward, or either way for the
++/// collector, which picks up while reversing too.
++fn working_speed(kind: ImplementKind, speed: f32, min: f32) -> bool {
++    if kind.effect() == ToolEffect::Collect {
++        speed.abs() > min
++    } else {
++        speed > min
++    }
++}
++
++/// Tool bar shrunk about its middle to `share` of its width.
++fn narrow_bar(bar: [[f32; 2]; 2], share: f32) -> [[f32; 2]; 2] {
++    let mid = [(bar[0][0] + bar[1][0]) * 0.5, (bar[0][1] + bar[1][1]) * 0.5];
++    let at = |p: [f32; 2]| {
++        [
++            mid[0] + (p[0] - mid[0]) * share,
++            mid[1] + (p[1] - mid[1]) * share,
++        ]
++    };
++    [at(bar[0]), at(bar[1])]
+ }
+ 
+ /// True when nothing is on either hitch.
+diff --git a/game/src/main.rs b/game/src/main.rs
+index c1b1c88..abe52ac 100644
+--- a/game/src/main.rs
++++ b/game/src/main.rs
+@@ -12,6 +12,7 @@ mod character;
+ mod character_select;
+ mod clock;
+ mod combine;
++mod condition;
+ mod crop_growth;
+ mod daylight;
+ mod drive;
+diff --git a/game/src/overlay.rs b/game/src/overlay.rs
+index 4ad572c..c7ad071 100644
+--- a/game/src/overlay.rs
++++ b/game/src/overlay.rs
+@@ -368,6 +368,7 @@ impl MarchOverlayRenderer {
+             fold: 0.0,
+             rolled: tractor.rolled,
+             steer: tractor.steer,
++            aux: 0.0,
+         };
+         let subject = crate::tractor_shots::subject().unwrap_or(tractor_kind);
+         let (parts, ids) = self.tractor_mesh(subject);
+@@ -379,6 +380,7 @@ impl MarchOverlayRenderer {
+                 fold: 0.0,
+                 rolled: state.rolled,
+                 steer: state.steer,
++                aux: 0.0,
+             };
+             let (parts, ids) = self.tractor_mesh(*kind);
+             out.extend(voxel_vehicle::articulated_instances(
+diff --git a/game/src/session.rs b/game/src/session.rs
+index 7c829da..1506a9a 100644
+--- a/game/src/session.rs
++++ b/game/src/session.rs
+@@ -67,7 +67,8 @@ struct PlaySnapshot {
+     tractor_kind: voxel_vehicle::TractorKind,
+     extra_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
+     implements: Vec<voxel_vehicle::ImplementState>,
+-    implement_hud: Option<crate::machinery::ImplementHud>,
++    /// Vehicle + attachment status boxes while driving.
++    status_hud: Option<crate::hud::StatusStack>,
+     notice: Option<(String, f32)>,
+     /// The player's character (CHARACTERS.md P3): the first-person body.
+     character: CharacterBody,
+@@ -91,8 +92,6 @@ struct PlaySnapshot {
+     combine: Option<(voxel_vehicle::Harvester, f32)>,
+     /// Headers standing in the world.
+     headers: Vec<voxel_vehicle::DetachedHeader>,
+-    /// Set while driving the harvester.
+-    combine_hud: Option<crate::combine::CombineHud>,
+     /// Grandpa's feet, facing and pose.
+     npc: ([f32; 3], f32, voxel_character::CharacterPose),
+     /// Set while the Farm panel is open.
+@@ -301,6 +300,7 @@ impl Simulation for BootSim {
+                         interactive,
+                     );
+                     story.set_pumps(&loaded.refuel_spots);
++                    story.garage = Some(loaded.garage_door);
+                     let grandpa = crate::farm::Grandpa::new(&loaded.world);
+                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
+                         grandpa,
+@@ -994,20 +994,13 @@ impl Simulation for BootSim {
+                         .iter()
+                         .map(|i| i.state.clone())
+                         .collect(),
+-                    implement_hud: play
+-                        .machinery
+-                        .implement_hud()
+-                        .filter(|_| play.machinery.driven_combine().is_none()),
++                    status_hud: play.machinery.status_stack(&settings.binds),
+                     combine: play
+                         .machinery
+                         .combine
+                         .as_ref()
+                         .map(|c| (c.h.clone(), c.beacon_phase())),
+                     headers: play.machinery.headers.iter().map(|w| w.header).collect(),
+-                    combine_hud: play
+-                        .machinery
+-                        .driven_combine()
+-                        .map(|c| c.hud(&settings.binds)),
+                     npc: (
+                         play.grandpa.feet,
+                         play.grandpa.yaw,
+@@ -1286,11 +1279,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
+                 draw_minimap_overlay(&mut self.ui, &t, &play.map_data, &play.markers);
+                 if let Some(hud) = &play.vehicle_hud {
+                     crate::hud::draw_vehicle_hud(&mut self.ui, screen, hud);
+-                    if let Some(imp) = &play.implement_hud {
+-                        crate::hud::draw_implement_hud(&mut self.ui, screen, imp);
+-                    }
+-                    if let Some(combine) = &play.combine_hud {
+-                        crate::hud::draw_combine_hud(&mut self.ui, screen, combine);
++                    if let Some(stack) = &play.status_hud {
++                        crate::hud::draw_status_stack(&mut self.ui, screen, stack);
+                     }
+                 } else {
+                     crate::hud::draw_crosshair(&mut self.ui, screen, play.prompt.is_some());
+@@ -1653,7 +1643,7 @@ mod tests {
+             tractor_kind: voxel_vehicle::TractorKind::Mid,
+             extra_tractors: Vec::new(),
+             implements: Vec::new(),
+-            implement_hud: None,
++            status_hud: None,
+             notice: None,
+             character: CharacterBody::new(1),
+             player_feet: Vec3::ZERO,
+@@ -1677,7 +1667,6 @@ mod tests {
+             },
+             field: None,
+             combine: None,
+-            combine_hud: None,
+             headers: Vec::new(),
+             npc: ([0.0; 3], 0.0, CharacterBody::new(2).pose()),
+             farm_panel: None,
+diff --git a/game/src/settings.rs b/game/src/settings.rs
+index 80c2137..b2d4d21 100644
+--- a/game/src/settings.rs
++++ b/game/src/settings.rs
+@@ -54,7 +54,8 @@ pub enum BindAction {
+     Auger,
+     /// Harvester header down / up.
+     LowerHeader,
+-    /// Pour the harvester tank through the auger.
++    /// Pour the harvester tank through the auger, or swing the grass
++    /// collector's discharge elevator out / in.
+     Dump,
+     /// At the house: skip forward until the wheat is ripe.
+     WaitRipe,
+@@ -126,12 +127,12 @@ impl BindAction {
+             BindAction::Engine => "Vehicle Engine On / Off",
+             BindAction::VehicleCamera => "Vehicle Camera",
+             BindAction::Hitch => "Attach / Detach Implement or Header",
+-            BindAction::Fold => "Fold / Unfold Implement (Mower Lower / Raise)",
++            BindAction::Fold => "Fold / Unfold (Raise / Lower) Implement",
+             BindAction::SeedType => "Seed Type (Seed Drill)",
+             BindAction::Header => "Harvester Header / Implement On / Off",
+             BindAction::Auger => "Harvester Unloading Auger",
+             BindAction::LowerHeader => "Harvester Header Lower / Raise",
+-            BindAction::Dump => "Harvester Dump Tank",
++            BindAction::Dump => "Unload (Harvester Dump / Collector Elevator)",
+             BindAction::WaitRipe => "Wait Until Ripe (House)",
+             BindAction::FarmPanel => "Farm Panel",
+             BindAction::QuestLog => "Quest Log",
+diff --git a/game/src/story.rs b/game/src/story.rs
+index 8fde43d..9337005 100644
+--- a/game/src/story.rs
++++ b/game/src/story.rs
+@@ -66,6 +66,9 @@ struct SaveFile {
+     harvester: Option<CombineSave>,
+     /// Headers standing in the world.
+     headers: Vec<HeaderSave>,
++    /// Wear of every machine (`Machinery::condition_book` keys); missing
++    /// entries (older saves) mean new.
++    condition: std::collections::BTreeMap<String, f32>,
+ }
+ 
+ /// Deletes the story, wallet and inventory of the previous game.
+@@ -183,6 +186,8 @@ pub enum Action {
+     RefillSprayer,
+     RefillDrill,
+     Refuel(f32),
++    /// Repair everything standing in the garage for this many pence.
++    Repair(i64),
+ }
+ 
+ /// Quest HUD and alpha modal, copied into the render snapshot.
+@@ -219,6 +224,8 @@ pub struct Story {
+     yard: [f32; 2],
+     /// Petrol station pumps (open world), `(x, z)` cubes.
+     pumps: Vec<[f32; 2]>,
++    /// The mechanic garage's door; machines near it can be repaired.
++    pub garage: Option<voxel_walkable_map::GarageDoorSpec>,
+ }
+ 
+ fn dist(a: [f32; 3], b: [f32; 2]) -> f32 {
+@@ -260,6 +267,7 @@ impl Story {
+         }
+         machinery.combine = saved.harvester.map(Combine::restore);
+         machinery.restore_headers(&saved.headers);
++        machinery.apply_condition_book(&saved.condition);
+         let status = WorldStatus::default();
+         let story = Self {
+             modal: interactive && !saved.quest.alpha_modal_shown(),
+@@ -277,6 +285,7 @@ impl Story {
+             silo_grate,
+             yard,
+             pumps: Vec::new(),
++            garage: None,
+         };
+         // A new farm (or a save from before the story) needs enough to lease
+         // the first two attachments.
+@@ -314,6 +323,7 @@ impl Story {
+                 .filter(|c| !c.dev)
+                 .map(Combine::save),
+             headers: machinery.saved_headers(),
++            condition: machinery.condition_book(),
+         };
+         let path = save_path();
+         if let Some(dir) = path.parent() {
+@@ -477,6 +487,26 @@ impl Story {
+             );
+             return Some((Action::RefillDrill, text));
+         }
++        if let Some(inside) = self.garage_zone()
++            && inside(at)
++        {
++            let bills = machinery.repairs(&inside);
++            let total: i64 = bills.iter().map(|b| b.2).sum();
++            if total > 0 {
++                let what = if bills.len() == 1 {
++                    format!("the {}", bills[0].0.to_lowercase())
++                } else {
++                    format!("{} machines", bills.len())
++                };
++                let worst = bills.iter().map(|b| b.1).fold(1.0, f32::min);
++                let text = format!(
++                    "Press F to repair {what} ({:.0}% → 100%) for {}",
++                    worst * 100.0,
++                    format_money(total)
++                );
++                return Some((Action::Repair(total), text));
++            }
++        }
+         if !seated {
+             return None;
+         }
+@@ -551,6 +581,25 @@ impl Story {
+                 machinery.refuel_driven(litres);
+                 machinery.notice(format!("Refuelled {litres:.0} L"));
+             }
++            Action::Repair(cost) => {
++                let Some(inside) = self.garage_zone() else {
++                    return;
++                };
++                let Some(next) = profile::try_spend(cost) else {
++                    machinery.notice(format!(
++                        "Repairs cost {}: not enough money",
++                        format_money(cost)
++                    ));
++                    return;
++                };
++                *money_pence = next;
++                let n = machinery.repair_all(inside);
++                machinery.notice(format!(
++                    "Repaired {n} machine{} for {}",
++                    if n == 1 { "" } else { "s" },
++                    format_money(cost)
++                ));
++            }
+         }
+         self.save(machinery);
+     }
+@@ -560,6 +609,18 @@ impl Story {
+         self.pumps = spots.iter().map(|p| [p[0], p[2]]).collect();
+     }
+ 
++    /// Test for "standing at the garage" (the apron and the bay), when the
++    /// map has one.
++    fn garage_zone(&self) -> Option<impl Fn([f32; 3]) -> bool + use<>> {
++        let door = self.garage?;
++        Some(move |p: [f32; 3]| {
++            let cx = (door.x0 + door.x1) as f32 * 0.5;
++            // The door sits in the south wall; the bay runs toward +Z.
++            let bay = [cx, door.z as f32 + crate::condition::GARAGE_REACH * 0.4];
++            dist(p, bay) <= crate::condition::GARAGE_REACH
++        })
++    }
++
+     pub fn hud(&self) -> StoryHud {
+         StoryHud {
+             quest: self.log.view(&self.status),

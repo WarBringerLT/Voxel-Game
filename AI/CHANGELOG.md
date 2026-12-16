@@ -2,6 +2,15 @@
 
 Append-only. **Newest entries at the bottom** (avoids every parallel worker conflicting on the first heading).
 
+## 2026-12-16 — Machine condition, grass collector rebuild, vehicle/attachment HUD
+
+- Every tractor, harvester, implement and header has condition 0–100 % (new = 100 %). Wear from driving, engine hours, field work and towing; impact damage above 1.5 m/s, capped at 30 % per hit.
+- Yield scales with condition (floor 20 %). Below 10 % an attachment refuses to lower, turn on or unload; below 20 % the HUD shows a red alert.
+- Repair at the mechanic garage (F, within ~9 m): 15 % of buy price × missing condition, min £5. Condition saved in `progress.json` under `condition`; old saves load at 100 %. F8 → Vehicles → Condition sets 100/50/15/5 %.
+- Grass collector rebuilt (no floating voxels, gooseneck drawbar, rear discharge elevator). X raises/lowers the pickup; U swings the elevator over a trailer and pours 120 L/s; collects while reversing.
+- HUD: vehicle status box bottom-right for every driven vehicle; each attachment gets its own box above with condition, yield and only the keys usable now.
+- Docs: new `docs/gameplay/MACHINE_CONDITION.md`, linked from `docs/README.md`.
+
 ## 2026-12-11 — WP-E05-min / WP-E06 ray marcher (`voxel-march`)
 
 - New crate `engine/crates/voxel-march`: walkable-minimum GPU brick upload (page table + expanded cells), primary WGSL ray marcher into E04 `RenderTarget`, `CameraSnapshot` / `MarchView` for P00, upload channel for I01, CPU `trace_brick_map` for tests.
@@ -726,3 +735,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 2026-12-15 - eat/input-gamepad-wheel force feedback: the sim publishes one FfbCommand per tick (engine rpm, plowing, collision signals + user settings) into a shared slot; the DirectInput worker applies it via WheelEffects - DICONDITION spring/damper/friction (negative coefficients, MS convention), DIPERIODIC idle rumble and plow shake, DICONSTANTFORCE impact kicks - capability-checked, scaled by max torque, and stopped on focus loss, disconnect or 250 ms stale commands. Wheel tab gains FFB enabled/strength/stiffness/damping/max-torque/idle-rumble/plow-shake/impact-kick rows. **Sign convention and torque scaling pending physical wheel verification**; gamepad rumble and manual shifting still not implemented.
 
 2026-12-16 - feat/input-gamepad-wheel gamepad button remap: the Controller tab captures a physical pad button for each of the 12 logical actions (voxel_input::bindings::PadButtonBinding, identity default, swap-on-conflict, empty-list recovery); the sim thread remaps the pad snapshot before the wheel merge and publishes raw buttons for capture; GameSettings.pad_bindings persists in settings.json. Analog sticks/triggers stay fixed. Known limitation documented: pad actions fire virtual keys hardcoded to default keyboard bindings. docs/ux/CONTROLLER.md and docs/architecture/INPUT.md updated. Physical pad verification pending; manual shifting and gamepad rumble still not implemented.
+
+## 2026-12-16 — Open world, vehicle collisions, mower power, petrol stations
+
+- **Open world** (`voxel-walkable-map` `world.rs`, `generate/frontier.rs`; game `frontier.rs`, `world_seed.rs`): each save has a seed (`world_seed.txt`). The designed farm is still built once and cached (now one cache file per seed, newest few kept); the world around it is 10× larger per axis (`WORLD_BOUNDS_*`) and laid out from the seed: ring road, the farm's roads continued as arterials, a jittered grid of roads/tracks, woods, meadows and fields (≤ 1 ha, smaller near the farm), petrol stations ≥ 510 m apart. Chunks (512 cubes) are built on worker threads round the player and dropped past 140 m; field work survives a drop (`FieldMap::evict_region` → pending tiles, saved in `fields.bin`). No walls at the farm edge; walls and backdrop forest at the world edge. `GENERATOR_VERSION` 32 (farm roads now run through the woodland belt).
+- GPU streaming: `BrickStreamer::follow_focus` keeps its dense column grid round the player (sparse column table + re-lay), `add_bricks` / `drop_bricks` send chunk bricks outside the 256-brick edit budget; the renderer's column skip grid re-lays round the resident set past 4096² columns.
+- **World map**: `FrontierOverview` (32 cubes/px, whole world, farm painted in, field-number raster, POIs) rendered on New Game and stored as `<map>-<seed>.vxmap`; map/minimap draw it plus POI badges (petrol, shops, garage, silo, intake, home).
+- **Multiplayer world sync**: opcodes 0x0060–0x0065 (`voxel_net::world`), Python server relays host WorldInfo / map image / WorldStatus; game glue in `world_sync.rs` (field IDs = map numbers; < 95 % sown fields carry their exact field-save tiles). Join flow in the client still to wire.
+- **Vehicles**: padded rectangular hull (+1 brick) with dense perimeter samples, unstick + depenetration, bounce/recoil on impact (also for towed trains).
+- **Front mower**: lower/raise (Fold or Header Lower key) and a separate On/Off (Header key); cuts only lowered + on.
+- Not play-tested; workspace clippy clean, tests not run (owner request).

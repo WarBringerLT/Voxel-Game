@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use voxel_blocks::{BlockId, BlockTable};
-use voxel_bricks::{BRICK_VOXELS, BrickMap, VoxelPos};
+use voxel_bricks::{BRICK_VOXELS, BrickMap, BrickPos, VoxelPos};
 use voxel_walkable_map::is_tall_crop;
 
 use crate::crop::{CropKind, CropPalette};
@@ -175,11 +175,11 @@ fn unpack(meta: u8, ground: i16) -> Option<FieldCell> {
 /// Sparse overlay of field columns. Missing key = not a field / unworked stock look.
 pub struct FieldMap {
     pub(crate) tiles: HashMap<(i32, i32), Box<Tile>>,
-    len: usize,
+    pub(crate) len: usize,
     pub(crate) dirty: VecDeque<(i32, i32)>,
     /// Tiles whose standing crop gets its hollow interior filled before
     /// the next stamps (see [`FieldMap::stamp_budgeted`]).
-    fill_queue: VecDeque<(i32, i32)>,
+    pub(crate) fill_queue: VecDeque<(i32, i32)>,
     /// Tiles already queued or filled (fill is permanent, so once is enough).
     pub(crate) filled: std::collections::HashSet<(i32, i32)>,
     /// Last tile that queued its neighbourhood (skips repeat lookups while a
@@ -204,6 +204,9 @@ pub struct FieldMap {
     /// the cached tile list until this moves.
     residue_gen: u64,
     residue_tiles_cache: std::sync::Mutex<Option<ResidueTileCache>>,
+    /// Saved tiles whose ground is not built yet (open-world chunks out of
+    /// range): applied when their chunk is scanned, written back on save.
+    pub(crate) pending: HashMap<(i32, i32), crate::stream::PendingTile>,
 }
 
 impl std::fmt::Debug for FieldMap {
@@ -240,6 +243,7 @@ impl Clone for FieldMap {
             work_events: self.work_events.clone(),
             residue_gen: self.residue_gen,
             residue_tiles_cache: std::sync::Mutex::new(cache),
+            pending: self.pending.clone(),
         }
     }
 }
@@ -263,6 +267,7 @@ impl FieldMap {
             work_events: Vec::new(),
             residue_gen: 0,
             residue_tiles_cache: std::sync::Mutex::new(None),
+            pending: HashMap::new(),
         }
     }
 
@@ -330,13 +335,33 @@ impl FieldMap {
     /// whose palette holds no crop or field-soil id are skipped without
     /// reading their cells, so the scan touches only field bricks.
     pub fn scan_world(&mut self, world: &BrickMap) -> ScanStats {
+        self.scan_bricks(world, world.iter_bricks())
+    }
+
+    /// [`scan_world`](Self::scan_world) over the bricks at `positions` only
+    /// (a freshly built open-world chunk). Bricks a 16 × 16 tile shares
+    /// with a neighbouring chunk are fine: existing columns win.
+    pub fn scan_positions(&mut self, world: &BrickMap, positions: &[BrickPos]) -> ScanStats {
+        self.scan_bricks(
+            world,
+            positions
+                .iter()
+                .filter_map(|&p| world.brick(p).map(|b| (p, b))),
+        )
+    }
+
+    fn scan_bricks<'a>(
+        &mut self,
+        world: &BrickMap,
+        bricks: impl Iterator<Item = (BrickPos, &'a voxel_bricks::Brick)>,
+    ) -> ScanStats {
         // Pass 1: per column, the crop seen (if any) and the highest soil cube.
         let lut = self.palette.lookup();
         let mut stats = ScanStats::default();
         let mut scratch: HashMap<(i32, i32), Box<Tile>> = HashMap::new();
         let mut cells = [0u8; BRICK_VOXELS];
         let mut kinds = [0u8; 16];
-        for (bpos, brick) in world.iter_bricks() {
+        for (bpos, brick) in bricks {
             stats.bricks += 1;
             // Classify the brick's ids once: 0 = neither, 1..=7 crop kind,
             // SEEN_SOIL = field soil.
