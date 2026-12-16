@@ -51,6 +51,8 @@ API: `ResidencyTracker::tick(now_ms, &[Focus])` → `ResidencyEvent::{Mount, Unm
 - **Sim:** `BrickStreamer` column table is paged (64×64 brick columns per page); following the player only moves the query rect. Frontier chunks are inserted/dropped column by column under per-tick time slices (`game/src/frontier.rs`), with field scans prepared on the worker threads.
 - **Render:** the column skip grid (2048² brick columns) and residue plane (1024²) are toroidal: slot = `column mod size`, valid inside a tile-aligned logical rect re-centred on the camera. Only entering/leaving strips are written; no whole-buffer upload after the first.
 - Check with `cargo test -p voxel_game drive_harness -- --ignored --nocapture` (sim) and F3 in game (upload + frame time).
+- **Order:** the streamer's add queue is newest-first, so the strip that just entered the window loads before older queued strips. Records are built on the `vx-upload-build` thread (`UploadBuilder`), which forwards window and edit batches in submission order. The sim holds back while more than four ticks of bricks wait on the render thread.
+- **GPU writes:** scattered small writes (page table, skip grid) use one compute scatter dispatch per buffer (`staging.rs`). Render-thread cost bench: `cargo test -p voxel-march --release --test upload_bench -- --ignored --nocapture` (needs Vulkan; lavapipe works).
 
 ## Thread model (streaming side)
 

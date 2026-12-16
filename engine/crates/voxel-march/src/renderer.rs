@@ -250,6 +250,8 @@ pub struct MarchRenderer {
     bind_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     page_table_buf: wgpu::Buffer,
+    /// Writes scattered page-table / skip-grid words in one dispatch.
+    scatter: crate::staging::Scatter,
     headers_bufs: [wgpu::Buffer; HEADER_PARTS],
     cells_bufs: [wgpu::Buffer; CELL_PARTS],
     colors_buf: wgpu::Buffer,
@@ -473,6 +475,7 @@ impl MarchRenderer {
             bind_layout,
             uniforms,
             page_table_buf,
+            scatter: crate::staging::Scatter::new(device),
             headers_bufs,
             cells_bufs,
             colors_buf,
@@ -822,7 +825,9 @@ impl MarchRenderer {
         while let Ok(batch) = self.upload_rx.try_recv() {
             bytes += batch.upload_bytes;
             changed |= !batch.updates.is_empty();
+            let n = batch.updates.len();
             uploads += self.resident.apply_batch_owned(batch);
+            voxel_upload::note_bricks_applied(n);
             if started.elapsed() > self.upload_frame_budget {
                 break;
             }
@@ -850,6 +855,15 @@ impl MarchRenderer {
             let _t = voxel_prof::scope(voxel_prof::Probe::UploadWrite);
             self.write_brick_buffers(device, queue);
         }
+    }
+
+    /// Where the camera is (cubes): the skip-grid and residue windows follow
+    /// it on the next [`Self::poll_uploads`]. [`Self::draw`] calls this.
+    pub fn follow_camera(&mut self, eye: [f32; 3]) {
+        self.focus = Some((
+            (eye[0] / BRICK_CUBES).floor() as i32,
+            (eye[2] / BRICK_CUBES).floor() as i32,
+        ));
     }
 
     /// Lets the sim publish remaining dirty-queue depth for the HUD.
@@ -927,7 +941,7 @@ impl MarchRenderer {
         // Every write below goes through one staging buffer: a streaming
         // batch is thousands of small runs, and `Queue::write_buffer`
         // allocates GPU memory for each call.
-        let mut staged = StagedWrites::new(device, queue);
+        let mut staged = StagedWrites::new(device, queue, Some(&self.scatter));
         if dirty.page_table || rebind {
             staged.write(&self.page_table_buf, 0, bytemuck::cast_slice(page));
         } else {
@@ -1051,10 +1065,7 @@ impl MarchRenderer {
         let up = camera.up();
         let light = self.lighting;
         let sun = light.sun_dir.normalize_or(Vec3::Y);
-        self.focus = Some((
-            (camera.eye[0] / BRICK_CUBES).floor() as i32,
-            (camera.eye[2] / BRICK_CUBES).floor() as i32,
-        ));
+        self.follow_camera(camera.eye);
         let grid = self.resident.column_grid();
         let aspect = aspect.max(0.01);
         let tan_half = (self.fov_y * 0.5).tan();

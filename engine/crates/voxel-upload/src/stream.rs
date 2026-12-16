@@ -21,14 +21,14 @@
 //! hitch). Queries are limited to a logical grid rectangle: the bricks the
 //! streamer was built with, or a square round the focus when following.
 
-use std::collections::{HashMap, VecDeque};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::collections::VecDeque;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use voxel_bricks::{BRICK_SIZE, Brick, BrickMap, BrickPos};
 
-use crate::batch::{BrickGpuUpdate, BrickUploadBatch, GpuBrickRecord};
+use crate::batch::{BrickGpuUpdate, BrickUploadBatch, GpuBrickRecord, OwnedBatch};
+use crate::hash::FastMap;
 
 /// Cubes the focus must move before the window is recomputed (~10 m).
 pub const STREAM_STEP_CUBES: f32 = 400.0;
@@ -40,6 +40,8 @@ const REMOVE_BUDGET_FACTOR: usize = 2;
 
 /// Below this many bricks a batch is built on the calling thread.
 const PARALLEL_MIN_BRICKS: usize = 512;
+/// Smallest add-queue length that triggers a compaction.
+const COMPACT_MIN: usize = 65_536;
 
 /// Ring width (cubes) used when choosing the window radius.
 const RING: i64 = BRICK_SIZE as i64;
@@ -105,31 +107,7 @@ impl Page {
     }
 }
 
-/// Cheap hasher for page keys (a multiply per word).
-#[derive(Default)]
-struct PageHasher(u64);
-
-impl Hasher for PageHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.write_u32(u32::from(b));
-        }
-    }
-
-    fn write_i32(&mut self, i: i32) {
-        self.write_u32(i as u32);
-    }
-
-    fn write_u32(&mut self, i: u32) {
-        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type PageMap = HashMap<(i32, i32), Page, BuildHasherDefault<PageHasher>>;
+type PageMap = FastMap<(i32, i32), Page>;
 
 fn page_of(bx: i32, bz: i32) -> ((i32, i32), usize) {
     let key = (bx >> PAGE_SHIFT, bz >> PAGE_SHIFT);
@@ -216,7 +194,14 @@ pub struct BrickStreamer {
     focus: [f32; 2],
     /// Columns whose ring index is below this are in the window.
     rings: i64,
+    /// Columns to upload, drained from the front. New work goes to the
+    /// front (newest first): when uploads fall behind while driving, the
+    /// strip that just came into view loads before strips queued seconds
+    /// ago that are now beside or behind the player (FIFO made the land
+    /// ahead wait at the back of a growing queue).
     pending_add: VecDeque<(i32, i32)>,
+    /// Queue length that triggers [`Self::compact_adds`].
+    compact_at: usize,
     /// Columns that left the window and are not yet listed as removals.
     leaving: VecDeque<(i32, i32)>,
     pending_remove: Vec<BrickPos>,
@@ -282,6 +267,7 @@ impl BrickStreamer {
             focus: [focus[0], focus[2]],
             rings: 0,
             pending_add: VecDeque::new(),
+            compact_at: COMPACT_MIN,
             leaving: VecDeque::new(),
             pending_remove: Vec::new(),
         };
@@ -312,7 +298,31 @@ impl BrickStreamer {
         columns.sort_unstable();
         columns.dedup();
         self.flush_sums();
-        self.pending_add.extend(columns);
+        self.queue_adds(columns);
+    }
+
+    /// Puts `columns` at the front of the add queue, nearest the focus
+    /// first, and compacts the queue when stale entries pile up.
+    fn queue_adds(&mut self, mut columns: Vec<(i32, i32)>) {
+        let focus = self.focus;
+        columns.sort_by_cached_key(|&(bx, bz)| column_d2(bx, bz, focus));
+        for &c in columns.iter().rev() {
+            self.pending_add.push_front(c);
+        }
+        if self.pending_add.len() > self.compact_at {
+            self.compact_adds();
+        }
+    }
+
+    /// Drops queued columns that left the window and duplicates (a column
+    /// can be queued by a window step and again by its chunk's insert).
+    fn compact_adds(&mut self) {
+        let (focus, rings) = (self.focus, self.rings);
+        let mut seen = crate::hash::FastMap::<(i32, i32), ()>::default();
+        self.pending_add.retain(|&(bx, bz)| {
+            ring(column_d2(bx, bz, focus)) < rings && seen.insert((bx, bz), ()).is_none()
+        });
+        self.compact_at = (self.pending_add.len() * 2).max(COMPACT_MIN);
     }
 
     /// Whole brick columns just inserted into the map outside the edit path
@@ -343,7 +353,7 @@ impl BrickStreamer {
         queued.sort_unstable();
         queued.dedup();
         self.flush_sums();
-        self.pending_add.extend(queued);
+        self.queue_adds(queued);
     }
 
     /// Bricks just removed from the map outside the edit path: they leave
@@ -480,13 +490,12 @@ impl BrickStreamer {
                 });
             }
         }
-        adds.sort_unstable();
         self.leaving.extend(leaving);
         self.focus = focus;
         self.rings = rings;
-        // Columns queued earlier and now outside are skipped when drained.
-        self.pending_add
-            .extend(adds.into_iter().map(|(_, bx, bz)| (bx, bz)));
+        // Newest first; columns queued earlier and now outside are skipped
+        // when drained (or compacted away).
+        self.queue_adds(adds.into_iter().map(|(_, bx, bz)| (bx, bz)).collect());
         true
     }
 
@@ -510,6 +519,41 @@ impl BrickStreamer {
     /// (once no removal is left) pending adds up to `budget_bricks`. `None`
     /// when nothing is pending.
     pub fn take_batch(&mut self, map: &BrickMap, budget_bricks: usize) -> Option<BrickUploadBatch> {
+        let (mut updates, adds) = self.collect_batch(map, budget_bricks)?;
+        let records = build_records(map, &adds);
+        let mut upload_bytes = 0u64;
+        for record in records {
+            upload_bytes += record.payload_bytes();
+            updates.push(BrickGpuUpdate {
+                pos: record.pos,
+                removed: false,
+                record: Some(record),
+            });
+        }
+        Some(BrickUploadBatch {
+            updates,
+            upload_bytes,
+        })
+    }
+
+    /// [`Self::take_batch`] without building the GPU records: the added
+    /// bricks are copied out for an [`crate::UploadBuilder`] to build off
+    /// this thread (a copy costs a fraction of a record).
+    pub fn take_batch_owned(&mut self, map: &BrickMap, budget_bricks: usize) -> Option<OwnedBatch> {
+        let (updates, adds) = self.collect_batch(map, budget_bricks)?;
+        let bricks = adds
+            .into_iter()
+            .filter_map(|pos| map.brick(pos).map(|b| (pos, b.clone())))
+            .collect();
+        Some(OwnedBatch { updates, bricks })
+    }
+
+    /// The next batch's removals (as updates) and the bricks it adds.
+    fn collect_batch(
+        &mut self,
+        map: &BrickMap,
+        budget_bricks: usize,
+    ) -> Option<(Vec<BrickGpuUpdate>, Vec<BrickPos>)> {
         if self.pending_remove.is_empty()
             && self.leaving.is_empty()
             && self.pending_add.is_empty()
@@ -536,10 +580,7 @@ impl BrickStreamer {
             })
             .collect();
         if !self.pending_drop.is_empty() {
-            return Some(BrickUploadBatch {
-                updates: dropped,
-                upload_bytes: 0,
-            });
+            return Some((dropped, Vec::new()));
         }
         self.list_removals(budget_bricks * REMOVE_BUDGET_FACTOR);
         let n_remove = self
@@ -574,20 +615,7 @@ impl BrickStreamer {
                 self.column_bricks(map, bx, bz, &mut adds);
             }
         }
-        let records = build_records(map, &adds);
-        let mut upload_bytes = 0u64;
-        for record in records {
-            upload_bytes += record.payload_bytes();
-            updates.push(BrickGpuUpdate {
-                pos: record.pos,
-                removed: false,
-                record: Some(record),
-            });
-        }
-        Some(BrickUploadBatch {
-            updates,
-            upload_bytes,
-        })
+        Some((updates, adds))
     }
 
     /// Drops edits outside the window (those bricks are not on the GPU and
@@ -885,6 +913,44 @@ fn record_pool() -> &'static RecordPool {
     })
 }
 
+/// Records for owned bricks, split across the record pool and the calling
+/// thread (order kept).
+pub(crate) fn build_owned_parallel(bricks: Vec<(BrickPos, Brick)>) -> Vec<GpuBrickRecord> {
+    let pool = record_pool();
+    if bricks.len() < PARALLEL_MIN_BRICKS || pool.threads == 0 {
+        return build_owned(&bricks);
+    }
+    let chunk = bricks.len().div_ceil(pool.threads + 1);
+    let mut parts = Vec::new();
+    let mut rest = bricks;
+    while rest.len() > chunk {
+        let tail = rest.split_off(chunk);
+        parts.push(rest);
+        rest = tail;
+    }
+    parts.push(rest);
+    let mut parts = parts.into_iter();
+    let first = parts.next().unwrap_or_default();
+    let (tx, rx) = channel::<(usize, Vec<GpuBrickRecord>)>();
+    let mut results: Vec<Vec<GpuBrickRecord>> = vec![Vec::new()];
+    for (i, owned) in parts.enumerate() {
+        results.push(Vec::new());
+        let tx = tx.clone();
+        let job: RecordJob = Box::new(move || {
+            let _ = tx.send((i + 1, build_owned(&owned)));
+        });
+        let sent = pool.jobs.lock().map(|jobs| jobs.send(job).is_ok());
+        assert!(sent.unwrap_or(false), "record pool gone");
+    }
+    drop(tx);
+    let others = results.len() - 1;
+    results[0] = build_owned(&first);
+    for (i, part) in rx.iter().take(others) {
+        results[i] = part;
+    }
+    results.into_iter().flatten().collect()
+}
+
 fn build_owned(bricks: &[(BrickPos, Brick)]) -> Vec<GpuBrickRecord> {
     bricks
         .iter()
@@ -985,6 +1051,47 @@ mod tests {
         .unwrap();
         let _ = map.drain_dirty();
         map
+    }
+
+    /// Driving faster than uploads drain: the land ahead (newest window
+    /// step) must come first, and stale queue entries must not pile up.
+    #[test]
+    fn backlogged_adds_load_the_land_ahead_first() {
+        let map = ground(6000);
+        let mut s = BrickStreamer::new(&map, [0.0, 20.0, 0.0], 30_000);
+        let mut feet = [0.0f32, 20.0, 0.0];
+        for _ in 0..12 {
+            feet[0] += STREAM_STEP_CUBES + 1.0;
+            assert!(s.update(feet));
+        }
+        let window_cols = s.window_positions(&map).len();
+        assert!(s.pending().0 <= window_cols.max(COMPACT_MIN) * 2 + window_cols);
+        let mut first = None;
+        let mut last = 0.0;
+        while let Some(batch) = s.take_batch(&map, 2_000) {
+            let adds: Vec<f64> = batch
+                .updates
+                .iter()
+                .filter(|u| !u.removed)
+                .map(|u| f64::from(u.pos.x * 8 + 4) - f64::from(feet[0]))
+                .collect();
+            if adds.is_empty() {
+                continue;
+            }
+            let mean_ahead = adds.iter().sum::<f64>() / adds.len() as f64;
+            first.get_or_insert(mean_ahead);
+            last = mean_ahead;
+        }
+        // First adds sit on the far (leading) side of the old window.
+        let first = first.expect("adds");
+        assert!(
+            first > last,
+            "first batch {first:.0} ahead vs last {last:.0}"
+        );
+        assert!(
+            first > 0.0,
+            "first batch should be ahead of the player: {first:.0}"
+        );
     }
 
     fn apply(resident: &mut HashSet<BrickPos>, batch: &BrickUploadBatch) {

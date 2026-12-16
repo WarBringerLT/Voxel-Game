@@ -1,12 +1,13 @@
 //! CPU-side resident brick atlas + page table (mirrors GPU buffers).
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
 use voxel_blocks::BlockId;
 use voxel_bricks::{BRICK_VOXELS, BrickPos};
 
 use crate::batch::{BrickUploadBatch, GpuBrickHeader, GpuBrickRecord};
+use crate::hash::FastMap;
 use crate::limits::brick_payload_bytes;
 
 /// Initial (minimum) open-addressing page-table size. The live table grows by
@@ -52,7 +53,7 @@ pub fn mix3_page(x: i32, y: i32, z: i32) -> u32 {
 pub struct ResidentBricks {
     /// Slot → record. Grows on demand (low slots are reused first).
     slots: Vec<Option<GpuBrickRecord>>,
-    pos_to_slot: HashMap<BrickPos, u32>,
+    pos_to_slot: FastMap<BrickPos, u32>,
     /// Freed slots, lowest first: streamed adds fill holes in slot order,
     /// so the render thread writes them as a few contiguous runs.
     free_slots: BinaryHeap<Reverse<u32>>,
@@ -88,7 +89,7 @@ impl ResidentBricks {
     pub fn new() -> Self {
         Self {
             slots: Vec::new(),
-            pos_to_slot: HashMap::new(),
+            pos_to_slot: FastMap::default(),
             free_slots: BinaryHeap::new(),
             page_table: vec![0; PAGE_TABLE_SIZE],
             brick_count: 0,

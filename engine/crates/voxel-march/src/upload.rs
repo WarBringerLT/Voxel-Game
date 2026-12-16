@@ -3,8 +3,6 @@
 //! Page-table hashing lives in `voxel-upload` (`mix3_page`) and **must match**
 //! `shaders/march.wgsl` (blank-render #30).
 
-use std::collections::HashMap;
-
 use voxel_bricks::BrickPos;
 use voxel_upload::ResidentBricks as UploadResident;
 
@@ -18,6 +16,7 @@ pub use voxel_upload::{
     drain_upload_batch, mix3_page, nearest_brick_positions, page_hash, required_device_limits,
     upload_channel,
 };
+pub use voxel_upload::{OwnedBatch, UploadBuilder, bricks_in_flight, note_bricks_applied};
 
 /// Brick columns per side of the GPU column skip grid: a fixed toroidal
 /// window round the camera (8 B/column on the GPU = 32 MiB). The sim's
@@ -41,7 +40,7 @@ pub struct ResidentBricks {
     column_grid: ColumnSkipGrid,
     /// Brick Ys resident in each brick column (incremental grid updates and
     /// refilling columns that enter the grid window).
-    stacks: HashMap<(i32, i32), Vec<i32>>,
+    stacks: voxel_upload::FastMap<(i32, i32), Vec<i32>>,
     /// The grid window has been placed (first focus or first batch).
     grid_placed: bool,
     pub brick_count: u32,
@@ -60,7 +59,7 @@ impl ResidentBricks {
         Self {
             inner: UploadResident::new(),
             column_grid: ColumnSkipGrid::window(columns, columns, -half, -half),
-            stacks: HashMap::new(),
+            stacks: voxel_upload::FastMap::default(),
             grid_placed: false,
             brick_count: 0,
             total_upload_bytes: 0,
