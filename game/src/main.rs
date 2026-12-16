@@ -117,6 +117,7 @@ Options:
   --lod-distance <X>   LOD ring scale (0.5–2.0)
   --render-scale <X>   Trace at X × window resolution (0.5–1.0)
   --no-overlay         Hide the F3 perf panel
+  --upscaling <MODE>   temporal (TAAU, default) | spatial (FXAA)
   --view-distance <V>  auto | near | normal | far | very-far | extreme
   --world-cache <GB|auto>  RAM for generated open-world land: auto (25% of
                        RAM, 1–16 GB) or 1 | 2 | 4 | 8 | 16
@@ -350,6 +351,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 )?);
             }
             "--no-overlay" => cli.overrides.show_overlay = Some(false),
+            "--upscaling" => {
+                let v = args.next().ok_or("--upscaling needs temporal|spatial")?;
+                cli.overrides.upscaling =
+                    Some(crate::settings::Upscaling::parse(&v).ok_or_else(|| {
+                        format!("--upscaling expected temporal|spatial, got {v:?}")
+                    })?);
+            }
             "--view-distance" => {
                 let v = args.next().ok_or("--view-distance needs a value")?;
                 cli.overrides.view_distance =

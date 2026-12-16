@@ -841,6 +841,49 @@ pub struct GameSettings {
     /// streamed to the GPU ([`ViewDistance::params`]). Applies live.
     #[serde(default, deserialize_with = "lenient")]
     pub view_distance: ViewDistance,
+    /// How the march image (at `render_scale`) reaches the screen.
+    #[serde(default, deserialize_with = "lenient")]
+    pub upscaling: Upscaling,
+}
+
+/// "Upscaling": how a reduced render scale is brought to the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Upscaling {
+    /// Jittered frames accumulated over time (TAAU): 65–75% render scale
+    /// looks near-native.
+    #[default]
+    Temporal,
+    /// One-frame upscale with sharpening and FXAA.
+    Spatial,
+}
+
+impl Upscaling {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Temporal => "Temporal (TAAU)",
+            Self::Spatial => "Spatial (FXAA)",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Temporal => Self::Spatial,
+            Self::Spatial => Self::Temporal,
+        }
+    }
+
+    pub fn is_temporal(self) -> bool {
+        self == Self::Temporal
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "temporal" | "taau" | "taa" => Some(Self::Temporal),
+            "spatial" | "fxaa" => Some(Self::Spatial),
+            _ => None,
+        }
+    }
 }
 
 /// Reads a value, falling back to its default when the stored one is not
@@ -1074,6 +1117,7 @@ impl Default for GameSettings {
             effects: EffectsSettings::default(),
             world_cache_gb: 0,
             view_distance: ViewDistance::Auto,
+            upscaling: Upscaling::Temporal,
         }
     }
 }
@@ -1296,6 +1340,7 @@ pub struct SettingsOverrides {
     /// GB, `0` = Auto.
     pub world_cache_gb: Option<u32>,
     pub view_distance: Option<ViewDistance>,
+    pub upscaling: Option<Upscaling>,
 }
 
 /// Overrides from the command line (set once at startup).
@@ -1337,6 +1382,9 @@ impl SettingsOverrides {
         }
         if let Some(v) = self.view_distance {
             s.view_distance = v;
+        }
+        if let Some(v) = self.upscaling {
+            s.upscaling = v;
         }
         s.clamp();
     }
@@ -1576,6 +1624,32 @@ mod tests {
         let back: GameSettings = serde_json::from_value(v).unwrap();
         assert_eq!(back.view_distance, ViewDistance::Auto);
         assert_eq!(back.fov, far.fov, "the rest of the file survives");
+    }
+
+    #[test]
+    fn upscaling_defaults_to_temporal_and_survives_old_files() {
+        assert_eq!(GameSettings::default().upscaling, Upscaling::Temporal);
+        let mut v = serde_json::to_value(GameSettings::default()).unwrap();
+        assert_eq!(v["upscaling"], "temporal");
+        v.as_object_mut().unwrap().remove("upscaling");
+        let old: GameSettings = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(old.upscaling, Upscaling::Temporal);
+        v["upscaling"] = "dlss".into();
+        let odd: GameSettings = serde_json::from_value(v).unwrap();
+        assert_eq!(odd.upscaling, Upscaling::Temporal);
+        assert_eq!(Upscaling::Temporal.toggled(), Upscaling::Spatial);
+        assert!(!Upscaling::Spatial.is_temporal());
+        assert_eq!(Upscaling::parse("FXAA"), Some(Upscaling::Spatial));
+        assert_eq!(Upscaling::parse("taau"), Some(Upscaling::Temporal));
+        assert_eq!(Upscaling::parse("bilinear"), None);
+        let o = SettingsOverrides {
+            upscaling: Some(Upscaling::Spatial),
+            ..SettingsOverrides::default()
+        };
+        let mut s = GameSettings::default();
+        o.apply(&mut s);
+        assert_eq!(s.upscaling, Upscaling::Spatial);
+        assert_eq!(s.render_scale, 1.0, "render scale unchanged");
     }
 
     #[test]
