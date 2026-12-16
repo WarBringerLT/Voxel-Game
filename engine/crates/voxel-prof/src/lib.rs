@@ -103,6 +103,7 @@ probes! {
     FieldGrowth => Sim, "Field: redraw grown crops";
     FieldResidue => Sim, "Field: redraw cut residue";
     DirtyUpload => Sim, "World edits -> GPU queue";
+    Frontier => Sim, "Open world: load/drop chunks";
     WorkParticles => Sim, "Field work particles";
 }
 

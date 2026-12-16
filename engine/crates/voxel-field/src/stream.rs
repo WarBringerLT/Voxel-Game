@@ -145,10 +145,8 @@ impl FieldMap {
                 tile.shown = shown;
             }
             self.growth.tiles_of[idx].push(key);
+            self.growth.fresh.push(key);
             n += 1;
-        }
-        if n > 0 {
-            self.growth.force = true;
         }
         n
     }
@@ -200,10 +198,10 @@ impl FieldMap {
             if worked {
                 self.queue_fill_around(key);
             }
+            self.growth.fresh.push(key);
             restored += 1;
         }
         if restored > 0 {
-            self.growth.force = true;
             self.invalidate_residue_tiles();
         }
         restored

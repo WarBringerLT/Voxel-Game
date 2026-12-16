@@ -39,6 +39,10 @@ use crate::ui_draw::UiDraw;
 /// While driving, the GPU window is centred this far ahead of the tractor
 /// (seconds at its current speed), so bricks in front stream in first.
 const STREAM_LEAD_SECONDS: f32 = 1.5;
+/// Sim time per tick for building streamed window bricks (see `take_batch`).
+const STREAM_BATCH_BUDGET: std::time::Duration = std::time::Duration::from_micros(3000);
+/// Starting guess for [`STREAM_BATCH_BUDGET`] until measured (ns per brick).
+const STREAM_START_NS_PER_BRICK: f64 = 1000.0;
 
 type ResidueTiles = voxel_field::ResidueTiles;
 
@@ -142,6 +146,9 @@ struct WalkablePlay {
     pause: PauseState,
     entered: bool,
     streamer: voxel_march::BrickStreamer,
+    /// Recent cost of building one streamed brick (ns, smoothed): sizes each
+    /// tick's window batch to [`STREAM_BATCH_BUDGET`].
+    stream_ns_per_brick: f64,
     garage_door: voxel_walkable_map::GarageDoorSpec,
     garage_open: f32,
     map_data: Arc<MapData>,
@@ -319,6 +326,7 @@ impl Simulation for BootSim {
                         pause,
                         entered: false,
                         streamer: loaded.streamer,
+                        stream_ns_per_brick: STREAM_START_NS_PER_BRICK,
                         garage_door: loaded.garage_door,
                         garage_open: 0.0,
                         map_data: loaded.map_data,
@@ -868,10 +876,19 @@ impl Simulation for BootSim {
                     play.streamer.update(stream_focus);
                     drop(timer);
                     let timer = scope(Probe::StreamBatch);
-                    if let Some(batch) = play
-                        .streamer
-                        .take_batch(&play.world, crate::loading::STREAM_BRICKS_PER_TICK)
-                    {
+                    // Bricks this tick: as many as fit the time slice at the
+                    // recent cost, so a slow PC streams slower instead of
+                    // stretching the tick (that slowed the whole game).
+                    let max = (STREAM_BATCH_BUDGET.as_nanos() as f64 / play.stream_ns_per_brick)
+                        .clamp(500.0, crate::loading::STREAM_BRICKS_PER_TICK as f64)
+                        as usize;
+                    let started = std::time::Instant::now();
+                    if let Some(batch) = play.streamer.take_batch(&play.world, max) {
+                        let n = batch.updates.len();
+                        if n >= 256 {
+                            let ns = started.elapsed().as_nanos() as f64 / n as f64;
+                            play.stream_ns_per_brick = play.stream_ns_per_brick * 0.8 + ns * 0.2;
+                        }
                         let _ = self.upload_tx.send(batch);
                     }
                     drop(timer);
@@ -909,8 +926,10 @@ impl Simulation for BootSim {
                     );
                     play.particles.step(step.dt);
                     drop(timer);
-                    let _t = scope(Probe::DirtyUpload);
+                    let timer = scope(Probe::DirtyUpload);
                     play.upload_queue.enqueue_dirty(&mut play.world);
+                    drop(timer);
+                    let _t = scope(Probe::Frontier);
                     // Open world: build / drop chunks round the player, ahead
                     // of a moving vehicle. Must follow `enqueue_dirty`.
                     let velocity = play.machinery.driven_state().map_or([0.0; 2], |s| {

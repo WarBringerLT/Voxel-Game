@@ -147,6 +147,10 @@ pub(crate) struct Growth {
     queue: NearQueue,
     last_update: Option<f64>,
     pub(crate) force: bool,
+    /// Tiles given a sowing since the last update (streamed in or restored).
+    /// Only these are checked, instead of forcing a pass over every sowing's
+    /// tiles (that pass grew with the explored world: ~110 ms per tick).
+    pub(crate) fresh: Vec<(i32, i32)>,
     focus: [f32; 2],
     refused: Option<(CropKind, u8)>,
     last_new: Option<usize>,
@@ -557,22 +561,23 @@ impl FieldMap {
         let Some(now) = self.growth.now else {
             return 0;
         };
+        let (mut queued, stale) = self.queue_fresh(now);
         let due = self.growth.force
+            || !stale.is_empty()
             || self
                 .growth
                 .last_update
                 .is_none_or(|t| (now.elapsed_days - t).abs() >= UPDATE_EVERY_DAYS);
         if !due {
-            return 0;
+            return queued;
         }
         self.regrow_mown(now);
         let g = &mut self.growth;
         let force = std::mem::take(&mut g.force);
         g.last_update = Some(now.elapsed_days);
-        let mut queued = 0;
         for idx in 0..g.sowings.len() {
             let stage = g.sowings[idx].state(now).visual_step();
-            if stage == g.sowings[idx].stage && !force {
+            if stage == g.sowings[idx].stage && !force && !stale.contains(&idx) {
                 continue;
             }
             g.sowings[idx].stage = stage;
@@ -597,6 +602,42 @@ impl FieldMap {
             g.tiles_of[idx] = list;
         }
         queued
+    }
+
+    /// Queues re-stamps for the tiles in `fresh` whose shown stage differs
+    /// from their sowing's. Returns tiles queued and the sowings whose own
+    /// stage is out of date (those get a full pass in `update_growth`).
+    fn queue_fresh(&mut self, now: GrowthNow) -> (usize, Vec<usize>) {
+        let g = &mut self.growth;
+        if g.fresh.is_empty() {
+            return (0, Vec::new());
+        }
+        let fresh = std::mem::take(&mut g.fresh);
+        let mut stale = Vec::new();
+        let mut queued = 0;
+        for key in fresh {
+            let Some(t) = self.tiles.get_mut(&key) else {
+                continue;
+            };
+            let Some(idx) = (t.sowing as usize).checked_sub(1) else {
+                continue;
+            };
+            let Some(sowing) = g.sowings.get(idx) else {
+                continue;
+            };
+            if sowing.state(now).visual_step() != sowing.stage {
+                if !stale.contains(&idx) {
+                    stale.push(idx);
+                }
+                continue;
+            }
+            if t.shown != sowing.stage && !t.queued {
+                t.queued = true;
+                g.queue.push(key);
+                queued += 1;
+            }
+        }
+        (queued, stale)
     }
 
     /// Starts the regrowth timer when a grass column is cut.
@@ -1515,6 +1556,47 @@ mod tests {
         f.set_now(later);
         assert_eq!(f.update_growth(), 4);
         assert!(f.crop_status(1, 1).unwrap().state.ripe);
+    }
+
+    #[test]
+    fn streamed_tiles_are_checked_alone_not_by_a_full_pass() {
+        let start = GrowthNow::from_clock(&GameClock::default());
+        let mut f = FieldMap::from_builtin();
+        for z in 0..32 {
+            for x in 0..64 {
+                f.register_column(x, z, CropKind::Wheat, Cover::Growing);
+            }
+        }
+        f.set_now(start);
+        // Left half streams in: same stage as stamped, nothing to do.
+        assert_eq!(
+            f.seed_stock_growth_in(&[[0, 0, 32, 32]], start, |_, _, _| Some(2)),
+            4
+        );
+        assert_eq!(f.update_growth(), 0);
+        let mut later = start;
+        later.elapsed_days += 6.0;
+        later.calendar_day += 6.0;
+        f.set_now(later);
+        // The sowing's stage moved on: its tiles are queued once.
+        assert_eq!(f.update_growth(), 4);
+        assert_eq!(f.growth_pending(), 4);
+        // A chunk streaming in on the same sowing is stamped at its current
+        // stage already, and must not re-queue (or rescan) the others.
+        assert_eq!(
+            f.seed_stock_growth_in(&[[32, 0, 48, 32]], start, |_, _, _| Some(2)),
+            2
+        );
+        assert_eq!(f.update_growth(), 0);
+        assert_eq!(f.growth_pending(), 4);
+        // A fresh tile on a new sowing whose own stage is out of date gets
+        // that sowing's pass, and only that.
+        assert_eq!(
+            f.seed_stock_growth_in(&[[48, 0, 64, 32]], start, |_, _, _| Some(1)),
+            2
+        );
+        assert_eq!(f.update_growth(), 2);
+        assert_eq!(f.growth_pending(), 6);
     }
 
     #[test]
