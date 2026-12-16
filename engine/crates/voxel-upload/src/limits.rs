@@ -48,7 +48,20 @@ const fn max_u64(a: u64, b: u64) -> u64 {
     if a > b { a } else { b }
 }
 
-/// Storage/buffer sizes required for the resident brick atlas (WP-E05).
+/// Largest GPU column skip grid (brick columns per side) the marcher may
+/// use; must match `voxel_march::renderer::MAX_VIEW_COLUMNS`.
+const MAX_SKIP_GRID_COLUMNS: u64 = 8192;
+
+/// Column buffer bytes of a `columns²` skip grid: two words per column, one
+/// per 8×8 tile, then the 8192² residue byte window. Must match
+/// `column_buffer_bytes` in `voxel_march::renderer` (one storage binding).
+const fn skip_grid_buffer_bytes(columns: u64) -> u64 {
+    let tiles = columns / 8;
+    (columns * columns * 2 + tiles * tiles) * 4 + (8192 * 8192)
+}
+
+/// Storage/buffer sizes required for the resident brick atlas (WP-E05)
+/// and the largest column skip grid.
 pub const fn required_device_limits() -> DeviceLimitRequest {
     // Cells are split into 128 MiB parts, so the largest single binding is a
     // part (or the headers), not the whole atlas.
@@ -57,7 +70,10 @@ pub const fn required_device_limits() -> DeviceLimitRequest {
         part,
         max_u64(atlas_headers_bytes(), atlas_page_table_bytes()),
     );
-    let needed = largest.saturating_mul(ATLAS_LIMIT_HEADROOM);
+    let needed = max_u64(
+        largest.saturating_mul(ATLAS_LIMIT_HEADROOM),
+        skip_grid_buffer_bytes(MAX_SKIP_GRID_COLUMNS),
+    );
     // wgpu `Limits::default()` already allows 128 MiB storage bindings / 256 MiB
     // buffers; raise the floor so an atlas growth still fits explicitly.
     const DEFAULT_STORAGE: u64 = 128 << 20;
@@ -82,6 +98,8 @@ mod tests {
         assert!(req.max_storage_buffer_binding_size >= part);
         assert!(req.max_storage_buffer_binding_size >= atlas_headers_bytes());
         assert!(req.max_buffer_size >= part);
+        assert!(req.max_storage_buffer_binding_size >= skip_grid_buffer_bytes(8192));
+        assert!(req.max_buffer_size >= skip_grid_buffer_bytes(8192));
         assert_eq!(
             atlas_cells_bytes(),
             part * crate::resident::ATLAS_CELL_PARTS as u64,

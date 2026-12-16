@@ -326,6 +326,12 @@ pub struct MarchRenderer {
     /// Per-tile start distances for primary rays (see [`crate::beam`]).
     beam: crate::beam::BeamPass,
     beam_enabled: bool,
+    /// Skip-grid columns per side wanted by [`Self::set_view_columns`].
+    view_columns: u32,
+    /// Largest column buffer the device can bind.
+    max_column_bytes: u64,
+    /// The grid was resized: the column buffer is rebuilt on the next write.
+    grid_resized: bool,
     /// Debug: write raw primary step counts instead of colour.
     step_readout: bool,
 }
@@ -537,6 +543,14 @@ impl MarchRenderer {
             work: crate::work::WorkPass::new(device, surface.format),
             beam,
             beam_enabled: true,
+            view_columns: crate::upload::GPU_GRID_COLUMNS,
+            max_column_bytes: {
+                let limits = device.limits();
+                limits
+                    .max_storage_buffer_binding_size
+                    .min(limits.max_buffer_size)
+            },
+            grid_resized: false,
             step_readout: false,
         }
     }
@@ -712,10 +726,33 @@ impl MarchRenderer {
 
     /// Columns per side of the GPU skip grid the brick window must fit in
     /// (view distance). Takes effect on the next upload poll; cheap to call
-    /// every frame with the same value. (Interface stub: implemented by the
-    /// GPU grid work.)
+    /// every frame with the same value.
+    ///
+    /// Rounded up to a power of two in [`MIN_VIEW_COLUMNS`,
+    /// `MAX_VIEW_COLUMNS`], and down again while the column buffer would
+    /// not fit the device's storage-binding limit. A change rebuilds the
+    /// grid from the resident set and re-uploads it whole (a one-off
+    /// hitch: 32 MiB of words at 2048, 512 MiB at 8192).
     pub fn set_view_columns(&mut self, columns: u32) {
-        let _ = columns;
+        self.view_columns = view_grid_columns(columns, self.max_column_bytes);
+    }
+
+    /// Tests: any grid size (whole tiles), without the view clamps.
+    #[doc(hidden)]
+    pub fn set_view_columns_unclamped(&mut self, columns: u32) {
+        self.view_columns = columns;
+    }
+
+    /// Skip-grid columns per side in use (after the next poll: requested).
+    pub fn view_columns(&self) -> u32 {
+        self.view_columns
+    }
+
+    /// Applies a pending [`Self::set_view_columns`]; true when the grid changed.
+    fn apply_view_columns(&mut self) -> bool {
+        let changed = self.resident.set_grid_columns(self.view_columns);
+        self.grid_resized |= changed;
+        changed
     }
 
     /// Temporal upscaling (jittered render at `render_scale`, history
@@ -890,6 +927,7 @@ impl MarchRenderer {
             u64::from(self.resident.brick_count),
         );
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
+        let resized = self.apply_view_columns();
         // Follow the camera: the grid / residue windows move in tile steps
         // and only the columns that enter or leave are rewritten.
         let moved = match self.focus {
@@ -898,7 +936,7 @@ impl MarchRenderer {
         };
         self.place_residue();
         // Only when something changed (every write is incremental).
-        if changed || moved || self.residue.has_dirty() {
+        if changed || moved || resized || self.residue.has_dirty() {
             let _t = voxel_prof::scope(voxel_prof::Probe::UploadWrite);
             self.write_brick_buffers(device, queue);
         }
@@ -926,6 +964,7 @@ impl MarchRenderer {
         batch: BrickUploadBatch,
     ) {
         self.resident.apply_batch_owned(batch);
+        self.apply_view_columns();
         self.write_brick_buffers(device, queue);
         self.hud.resident_bricks = self.resident.brick_count;
         self.hud.upload_bytes_total = self.resident.total_upload_bytes;
@@ -1037,9 +1076,17 @@ impl MarchRenderer {
         let grid_words = grid.gpu_word_count();
         let need = (grid_words + RESIDUE_WORDS) as u64;
         let mut whole = ranges.is_none();
-        if need > self.column_capacity_words {
-            // Not reached in play: both windows are fixed-size.
-            log::warn!("column buffer too small ({need} words); reallocating");
+        let resized = std::mem::take(&mut self.grid_resized);
+        if need > self.column_capacity_words || resized {
+            // Only when the view distance changes the grid size: a fresh
+            // (zeroed) buffer, so the residue window after the grid words
+            // starts clean at its new offset.
+            log::info!(
+                "skip grid {}x{} columns: column buffer {} MiB",
+                grid.size_x,
+                grid.size_z,
+                (need * 4) >> 20
+            );
             self.column_capacity_words = need;
             self.column_buf = storage_buffer(
                 device,
@@ -1050,8 +1097,18 @@ impl MarchRenderer {
             whole = true;
         }
         if whole {
-            let words = grid.gpu_words();
-            staged.write(&self.column_buf, 0, bytemuck::cast_slice(&words));
+            // In slices: a big grid's words are hundreds of MiB.
+            let mut scratch = Vec::new();
+            for start in (0..grid_words).step_by(WHOLE_GRID_CHUNK_WORDS) {
+                let end = (start + WHOLE_GRID_CHUNK_WORDS).min(grid_words);
+                scratch.clear();
+                grid.gpu_words_range(start, end, &mut scratch);
+                staged.write(
+                    &self.column_buf,
+                    start as u64 * 4,
+                    bytemuck::cast_slice(&scratch),
+                );
+            }
         } else if let Some(ranges) = ranges {
             let mut scratch = Vec::new();
             for r in ranges {
@@ -1361,6 +1418,34 @@ impl MarchRenderer {
         self.work
             .draw(target, camera, color, depth, size, self.fov_y, particles);
     }
+}
+
+/// Fewest skip-grid columns per side [`MarchRenderer::set_view_columns`] uses.
+pub const MIN_VIEW_COLUMNS: u32 = crate::upload::GPU_GRID_COLUMNS;
+/// Most skip-grid columns per side (512 MiB of column words on the GPU).
+pub const MAX_VIEW_COLUMNS: u32 = 8192;
+/// Words per write when the whole grid is uploaded.
+const WHOLE_GRID_CHUNK_WORDS: usize = 1 << 20;
+
+/// Bytes of the column buffer for a `columns²` grid: two words per column,
+/// one per 8×8 tile, then the residue window.
+fn column_buffer_bytes(columns: u32) -> u64 {
+    let c = u64::from(columns);
+    let tiles = c / crate::skip::TILE_BRICKS as u64;
+    (c * c * 2 + tiles * tiles + RESIDUE_WORDS as u64) * 4
+}
+
+/// Grid size for a view of `requested` columns: a power of two in
+/// [`MIN_VIEW_COLUMNS`, `MAX_VIEW_COLUMNS`], halved while its column buffer
+/// exceeds `max_bytes`.
+pub(crate) fn view_grid_columns(requested: u32, max_bytes: u64) -> u32 {
+    let mut columns = requested
+        .clamp(MIN_VIEW_COLUMNS, MAX_VIEW_COLUMNS)
+        .next_power_of_two();
+    while columns > MIN_VIEW_COLUMNS && column_buffer_bytes(columns) > max_bytes {
+        columns /= 2;
+    }
+    columns
 }
 
 /// Brick columns per side of the residue window (8192² cube columns, one
@@ -1886,6 +1971,29 @@ mod size_checks {
                 }
             }
         }
+    }
+
+    #[test]
+    fn view_columns_round_and_clamp() {
+        let big = u64::MAX;
+        assert_eq!(view_grid_columns(0, big), 2048);
+        assert_eq!(view_grid_columns(2048, big), 2048);
+        assert_eq!(view_grid_columns(2049, big), 4096);
+        assert_eq!(view_grid_columns(3000, big), 4096);
+        assert_eq!(view_grid_columns(8192, big), 8192);
+        assert_eq!(view_grid_columns(100_000, big), 8192);
+        // The column buffer must fit one storage binding.
+        assert_eq!(
+            column_buffer_bytes(2048),
+            (2048 * 2048 * 2 + 256 * 256) * 4 + (64 << 20)
+        );
+        assert_eq!(view_grid_columns(8192, column_buffer_bytes(8192)), 8192);
+        assert_eq!(view_grid_columns(8192, column_buffer_bytes(8192) - 1), 4096);
+        assert_eq!(view_grid_columns(8192, 128 << 20), 2048);
+        // The atlas limit request covers the largest grid.
+        let req = voxel_upload::required_device_limits();
+        assert!(req.max_storage_buffer_binding_size >= column_buffer_bytes(MAX_VIEW_COLUMNS));
+        assert!(req.max_buffer_size >= column_buffer_bytes(MAX_VIEW_COLUMNS));
     }
 
     #[test]

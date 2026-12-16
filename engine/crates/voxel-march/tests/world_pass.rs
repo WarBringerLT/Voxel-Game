@@ -538,3 +538,51 @@ fn beam_prepass_timing() {
         (sum[1] / sum[0] - 1.0) * 100.0
     );
 }
+
+/// Growing the skip grid for a longer view and shrinking it back redraws
+/// the same picture (the grid is rebuilt from the resident set, the column
+/// buffer and residue window re-laid).
+#[test]
+fn resized_skip_grid_draws_the_same() {
+    let _gpu = gpu_lock();
+    let Some(ctx) = context() else {
+        return;
+    };
+    let mut r = farm_renderer(ctx);
+    let tgt = target(ctx.device());
+    let cams: Vec<CameraSnapshot> = views().iter().map(|v| v.1).take(4).collect();
+    let want: Vec<Vec<u8>> = cams.iter().map(|&c| frame(ctx, &mut r, &tgt, c)).collect();
+    assert_eq!(r.column_grid_dims().2, 2048);
+    // A 4096² grid needs ~200 MiB in one storage binding; lavapipe allows
+    // 128 MiB, so there the request is clamped and nothing may change.
+    let limits = ctx.device().limits();
+    let room = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    let big = if room >= (4096 * 4096 * 2 + 512 * 512) * 4 + (64 << 20) {
+        4096
+    } else {
+        println!("device binding limit {room} B: 4096² grid clamped to 2048");
+        2048
+    };
+    // Also through a smaller grid (still holds the 128² column farm), so
+    // the buffer re-lay runs on every device.
+    r.set_view_columns_unclamped(1024);
+    for (cam, want) in cams.iter().zip(&want) {
+        let got = frame(ctx, &mut r, &tgt, *cam);
+        assert_eq!(r.column_grid_dims().2, 1024);
+        let differing = got.iter().zip(want).filter(|(a, b)| a != b).count();
+        assert_eq!(differing, 0, "grid 1024: picture changed");
+    }
+    for (request, size) in [(3000, big), (2048, 2048)] {
+        r.set_view_columns(request);
+        r.set_view_columns(request);
+        assert_eq!(r.view_columns(), size);
+        for (cam, want) in cams.iter().zip(&want) {
+            let got = frame(ctx, &mut r, &tgt, *cam);
+            assert_eq!(r.column_grid_dims().2, size);
+            let differing = got.iter().zip(want).filter(|(a, b)| a != b).count();
+            assert_eq!(differing, 0, "grid {size}: picture changed");
+        }
+    }
+}
