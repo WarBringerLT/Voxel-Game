@@ -62,4 +62,5 @@ pub use upload::{
     batch_bricks_near, batch_residency_delta, drain_upload_batch, mix3_page,
     nearest_brick_positions, page_hash, required_device_limits, upload_channel,
 };
+pub use upload::{OwnedBatch, UploadBuilder, bricks_in_flight, note_bricks_applied};
 pub use work::{LIVE_CAP, SPAWN_CAP, WorkParticle, WorkPool};

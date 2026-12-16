@@ -1164,6 +1164,12 @@ mod tests {
         let _ = streamer.window_positions(&world);
         println!("streamer built in {:.1?}", t.elapsed());
         let mut queue = UploadQueue::with_default_budget();
+        // Like the game: copies here, records on the builder thread; the
+        // receiver stands in for the render thread (applies at once).
+        let (out, gpu) = voxel_march::upload_channel();
+        let builder = voxel_march::UploadBuilder::new(out);
+        let mut delivered = 0usize;
+        let sync = std::env::var("DRIVE_SYNC").is_ok_and(|v| v == "1");
 
         let speed_m = 50.0 / 3.6;
         let v = speed_m / voxel_bricks::VOXEL_SIZE_M;
@@ -1181,14 +1187,28 @@ mod tests {
             let t0 = Instant::now();
             streamer.update(focus);
             let t1 = Instant::now();
-            let batch = streamer.take_batch(&world, crate::loading::STREAM_BRICKS_PER_TICK);
-            drop(batch);
+            if sync {
+                // Old path (A/B): records built on this thread.
+                if let Some(batch) =
+                    streamer.take_batch(&world, crate::loading::STREAM_BRICKS_PER_TICK)
+                {
+                    delivered += batch.updates.len();
+                }
+            } else if voxel_march::bricks_in_flight() < 4 * crate::loading::STREAM_BRICKS_PER_TICK
+                && let Some(batch) =
+                    streamer.take_batch_owned(&world, crate::loading::STREAM_BRICKS_PER_TICK)
+            {
+                builder.send_owned(batch);
+            }
             let t2 = Instant::now();
+            while let Ok(batch) = gpu.try_recv() {
+                delivered += batch.updates.len();
+                voxel_march::note_bricks_applied(batch.updates.len());
+            }
             queue.enqueue_dirty(&mut world);
             frontier.tick(&mut world, &mut fields, &mut streamer, feet, [v, 0.0]);
             let t3 = Instant::now();
-            let batch = streamer.filter(queue.take_budgeted());
-            drop(batch);
+            builder.send(streamer.filter(queue.take_budgeted()));
             let t4 = Instant::now();
             total.push(ms(t4 - t0));
             upd.push(ms(t1 - t0));
@@ -1202,6 +1222,10 @@ mod tests {
             }
         }
         let inner = frontier.lock();
+        println!(
+            "window updates delivered: {delivered} ({:.0}/s)",
+            delivered as f64 / wall.elapsed().as_secs_f64()
+        );
         println!(
             "drove {km} km in {ticks} ticks ({:.1?} wall); loaded {} chunks, ready {}, in flight {}, world {} bricks, pending {:?}",
             wall.elapsed(),

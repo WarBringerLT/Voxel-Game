@@ -190,6 +190,15 @@ impl BrickUploadBatch {
     }
 }
 
+/// A batch whose added bricks are still raw copies (records not built yet):
+/// [`crate::BrickStreamer::take_batch_owned`] → [`crate::UploadBuilder`].
+#[derive(Debug, Default, Clone)]
+pub struct OwnedBatch {
+    /// Removals (and any ready updates), sent before the added bricks.
+    pub updates: Vec<BrickGpuUpdate>,
+    pub bricks: Vec<(BrickPos, Brick)>,
+}
+
 /// One create/update/remove.
 #[derive(Debug, Clone)]
 pub struct BrickGpuUpdate {

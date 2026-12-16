@@ -42,10 +42,10 @@ const STREAM_LEAD_SECONDS: f32 = 3.0;
 /// Most the GPU window leads by (m): the GPU column grid holds the window
 /// radius plus ~45 m of lead (`voxel_march::GPU_GRID_COLUMNS`).
 const STREAM_LEAD_MAX_M: f32 = 40.0;
-/// Sim time per tick for building streamed window bricks (see `take_batch`).
-const STREAM_BATCH_BUDGET: std::time::Duration = std::time::Duration::from_micros(3000);
-/// Starting guess for [`STREAM_BATCH_BUDGET`] until measured (ns per brick).
-const STREAM_START_NS_PER_BRICK: f64 = 1000.0;
+/// Window bricks may wait for the render thread (built, sent, not applied)
+/// before the sim stops taking more: a few frames' worth, so a slow frame
+/// holds streaming back instead of queueing ever older batches.
+const STREAM_IN_FLIGHT_MAX: usize = 4 * crate::loading::STREAM_BRICKS_PER_TICK;
 
 type ResidueTiles = voxel_field::ResidueTiles;
 
@@ -149,9 +149,9 @@ struct WalkablePlay {
     pause: PauseState,
     entered: bool,
     streamer: voxel_march::BrickStreamer,
-    /// Recent cost of building one streamed brick (ns, smoothed): sizes each
-    /// tick's window batch to [`STREAM_BATCH_BUDGET`].
-    stream_ns_per_brick: f64,
+    /// Builds GPU records off the sim thread; every batch to the renderer
+    /// (window and edits) goes through it, in order.
+    upload_builder: voxel_march::UploadBuilder,
     garage_door: voxel_walkable_map::GarageDoorSpec,
     garage_open: f32,
     map_data: Arc<MapData>,
@@ -329,7 +329,7 @@ impl Simulation for BootSim {
                         pause,
                         entered: false,
                         streamer: loaded.streamer,
-                        stream_ns_per_brick: STREAM_START_NS_PER_BRICK,
+                        upload_builder: voxel_march::UploadBuilder::new(self.upload_tx.clone()),
                         garage_door: loaded.garage_door,
                         garage_open: 0.0,
                         map_data: loaded.map_data,
@@ -882,20 +882,14 @@ impl Simulation for BootSim {
                     play.streamer.update(stream_focus);
                     drop(timer);
                     let timer = scope(Probe::StreamBatch);
-                    // Bricks this tick: as many as fit the time slice at the
-                    // recent cost, so a slow PC streams slower instead of
-                    // stretching the tick (that slowed the whole game).
-                    let max = (STREAM_BATCH_BUDGET.as_nanos() as f64 / play.stream_ns_per_brick)
-                        .clamp(500.0, crate::loading::STREAM_BRICKS_PER_TICK as f64)
-                        as usize;
-                    let started = std::time::Instant::now();
-                    if let Some(batch) = play.streamer.take_batch(&play.world, max) {
-                        let n = batch.updates.len();
-                        if n >= 256 {
-                            let ns = started.elapsed().as_nanos() as f64 / n as f64;
-                            play.stream_ns_per_brick = play.stream_ns_per_brick * 0.8 + ns * 0.2;
-                        }
-                        let _ = self.upload_tx.send(batch);
+                    // Bricks are copied here and built on the upload builder
+                    // thread; hold back while the render thread is behind.
+                    if voxel_march::bricks_in_flight() < STREAM_IN_FLIGHT_MAX
+                        && let Some(batch) = play
+                            .streamer
+                            .take_batch_owned(&play.world, crate::loading::STREAM_BRICKS_PER_TICK)
+                    {
+                        play.upload_builder.send_owned(batch);
                     }
                     drop(timer);
                     let (adds, removes) = play.streamer.pending();
@@ -953,9 +947,7 @@ impl Simulation for BootSim {
                     // Edits outside the window stay off the GPU (the window
                     // uploads them fresh when it reaches them).
                     let batch = play.streamer.filter(play.upload_queue.take_budgeted());
-                    if !batch.is_empty() {
-                        let _ = self.upload_tx.send(batch);
-                    }
+                    play.upload_builder.send(batch);
                     let (mx, mz) = (input.move_x, input.move_z);
                     let (dx, dy) = input.look_delta;
                     if (mx != 0.0 || mz != 0.0 || dx != 0.0 || dy != 0.0) && !play.logged_motion {
