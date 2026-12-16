@@ -180,6 +180,12 @@ struct WalkablePlay {
     residue_kind: u8,
     residue_amount: u8,
     residue_radius: i32,
+    /// The save's world seed (open world). The multiplayer host sends it
+    /// to joiners (`world_sync::world_info`) once the session lands.
+    #[allow(dead_code)]
+    seed: u64,
+    /// Open-world chunks built and dropped round the player.
+    frontier: crate::frontier::FrontierStream,
 }
 
 impl Drop for WalkablePlay {
@@ -288,12 +294,13 @@ impl Simulation for BootSim {
                     let interactive = self.allow_mouse_lock
                         && crate::shots::PLAY_SHOTS.get().is_none()
                         && crate::tractor_shots::TRACTOR_SHOTS.get().is_none();
-                    let story = crate::story::Story::load(
+                    let mut story = crate::story::Story::load(
                         &mut machinery,
                         loaded.silo_grate,
                         [yard[0], yard[2]],
                         interactive,
                     );
+                    story.set_pumps(&loaded.refuel_spots);
                     let grandpa = crate::farm::Grandpa::new(&loaded.world);
                     self.mode = SessionMode::Walkable(Box::new(WalkablePlay {
                         grandpa,
@@ -333,6 +340,8 @@ impl Simulation for BootSim {
                         residue_kind: 1,
                         residue_amount: 2,
                         residue_radius: 8,
+                        seed: loaded.seed,
+                        frontier: loaded.frontier,
                     }));
                 }
             }
@@ -860,6 +869,20 @@ impl Simulation for BootSim {
                     drop(timer);
                     let _t = scope(Probe::DirtyUpload);
                     play.upload_queue.enqueue_dirty(&mut play.world);
+                    // Open world: build / drop chunks round the player, ahead
+                    // of a moving vehicle. Must follow `enqueue_dirty`.
+                    let velocity = play.machinery.driven_state().map_or([0.0; 2], |s| {
+                        let v = s.speed / voxel_bricks::VOXEL_SIZE_M;
+                        let f = s.forward_xz();
+                        [f[0] * v, f[1] * v]
+                    });
+                    play.frontier.tick(
+                        &mut play.world,
+                        &mut play.fields,
+                        &mut play.streamer,
+                        feet,
+                        velocity,
+                    );
                     // Edits outside the window stay off the GPU (the window
                     // uploads them fresh when it reaches them).
                     let batch = play.streamer.filter(play.upload_queue.take_budgeted());
@@ -1615,6 +1638,8 @@ mod tests {
                     ids: vec![0],
                     plots: Vec::new(),
                 },
+                frontier: None,
+                pois: Vec::new(),
             }),
             map_view: MapView::default(),
             markers: MapMarkers {

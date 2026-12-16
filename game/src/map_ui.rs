@@ -14,9 +14,12 @@ use std::sync::Arc;
 
 use voxel_engine::app::StepContext;
 use voxel_engine::input::MouseButton;
-use voxel_walkable_map::{OverviewImage, PlotInfo, PlotLayout, group_thousands, home_field_rects};
+use voxel_walkable_map::{
+    FrontierOverview, OverviewImage, PlotInfo, PlotLayout, Poi, PoiKind, group_thousands,
+    home_field_rects,
+};
 
-use crate::theme::{self, Icon};
+use crate::theme::{self, Glyph, Icon};
 use crate::ui_draw::UiDraw;
 
 /// Width of the full map's side panel (screen pixels).
@@ -32,23 +35,107 @@ const MINIMAP_SCALE: f32 = 2.6;
 pub struct MapData {
     pub overview: OverviewImage,
     pub plots: PlotLayout,
+    /// Coarse map of the whole open world (`None`: the farm map only).
+    pub frontier: Option<Arc<FrontierOverview>>,
+    /// Places drawn as icons (farm and world).
+    pub pois: Vec<Poi>,
+}
+
+/// Cubes between the world's north-west corner and the farm's.
+fn farm_offset_cubes() -> [f32; 2] {
+    [
+        (voxel_walkable_map::MAP_BOUNDS_MIN[0] - voxel_walkable_map::WORLD_BOUNDS_MIN[0]) as f32,
+        (voxel_walkable_map::WORLD_BOUNDS_MAX[2] - voxel_walkable_map::MAP_BOUNDS_MAX[2]) as f32,
+    ]
+}
+
+/// The whole world in map pixels `[x0, y0, x1, y1]` (x0, y0 are negative).
+pub fn world_rect_px() -> [f32; 4] {
+    let a = world_to_map(
+        voxel_walkable_map::WORLD_BOUNDS_MIN[0] as f32,
+        voxel_walkable_map::WORLD_BOUNDS_MAX[2] as f32,
+    );
+    let b = world_to_map(
+        voxel_walkable_map::WORLD_BOUNDS_MAX[0] as f32,
+        voxel_walkable_map::WORLD_BOUNDS_MIN[2] as f32,
+    );
+    [a[0], a[1], b[0], b[1]]
+}
+
+/// Frontier-image pixel under map pixel `m`.
+pub fn map_to_frontier_px(m: [f32; 2]) -> [f32; 2] {
+    let k = voxel_walkable_map::OVERVIEW_CUBES_PER_PX as f32;
+    let f = voxel_walkable_map::FRONTIER_CUBES_PER_PX as f32;
+    let o = farm_offset_cubes();
+    [(m[0] * k + o[0]) / f, (m[1] * k + o[1]) / f]
+}
+
+/// Map pixel at frontier-image pixel `f`.
+pub fn frontier_px_to_map(p: [f32; 2]) -> [f32; 2] {
+    let k = voxel_walkable_map::OVERVIEW_CUBES_PER_PX as f32;
+    let f = voxel_walkable_map::FRONTIER_CUBES_PER_PX as f32;
+    let o = farm_offset_cubes();
+    [(p[0] * f - o[0]) / k, (p[1] * f - o[1]) / k]
 }
 
 impl MapData {
+    /// Farm image size in map pixels.
     pub fn size(&self) -> [f32; 2] {
         [self.plots.width as f32, self.plots.height as f32]
     }
 
-    /// Plot number at map pixel `p` (0 = none).
+    /// Pannable area in map pixels `[x0, y0, x1, y1]`: the world when a
+    /// frontier map is present, else the farm image.
+    pub fn extent(&self) -> [f32; 4] {
+        if self.frontier.is_some() {
+            world_rect_px()
+        } else {
+            let s = self.size();
+            [0.0, 0.0, s[0], s[1]]
+        }
+    }
+
+    fn in_farm(&self, p: [f32; 2]) -> bool {
+        p[0] >= 0.0
+            && p[1] >= 0.0
+            && (p[0] as u32) < self.plots.width
+            && (p[1] as u32) < self.plots.height
+    }
+
+    /// Plot number at map pixel `p` (0 = none); frontier numbers outside
+    /// the farm image.
     pub fn plot_id_at(&self, p: [f32; 2]) -> u16 {
-        if p[0] < 0.0 || p[1] < 0.0 {
+        if self.in_farm(p) {
+            return self.plots.ids[(p[1] as u32 * self.plots.width + p[0] as u32) as usize];
+        }
+        let Some(fr) = &self.frontier else {
+            return 0;
+        };
+        let f = map_to_frontier_px(p);
+        if f[0] < 0.0 || f[1] < 0.0 {
             return 0;
         }
-        let (c, r) = (p[0] as u32, p[1] as u32);
-        if c >= self.plots.width || r >= self.plots.height {
+        let (c, r) = (f[0] as u32, f[1] as u32);
+        if c >= fr.image.width || r >= fr.image.height {
             return 0;
         }
-        self.plots.ids[(r * self.plots.width + c) as usize]
+        fr.ids[(r * fr.image.width + c) as usize]
+    }
+
+    /// Farm or frontier field `number`.
+    pub fn plot_info(&self, number: u16) -> Option<&PlotInfo> {
+        self.plots
+            .plot(number)
+            .or_else(|| self.frontier.as_ref().and_then(|f| f.plot(number)))
+    }
+
+    /// Label pixel and bounds `[x0, y0, x1, y1]` of a frontier field, in map
+    /// pixels.
+    fn frontier_geom(p: &PlotInfo) -> ([f32; 2], [f32; 4]) {
+        let at = frontier_px_to_map([p.label_px[0] as f32 + 0.5, p.label_px[1] as f32 + 0.5]);
+        let a = frontier_px_to_map([p.bounds_px[0] as f32, p.bounds_px[1] as f32]);
+        let b = frontier_px_to_map([p.bounds_px[2] as f32 + 1.0, p.bounds_px[3] as f32 + 1.0]);
+        (at, [a[0], a[1], b[0], b[1]])
     }
 
     /// Map numbers of the plots the player owns (0 = unused slot).
@@ -61,9 +148,19 @@ impl MapData {
         out
     }
 
-    /// Total numbered field area (m²).
+    /// Total numbered field area (m²), farm and world.
     pub fn total_field_m2(&self) -> f32 {
-        self.plots.plots.iter().map(|p| p.area_m2).sum()
+        let farm: f32 = self.plots.plots.iter().map(|p| p.area_m2).sum();
+        let world: f32 = self
+            .frontier
+            .as_ref()
+            .map_or(0.0, |f| f.plots.iter().map(|p| p.area_m2).sum());
+        farm + world
+    }
+
+    /// Number of numbered fields, farm and world.
+    pub fn field_count(&self) -> usize {
+        self.plots.plots.len() + self.frontier.as_ref().map_or(0, |f| f.plots.len())
     }
 }
 
@@ -125,16 +222,28 @@ impl MapTransform {
     }
 }
 
+/// Centre value meaning "not set yet" (the view centres itself).
+const UNSET: f32 = -1.0e9;
+
+/// Zoom value meaning "the default farm close-up" (resolved against the
+/// loaded map, see [`MapView::effective_zoom`]).
+const DEFAULT_ZOOM: f32 = 0.0;
+/// Opening zoom, relative to the farm filling the view.
+const OPEN_ZOOM_FARM: f32 = 2.0;
+
 /// Full-map view state (lives in the sim; copied into snapshots).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MapView {
     pub open: bool,
     /// Map pixel at the centre of the map area.
     pub centre: [f32; 2],
-    /// 1 = whole map fits.
+    /// 1 = the whole pannable area (world / farm) fits. 0 = default farm
+    /// close-up (set by `toggle`).
     pub zoom: f32,
     pub hover: u16,
     pub selected: u16,
+    /// 1-based index of the hovered point of interest (0 = none).
+    pub hover_poi: u16,
     drag_from: Option<[f32; 2]>,
     dragged: bool,
 }
@@ -143,32 +252,68 @@ impl Default for MapView {
     fn default() -> Self {
         Self {
             open: false,
-            centre: [-1.0, -1.0],
+            centre: [UNSET, UNSET],
             zoom: 1.0,
             hover: 0,
             selected: 0,
+            hover_poi: 0,
             drag_from: None,
             dragged: false,
         }
     }
 }
 
+/// Map pixels per screen pixel that make an extent of `size` fit `rect`.
+fn fit_scale(size: [f32; 2], rect: [f32; 4]) -> f32 {
+    (size[0] / (rect[2] - 48.0).max(32.0)).max(size[1] / (rect[3] - 48.0).max(32.0))
+}
+
 impl MapView {
+    fn map_rect(screen: (u32, u32)) -> [f32; 4] {
+        [
+            0.0,
+            0.0,
+            (screen.0 as f32 - SIDE_PANEL_W).max(64.0),
+            screen.1 as f32,
+        ]
+    }
+
+    /// Most zoomed-in value: the same close-up as `MAX_ZOOM` on the farm
+    /// alone, whatever the extent.
+    pub fn max_zoom(data: &MapData, screen: (u32, u32)) -> f32 {
+        let rect = Self::map_rect(screen);
+        let e = data.extent();
+        let ext = fit_scale([e[2] - e[0], e[3] - e[1]], rect);
+        let farm = fit_scale(data.size(), rect);
+        (MAX_ZOOM * ext / farm).max(MAX_ZOOM)
+    }
+
+    /// `zoom` with the default (0) resolved to the farm close-up.
+    pub fn effective_zoom(&self, data: &MapData, screen: (u32, u32)) -> f32 {
+        if self.zoom > 0.0 {
+            return self.zoom;
+        }
+        let rect = Self::map_rect(screen);
+        let e = data.extent();
+        let ext = fit_scale([e[2] - e[0], e[3] - e[1]], rect);
+        let farm = fit_scale(data.size(), rect);
+        OPEN_ZOOM_FARM * ext / farm
+    }
+
     /// Map area (left of the side panel) for a `w × h` screen.
     pub fn transform(&self, data: &MapData, screen: (u32, u32)) -> MapTransform {
-        let (w, h) = (screen.0 as f32, screen.1 as f32);
-        let rect = [0.0, 0.0, (w - SIDE_PANEL_W).max(64.0), h];
-        let size = data.size();
-        let fit = (size[0] / (rect[2] - 48.0).max(32.0)).max(size[1] / (rect[3] - 48.0).max(32.0));
-        let centre = if self.centre[0] < 0.0 {
-            [size[0] * 0.5, size[1] * 0.5]
+        let rect = Self::map_rect(screen);
+        let e = data.extent();
+        let fit = fit_scale([e[2] - e[0], e[3] - e[1]], rect);
+        let centre = if self.centre[0] < UNSET * 0.5 {
+            [(e[0] + e[2]) * 0.5, (e[1] + e[3]) * 0.5]
         } else {
             self.centre
         };
         MapTransform {
             rect,
             centre,
-            scale: fit / self.zoom,
+            scale: fit / self.effective_zoom(data, screen),
             rot: 0.0,
         }
     }
@@ -176,8 +321,8 @@ impl MapView {
     pub fn toggle(&mut self, player_map_px: [f32; 2]) {
         self.open = !self.open;
         if self.open {
-            // Open on the player at a moderate zoom.
-            self.zoom = 2.0;
+            // Open on the player at the farm close-up (not the whole world).
+            self.zoom = DEFAULT_ZOOM;
             self.centre = player_map_px;
             self.drag_from = None;
         }
@@ -185,20 +330,25 @@ impl MapView {
 
     /// Mouse: wheel zooms about the cursor, drag pans, click selects.
     pub fn handle_input(&mut self, step: &StepContext<'_>, data: &MapData, screen: (u32, u32)) {
+        self.zoom = self.effective_zoom(data, screen);
         let t = self.transform(data, screen);
-        if self.centre[0] < 0.0 {
+        if self.centre[0] < UNSET * 0.5 {
             self.centre = t.centre;
         }
         let cursor = step.input.cursor_position().map(|(x, y)| [x, y]);
         self.hover = cursor
             .filter(|&c| t.contains(c))
             .map_or(0, |c| data.plot_id_at(t.to_map(c)));
+        self.hover_poi = cursor
+            .filter(|&c| t.contains(c))
+            .and_then(|c| poi_at(data, &t, c))
+            .map_or(0, |i| i as u16 + 1);
         let (_, wheel) = step.input.scroll_delta();
         if wheel != 0.0
             && let Some(c) = cursor.filter(|&c| t.contains(c))
         {
             let before = t.to_map(c);
-            self.zoom = (self.zoom * 1.18f32.powf(wheel)).clamp(1.0, MAX_ZOOM);
+            self.zoom = (self.zoom * 1.18f32.powf(wheel)).clamp(1.0, Self::max_zoom(data, screen));
             let after = self.transform(data, screen).to_map(c);
             self.centre[0] += before[0] - after[0];
             self.centre[1] += before[1] - after[1];
@@ -235,14 +385,19 @@ impl MapView {
 
     /// Keeps the map filling the view (centred when it is smaller).
     pub fn clamp_centre(&mut self, data: &MapData, screen: (u32, u32)) {
+        if self.centre[0] < UNSET * 0.5 {
+            let e = data.extent();
+            self.centre = [(e[0] + e[2]) * 0.5, (e[1] + e[3]) * 0.5];
+        }
         let t = self.transform(data, screen);
-        let size = data.size();
-        for (k, &extent) in size.iter().enumerate() {
+        let e = data.extent();
+        for k in 0..2 {
+            let (lo, hi) = (e[k], e[2 + k]);
             let half_view = t.rect[2 + k] * 0.5 * t.scale;
-            self.centre[k] = if half_view * 2.0 >= extent {
-                extent * 0.5
+            self.centre[k] = if half_view * 2.0 >= hi - lo {
+                (lo + hi) * 0.5
             } else {
-                self.centre[k].clamp(half_view, extent - half_view)
+                self.centre[k].clamp(lo + half_view, hi - half_view)
             };
         }
     }
@@ -274,6 +429,10 @@ struct MapUniforms {
     extra: [f32; 4],
     /// Map numbers of the player's plots (0 = unused).
     owned: [f32; 4],
+    /// Pannable world rect in map px (x0, y0, x1, y1).
+    world: [f32; 4],
+    /// Frontier image w, h; farm offset in the world (cubes, x then z).
+    fro: [f32; 4],
 }
 
 /// Draws the map image quad (full map or minimap).
@@ -289,11 +448,13 @@ pub struct MapRenderer {
 }
 
 const MAP_SHADER: &str = r#"
-struct U { rect: vec4<f32>, screen: vec4<f32>, view: vec4<f32>, params: vec4<f32>, extra: vec4<f32>, owned: vec4<f32>, }
+struct U { rect: vec4<f32>, screen: vec4<f32>, view: vec4<f32>, params: vec4<f32>, extra: vec4<f32>, owned: vec4<f32>, world: vec4<f32>, fro: vec4<f32>, }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var img: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var ids: texture_2d<u32>;
+@group(0) @binding(4) var fimg: texture_2d<f32>;
+@group(0) @binding(5) var fids: texture_2d<u32>;
 
 struct VOut { @builtin(position) pos: vec4<f32>, @location(0) px: vec2<f32>, }
 
@@ -318,10 +479,24 @@ fn to_map(p: vec2<f32>) -> vec2<f32> {
     return u.view.xy + vec2<f32>(c * d.x - s * d.y, s * d.x + c * d.y) * u.view.z;
 }
 
-fn plot_id(m: vec2<f32>) -> u32 {
+fn in_farm(m: vec2<f32>) -> bool {
     let size = vec2<f32>(u.params.w, u.extra.x);
-    if (m.x < 0.0 || m.y < 0.0 || m.x >= size.x || m.y >= size.y) { return 0u; }
-    return textureLoad(ids, vec2<i32>(m), 0).r;
+    return !(m.x < 0.0 || m.y < 0.0 || m.x >= size.x || m.y >= size.y);
+}
+
+// Frontier pixel of a map pixel (4 cubes/px -> 32 cubes/px, farm offset).
+fn to_frontier(m: vec2<f32>) -> vec2<f32> {
+    return (m * 4.0 + u.fro.zw) / 32.0;
+}
+
+fn plot_id(m: vec2<f32>) -> u32 {
+    if (in_farm(m)) {
+        return textureLoad(ids, vec2<i32>(m), 0).r;
+    }
+    if (u.extra.z < 0.5) { return 0u; }
+    let f = to_frontier(m);
+    if (f.x < 0.0 || f.y < 0.0 || f.x >= u.fro.x || f.y >= u.fro.y) { return 0u; }
+    return textureLoad(fids, vec2<i32>(f), 0).r;
 }
 
 fn is_owned(id: u32) -> bool {
@@ -339,6 +514,10 @@ fn encode(c: vec3<f32>) -> vec3<f32> {
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     let size = vec2<f32>(u.params.w, u.extra.x);
     var alpha = 1.0;
+    // Sample both images up front (uniform control flow).
+    let m = to_map(in.px);
+    let farm_col = textureSample(img, samp, clamp(m / size, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
+    let fro_col = textureSample(fimg, samp, clamp(to_frontier(m) / max(u.fro.xy, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
     let rc = u.rect.xy + u.rect.zw * 0.5;
     let radius = u.rect.z * 0.5;
     if (u.params.x > 0.5) {
@@ -352,11 +531,14 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
             return vec4<f32>(encode(vec3<f32>(0.75, 0.62, 0.32)), 1.0);
         }
     }
-    let m = to_map(in.px);
-    if (m.x < 0.0 || m.y < 0.0 || m.x >= size.x || m.y >= size.y) {
+    var col = vec3<f32>(0.0);
+    if (in_farm(m)) {
+        col = farm_col;
+    } else if (u.extra.z > 0.5 && m.x >= u.world.x && m.y >= u.world.y && m.x < u.world.z && m.y < u.world.w) {
+        col = fro_col;
+    } else {
         return vec4<f32>(encode(vec3<f32>(0.035, 0.05, 0.035)), alpha);
     }
-    var col = textureSample(img, samp, m / size).rgb;
     let id = plot_id(m);
     // Plot outlines: the plot id changes within ~1.2 screen pixels.
     let step = max(u.view.z * 1.2, 1.0);
@@ -426,6 +608,22 @@ impl MapRenderer {
                 ),
                 entry(
                     3,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    4,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    5,
                     wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Uint,
                         view_dimension: wgpu::TextureViewDimension::D2,
@@ -504,80 +702,46 @@ impl MapRenderer {
             return;
         }
         self.loaded = key;
-        let (w, h) = (data.overview.width, data.overview.height);
-        let mips = mip_chain(&data.overview.rgba, w, h);
-        let img = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("map_overview"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: mips.len() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        for (level, (mw, mh, pixels)) in mips.iter().enumerate() {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &img,
-                    mip_level: level as u32,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                pixels,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(mw * 4),
-                    rows_per_image: Some(*mh),
-                },
-                wgpu::Extent3d {
-                    width: *mw,
-                    height: *mh,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-        let ids = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("map_plot_ids"),
-            size: wgpu::Extent3d {
-                width: data.plots.width,
-                height: data.plots.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &ids,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&data.plots.ids),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(data.plots.width * 2),
-                rows_per_image: Some(data.plots.height),
-            },
-            wgpu::Extent3d {
-                width: data.plots.width,
-                height: data.plots.height,
-                depth_or_array_layers: 1,
-            },
+        let img_view = upload_image(
+            device,
+            queue,
+            "map_overview",
+            &data.overview.rgba,
+            data.overview.width,
+            data.overview.height,
         );
-        let img_view = img.create_view(&wgpu::TextureViewDescriptor::default());
-        let ids_view = ids.create_view(&wgpu::TextureViewDescriptor::default());
+        let ids_view = upload_ids(
+            device,
+            queue,
+            "map_plot_ids",
+            &data.plots.ids,
+            data.plots.width,
+            data.plots.height,
+        );
+        let (fimg_view, fids_view) = match &data.frontier {
+            Some(f) => (
+                upload_image(
+                    device,
+                    queue,
+                    "map_frontier",
+                    &f.image.rgba,
+                    f.image.width,
+                    f.image.height,
+                ),
+                upload_ids(
+                    device,
+                    queue,
+                    "map_frontier_ids",
+                    &f.ids,
+                    f.image.width,
+                    f.image.height,
+                ),
+            ),
+            None => (
+                upload_image(device, queue, "map_frontier_dummy", &[0; 4], 1, 1),
+                upload_ids(device, queue, "map_frontier_ids_dummy", &[0], 1, 1),
+            ),
+        };
         self.bind = Some(std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("map_bg"),
@@ -598,6 +762,14 @@ impl MapRenderer {
                     wgpu::BindGroupEntry {
                         binding: 3,
                         resource: wgpu::BindingResource::TextureView(&ids_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&fimg_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&fids_view),
                     },
                 ],
             })
@@ -638,10 +810,17 @@ impl MapRenderer {
             extra: [
                 data.plots.height as f32,
                 if slot == 0 { 0.85 } else { 0.5 },
-                0.0,
+                if data.frontier.is_some() { 1.0 } else { 0.0 },
                 0.0,
             ],
             owned: data.owned_ids().map(f32::from),
+            world: data.extent(),
+            fro: {
+                let o = farm_offset_cubes();
+                data.frontier.as_ref().map_or([1.0, 1.0, o[0], o[1]], |f| {
+                    [f.image.width as f32, f.image.height as f32, o[0], o[1]]
+                })
+            },
         };
         target
             .queue
@@ -665,6 +844,98 @@ impl MapRenderer {
         pass.set_bind_group(0, &bind[slot], &[]);
         pass.draw(0..6, 0..1);
     }
+}
+
+/// Uploads an RGBA8 sRGB image with a mip chain.
+fn upload_image(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+) -> wgpu::TextureView {
+    let mips = mip_chain(rgba, w, h);
+    let img = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mips.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for (level, (mw, mh, pixels)) in mips.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &img,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(mw * 4),
+                rows_per_image: Some(*mh),
+            },
+            wgpu::Extent3d {
+                width: *mw,
+                height: *mh,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    img.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Uploads a `u16` id raster.
+fn upload_ids(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    ids: &[u16],
+    w: u32,
+    h: u32,
+) -> wgpu::TextureView {
+    let size = wgpu::Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R16Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(ids),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w * 2),
+            rows_per_image: Some(h),
+        },
+        size,
+    );
+    tex.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// Box-filtered mip chain (RGBA8; averaged in linear light).
@@ -771,6 +1042,129 @@ fn crop_label(p: &PlotInfo) -> String {
     format!("{crop}, {stage}")
 }
 
+/// Frontier field labels need this many screen pixels on their short side.
+const FRONTIER_LABEL_MIN_PX: f32 = 56.0;
+/// POI names are always shown below this many map px per screen px.
+const POI_NAMES_SCALE: f32 = 1.8;
+
+fn poi_style(kind: PoiKind) -> (Glyph, theme::Color) {
+    match kind {
+        PoiKind::Home => (Glyph::House, theme::rgb(38, 150, 140, 1.0)),
+        PoiKind::PetrolStation => (Glyph::FuelPump, theme::rgb(228, 92, 40, 1.0)),
+        PoiKind::SeedShop => (Glyph::Sprout, theme::rgb(76, 160, 64, 1.0)),
+        PoiKind::TractorShop => (Glyph::Tractor, theme::rgb(204, 48, 42, 1.0)),
+        PoiKind::AttachmentShop => (Glyph::Plough, theme::rgb(122, 96, 200, 1.0)),
+        PoiKind::Garage => (Glyph::Wrench, theme::rgb(60, 124, 208, 1.0)),
+        PoiKind::GrainDepot => (Glyph::Silo, theme::rgb(206, 156, 40, 1.0)),
+        PoiKind::CropDepot => (Glyph::Sheaf, theme::rgb(150, 104, 56, 1.0)),
+    }
+}
+
+/// Round coloured badge with the white glyph of `kind` (always upright).
+fn poi_badge(ui: &mut UiDraw, kind: PoiKind, at: [f32; 2], size: f32) {
+    let (glyph, fill) = poi_style(kind);
+    theme::badge(ui, glyph, at, size, fill);
+}
+
+/// Name tag to the right of a badge.
+fn poi_label(ui: &mut UiDraw, at: [f32; 2], badge: f32, name: &str) {
+    let size = 15.0;
+    let w = ui.text_width(true, size, name);
+    let x = at[0] + badge * 0.5 + 5.0;
+    ui.rounded_rect(
+        x,
+        at[1] - 11.0,
+        w + 12.0,
+        22.0,
+        6.0,
+        theme::rgb(16, 22, 26, 0.85),
+    );
+    theme::text_left(ui, true, size, x + 6.0, at[1], name, theme::INK);
+}
+
+/// Index of the POI under screen point `c` (within the badge radius).
+fn poi_at(data: &MapData, t: &MapTransform, c: [f32; 2]) -> Option<usize> {
+    data.pois
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let at = t.to_screen(world_to_map(p.pos[0], p.pos[1]));
+            (i, (at[0] - c[0]).hypot(at[1] - c[1]))
+        })
+        .filter(|&(_, d)| d <= 16.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// Plot number tag centred at `at`; `w_px` / `h_px` are the plot's size on screen.
+fn draw_plot_label(
+    ui: &mut UiDraw,
+    view: &MapView,
+    p: &PlotInfo,
+    at: [f32; 2],
+    w_px: f32,
+    h_px: f32,
+) {
+    let big = (w_px.min(h_px) / 4.0).clamp(12.0, 30.0);
+    let num = p.number.to_string();
+    let nw = ui.text_width(true, big, &num);
+    let pad = 5.0;
+    let selected = view.selected == p.number;
+    let bg = if selected {
+        [0.98, 0.96, 0.88, 0.92]
+    } else {
+        [0.06, 0.05, 0.03, 0.62]
+    };
+    let fg = if selected {
+        [0.12, 0.08, 0.02, 1.0]
+    } else {
+        [1.0, 0.93, 0.62, 1.0]
+    };
+    // Size lines when the plot is big enough on screen.
+    let small = (big * 0.5).clamp(11.0, 15.0);
+    let ha = format!("{:.2} ha", p.hectares());
+    let detail = format!(
+        "{:.1} a · {} m²",
+        p.ares(),
+        group_thousands(p.area_m2.round() as u64)
+    );
+    let show_ha = w_px > 54.0 && h_px > 40.0;
+    let show_detail = w_px > 120.0 && h_px > 64.0;
+    let mut lines_w = nw;
+    if show_ha {
+        lines_w = lines_w.max(ui.text_width(false, small, &ha));
+    }
+    if show_detail {
+        lines_w = lines_w.max(ui.text_width(false, small, &detail));
+    }
+    let mut box_h = big + pad * 2.0;
+    if show_ha {
+        box_h += small + 2.0;
+    }
+    if show_detail {
+        box_h += small + 2.0;
+    }
+    let x0 = at[0] - lines_w * 0.5 - pad;
+    let y0 = at[1] - box_h * 0.5;
+    ui.rect(x0, y0, lines_w + pad * 2.0, box_h, bg);
+    ui.text(true, big, at[0] - nw * 0.5, y0 + pad - big * 0.12, &num, fg);
+    let mut y = y0 + pad + big;
+    let sub = if selected {
+        [0.25, 0.18, 0.06, 1.0]
+    } else {
+        [0.92, 0.90, 0.82, 1.0]
+    };
+    if show_ha {
+        let hw = ui.text_width(false, small, &ha);
+        ui.text(false, small, at[0] - hw * 0.5, y, &ha, sub);
+        y += small + 2.0;
+    }
+    if show_detail {
+        let dw = ui.text_width(false, small, &detail);
+        ui.text(false, small, at[0] - dw * 0.5, y, &detail, sub);
+    }
+}
+
 /// Full-map overlays: plot numbers + sizes, markers, side panel.
 pub fn draw_full_map_overlay(
     ui: &mut UiDraw,
@@ -789,64 +1183,43 @@ pub fn draw_full_map_overlay(
         }
         let w_px = (p.bounds_px[2] - p.bounds_px[0]) as f32 / t.scale;
         let h_px = (p.bounds_px[3] - p.bounds_px[1]) as f32 / t.scale;
-        let big = (w_px.min(h_px) / 4.0).clamp(12.0, 30.0);
-        let num = p.number.to_string();
-        let nw = ui.text_width(true, big, &num);
-        let pad = 5.0;
-        let selected = view.selected == p.number;
-        let bg = if selected {
-            [0.98, 0.96, 0.88, 0.92]
-        } else {
-            [0.06, 0.05, 0.03, 0.62]
-        };
-        let fg = if selected {
-            [0.12, 0.08, 0.02, 1.0]
-        } else {
-            [1.0, 0.93, 0.62, 1.0]
-        };
-        // Size lines when the plot is big enough on screen.
-        let small = (big * 0.5).clamp(11.0, 15.0);
-        let ha = format!("{:.2} ha", p.hectares());
-        let detail = format!(
-            "{:.1} a · {} m²",
-            p.ares(),
-            group_thousands(p.area_m2.round() as u64)
-        );
-        let show_ha = w_px > 54.0 && h_px > 40.0;
-        let show_detail = w_px > 120.0 && h_px > 64.0;
-        let mut lines_w = nw;
-        if show_ha {
-            lines_w = lines_w.max(ui.text_width(false, small, &ha));
+        draw_plot_label(ui, view, p, at, w_px, h_px);
+    }
+    // Frontier fields: only once they are big enough on screen.
+    if let Some(fr) = &data.frontier {
+        for p in &fr.plots {
+            let (centre, b) = MapData::frontier_geom(p);
+            let at = t.to_screen(centre);
+            if !t.contains(at) {
+                continue;
+            }
+            let w_px = (b[2] - b[0]) / t.scale;
+            let h_px = (b[3] - b[1]) / t.scale;
+            if w_px.min(h_px) < FRONTIER_LABEL_MIN_PX && view.selected != p.number {
+                continue;
+            }
+            draw_plot_label(ui, view, p, at, w_px, h_px);
         }
-        if show_detail {
-            lines_w = lines_w.max(ui.text_width(false, small, &detail));
+    }
+    // Points of interest: badge, name on hover or when zoomed in.
+    let labels_always = t.scale < POI_NAMES_SCALE;
+    let mut hovered = None;
+    for (i, poi) in data.pois.iter().enumerate() {
+        let at = t.to_screen(world_to_map(poi.pos[0], poi.pos[1]));
+        if !t.contains(at) {
+            continue;
         }
-        let mut box_h = big + pad * 2.0;
-        if show_ha {
-            box_h += small + 2.0;
+        let is_hover = view.hover_poi as usize == i + 1;
+        let size = if is_hover { 34.0 } else { 28.0 };
+        poi_badge(ui, poi.kind, at, size);
+        if is_hover {
+            hovered = Some((at, poi));
+        } else if labels_always {
+            poi_label(ui, at, size, &poi.name);
         }
-        if show_detail {
-            box_h += small + 2.0;
-        }
-        let x0 = at[0] - lines_w * 0.5 - pad;
-        let y0 = at[1] - box_h * 0.5;
-        ui.rect(x0, y0, lines_w + pad * 2.0, box_h, bg);
-        ui.text(true, big, at[0] - nw * 0.5, y0 + pad - big * 0.12, &num, fg);
-        let mut y = y0 + pad + big;
-        let sub = if selected {
-            [0.25, 0.18, 0.06, 1.0]
-        } else {
-            [0.92, 0.90, 0.82, 1.0]
-        };
-        if show_ha {
-            let hw = ui.text_width(false, small, &ha);
-            ui.text(false, small, at[0] - hw * 0.5, y, &ha, sub);
-            y += small + 2.0;
-        }
-        if show_detail {
-            let dw = ui.text_width(false, small, &detail);
-            ui.text(false, small, at[0] - dw * 0.5, y, &detail, sub);
-        }
+    }
+    if let Some((at, poi)) = hovered {
+        poi_label(ui, at, 34.0, &poi.name);
     }
     // Markers.
     let tp = t.to_screen(world_to_map(markers.tractor[0], markers.tractor[2]));
@@ -878,10 +1251,12 @@ pub fn draw_full_map_overlay(
     );
     let metres_per_screen_px =
         t.scale * voxel_walkable_map::OVERVIEW_CUBES_PER_PX as f32 * voxel_bricks::VOXEL_SIZE_M;
-    let bar_m = [1.0f32, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0]
-        .into_iter()
-        .find(|m| m / metres_per_screen_px > 90.0)
-        .unwrap_or(100.0);
+    let bar_m = [
+        1.0f32, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0,
+    ]
+    .into_iter()
+    .find(|m| m / metres_per_screen_px > 90.0)
+    .unwrap_or(2000.0);
     let bar_px = bar_m / metres_per_screen_px;
     let bx = t.rect[0] + 24.0;
     let by = t.rect[1] + t.rect[3] - 36.0;
@@ -906,7 +1281,11 @@ pub fn draw_full_map_overlay(
         14.0,
         bx,
         by - 20.0,
-        &format!("{bar_m:.0} m"),
+        &if bar_m >= 1000.0 {
+            format!("{:.0} km", bar_m / 1000.0)
+        } else {
+            format!("{bar_m:.0} m")
+        },
         [0.98, 0.96, 0.9, 1.0],
     );
 
@@ -924,7 +1303,18 @@ pub fn draw_full_map_overlay(
     let dim = theme::MUTED;
     let mut y = 28.0;
     theme::icon(ui, Icon::Map, [px + 40.0, y + 17.0], 34.0);
-    ui.text(true, 30.0, px + 66.0, y, "FARM MAP", gold);
+    ui.text(
+        true,
+        30.0,
+        px + 66.0,
+        y,
+        if data.frontier.is_some() {
+            "WORLD MAP"
+        } else {
+            "FARM MAP"
+        },
+        gold,
+    );
     y += 46.0;
     let total = data.total_field_m2();
     ui.text(
@@ -934,20 +1324,29 @@ pub fn draw_full_map_overlay(
         y,
         &format!(
             "{} fields · {:.2} ha of land",
-            data.plots.plots.len(),
+            data.field_count(),
             total / 10_000.0
         ),
         text,
     );
     y += 22.0;
-    let size = data.size();
+    let e = data.extent();
+    let size = [e[2] - e[0], e[3] - e[1]];
     let px_m = voxel_walkable_map::OVERVIEW_CUBES_PER_PX as f32 * voxel_bricks::VOXEL_SIZE_M;
     ui.text(
         false,
         16.0,
         px + 24.0,
         y,
-        &format!("Map {:.0} × {:.0} m", size[0] * px_m, size[1] * px_m),
+        &if size[0] * px_m >= 2000.0 {
+            format!(
+                "Map {:.1} × {:.1} km",
+                size[0] * px_m / 1000.0,
+                size[1] * px_m / 1000.0
+            )
+        } else {
+            format!("Map {:.0} × {:.0} m", size[0] * px_m, size[1] * px_m)
+        },
         dim,
     );
     y += 40.0;
@@ -956,7 +1355,7 @@ pub fn draw_full_map_overlay(
     } else {
         view.hover
     };
-    if let Some(p) = data.plots.plot(shown) {
+    if let Some(p) = data.plot_info(shown) {
         theme::card(ui, (px + 16.0, y - 8.0, SIDE_PANEL_W - 32.0, 196.0), 1.0);
         ui.text(true, 28.0, px + 28.0, y, &plot_title(p), gold);
         y += 40.0;
@@ -1108,6 +1507,16 @@ pub fn draw_minimap_overlay(
         64,
         theme::fade(theme::GOLD, 0.8),
     );
+    // Points of interest that fall inside the circle (upright badges).
+    let k = t.rect[2] / MINIMAP_D;
+    let badge = 20.0 * k;
+    for poi in &data.pois {
+        let at = t.to_screen(world_to_map(poi.pos[0], poi.pos[1]));
+        let d = (at[0] - rc[0]).hypot(at[1] - rc[1]);
+        if d <= radius - badge * 0.5 - 7.0 {
+            poi_badge(ui, poi.kind, at, badge);
+        }
+    }
     // Tractor (clamped to the rim when off the minimap).
     let mut tp = t.to_screen(world_to_map(markers.tractor[0], markers.tractor[2]));
     let d = [tp[0] - rc[0], tp[1] - rc[1]];
@@ -1151,9 +1560,10 @@ pub fn draw_minimap_overlay(
     );
     // Field under the player.
     let under = data.plot_id_at(t.centre);
-    let label = match data.plots.plot(under) {
+    let label = match data.plot_info(under) {
         Some(p) => format!("Plot {} · {:.2} ha", p.number, p.hectares()),
-        None => "Yard · roads".to_string(),
+        None if data.in_farm(t.centre) => "Yard · roads".to_string(),
+        None => "Open country".to_string(),
     };
     let lw = ui.text_width(true, 15.0, &label);
     let ly = t.rect[1] - 26.0;
@@ -1206,5 +1616,27 @@ mod tests {
         let a = world_to_map(0.0, 100.0);
         let b = world_to_map(0.0, -100.0);
         assert!(a[1] < b[1], "north is up the image");
+    }
+
+    #[test]
+    fn frontier_and_map_pixels_round_trip() {
+        for p in [[0.0, 0.0], [1500.0, 900.0], [-4000.0, -3000.0]] {
+            let back = frontier_px_to_map(map_to_frontier_px(p));
+            assert!((back[0] - p[0]).abs() < 1e-2 && (back[1] - p[1]).abs() < 1e-2);
+        }
+    }
+
+    #[test]
+    fn world_rect_contains_the_farm_in_the_middle() {
+        let w = world_rect_px();
+        assert!(w[0] < 0.0 && w[1] < 0.0);
+        let farm_far = world_to_map(
+            voxel_walkable_map::MAP_BOUNDS_MAX[0] as f32,
+            voxel_walkable_map::MAP_BOUNDS_MIN[2] as f32,
+        );
+        assert!(w[2] > farm_far[0] && w[3] > farm_far[1]);
+        // The world's NW corner is the frontier image origin.
+        let f = map_to_frontier_px([w[0], w[1]]);
+        assert!(f[0].abs() < 1e-3 && f[1].abs() < 1e-3);
     }
 }

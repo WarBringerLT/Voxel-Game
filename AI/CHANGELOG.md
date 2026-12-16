@@ -719,3 +719,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Fixed mowing quests stuck at 0 % (field scan started at z = 0; home fields have negative z).
 - Grandpa's field is now the one beside the yard; owned fields have a 2 px cyan border on the map and minimap.
 - Checks: fmt, clippy, WGSL validation. Tests and renders were not run.
+
+## 2026-12-16 — Open world, vehicle collisions, mower power, petrol stations
+
+- **Open world** (`voxel-walkable-map` `world.rs`, `generate/frontier.rs`; game `frontier.rs`, `world_seed.rs`): each save has a seed (`world_seed.txt`). The designed farm is still built once and cached (now one cache file per seed, newest few kept); the world around it is 10× larger per axis (`WORLD_BOUNDS_*`) and laid out from the seed: ring road, the farm's roads continued as arterials, a jittered grid of roads/tracks, woods, meadows and fields (≤ 1 ha, smaller near the farm), petrol stations ≥ 510 m apart. Chunks (512 cubes) are built on worker threads round the player and dropped past 140 m; field work survives a drop (`FieldMap::evict_region` → pending tiles, saved in `fields.bin`). No walls at the farm edge; walls and backdrop forest at the world edge. `GENERATOR_VERSION` 32 (farm roads now run through the woodland belt).
+- GPU streaming: `BrickStreamer::follow_focus` keeps its dense column grid round the player (sparse column table + re-lay), `add_bricks` / `drop_bricks` send chunk bricks outside the 256-brick edit budget; the renderer's column skip grid re-lays round the resident set past 4096² columns.
+- **World map**: `FrontierOverview` (32 cubes/px, whole world, farm painted in, field-number raster, POIs) rendered on New Game and stored as `<map>-<seed>.vxmap`; map/minimap draw it plus POI badges (petrol, shops, garage, silo, intake, home).
+- **Multiplayer world sync**: opcodes 0x0060–0x0065 (`voxel_net::world`), Python server relays host WorldInfo / map image / WorldStatus; game glue in `world_sync.rs` (field IDs = map numbers; < 95 % sown fields carry their exact field-save tiles). Join flow in the client still to wire.
+- **Vehicles**: padded rectangular hull (+1 brick) with dense perimeter samples, unstick + depenetration, bounce/recoil on impact (also for towed trains).
+- **Front mower**: lower/raise (Fold or Header Lower key) and a separate On/Off (Header key); cuts only lowered + on.
+- Not play-tested; workspace clippy clean, tests not run (owner request).

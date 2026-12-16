@@ -33,6 +33,7 @@ mod garage;
 mod generate;
 mod overview;
 mod region;
+mod world;
 
 pub use cache::{
     CacheError, GENERATOR_VERSION, OverviewImage, cache_fingerprint, load_world_cache,
@@ -44,6 +45,12 @@ pub use crops::{
     tall_site, tall_wobble, taller,
 };
 pub use garage::{GarageDoorSpec, apply_garage_door, spring_step};
+pub use generate::frontier::{
+    FRONTIER_CHUNK, FRONTIER_CUBES_PER_PX, FRONTIER_KEY, FrontierField, FrontierLayout,
+    FrontierOverview, MAX_FIELD_M2, STATION_MIN_SPACING, StationSite, build_frontier_chunk,
+    frontier_chunk_rects,
+};
+pub use generate::petrol::{PetrolStation, RoadSide};
 pub use generate::{
     BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, PORCH_STEP, ShopStand, SpawnPose, WalkableMap,
     WalkableMapMeta, build_walkable_map, build_walkable_map_region,
@@ -52,6 +59,10 @@ pub use generate::{
 };
 pub use overview::{OVERVIEW_CUBES_PER_PX, PlotInfo, PlotLayout, group_thousands, render_overview};
 pub use region::MapRegion;
+pub use world::{
+    Poi, PoiKind, WORLD_BOUNDS_MAX, WORLD_BOUNDS_MIN, WORLD_SCALE, WORLD_SIZE_X, WORLD_SIZE_Z,
+    core_pois, in_core, in_world, new_world_seed,
+};
 
 /// Stable content id for saves and I01 wiring. **Not** `homestead_01`.
 pub const STOCK_MAP_ID: &str = "walkable_test_01";

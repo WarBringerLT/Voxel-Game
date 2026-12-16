@@ -89,6 +89,12 @@ impl ImplementKind {
         }
     }
 
+    /// Powered tools have their own On / Off switch (rotor or discs): they
+    /// cut only while lowered AND on.
+    pub fn needs_power(self) -> bool {
+        matches!(self, Self::FrontMower)
+    }
+
     pub fn mount(self) -> HitchMount {
         match self {
             Self::FrontMower => HitchMount::Front,
@@ -1418,6 +1424,11 @@ impl ImplementState {
     /// Unfolded far enough to work the soil.
     pub fn working_pose(&self) -> bool {
         self.fold >= 0.999
+    }
+
+    /// Doing field work: in working pose and, for powered tools, switched on.
+    pub fn cutting(&self, powered: bool, needs_power: bool) -> bool {
+        self.working_pose() && (powered || !needs_power)
     }
 
     /// True while folding or unfolding.

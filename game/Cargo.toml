@@ -34,6 +34,7 @@ voxel-character = { path = "../engine/crates/voxel-character" }
 voxel-time = { path = "../engine/crates/voxel-time" }
 # Weather: seasonal events, temperature, wetness, snow cover, forecast.
 voxel-weather = { path = "../engine/crates/voxel-weather" }
+voxel-net = { path = "../engine/crates/voxel-net" }
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }

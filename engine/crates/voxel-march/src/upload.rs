@@ -19,6 +19,10 @@ pub use voxel_upload::{
     upload_channel,
 };
 
+/// Most brick columns the GPU skip grid may span (8 bytes each) before it
+/// is re-laid round the resident set (open world; ~128 MiB).
+const MAX_GRID_COLUMNS: u64 = 4096 * 4096;
+
 /// Resident atlas mirror + interim column skip grid (WP-E05 + WP-E07).
 ///
 /// Budgeted queue / atlas slots live in `voxel-upload`; this wrapper rebuilds
@@ -88,6 +92,14 @@ impl ResidentBricks {
         // Grow with a wide margin so a walking window rarely re-lays the
         // GPU grid (it stops growing once it covers the map).
         self.column_grid.ensure_contains(x0, z0, x1, z1, 256);
+        // Open world: the resident window moves across a world far larger
+        // than the GPU grid should be. Past the cap, re-lay the grid round
+        // the resident columns only (bricks left behind are already gone).
+        let cells = u64::from(self.column_grid.size_x) * u64::from(self.column_grid.size_z);
+        if cells > MAX_GRID_COLUMNS {
+            self.relayout_grid();
+            return uploads;
+        }
         let inner = &self.inner;
         for (bx, bz) in touched {
             let stack = self.stacks.get(&(bx, bz));
@@ -98,6 +110,36 @@ impl ResidentBricks {
             self.column_grid.set_column(bx, bz, bricks);
         }
         uploads
+    }
+
+    /// Rebuilds the column grid round the resident columns (+ margin).
+    fn relayout_grid(&mut self) {
+        let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for &(bx, bz) in self.stacks.keys() {
+            x0 = x0.min(bx);
+            z0 = z0.min(bz);
+            x1 = x1.max(bx);
+            z1 = z1.max(bz);
+        }
+        self.column_grid = ColumnSkipGrid::empty();
+        if x0 > x1 {
+            return;
+        }
+        self.column_grid.ensure_contains(x0, z0, x1, z1, 256);
+        let inner = &self.inner;
+        for (&(bx, bz), ys) in &self.stacks {
+            let bricks = ys.iter().filter_map(|&y| {
+                let pos = BrickPos::new(bx, y, bz);
+                inner.record_at(pos).map(|r| (pos, &r.mask))
+            });
+            self.column_grid.set_column(bx, bz, bricks);
+        }
+        log::info!(
+            "column grid re-laid round {} resident columns ({}×{})",
+            self.stacks.len(),
+            self.column_grid.size_x,
+            self.column_grid.size_z
+        );
     }
 
     /// Drains changed slots / page table since the last GPU flush.

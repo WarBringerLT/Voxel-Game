@@ -13,7 +13,7 @@
 //! used to send ~100 k removals in one batch every window step. Brick records
 //! for a batch are built on several threads.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use voxel_bricks::{BRICK_SIZE, BrickMap, BrickPos};
 
@@ -72,6 +72,15 @@ pub struct BrickStreamer {
     /// Columns that left the window and are not yet listed as removals.
     leaving: VecDeque<(i32, i32)>,
     pending_remove: Vec<BrickPos>,
+    /// Every brick column with bricks, sparse (open world: the dense grid
+    /// covers only a window round the focus and is re-laid from this).
+    all: HashMap<(i32, i32), Column>,
+    /// Dense grid half size in brick columns when it follows the focus
+    /// (`None`: the grid covers the bricks it was built with, as before).
+    follow: Option<i32>,
+    /// Bricks dropped from the map (open-world chunks) that must leave the
+    /// GPU even inside the window.
+    pending_drop: Vec<BrickPos>,
 }
 
 impl BrickStreamer {
@@ -95,7 +104,19 @@ impl BrickStreamer {
             c.hi = c.hi.max(clamp_y(pos.y));
             c.count += 1;
         }
+        let mut all = HashMap::with_capacity((w as usize) * (d as usize) / 2);
+        for lz in 0..d {
+            for lx in 0..w {
+                let c = columns[(lz * w + lx) as usize];
+                if c.count > 0 {
+                    all.insert((x0 + lx, z0 + lz), c);
+                }
+            }
+        }
         let mut streamer = Self {
+            all,
+            follow: None,
+            pending_drop: Vec::new(),
             bx0: x0,
             bz0: z0,
             w,
@@ -115,6 +136,84 @@ impl BrickStreamer {
         }
         streamer.rings = streamer.choose_rings(streamer.focus);
         streamer
+    }
+
+    /// Open world: keep the dense column grid as a square of `half`
+    /// brick columns round the focus, re-laid from the sparse column table
+    /// as the focus moves (so the grid stays small however far the player
+    /// drives). Re-lays now.
+    pub fn follow_focus(&mut self, half: i32) {
+        self.follow = Some(half.max(64));
+        self.relayout(self.focus);
+    }
+
+    /// Bricks just inserted into the map outside the edit path (open-world
+    /// chunks): noted, and their columns queued if inside the window. The
+    /// caller drops their dirty marks so they are not also sent as edits.
+    pub fn add_bricks(&mut self, positions: &[BrickPos]) {
+        let mut columns: Vec<(i32, i32)> = Vec::new();
+        for &pos in positions {
+            self.note_brick(pos);
+            if self.wants(pos) {
+                columns.push((pos.x, pos.z));
+            }
+        }
+        columns.sort_unstable();
+        columns.dedup();
+        for lz in std::mem::take(&mut self.stale_rows) {
+            self.sum_row(lz);
+        }
+        self.pending_add.extend(columns);
+    }
+
+    /// Bricks just removed from the map outside the edit path: they leave
+    /// the GPU (removals carry no payload) even inside the window.
+    pub fn drop_bricks(&mut self, positions: &[BrickPos]) {
+        self.pending_drop.extend_from_slice(positions);
+    }
+
+    /// Forgets brick column `(bx, bz)` (its bricks were dropped from the map).
+    pub fn forget_column(&mut self, bx: i32, bz: i32) {
+        self.all.remove(&(bx, bz));
+        if let Some(i) = self.index(bx, bz) {
+            self.columns[i] = Column::EMPTY;
+            let lz = bz - self.bz0;
+            if self.stale_rows.last() != Some(&lz) {
+                self.stale_rows.push(lz);
+            }
+        }
+    }
+
+    /// Re-lays the dense grid round `focus` (cubes) when following.
+    fn relayout(&mut self, focus: [f32; 2]) {
+        let Some(half) = self.follow else {
+            return;
+        };
+        let cx = (focus[0] / BRICK_SIZE as f32).floor() as i32;
+        let cz = (focus[1] / BRICK_SIZE as f32).floor() as i32;
+        let (nx0, nz0) = (cx - half, cz - half);
+        let n = 2 * half + 1;
+        let mut columns = vec![Column::EMPTY; (n as usize) * (n as usize)];
+        for lz in 0..n {
+            for lx in 0..n {
+                let (bx, bz) = (nx0 + lx, nz0 + lz);
+                let c = match self.index(bx, bz) {
+                    Some(i) => self.columns[i],
+                    None => self.all.get(&(bx, bz)).copied().unwrap_or(Column::EMPTY),
+                };
+                columns[(lz * n + lx) as usize] = c;
+            }
+        }
+        self.bx0 = nx0;
+        self.bz0 = nz0;
+        self.w = n;
+        self.d = n;
+        self.columns = columns;
+        self.row_sums = vec![0; (n as usize + 1) * n as usize];
+        self.stale_rows.clear();
+        for lz in 0..n {
+            self.sum_row(lz);
+        }
     }
 
     /// Every brick in the window, nearest columns first (initial upload).
@@ -155,7 +254,7 @@ impl BrickStreamer {
     pub fn pending(&self) -> (usize, usize) {
         (
             self.pending_add.len(),
-            self.pending_remove.len() + self.leaving.len(),
+            self.pending_remove.len() + self.leaving.len() + self.pending_drop.len(),
         )
     }
 
@@ -169,6 +268,16 @@ impl BrickStreamer {
         let old_focus = self.focus;
         let old_rings = self.rings;
         let focus = [feet[0], feet[2]];
+        if let Some(half) = self.follow {
+            let cx = (self.bx0 + self.w / 2) as f32 * BRICK_SIZE as f32;
+            let cz = (self.bz0 + self.d / 2) as f32 * BRICK_SIZE as f32;
+            let drift = (focus[0] - cx).abs().max((focus[1] - cz).abs()) / BRICK_SIZE as f32;
+            if drift > half as f32 * 0.3 {
+                // Columns that were in the old window keep their place in the
+                // queues (absolute coordinates); only the index moves.
+                self.relayout(focus);
+            }
+        }
         for lz in std::mem::take(&mut self.stale_rows) {
             self.sum_row(lz);
         }
@@ -225,11 +334,34 @@ impl BrickStreamer {
     /// (once no removal is left) pending adds up to `budget_bricks`. `None`
     /// when nothing is pending.
     pub fn take_batch(&mut self, map: &BrickMap, budget_bricks: usize) -> Option<BrickUploadBatch> {
-        if self.pending_remove.is_empty() && self.leaving.is_empty() && self.pending_add.is_empty()
+        if self.pending_remove.is_empty()
+            && self.leaving.is_empty()
+            && self.pending_add.is_empty()
+            && self.pending_drop.is_empty()
         {
             return None;
         }
         let budget_bricks = budget_bricks.max(1);
+        if !self.pending_drop.is_empty() {
+            let n = self
+                .pending_drop
+                .len()
+                .min(budget_bricks * REMOVE_BUDGET_FACTOR * 4);
+            let start = self.pending_drop.len() - n;
+            let updates = self
+                .pending_drop
+                .drain(start..)
+                .map(|pos| BrickGpuUpdate {
+                    pos,
+                    removed: true,
+                    record: None,
+                })
+                .collect();
+            return Some(BrickUploadBatch {
+                updates,
+                upload_bytes: 0,
+            });
+        }
         self.list_removals(budget_bricks * REMOVE_BUDGET_FACTOR);
         let n_remove = self
             .pending_remove
@@ -306,11 +438,17 @@ impl BrickStreamer {
     }
 
     fn note_brick(&mut self, pos: BrickPos) {
+        let y = clamp_y(pos.y);
+        let sparse = self.all.entry((pos.x, pos.z)).or_insert(Column::EMPTY);
+        if y < sparse.lo || y > sparse.hi {
+            sparse.lo = sparse.lo.min(y);
+            sparse.hi = sparse.hi.max(y);
+            sparse.count += 1;
+        }
         let Some(i) = self.index(pos.x, pos.z) else {
             return;
         };
         let c = &mut self.columns[i];
-        let y = clamp_y(pos.y);
         if y < c.lo || y > c.hi {
             c.lo = c.lo.min(y);
             c.hi = c.hi.max(y);
@@ -434,7 +572,12 @@ impl BrickStreamer {
         };
         let dx = far(self.bx0, self.w, focus[0]);
         let dz = far(self.bz0, self.d, focus[1]);
-        let all = ((dx * dx + dz * dz).sqrt() as i64) / RING + 2;
+        let mut all = ((dx * dx + dz * dz).sqrt() as i64) / RING + 2;
+        if let Some(half) = self.follow {
+            // The window must stay inside the grid after a re-lay (which
+            // happens once the focus drifts 30% of `half` from its centre).
+            all = all.min(i64::from(half) * 6 / 10);
+        }
         let max = self.max_bricks as u64;
         if self.bricks_within(focus, all) <= max {
             return all;

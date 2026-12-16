@@ -98,6 +98,8 @@ pub struct Implement {
     pub state: ImplementState,
     /// Hectares this implement has worked this session.
     pub worked_ha: f32,
+    /// Power switch for tools that need one (mower discs). Runtime only.
+    pub powered: bool,
     /// Liters in the hopper, trailer or sprayer tank.
     pub hopper_l: f32,
     /// Trailer contents.
@@ -173,6 +175,7 @@ impl Machinery {
                 spec,
                 state,
                 worked_ha: 0.0,
+                powered: false,
                 hopper_l: 0.0,
                 cargo: Cargo::default(),
                 seed_l: [0.0; 2],
@@ -289,6 +292,7 @@ impl Machinery {
     fn unhitch_all(&mut self) {
         for implement in &mut self.implements {
             implement.state.attached = false;
+            implement.powered = false;
             implement.state.last_bar = None;
         }
     }
@@ -301,6 +305,7 @@ impl Machinery {
             spec,
             state: ImplementState::parked(kind, pos, yaw),
             worked_ha: 0.0,
+            powered: false,
             hopper_l: 0.0,
             cargo: Cargo::default(),
             seed_l: [0.0; 2],
@@ -421,6 +426,7 @@ impl Machinery {
             spec,
             state: ImplementState::parked(kind, pos, yaw),
             worked_ha: 0.0,
+            powered: false,
             hopper_l: 0.0,
             cargo: Cargo::default(),
             seed_l: [0.0; 2],
@@ -443,6 +449,7 @@ impl Machinery {
         for i in &mut self.implements {
             if i.spec.mount == mount {
                 i.state.attached = false;
+                i.powered = false;
                 i.state.last_bar = None;
             }
         }
@@ -869,6 +876,7 @@ impl Machinery {
                 if let Some(k) = self.detach_target() {
                     if self.tractor.state.speed.abs() < 0.5 {
                         self.implements[k].state.attached = false;
+                        self.implements[k].powered = false;
                         self.implements[k].state.last_bar = None;
                         let name = self.implements[k].spec.kind.name();
                         self.notice(format!("{name} detached"));
@@ -904,11 +912,21 @@ impl Machinery {
                         continue;
                     }
                     let open = i.state.toggle_fold() > 0.5;
-                    notes.push(format!(
-                        "{}: {}",
-                        i.spec.kind.name(),
-                        if open { "unfolding" } else { "folding" }
-                    ));
+                    let power_key = binds.key(BindAction::Header);
+                    let power = i.spec.kind.needs_power();
+                    notes.push(match (power, open) {
+                        (true, true) => format!(
+                            "{}: lowering — press {} to start",
+                            i.spec.kind.name(),
+                            crate::settings::key_label(power_key)
+                        ),
+                        (true, false) => format!("{}: raising", i.spec.kind.name()),
+                        (false, _) => format!(
+                            "{}: {}",
+                            i.spec.kind.name(),
+                            if open { "unfolding" } else { "folding" }
+                        ),
+                    });
                 }
                 if notes.is_empty() {
                     self.notice("Nothing attached to fold");
@@ -916,6 +934,47 @@ impl Machinery {
                     for n in notes {
                         self.notice(n);
                     }
+                }
+            }
+            // Header Lower / Raise key also lowers / raises powered tools
+            // (front mower), like the combine header.
+            let lower_key = binds.key(BindAction::LowerHeader);
+            if lower_key != binds.key(BindAction::Fold) && step.input.key_pressed(lower_key) {
+                let mut notes = Vec::new();
+                for i in &mut self.implements {
+                    if i.state.attached && i.spec.kind.needs_power() {
+                        let down = i.state.toggle_fold() > 0.5;
+                        let name = i.spec.kind.name();
+                        notes.push(if down {
+                            format!(
+                                "{name}: lowering — press {} to start",
+                                crate::settings::key_label(binds.key(BindAction::Header))
+                            )
+                        } else {
+                            format!("{name}: raising")
+                        });
+                    }
+                }
+                for n in notes {
+                    self.notice(n);
+                }
+            }
+            // R: power switch of every hitched powered tool (mower discs).
+            if step.input.key_pressed(binds.key(BindAction::Header)) {
+                let mut notes = Vec::new();
+                for i in &mut self.implements {
+                    if i.state.attached && i.spec.kind.needs_power() {
+                        i.powered = !i.powered;
+                        let name = i.spec.kind.name();
+                        notes.push(match (i.powered, i.state.working_pose()) {
+                            (true, true) => format!("{name} on"),
+                            (true, false) => format!("{name} on — lower it to cut"),
+                            (false, _) => format!("{name} off"),
+                        });
+                    }
+                }
+                for n in notes {
+                    self.notice(n);
                 }
             }
             // G: seed type, while the seed drill is on.
@@ -969,7 +1028,8 @@ impl Machinery {
         let mut load = TowLoad::NONE;
         for i in &self.implements {
             if i.state.attached {
-                let working = i.state.working_pose() && self.tractor.state.speed > 0.1;
+                let working = i.state.cutting(i.powered, i.spec.kind.needs_power())
+                    && self.tractor.state.speed > 0.1;
                 load = load.combine(i.spec.load(i.state.fold, working));
             }
         }
@@ -1009,12 +1069,20 @@ impl Machinery {
             }
         }
         if blocked {
-            // The implement would go into a wall: the whole train stops.
+            // The implement would go into a wall: the whole train bounces
+            // back a little (or stops on a light tap), like the tractor.
             let fuel = self.tractor.state.fuel_l;
+            let impact = self.tractor.state.speed;
+            let recoiling = tractor_before.recoil_s > 0.0;
             self.tractor.state = tractor_before;
             self.tractor.state.fuel_l = fuel;
-            self.tractor.state.speed = 0.0;
-            self.tractor.state.bumped = true;
+            if recoiling {
+                self.tractor.state.speed = 0.0;
+                self.tractor.state.recoil_s = 0.0;
+                self.tractor.state.bumped = true;
+            } else {
+                self.tractor.state.bounce(impact);
+            }
         }
         drop(timer);
         // Fold animations and parked implements on their stands.
@@ -1043,7 +1111,7 @@ impl Machinery {
         for k in workers {
             let parts = &self.parts[k];
             let i = &mut self.implements[k];
-            if i.state.working_pose() && moving_forward {
+            if i.state.cutting(i.powered, i.spec.kind.needs_power()) && moving_forward {
                 working += 1;
                 let _t = match i.spec.kind.effect() {
                     ToolEffect::Mow => Some(scope(Probe::Mowing)),
@@ -1179,12 +1247,20 @@ impl Machinery {
                 },
                 s.fold * 100.0
             )
+        } else if i.spec.kind.needs_power() {
+            let pos = if s.working_pose() {
+                "Lowered"
+            } else {
+                "Raised"
+            };
+            format!("{pos} · {}", if i.powered { "On" } else { "Off" })
         } else if s.working_pose() {
             "Unfolded".to_string()
         } else {
             "Folded (transport)".to_string()
         };
-        let working = s.working_pose() && self.tractor.state.speed > 0.05;
+        let working =
+            s.cutting(i.powered, i.spec.kind.needs_power()) && self.tractor.state.speed > 0.05;
         Some(ImplementHud {
             name: i.spec.kind.name(),
             state,

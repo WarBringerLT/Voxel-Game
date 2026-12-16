@@ -43,6 +43,27 @@ impl MapRegion {
         region
     }
 
+    /// Rectangles anywhere in the open world (rounded out to bricks and
+    /// clamped to the world limits, not to the farm).
+    pub fn world_rects(rects: &[[i32; 4]]) -> Self {
+        let (min, max) = (crate::WORLD_BOUNDS_MIN, crate::WORLD_BOUNDS_MAX);
+        let lo = |v: i32, m: i32| (v.div_euclid(BRICK_SIZE) * BRICK_SIZE).max(m);
+        let hi = |v: i32, m: i32| ((v + BRICK_SIZE - 1).div_euclid(BRICK_SIZE) * BRICK_SIZE).min(m);
+        let rects = rects
+            .iter()
+            .map(|&[x0, z0, x1, z1]| {
+                [
+                    lo(x0.min(x1), min[0]),
+                    lo(z0.min(z1), min[2]),
+                    hi(x0.max(x1), max[0]),
+                    hi(z0.max(z1), max[2]),
+                ]
+            })
+            .filter(|r| r[0] < r[2] && r[1] < r[3])
+            .collect();
+        Self { rects }
+    }
+
     /// A square of half-size `half` cubes centred on `(x, z)`.
     pub fn around(x: i32, z: i32, half: i32) -> Self {
         Self::rect(x - half, z - half, x + half, z + half)

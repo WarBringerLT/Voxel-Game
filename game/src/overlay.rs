@@ -174,12 +174,13 @@ impl MarchOverlayRenderer {
         initial_shadow: ShadowTechnique,
     ) -> Self {
         let mut march = MarchRenderer::new(surface, upload_rx, BlockTable::builtin());
-        // Client-only scenery past the map edge (never stored or saved).
+        // Client-only scenery past the world edge (never stored or saved);
+        // the farm's edge opens onto the generated open world.
         march.set_backdrop_forest(Some([
-            voxel_walkable_map::MAP_BOUNDS_MIN[0] as f32,
-            voxel_walkable_map::MAP_BOUNDS_MIN[2] as f32,
-            voxel_walkable_map::MAP_BOUNDS_MAX[0] as f32,
-            voxel_walkable_map::MAP_BOUNDS_MAX[2] as f32,
+            voxel_walkable_map::WORLD_BOUNDS_MIN[0] as f32,
+            voxel_walkable_map::WORLD_BOUNDS_MIN[2] as f32,
+            voxel_walkable_map::WORLD_BOUNDS_MAX[0] as f32,
+            voxel_walkable_map::WORLD_BOUNDS_MAX[2] as f32,
         ]));
         // The GPU atlas is the only cell copy the game needs (saves ~1.2 GB).
         march.set_retain_cpu_cells(false);
