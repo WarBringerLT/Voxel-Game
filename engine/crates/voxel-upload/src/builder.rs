@@ -25,6 +25,9 @@ pub fn bricks_in_flight() -> usize {
 }
 
 /// The renderer applied `n` bricks from the upload channel.
+// `fetch_update` is deprecated on newer toolchains in favour of `try_update`,
+// but that is above our MSRV; keep the old name and silence the warning.
+#[allow(deprecated)]
 pub fn note_bricks_applied(n: usize) {
     let _ = IN_FLIGHT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
         Some(v.saturating_sub(n))

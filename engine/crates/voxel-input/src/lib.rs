@@ -11,6 +11,8 @@ pub mod ffb;
 #[cfg(windows)]
 pub mod gilrs_backend;
 pub mod presets;
+#[cfg(windows)]
+pub mod rawinput_backend;
 pub mod wheel;
 
 /// Kind of connected input device.
@@ -63,6 +65,8 @@ pub struct InputManager {
     #[cfg(windows)]
     gilrs: gilrs_backend::GilrsBackend,
     #[cfg(windows)]
+    rawinput: rawinput_backend::RawInputBackend,
+    #[cfg(windows)]
     wheels: Option<directinput_backend::DirectInputBackend>,
     cached_wheels: Vec<wheel::WheelState>,
 }
@@ -77,6 +81,8 @@ impl InputManager {
         Self {
             #[cfg(windows)]
             gilrs: gilrs_backend::GilrsBackend::new(),
+            #[cfg(windows)]
+            rawinput: rawinput_backend::RawInputBackend::new(),
             #[cfg(windows)]
             wheels: hwnd.map(|hwnd| directinput_backend::DirectInputBackend::new(hwnd, ffb)),
             cached_wheels: Vec::new(),
@@ -98,6 +104,12 @@ impl InputManager {
     pub fn primary(&self) -> DeviceSnapshot {
         #[cfg(windows)]
         if let Some(pad) = self.gilrs.gamepads().iter().find(|p| p.connected) {
+            return pad.snapshot();
+        }
+        // Fallback for pads gilrs cannot recognise (e.g. DualShock/DualSense
+        // over Bluetooth): read the Raw Input worker's latest report.
+        #[cfg(windows)]
+        if let Some(pad) = self.rawinput.snapshot() {
             return pad.snapshot();
         }
         DeviceSnapshot::default()
