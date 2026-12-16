@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Goal
-Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. Merged updated `origin/main` (PRs #115/#116/#117) into the branch (`091bf8b`); running the pre-push gate, then PR-ready.
+Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: analog input, wheel FFB, rebinding, calibration, FS22-style layouts, docs. **PR #118 opened** (branch pushed, merged with latest main, conflict-free, gate green). Next: owner review + hardware verification.
 
 ## Decisions
 - Hybrid backends in `engine/crates/voxel-input`: gilrs 0.11 (Xbox-style pads) + DirectInput 8 via `windows` 0.62 (`#[cfg(windows)]`) for wheels/FFB. All DirectInput COM on the dedicated `vx-wheel` worker (3 s hotplug, ~16 ms poll); sim/render/UI only clone snapshots. Linux compiles clean (cfg gates).
@@ -26,5 +26,5 @@ Add Windows gamepad + steering-wheel support on `feat/input-gamepad-wheel`: anal
 - windows-rs 0.62 structs use PascalCase fields, not snake_case — fixed. Clippy OR-pattern `18 | 19 | 20` → `18..=20`. `for &x in [T; 12]` fails in edition 2021 (by-value iteration) — use `for x in`. `PadButton` has no `Ord` — test uniqueness via HashSet, not sort/dedup.
 
 ## Next
-- Branch is PR-ready: merged `origin/main` (`091bf8b`), full gate green post-merge (fmt, clippy `-D warnings`, workspace tests, voxelize 46, server 45 OK/1 skipped). Owner to push + open the PR.
+- **PR #118 opened** (branch pushed, merged with latest main, conflict-free, full gate green). Owner to review + merge.
 - After merge: hardware verification — FFB negative-coefficient sign + per-device torque need a physical wheel; pad remap needs a physical pad. Manual gearbox logic is a later phase (interface exists; do not claim functional manual shifting).
