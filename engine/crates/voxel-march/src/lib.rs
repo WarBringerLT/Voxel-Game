@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+mod beam;
 mod camera;
 mod cpu_trace;
 mod fly;

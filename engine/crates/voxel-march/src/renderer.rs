@@ -30,7 +30,7 @@ const BRICK_CUBES: f32 = voxel_bricks::BRICK_SIZE as f32;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 384;
+const UNIFORM_SIZE: u64 = 416;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -98,6 +98,11 @@ struct FrameUniforms {
     forest: [f32; 4],
     /// x cloud shadow strength, yzw reserved.
     clouds: [f32; 4],
+    /// Beam pre-pass: x tile size (render px, 0 = off), y / z render size,
+    /// w distance a tile must clear to count as empty.
+    beam: [f32; 4],
+    /// xy primary-ray jitter (NDC) for temporal upscaling, zw reserved.
+    jitter: [f32; 4],
 }
 
 /// Pixel footprint (cubes per pixel) where whole bricks become one box.
@@ -318,6 +323,11 @@ pub struct MarchRenderer {
     /// Camera brick column of the last drawn frame: the grid window centre.
     focus: Option<(i32, i32)>,
     work: crate::work::WorkPass,
+    /// Per-tile start distances for primary rays (see [`crate::beam`]).
+    beam: crate::beam::BeamPass,
+    beam_enabled: bool,
+    /// Debug: write raw primary step counts instead of colour.
+    step_readout: bool,
 }
 
 /// Offscreen colour target for reduced-resolution marching.
@@ -427,9 +437,11 @@ impl MarchRenderer {
             &column_buf,
         );
 
+        let beam =
+            crate::beam::BeamPass::new(device, &shader, &uniforms, UNIFORM_SIZE, &column_buf);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("voxel_march_pl"),
-            bind_group_layouts: &[Some(&bind_layout)],
+            bind_group_layouts: &[Some(&bind_layout), Some(&beam.read_layout)],
             immediate_size: 0,
         });
 
@@ -523,6 +535,9 @@ impl MarchRenderer {
             residue_visible: true,
             focus: None,
             work: crate::work::WorkPass::new(device, surface.format),
+            beam,
+            beam_enabled: true,
+            step_readout: false,
         }
     }
 
@@ -708,6 +723,23 @@ impl MarchRenderer {
     /// (Interface stub: implemented by the TAAU work.)
     pub fn set_temporal_upscale(&mut self, enabled: bool) {
         let _ = enabled;
+    }
+
+    /// Beam pre-pass (default on): primary rays start where their screen
+    /// tile is proven clear. Off traces every ray from the eye (A/B tests).
+    pub fn set_beam_prepass(&mut self, enabled: bool) {
+        self.beam_enabled = enabled;
+    }
+
+    pub fn beam_prepass(&self) -> bool {
+        self.beam_enabled
+    }
+
+    /// Debug / benchmarks: the march writes raw step counts (world steps in
+    /// r + 256·g, backdrop-forest steps in b; unencoded) instead of colour.
+    #[doc(hidden)]
+    pub fn set_step_readout(&mut self, enabled: bool) {
+        self.step_readout = enabled;
     }
 
     pub fn set_lighting(&mut self, lighting: SceneLighting) {
@@ -1053,6 +1085,7 @@ impl MarchRenderer {
         staged.flush();
         if rebind {
             self.precip.rebind(device, &self.column_buf);
+            self.beam.rebind(device, &self.uniforms, &self.column_buf);
             self.bind_group = make_bind_group(
                 device,
                 &self.bind_layout,
@@ -1097,6 +1130,8 @@ impl MarchRenderer {
             1.0
         };
 
+        // The pre-pass proves air with the height grid only.
+        let beam_on = self.beam_enabled && self.skips.height;
         let cover = self.cloud_cover();
         self.frame_sun = crate::fx::sun_on_screen(camera, &light, cover, tan_half, aspect);
         self.frame_aspect = aspect;
@@ -1129,7 +1164,9 @@ impl MarchRenderer {
             fog_end: light.haze_end,
             brick_count: self.resident.brick_count,
             max_steps: MAX_TRACE_STEPS,
-            debug_mode: if self.heatmap {
+            debug_mode: if self.step_readout {
+                3
+            } else if self.heatmap {
                 1
             } else if self.lod_debug {
                 2
@@ -1174,10 +1211,26 @@ impl MarchRenderer {
             tiles_z: grid.tiles_z,
             forest_rect: self.forest.unwrap_or_default(),
             forest: [if self.forest.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            beam: [
+                if beam_on {
+                    crate::beam::BEAM_TILE as f32
+                } else {
+                    0.0
+                },
+                size.0 as f32,
+                size.1 as f32,
+                self.max_trace + 32.0,
+            ],
+            jitter: [0.0; 4],
         };
         target
             .queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        if beam_on {
+            self.beam
+                .ensure(target.device, crate::beam::beam_tiles(size.0, size.1));
+            self.beam.dispatch(target.encoder);
+        }
 
         let mut pass = target
             .encoder
@@ -1209,6 +1262,7 @@ impl MarchRenderer {
             });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_bind_group(1, self.beam.read_group(), &[]);
         pass.draw(0..3, 0..1);
     }
 
