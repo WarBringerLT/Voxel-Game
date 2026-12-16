@@ -695,6 +695,21 @@ impl MarchRenderer {
         self.forest = rect;
     }
 
+    /// Columns per side of the GPU skip grid the brick window must fit in
+    /// (view distance). Takes effect on the next upload poll; cheap to call
+    /// every frame with the same value. (Interface stub: implemented by the
+    /// GPU grid work.)
+    pub fn set_view_columns(&mut self, columns: u32) {
+        let _ = columns;
+    }
+
+    /// Temporal upscaling (jittered render at `render_scale`, history
+    /// reprojection to output size). Off = the spatial upscale + FXAA path.
+    /// (Interface stub: implemented by the TAAU work.)
+    pub fn set_temporal_upscale(&mut self, enabled: bool) {
+        let _ = enabled;
+    }
+
     pub fn set_lighting(&mut self, lighting: SceneLighting) {
         self.lighting = lighting;
     }
