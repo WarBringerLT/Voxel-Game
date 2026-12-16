@@ -776,3 +776,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - GPU records are built off the sim thread: `take_batch_owned` copies bricks, `UploadBuilder` (`voxel-upload/src/builder.rs`) builds them on its own thread + the record pool and forwards window and edit batches to the renderer in order. The sim stops taking window batches while > 4 ticks' worth is unapplied (`bricks_in_flight`). This replaces the 3 ms build slice from the crop-growth fix, which had halved the fill rate.
 - Render thread: tiny writes (page-table entries, skip-grid columns) go through a compute scatter pass (`staging.rs` `Scatter`) instead of one copy command each (~3,700 per frame while driving). Brick/column maps use `voxel_upload::FastMap`. Lavapipe bench (`voxel-march/tests/upload_bench.rs`, ignored, release): ~1,540 bricks in + out per frame 5.3–5.7 → 3.5–3.9 ms.
 - Tests: GPU readback of scattered writes vs a CPU model (runs on lavapipe), builder order/equality, backlogged streamer loads the land ahead first. `drive_harness` uses the builder (`DRIVE_SYNC=1` for the old path).
+
+## 2026-12-16 — Frontier insert/drop keep up at driving speed
+
+- Chunk insert/drop slices 1.5 / 0.5 ms → 3.0 / 1.5 ms per tick, catch-up ×1.5 (was ×2; +12.5% per waiting chunk). `chunk_costs` (release-like): insert ~13 ms, drop ~9 ms per chunk; 40–50 km/h cycles 9–12 chunks/s ≈ 4 ms/tick, which the old base slices could not cover. Room comes from building records off the sim thread.
+- `HeightMap` per-brick-column ops (`raise_brick_column`, `brick_column_tops`, `set_brick_column`): one lookup per 64 cube columns in `insert_column_bricks` / `remove_column_bricks`.
+- `remove_column_bricks` no longer marks dirty (the frontier reports drops to the streamer) and hands bricks back; the frontier frees them on a persistent `vx-frontier-free` thread (`free_later`).
+- `drive_harness` prints "land loaded ahead" (min/mean metres of loaded chunks in front of the driver); `chunk_costs` also times worker generate/prepare (~220 / 28 ms per chunk).

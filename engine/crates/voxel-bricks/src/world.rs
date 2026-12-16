@@ -978,23 +978,17 @@ impl BrickMap {
     }
 
     fn raise_brick_column(&mut self, (bx, bz): (i32, i32), tops: &[i32; 64]) {
-        for (bit, &y) in tops.iter().enumerate() {
-            if y != i32::MIN {
-                let (lx, lz) = (bit as i32 & 7, bit as i32 >> 3);
-                self.height.raise(
-                    ColumnPos::new(bx * BRICK_SIZE + lx, bz * BRICK_SIZE + lz),
-                    y,
-                );
-            }
-        }
+        self.height.raise_brick_column(bx, bz, tops);
     }
 
     /// Removes every brick of brick column `(bx, bz)` with Y in
-    /// `by_lo..=by_hi`, freeing it. Each removal is marked dirty as removed
-    /// (revision 0, as an all-air [`insert_brick_cells`](Self::insert_brick_cells)
-    /// does) and appended to `removed`. The column's heights are settled
-    /// once: only cube columns whose top lay in the range are rescanned, and
-    /// only against the bricks below it. Returns the bricks removed.
+    /// `by_lo..=by_hi`. Positions are appended to `removed` and the bricks
+    /// themselves to `freed`, so the caller can free their memory off its
+    /// thread. Nothing is marked dirty: the caller tells the GPU directly
+    /// (open-world drops go to the streamer). The column's heights are
+    /// settled once: only cube columns whose top lay in the range are
+    /// rescanned, and only against the bricks below it. Returns the bricks
+    /// removed.
     pub fn remove_column_bricks(
         &mut self,
         bx: i32,
@@ -1002,12 +996,13 @@ impl BrickMap {
         by_lo: i32,
         by_hi: i32,
         removed: &mut Vec<BrickPos>,
+        freed: &mut Vec<Brick>,
     ) -> usize {
         let mut n = 0;
         for by in by_lo..=by_hi {
             let pos = BrickPos::new(bx, by, bz);
-            if self.bricks.remove(&pos).is_some() {
-                self.dirty.insert(pos, 0);
+            if let Some(brick) = self.bricks.remove(&pos) {
+                freed.push(brick);
                 removed.push(pos);
                 n += 1;
             }
@@ -1016,11 +1011,15 @@ impl BrickMap {
             return 0;
         }
         let (y_lo, y_hi) = (by_lo * BRICK_SIZE, by_hi * BRICK_SIZE + BRICK_SIZE - 1);
+        // One height-map lookup for the whole brick column (64 cube columns).
+        let Some(tops) = self.height.brick_column_tops(bx, bz) else {
+            return n;
+        };
         let mut stack: Option<Vec<(i32, &Brick)>> = None;
-        let mut updates: Vec<(ColumnPos, Option<i32>)> = Vec::new();
+        let mut updates: Vec<(usize, Option<i32>)> = Vec::new();
         for bit in 0..64 {
             let column = ColumnPos::new(bx * BRICK_SIZE + (bit & 7), bz * BRICK_SIZE + (bit >> 3));
-            let Some(max) = self.height.max_solid_y_at(column) else {
+            let Some(max) = tops[bit as usize] else {
                 continue;
             };
             if max < y_lo || max > y_hi {
@@ -1039,11 +1038,14 @@ impl BrickMap {
                 }
                 s
             });
-            updates.push((column, scan_column_in_stack(column, stack, &self.solid)));
+            let max_y = if stack.is_empty() {
+                None
+            } else {
+                scan_column_in_stack(column, stack, &self.solid)
+            };
+            updates.push((bit as usize, max_y));
         }
-        for (column, max_y) in updates {
-            self.height.set_max(column, max_y);
-        }
+        self.height.set_brick_column(bx, bz, &updates);
         n
     }
 
@@ -1492,11 +1494,13 @@ mod tests {
         let _ = map.drain_dirty();
         let mut reference = map.clone();
         let mut removed = Vec::new();
+        let mut freed = Vec::new();
         let mut n = 0;
         for (bx, bz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            n += map.remove_column_bricks(bx, bz, -1, 4, &mut removed);
+            n += map.remove_column_bricks(bx, bz, -1, 4, &mut removed, &mut freed);
         }
         assert_eq!(n, removed.len());
+        assert_eq!(n, freed.len());
         // Reference: the old all-air path.
         for &pos in &removed {
             reference.insert_brick_cells(pos, &[AIR; BRICK_VOXELS]);
@@ -1506,11 +1510,7 @@ mod tests {
         assert_eq!(heights(&map), heights(&reference));
         assert_eq!(map.max_solid_y(0, 0), Some(-21));
         assert_eq!(map.max_solid_y(12, 12), None);
-        let mut dirty = map.drain_dirty();
-        let mut want = reference.drain_dirty();
-        dirty.sort_by_key(|d| (d.pos.x, d.pos.y, d.pos.z));
-        want.sort_by_key(|d| (d.pos.x, d.pos.y, d.pos.z));
-        assert_eq!(dirty, want);
-        assert!(dirty.iter().all(|d| d.revision == 0));
+        // The caller reports removals itself: no dirty marks.
+        assert!(map.drain_dirty().is_empty());
     }
 }
