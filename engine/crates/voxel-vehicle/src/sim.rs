@@ -6,12 +6,19 @@
 //!
 //! 1. engine / pedals / steering update the forward speed and steer angle;
 //! 2. the vehicle moves along its heading and turns `v / L · tan(steer)`;
-//! 3. each wheel finds the ground under it (the highest solid cube within a
-//!    step of the current height, so a barn roof above never counts);
-//! 4. body sample points are tested against solid cubes — walls, trunks,
-//!    fences stop the vehicle; flora (crops, grass, leaves) is driven
-//!    through;
-//! 5. pitch and roll follow the four contacts; fuel burns with load.
+//! 3. each wheel finds the ground under it, searching from where that wheel
+//!    stood last tick with room to climb in proportion to the distance
+//!    moved (slopes up to ~48° climb at any speed; a barn roof above never
+//!    counts; a step too tall is a wall);
+//! 4. the padded hull is tested against *obstacles*: solid cubes that rise
+//!    abruptly (walls, trunks, fences). Ground that rises gently (a hill
+//!    under the bumper) is terrain the wheels will climb, never a wall;
+//!    flora (crops, grass, leaves) is driven through;
+//! 5. pitch and roll follow the four contacts; the vehicle sticks to slopes,
+//!    falls with gravity off ledges and lands;
+//! 6. a vehicle that has sunk into the ground (fell through, or land was
+//!    built round it) is lifted back on top and dropped a short way;
+//! 7. fuel burns with load.
 //!
 //! Units: positions in cubes (1 inch), speeds in m/s, yaw like the player
 //! (0 = +Z north, increasing toward +X east).
@@ -50,6 +57,134 @@ const RECOIL_MAX_MS: f32 = 2.5;
 const RECOIL_SECS: f32 = 0.35;
 /// Largest depenetration push per tick (cubes).
 const DEPEN_MAX: f32 = 1.5;
+/// Steepest slope the wheels follow without treating it as a step: rise per
+/// cube of travel (1.1 ≈ 48°). Gravity along the pitch still slows a
+/// climb, so very steep hills stall a heavy train.
+pub const MAX_GRADE: f32 = 1.1;
+/// How far below a wheel the ground search looks before calling it a void
+/// (cubes, ≈ 10 m). Below that the vehicle holds still (land not built yet).
+const FALL_SCAN: f32 = 400.0;
+/// Gravity (cubes/s²).
+const GRAVITY: f32 = 9.81 / VOXEL_SIZE_M;
+/// Ground this much lower than slope-following allows makes the vehicle
+/// airborne (cubes).
+const AIR_GAP: f32 = 4.0;
+/// Landing faster than this bumps (and wears the vehicle): cubes/s,
+/// ≈ 7.6 m/s, a drop of about 3 m. A rescue drop (1.2 m) stays below it.
+const LAND_BUMP: f32 = 300.0;
+/// A rescued vehicle is put this far above the ground and falls (cubes,
+/// 6 bricks ≈ 1.2 m), so it can't sink straight back in. Tunable.
+pub const RESCUE_LIFT: f32 = 48.0;
+/// A contact point this deep in solid ground counts as buried (cubes).
+const BURY_DEPTH: f32 = 6.0;
+/// Inward distance of the terrain test next to a hull sample (cubes).
+const INNER_D: f32 = 8.0;
+/// Rescue search height above a buried vehicle (cubes, ≈ 30 m).
+const RESCUE_SCAN: f32 = 1200.0;
+/// Below this height a vehicle has fallen out of the world (cubes).
+const WORLD_FLOOR_Y: f32 = -800.0;
+/// Contact height not known yet (spawned, teleported).
+const UNKNOWN_Y: f32 = f32::MIN;
+
+/// Most of the slope pull (m/s²) a driven vehicle cancels under throttle:
+/// about the pull of a 32° slope, the practical limit of a farm tractor.
+const CLIMB_TRACTION_MS2: f32 = 3.1;
+
+/// What a wheel finds under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Probe {
+    /// Ground top (cubes) inside the search window.
+    Ground(f32),
+    /// The column is solid above the climbable window: a wall, or a step
+    /// too tall to climb.
+    Wall,
+    /// Nothing solid within the window below (a drop deeper than the scan,
+    /// or land that is not built yet).
+    Void,
+}
+
+/// Ground under `(x, z)` for a wheel standing at `from`: the highest solid
+/// top between `from - down` and `from + up`.
+pub fn probe_ground(
+    world: &impl SolidWorld,
+    x: f32,
+    z: f32,
+    from: f32,
+    up: f32,
+    down: f32,
+) -> Probe {
+    let (xi, zi) = (x.floor() as i32, z.floor() as i32);
+    let top = (from + up).floor() as i32;
+    if world.is_solid_at(VoxelPos::new(xi, top + 1, zi))
+        && world.is_solid_at(VoxelPos::new(xi, top, zi))
+    {
+        return Probe::Wall;
+    }
+    let bottom = (from - down).floor() as i32;
+    let mut y = top;
+    while y >= bottom {
+        if world.is_solid_at(VoxelPos::new(xi, y, zi)) {
+            return Probe::Ground(y as f32 + 1.0);
+        }
+        y -= 1;
+    }
+    Probe::Void
+}
+
+/// Top of the solid run at `(x, z)` that contains height `y`: the first
+/// height at or above `y` with two air cubes, searching up to `max_up`.
+/// `y` itself when it is already in air.
+pub fn surface_above(world: &impl SolidWorld, x: f32, z: f32, y: f32, max_up: f32) -> Option<f32> {
+    let (xi, zi) = (x.floor() as i32, z.floor() as i32);
+    let mut yi = y.floor() as i32;
+    let end = (y + max_up).floor() as i32;
+    while yi <= end {
+        if !world.is_solid_at(VoxelPos::new(xi, yi, zi))
+            && !world.is_solid_at(VoxelPos::new(xi, yi + 1, zi))
+        {
+            return Some(yi as f32);
+        }
+        yi += 1;
+    }
+    None
+}
+
+/// True when world point `p` is inside an *obstacle* rather than climbable
+/// ground. Terrain rises gently: [`INNER_D`] cubes further in (unit
+/// `inward`, toward the vehicle) the ground still stands within `step`
+/// below `p`. A wall, trunk or fence rail rises abruptly: in front of it
+/// that point is air. `inward = [0, 0]` treats any solid as an obstacle.
+pub fn obstacle_at(world: &impl SolidWorld, p: [f32; 3], inward: [f32; 2], step: f32) -> bool {
+    let cell = |x: f32, y: f32, z: f32| {
+        world.is_solid_at(VoxelPos::new(
+            x.floor() as i32,
+            y.floor() as i32,
+            z.floor() as i32,
+        ))
+    };
+    if !cell(p[0], p[1], p[2]) {
+        return false;
+    }
+    if inward == [0.0, 0.0] {
+        return true;
+    }
+    !cell(
+        p[0] + inward[0] * INNER_D,
+        p[1] - step,
+        p[2] + inward[1] * INNER_D,
+    )
+}
+
+/// Result of placing the wheels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Contact {
+    /// On the ground (or flying toward it).
+    Ok,
+    /// A wheel faces a wall / step too tall.
+    Wall,
+    /// No ground under any wheel within [`FALL_SCAN`]: hold still.
+    Void,
+}
 
 /// Result of one hull scan.
 #[derive(Debug, Default, Clone, Copy)]
@@ -214,6 +349,15 @@ pub struct VehicleState {
     pub hull_hits: u32,
     /// Wear state 0..1 (1 = new); the game wears and repairs it.
     pub condition: f32,
+    /// Vertical speed while airborne (cubes/s, up positive).
+    pub vel_y: f32,
+    /// Off the ground (driven off a ledge, or dropped after a rescue).
+    pub airborne: bool,
+    /// Ground height under each wheel last tick (rear L, rear R, front L,
+    /// front R); the next search starts there.
+    pub wheel_y: [f32; 4],
+    /// Set for one tick when the vehicle was lifted out of the ground.
+    pub rescued: bool,
 }
 
 impl VehicleState {
@@ -236,7 +380,20 @@ impl VehicleState {
             recoil_s: 0.0,
             hull_hits: 0,
             condition: 1.0,
+            vel_y: 0.0,
+            airborne: false,
+            wheel_y: [UNKNOWN_Y; 4],
+            rescued: false,
         }
+    }
+
+    /// Forgets where the wheels stood (call after moving the vehicle by
+    /// hand: teleport, spawn, load): the next tick searches from the pose.
+    pub fn reset_contacts(&mut self) {
+        self.wheel_y = [UNKNOWN_Y; 4];
+        self.vel_y = 0.0;
+        self.airborne = false;
+        self.hull_hits = 0;
     }
 
     pub fn speed_kmh(&self) -> f32 {
@@ -418,7 +575,24 @@ impl VehicleState {
         // braking or stopped with no pedal (parking brake).
         let parked = speed.abs() < 0.05 && !forward && !input.back;
         if !input.brake && analog_brake == 0.0 && !parked {
-            speed -= 9.81 * self.pitch.sin() * 0.6 * dt;
+            let pull = 9.81 * self.pitch.sin() * 0.6;
+            speed -= pull * dt;
+            // Low gear on a climb: under throttle the drive holds the slope
+            // up to its traction limit (heavier trains less), at a lower top
+            // speed. Steeper than that, the vehicle stalls and rolls back.
+            let climbing = (forward && !input.back && pull > 0.0)
+                || (input.back && !input.forward && pull < 0.0);
+            if climbing && self.engine_on && !recoiling {
+                let hold = pull.abs().min(CLIMB_TRACTION_MS2 * share.sqrt()) * pedal;
+                let crawl = (1.0 - self.pitch.sin().abs() * 1.4).max(0.3);
+                if pull > 0.0 {
+                    if speed < max_fwd * pedal * crawl {
+                        speed += hold * dt;
+                    }
+                } else if speed > -max_rev * pedal * crawl {
+                    speed -= hold * dt;
+                }
+            }
         }
         self.speed = speed;
         self.gear = if self.speed > 0.05 || (forward && self.engine_on) {
@@ -440,39 +614,41 @@ impl VehicleState {
 
         // --- move ---------------------------------------------------------
         let v_cubes = self.speed / VOXEL_SIZE_M;
+        self.rescued = false;
         let before = self.clone();
         let impact = self.speed;
+        let travel = v_cubes * dt;
         if self.speed != 0.0 {
             self.yaw += v_cubes / spec.wheelbase * self.steer.tan() * dt;
             let [fx, fz] = self.forward_xz();
-            self.pos[0] += fx * v_cubes * dt;
-            self.pos[2] += fz * v_cubes * dt;
+            self.pos[0] += fx * travel;
+            self.pos[2] += fz * travel;
         }
-        let grounded = self.follow_ground(spec, world, dt);
+        let contact = self.follow_ground(spec, world, dt, travel.abs());
+        let grounded = contact == Contact::Ok;
         let scan = if grounded && (self.speed != 0.0 || before.hull_hits > 0) {
             self.scan_hull(spec, world)
         } else {
             HullScan::default()
         };
         let moved = self.speed != 0.0;
-        let blocked = if !moved || (scan.hits == 0 && grounded) {
-            false
-        } else {
-            let was = before.scan_hull(spec, world).hits as u32;
-            if grounded {
-                scan.hits as u32 > was
-            } else {
-                // A wheel faces too tall a step: only backing out of an
-                // existing overlap is allowed, so nothing wedges.
-                !(was > 0 && self.speed < 0.0)
+        let blocked = match contact {
+            _ if !moved => false,
+            Contact::Ok => {
+                scan.hits > 0 && scan.hits as u32 > before.scan_hull(spec, world).hits as u32
             }
+            // A wheel faces too tall a step: only backing out of an
+            // existing overlap is allowed, so nothing wedges.
+            Contact::Wall => !(before.hull_hits > 0 && self.speed < 0.0),
+            // No land under the wheels within reach (not built yet): wait.
+            Contact::Void => true,
         };
+        let (before_pitch, before_roll) = (before.pitch, before.roll);
         if blocked {
             let fuel = self.fuel_l;
             *self = before;
             self.fuel_l = fuel;
-            self.bumped = true;
-            if recoiling {
+            if contact == Contact::Void || recoiling {
                 self.speed = 0.0;
                 self.recoil_s = 0.0;
             } else {
@@ -484,6 +660,13 @@ impl VehicleState {
                 self.depenetrate(spec, world, &scan, dt);
             }
         }
+        if !moved && contact != Contact::Ok {
+            // Standing still on a wall result (buried) or a void: no
+            // vertical change this tick; the rescue below sorts out buried.
+            self.pitch = before_pitch;
+            self.roll = before_roll;
+        }
+        self.rescue_if_buried(spec, world);
         self.odometer_m += (self.speed * dt).abs();
         self.rolled += self.speed / VOXEL_SIZE_M * dt;
 
@@ -518,23 +701,68 @@ impl VehicleState {
         ]
     }
 
-    /// Places the wheels on the ground. False when a wheel faces a step
-    /// higher than [`DriveSpec::max_step`] (a wall or a kerb too tall).
-    fn follow_ground(&mut self, spec: &DriveSpec, world: &impl SolidWorld, dt: f32) -> bool {
+    /// Places the wheels on the ground: each wheel searches from where it
+    /// stood last tick, with room to climb `max_step` plus [`MAX_GRADE`]
+    /// per cube travelled. The rear axle sticks to slopes, falls with
+    /// gravity off ledges and lands; pitch and roll settle on the contacts.
+    fn follow_ground(
+        &mut self,
+        spec: &DriveSpec,
+        world: &impl SolidWorld,
+        dt: f32,
+        travel: f32,
+    ) -> Contact {
         let flat = VehicleState {
             pitch: 0.0,
             roll: 0.0,
             ..self.clone()
         };
+        let climb = spec.max_step + travel * MAX_GRADE;
+        let contacts = Self::contacts(spec);
         let mut h = [0.0f32; 4];
-        for (k, c) in Self::contacts(spec).iter().enumerate() {
+        let mut found = [false; 4];
+        for (k, c) in contacts.iter().enumerate() {
             let p = flat.to_world(*c);
-            let reference = self.pos[1] + (self.pitch.sin() * c[2]);
-            match ground_under(world, p[0], p[2], reference, spec.max_step) {
-                Some(g) => h[k] = g,
-                None => return false,
+            // Where the wheel stood last tick; the posed estimate when that
+            // is unknown or stale (the vehicle was moved by hand).
+            let estimate = self.to_world(*c)[1];
+            let last = self.wheel_y[k];
+            let from = if last != UNKNOWN_Y && (last - estimate).abs() < 40.0 {
+                last
+            } else {
+                estimate
+            };
+            // Airborne: look from the body down, so a fall is found.
+            let up = if self.airborne { 0.0 } else { climb };
+            match probe_ground(world, p[0], p[2], from, up, FALL_SCAN) {
+                Probe::Ground(g) => {
+                    h[k] = g;
+                    found[k] = true;
+                }
+                Probe::Wall if self.airborne => {
+                    // Falling into a column that is solid at the body: land
+                    // on its top (the rescue handles deep burial).
+                    h[k] = surface_above(world, p[0], p[2], from, climb).unwrap_or(from);
+                    found[k] = true;
+                }
+                Probe::Wall => return Contact::Wall,
+                Probe::Void => {}
             }
         }
+        if !found.iter().any(|&f| f) {
+            return Contact::Void;
+        }
+        // A wheel over a void hangs at the lowest found contact.
+        let lowest = (0..4)
+            .filter(|&k| found[k])
+            .map(|k| h[k])
+            .fold(f32::MAX, f32::min);
+        for k in 0..4 {
+            if !found[k] {
+                h[k] = lowest;
+            }
+        }
+        self.wheel_y = h;
         let rear = (h[0] + h[1]) * 0.5;
         let front = (h[2] + h[3]) * 0.5;
         let left = (h[0] + h[2]) * 0.5;
@@ -542,17 +770,127 @@ impl VehicleState {
         let pitch = ((front - rear) / spec.wheelbase).atan();
         let track = (spec.rear_track + spec.front_track) * 0.5;
         let roll = ((left - right) / track).atan();
-        // Settle smoothly (suspension feel) but never sink into the ground.
-        let k = (dt * 14.0).min(1.0);
+        // Suspension feel on the ground; slow drift in the air.
+        let k = if self.airborne {
+            (dt * 3.0).min(1.0)
+        } else {
+            (dt * 14.0).min(1.0)
+        };
         self.pitch += (pitch - self.pitch) * k;
         self.roll += (roll - self.roll) * k;
         let target = rear;
-        if target > self.pos[1] {
+        if self.airborne {
+            self.vel_y -= GRAVITY * dt;
+            self.pos[1] += self.vel_y * dt;
+            if self.pos[1] <= target {
+                if self.vel_y < -LAND_BUMP {
+                    self.bumped = true;
+                    self.last_impact_ms = -self.vel_y * VOXEL_SIZE_M;
+                }
+                self.pos[1] = target;
+                self.vel_y = 0.0;
+                self.airborne = false;
+            }
+        } else if target >= self.pos[1] {
+            // Up a slope or onto a step: never sink into the ground.
             self.pos[1] = target;
+        } else if self.pos[1] - target <= travel * MAX_GRADE + AIR_GAP {
+            // Down a slope: stick to it (a short settle when standing).
+            if travel > 0.0 {
+                self.pos[1] = target;
+            } else {
+                self.pos[1] += (target - self.pos[1]) * (dt * 10.0).min(1.0);
+            }
         } else {
-            self.pos[1] += (target - self.pos[1]) * (dt * 10.0).min(1.0);
+            // Off a ledge: fall from here, keeping the forward speed.
+            self.airborne = true;
+            self.vel_y = 0.0;
         }
-        true
+        Contact::Ok
+    }
+
+    /// Lifts a vehicle that has sunk into the ground back on top: same
+    /// spot, [`RESCUE_LIFT`] above the highest ground under it, falling.
+    /// Buried means a wheel sits [`BURY_DEPTH`] deep in solid cubes where it
+    /// stands now (its last ground contact; ground built over it, or a
+    /// fall-through), or the middle of the body does while three wheels do.
+    /// A barn floor, a low beam or a wall ahead never trips it: a wall
+    /// stops the move first, and the wheels then stand where they stood.
+    /// Also catches a fall out of the world.
+    fn rescue_if_buried(&mut self, spec: &DriveSpec, world: &impl SolidWorld) {
+        if self.airborne && self.vel_y < 0.0 && self.pos[1] >= WORLD_FLOOR_Y {
+            // Still falling toward found ground: let it land first.
+            return;
+        }
+        let contacts = Self::contacts(spec);
+        let solid = |x: f32, y: f32, z: f32| {
+            world.is_solid_at(VoxelPos::new(
+                x.floor() as i32,
+                y.floor() as i32,
+                z.floor() as i32,
+            ))
+        };
+        let flat = VehicleState {
+            pitch: 0.0,
+            roll: 0.0,
+            ..self.clone()
+        };
+        let out_of_world = self.pos[1] < WORLD_FLOOR_Y;
+        let mut wheels_buried = 0;
+        for (k, c) in contacts.iter().enumerate() {
+            let p = flat.to_world(*c);
+            let ground = if self.wheel_y[k] != UNKNOWN_Y {
+                self.wheel_y[k]
+            } else {
+                self.to_world(*c)[1]
+            };
+            if solid(p[0], ground + BURY_DEPTH, p[2]) {
+                wheels_buried += 1;
+            }
+        }
+        let mid = self.to_world([0.0, BURY_DEPTH, spec.wheelbase * 0.5]);
+        let mid_buried = solid(mid[0], mid[1], mid[2]);
+        let buried = wheels_buried >= 1 && (wheels_buried >= 2 || mid_buried || !self.airborne);
+        if !buried && !out_of_world {
+            return;
+        }
+        let mut points: Vec<[f32; 3]> = contacts.to_vec();
+        points.push([0.0, 0.0, spec.wheelbase * 0.5]);
+        let mut top: Option<f32> = None;
+        for c in &points {
+            let p = flat.to_world(*c);
+            let s = if out_of_world {
+                match probe_ground(
+                    world,
+                    p[0],
+                    p[2],
+                    RESCUE_SCAN,
+                    0.0,
+                    RESCUE_SCAN - WORLD_FLOOR_Y,
+                ) {
+                    Probe::Ground(g) => Some(g),
+                    _ => None,
+                }
+            } else {
+                surface_above(world, p[0], p[2], self.to_world(*c)[1], RESCUE_SCAN)
+            };
+            if let Some(s) = s {
+                top = Some(top.map_or(s, |t: f32| t.max(s)));
+            }
+        }
+        let Some(top) = top else {
+            return;
+        };
+        self.pos[1] = top + RESCUE_LIFT;
+        self.pitch = 0.0;
+        self.roll = 0.0;
+        self.speed = 0.0;
+        self.recoil_s = 0.0;
+        self.wheel_y = [UNKNOWN_Y; 4];
+        self.vel_y = 0.0;
+        self.airborne = true;
+        self.hull_hits = 0;
+        self.rescued = true;
     }
 
     /// Walks the padded hull perimeter (see [`HULL_PAD`]) and counts the
@@ -565,18 +903,19 @@ impl VehicleState {
         let nx = ((2.0 * hx) / HULL_SPACING).ceil().max(1.0) as usize;
         let nz = ((z1 - z0) / HULL_SPACING).ceil().max(1.0) as usize;
         let b = self.basis();
+        let [fx, fz] = self.forward_xz();
+        let (fwd, right) = ([fx, fz], [fz, -fx]);
+        let neg = |v: [f32; 2]| [-v[0], -v[1]];
+        let step = spec.max_step;
         let mut scan = HullScan::default();
-        let mut test = |x: f32, y: f32, z: f32| {
+        let mut test = |x: f32, y: f32, z: f32, inward: [f32; 2]| {
             let w = [
                 self.pos[0] + b[0][0] * x + b[1][0] * y + b[2][0] * z,
                 self.pos[1] + b[0][1] * x + b[1][1] * y + b[2][1] * z,
                 self.pos[2] + b[0][2] * x + b[1][2] * y + b[2][2] * z,
             ];
-            if world.is_solid_at(VoxelPos::new(
-                w[0].floor() as i32,
-                w[1].floor() as i32,
-                w[2].floor() as i32,
-            )) {
+            // Rising terrain under the bumper is ground to climb, not a wall.
+            if obstacle_at(world, w, inward, step) {
                 scan.hits += 1;
                 scan.sum_x += x;
                 scan.sum_z += z;
@@ -586,13 +925,13 @@ impl VehicleState {
             let y = y0 + (y1 - y0) * r as f32 / rows as f32;
             for i in 0..=nx {
                 let x = -hx + 2.0 * hx * i as f32 / nx as f32;
-                test(x, y, z0);
-                test(x, y, z1);
+                test(x, y, z0, fwd);
+                test(x, y, z1, neg(fwd));
             }
             for j in 1..nz {
                 let z = z0 + (z1 - z0) * j as f32 / nz as f32;
-                test(-hx, y, z);
-                test(hx, y, z);
+                test(-hx, y, z, right);
+                test(hx, y, z, neg(right));
             }
         }
         scan
@@ -616,7 +955,7 @@ impl VehicleState {
         let mut next = self.clone();
         next.pos[0] += lx * cy + lz * sy;
         next.pos[2] += -lx * sy + lz * cy;
-        if !next.follow_ground(spec, world, dt) {
+        if next.follow_ground(spec, world, dt, push) != Contact::Ok {
             return;
         }
         let after = next.scan_hull(spec, world);
@@ -691,7 +1030,7 @@ impl VehicleState {
 
 /// Highest solid cube top at `(x, z)` between `reference - 80` and
 /// `reference + max_step` (cubes). `None` when the column is solid all the
-/// way above that window (a wall).
+/// way above that window (a wall). See [`probe_ground`] for the full result.
 pub fn ground_under(
     world: &impl SolidWorld,
     x: f32,
@@ -699,22 +1038,11 @@ pub fn ground_under(
     reference: f32,
     max_step: f32,
 ) -> Option<f32> {
-    let (xi, zi) = (x.floor() as i32, z.floor() as i32);
-    let top = (reference + max_step).floor() as i32;
-    if world.is_solid_at(VoxelPos::new(xi, top + 1, zi))
-        && world.is_solid_at(VoxelPos::new(xi, top, zi))
-    {
-        return None;
+    match probe_ground(world, x, z, reference, max_step, 80.0) {
+        Probe::Ground(g) => Some(g),
+        Probe::Wall => None,
+        Probe::Void => Some((reference - 80.0).floor()),
     }
-    let mut y = top;
-    let bottom = (reference - 80.0).floor() as i32;
-    while y >= bottom {
-        if world.is_solid_at(VoxelPos::new(xi, y, zi)) {
-            return Some(y as f32 + 1.0);
-        }
-        y -= 1;
-    }
-    Some(bottom as f32)
 }
 
 #[cfg(test)]
@@ -964,6 +1292,230 @@ mod tests {
         );
         assert!(s.pos[2] > 500.0, "kept going: {:?}", s.pos);
         assert!(s.roll > 0.03, "left side up ⇒ rolls right-down: {}", s.roll);
+    }
+
+    /// Flat ground, then a ramp rising `grade` per cube from z = 600 for
+    /// `len` cubes, then a plateau.
+    fn hill(grade: f32, len: i32) -> Flat {
+        let mut m = BrickMap::new();
+        m.fill(
+            VoxelBox::new(VoxelPos::new(-600, -8, -600), VoxelPos::new(600, 0, 4000)),
+            1,
+        )
+        .unwrap();
+        for dz in 0..len {
+            let top = ((dz + 1) as f32 * grade).ceil() as i32;
+            m.fill(
+                VoxelBox::new(
+                    VoxelPos::new(-600, 0, 600 + dz),
+                    VoxelPos::new(600, top, 601 + dz),
+                ),
+                1,
+            )
+            .unwrap();
+        }
+        let top = (len as f32 * grade).ceil() as i32;
+        m.fill(
+            VoxelBox::new(
+                VoxelPos::new(-600, 0, 600 + len),
+                VoxelPos::new(600, top, 4000),
+            ),
+            1,
+        )
+        .unwrap();
+        Flat(m)
+    }
+
+    fn forward_for(s: &mut VehicleState, secs: f32, world: &Flat) {
+        run(
+            s,
+            DriveInput {
+                forward: true,
+                ..Default::default()
+            },
+            secs,
+            world,
+        );
+    }
+
+    #[test]
+    fn drives_up_a_hill_instead_of_hitting_it() {
+        // ~22° slope, 300 cubes long (rises 120 cubes ≈ 3 m).
+        let world = hill(0.4, 300);
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.engine_on = true;
+        let mut bumps = 0;
+        for _ in 0..(14 * 60) {
+            s.step(
+                &spec,
+                &DriveInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                1.0 / 60.0,
+                &world,
+            );
+            bumps += usize::from(s.bumped);
+        }
+        assert_eq!(bumps, 0, "the hill was treated as a wall: {:?}", s.pos);
+        assert!(s.pos[2] > 1100.0, "made it over: {:?}", s.pos);
+        assert!(
+            (s.pos[1] - 120.0).abs() < 3.0,
+            "on the plateau: {:?}",
+            s.pos
+        );
+        assert!(!s.rescued);
+    }
+
+    #[test]
+    fn pitches_on_the_slope_and_stays_on_the_surface() {
+        let world = hill(0.5, 400);
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.engine_on = true;
+        let mut worst_sink = 0.0f32;
+        for _ in 0..(10 * 60) {
+            s.step(
+                &spec,
+                &DriveInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                1.0 / 60.0,
+                &world,
+            );
+            if !s.airborne
+                && let Probe::Ground(g) =
+                    probe_ground(&world, s.pos[0], s.pos[2], s.pos[1] + 40.0, 0.0, 200.0)
+            {
+                worst_sink = worst_sink.max(g - s.pos[1]);
+            }
+            if s.pos[2] > 750.0 && s.pos[2] < 850.0 {
+                assert!(s.pitch > 0.3, "nose up on the slope: {}", s.pitch);
+            }
+        }
+        assert!(
+            worst_sink < 2.0,
+            "rear axle sank {worst_sink} cubes into the hill"
+        );
+    }
+
+    #[test]
+    fn a_wall_on_a_hillside_still_stops_the_tractor() {
+        let mut world = hill(0.3, 1000);
+        // A 2 m wall across the slope.
+        world
+            .0
+            .fill(
+                VoxelBox::new(VoxelPos::new(-400, 0, 1000), VoxelPos::new(400, 400, 1040)),
+                6,
+            )
+            .unwrap();
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.engine_on = true;
+        forward_for(&mut s, 12.0, &world);
+        assert!(
+            s.pos[2] + spec.front_overhang < 1004.0,
+            "went through: {:?}",
+            s.pos
+        );
+    }
+
+    #[test]
+    fn drives_off_a_ledge_falls_and_lands() {
+        let mut m = BrickMap::new();
+        // High shelf up to z = 400, then ground 60 cubes lower.
+        m.fill(
+            VoxelBox::new(VoxelPos::new(-600, -8, -600), VoxelPos::new(600, 60, 400)),
+            1,
+        )
+        .unwrap();
+        m.fill(
+            VoxelBox::new(VoxelPos::new(-600, -8, 400), VoxelPos::new(600, 0, 3000)),
+            1,
+        )
+        .unwrap();
+        let world = Flat(m);
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 60.0, 0.0], 0.0);
+        s.engine_on = true;
+        let mut flew = false;
+        for _ in 0..(8 * 60) {
+            s.step(
+                &spec,
+                &DriveInput {
+                    forward: true,
+                    ..Default::default()
+                },
+                1.0 / 60.0,
+                &world,
+            );
+            flew |= s.airborne;
+        }
+        assert!(flew, "never left the ground");
+        assert!(!s.airborne && s.pos[1].abs() < 1.0, "landed: {:?}", s.pos);
+        assert!(s.pos[2] > 700.0);
+    }
+
+    #[test]
+    fn a_buried_tractor_is_put_back_on_top() {
+        let mut world = ground();
+        // Land built round a parked tractor: 40 cubes of soil over it.
+        world
+            .0
+            .fill(
+                VoxelBox::new(VoxelPos::new(-300, 0, -300), VoxelPos::new(300, 40, 500)),
+                1,
+            )
+            .unwrap();
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.wheel_y = [0.0; 4];
+        s.engine_on = true;
+        s.step(&spec, &DriveInput::default(), 1.0 / 60.0, &world);
+        assert!(s.rescued, "not rescued: {:?}", s.pos);
+        assert!(
+            (s.pos[1] - (40.0 + RESCUE_LIFT)).abs() < 1.0,
+            "lifted: {:?}",
+            s.pos
+        );
+        assert!(s.airborne);
+        // It falls the short way, lands on top and drives on.
+        forward_for(&mut s, 3.0, &world);
+        assert!(
+            !s.airborne && (s.pos[1] - 40.0).abs() < 1.0,
+            "on top: {:?}",
+            s.pos
+        );
+        assert!(s.pos[2] > 50.0, "drives again: {:?}", s.pos);
+    }
+
+    #[test]
+    fn missing_land_holds_the_vehicle_instead_of_dropping_it() {
+        let mut m = BrickMap::new();
+        // Land ends at z = 500 (the next chunk is not built yet).
+        m.fill(
+            VoxelBox::new(VoxelPos::new(-600, -8, -600), VoxelPos::new(600, 0, 500)),
+            1,
+        )
+        .unwrap();
+        let world = Flat(m);
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, 0.0, 0.0], 0.0);
+        s.engine_on = true;
+        forward_for(&mut s, 10.0, &world);
+        assert!(s.pos[1] > -1.0, "fell into the unbuilt land: {:?}", s.pos);
+    }
+
+    #[test]
+    fn a_tractor_below_the_world_comes_back() {
+        let world = ground();
+        let spec = tractor_spec();
+        let mut s = VehicleState::parked(&spec, [0.0, -2000.0, 0.0], 0.0);
+        s.step(&spec, &DriveInput::default(), 1.0 / 60.0, &world);
+        assert!(s.rescued && s.pos[1] > 0.0, "{:?}", s.pos);
     }
 
     #[test]

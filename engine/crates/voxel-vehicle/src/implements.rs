@@ -18,12 +18,14 @@
 //! swing in behind on turns instead of being bolted to the tractor.
 
 use glam::{Mat4, Vec3};
-use voxel_bricks::{VOXEL_SIZE_M, VoxelPos};
+use voxel_bricks::VOXEL_SIZE_M;
 use voxel_player::SolidWorld;
 
 use crate::articulated::{Articulated, Motion, Part, PoseInput};
 use crate::model::{Mat, Material, VoxelModel};
-use crate::sim::{TowLoad, ground_under};
+use crate::sim::{
+    MAX_GRADE, Probe, RESCUE_LIFT, TowLoad, obstacle_at, probe_ground, surface_above,
+};
 
 /// Which tractor pin an implement uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1750,7 +1752,10 @@ impl ImplementState {
     }
 
     /// Puts the wheels on the ground; the front rests on the hitch (or on
-    /// its stand when parked).
+    /// its stand when parked). The search follows the hitch up and down
+    /// hills (the tractor already climbed there), a wheel that ends up
+    /// inside the ground is put back on top, and nothing below the search
+    /// (land not built yet) leaves the implement where it is.
     pub fn settle(
         &mut self,
         spec: &ImplementSpec,
@@ -1760,29 +1765,51 @@ impl ImplementState {
     ) {
         let (s, c) = self.yaw.sin_cos();
         let right = [c, -s];
-        let sample = |off: f32, pos: [f32; 3]| {
-            ground_under(
-                world,
-                pos[0] + right[0] * off,
-                pos[2] + right[1] * off,
-                pos[1],
-                16.0,
-            )
-            .unwrap_or(pos[1])
+        let len = spec.drawbar_length().max(1.0);
+        // Where the axle should be by the hitch, within what the drawbar
+        // allows on a slope.
+        let by_hitch = hitch_y.map(|y| y - spec.hitch[1]);
+        let reach = 16.0 + len * MAX_GRADE;
+        let from = match by_hitch {
+            Some(h) => self.pos[1].clamp(h - reach, h + reach),
+            None => self.pos[1],
+        };
+        let up = 16.0 + by_hitch.map_or(0.0, |h| (h - from).max(0.0));
+        let sample = |off: f32, pos: [f32; 3], from: f32| -> Option<f32> {
+            let (x, z) = (pos[0] + right[0] * off, pos[2] + right[1] * off);
+            match probe_ground(world, x, z, from, up, 400.0) {
+                Probe::Ground(g) => Some(g),
+                // Inside the ground (or a wall it was dragged into): its top.
+                Probe::Wall => surface_above(world, x, z, from, 600.0),
+                Probe::Void => None,
+            }
         };
         let (l, r) = if spec.half_track > 0.0 {
             (
-                sample(-spec.half_track, self.pos),
-                sample(spec.half_track, self.pos),
+                sample(-spec.half_track, self.pos, from),
+                sample(spec.half_track, self.pos, from),
             )
         } else {
-            let g = sample(0.0, self.pos);
+            let g = sample(0.0, self.pos, from);
             (g, g)
+        };
+        let (l, r) = match (l, r) {
+            (Some(l), Some(r)) => (l, r),
+            (Some(g), None) | (None, Some(g)) => (g, g),
+            // No land within reach (not built yet): hold.
+            (None, None) => (self.pos[1], self.pos[1]),
         };
         let ground = (l + r) * 0.5;
         let k = (dt * 12.0).min(1.0);
         if ground > self.pos[1] {
+            // Never sink into the ground (also lifts a buried implement).
             self.pos[1] = ground;
+        } else if by_hitch.is_none() && self.pos[1] - ground > RESCUE_LIFT {
+            // Parked and left hanging (land rebuilt lower): drop onto it.
+            self.pos[1] = ground;
+        } else if by_hitch.is_some() {
+            // Attached: stick to slopes (no floating down a hill).
+            self.pos[1] += (ground - self.pos[1]) * (dt * 30.0).min(1.0);
         } else {
             self.pos[1] += (ground - self.pos[1]) * k;
         }
@@ -1792,13 +1819,12 @@ impl ImplementState {
             0.0
         };
         self.roll += (roll - self.roll) * k;
-        let len = spec.drawbar_length().max(1.0);
-        let front_y = match hitch_y {
-            Some(y) => y - spec.hitch[1],
+        let front_y = match by_hitch {
+            Some(y) => y,
             None => {
                 // Parked: the stand holds the eye at its built height.
                 let eye = [self.pos[0] + s * len, self.pos[1], self.pos[2] + c * len];
-                sample(0.0, eye)
+                sample(0.0, eye, self.pos[1]).unwrap_or(self.pos[1])
             }
         };
         let pitch = ((front_y - self.pos[1]) / len).atan();
@@ -1825,9 +1851,18 @@ impl ImplementState {
 
     /// World points around the body that must stay out of walls: the
     /// corners and centre of every posed part box, at frame height (34 and
-    /// 70 cubes above the wheels' ground). Parts that only reach into the
-    /// soil (shares, coulters) have no samples.
+    /// 70 cubes above the wheels' ground, tilted with the frame's pitch and
+    /// roll so a long implement on a slope samples its own height). Parts
+    /// that only reach into the soil (shares, coulters) have no samples.
     pub fn body_samples(&self, parts: &Articulated) -> Vec<[f32; 3]> {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (tp, tr) = (self.pitch.tan(), self.roll.tan());
+        let lift = |x: f32, z: f32| {
+            let (dx, dz) = (x - self.pos[0], z - self.pos[2]);
+            let fwd = dx * sy + dz * cy;
+            let side = dx * cy - dz * sy;
+            fwd * tp - side * tr
+        };
         let mut out = Vec::new();
         for b in crate::collide::implement_boxes(parts, self) {
             for h in [34.0, 70.0] {
@@ -1844,27 +1879,30 @@ impl ImplementState {
                 ] {
                     let r = sr * (b.half[0] - 1.0).max(0.0);
                     let f = sf * (b.half[1] - 1.0).max(0.0);
-                    out.push([
-                        b.center[0] + b.right[0] * r + b.fwd[0] * f,
-                        y,
-                        b.center[1] + b.right[1] * r + b.fwd[1] * f,
-                    ]);
+                    let x = b.center[0] + b.right[0] * r + b.fwd[0] * f;
+                    let z = b.center[1] + b.right[1] * r + b.fwd[1] * f;
+                    out.push([x, y + lift(x, z), z]);
                 }
             }
         }
         out
     }
 
-    /// Body sample points inside solid cubes.
+    /// Body sample points inside obstacles (walls, trunks, fences). Gently
+    /// rising ground under the implement is terrain, not a wall
+    /// ([`obstacle_at`], tested toward the implement's axle).
     pub fn body_hits(&self, parts: &Articulated, world: &impl SolidWorld) -> usize {
         self.body_samples(parts)
             .into_iter()
             .filter(|w| {
-                world.is_solid_at(VoxelPos::new(
-                    w[0].floor() as i32,
-                    w[1].floor() as i32,
-                    w[2].floor() as i32,
-                ))
+                let (dx, dz) = (self.pos[0] - w[0], self.pos[2] - w[2]);
+                let d = dx.hypot(dz);
+                let inward = if d > 1.0 {
+                    [dx / d, dz / d]
+                } else {
+                    [0.0, 0.0]
+                };
+                obstacle_at(world, *w, inward, 16.0)
             })
             .count()
     }
@@ -1987,6 +2025,7 @@ mod tests {
 
     use super::*;
     use crate::mesh::build_mesh;
+    use voxel_bricks::VoxelPos;
 
     #[test]
     fn working_widths_match_the_spec_sheet() {
