@@ -24,12 +24,21 @@ impl SolidWorld for Walled<'_> {
     }
 
     fn is_solid_at(&self, pos: VoxelPos) -> bool {
-        pos.x < MAP_BOUNDS_MIN[0]
-            || pos.x >= MAP_BOUNDS_MAX[0]
-            || pos.z < MAP_BOUNDS_MIN[2]
-            || pos.z >= MAP_BOUNDS_MAX[2]
-            || self.0.is_solid_at(pos)
+        outside(pos.x, pos.z) || self.0.is_solid_at(pos)
     }
+
+    fn is_world_edge(&self, x: i32, z: i32) -> bool {
+        outside(x, z)
+    }
+}
+
+/// Past the world limits (four compares; vehicles ask only after a hit).
+#[inline]
+fn outside(x: i32, z: i32) -> bool {
+    x < MAP_BOUNDS_MIN[0]
+        || x >= MAP_BOUNDS_MAX[0]
+        || z < MAP_BOUNDS_MIN[2]
+        || z >= MAP_BOUNDS_MAX[2]
 }
 
 /// Whether `feet` is under the map, far outside it or far above it: only then

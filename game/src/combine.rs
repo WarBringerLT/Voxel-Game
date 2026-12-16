@@ -323,7 +323,8 @@ impl Combine {
             self.h.header_on = false;
             self.h.header_down = false;
         }
-        if self.h.state.bumped && self.impact_cd <= 0.0 {
+        // The invisible world edge and kerbs too tall to climb don't wear it.
+        if self.h.state.bumped && self.h.state.impact.damages() && self.impact_cd <= 0.0 {
             let damage = condition::impact_damage(before.speed);
             if damage > 0.0 {
                 self.impact_cd = condition::IMPACT_COOLDOWN;

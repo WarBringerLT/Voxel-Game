@@ -35,7 +35,9 @@ pub use harvester::{
 pub use implements::{ImplementKind, ImplementSpec, ImplementState, ToolEffect, implement};
 pub use mesh::{FACE_NORMALS, MeshVertex, VoxelMesh, build_mesh};
 pub use model::{Mat, Material, Surface, VoxelModel};
-pub use sim::{DriveInput, DriveSpec, FUEL_GAME_SCALE, Gear, TowLoad, VehicleState, ground_under};
+pub use sim::{
+    DriveInput, DriveSpec, FUEL_GAME_SCALE, Gear, Impact, TowLoad, VehicleState, ground_under,
+};
 pub use tractor::{
     TRACTOR_MASS_KG, TRACTOR_SIZE, tractor_front_hitch, tractor_hitch, tractor_model,
     tractor_parts, tractor_rear_hitch, tractor_spec,

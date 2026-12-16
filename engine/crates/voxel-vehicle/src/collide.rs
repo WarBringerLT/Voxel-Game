@@ -163,6 +163,10 @@ impl<W: SolidWorld> SolidWorld for WithVehicles<'_, W> {
                 .iter()
                 .any(|b| b.contains([pos.x as f32 + 0.5, pos.y as f32 + 0.5, pos.z as f32 + 0.5]))
     }
+
+    fn is_world_edge(&self, x: i32, z: i32) -> bool {
+        self.world.is_world_edge(x, z)
+    }
 }
 
 #[cfg(test)]
