@@ -4,7 +4,6 @@
 use crate::drive::VehicleHud;
 use crate::theme::{self, Icon};
 use crate::ui_draw::UiDraw;
-use voxel_economy::Produce;
 
 const INK: [f32; 4] = theme::INK;
 const DIM: [f32; 4] = theme::MUTED;
@@ -306,9 +305,9 @@ pub fn draw_crosshair(ui: &mut UiDraw, screen: (u32, u32), active: bool) {
     ui.arc(c, 0.0, 2.0, 0.0, std::f32::consts::TAU, 12, color);
 }
 
-/// Where the implement / harvester panel goes: left of the minimap, or on
+/// Where the vehicle status panel goes: left of the minimap, or on
 /// top of it when the window is too narrow to clear the dials.
-fn side_panel_origin(screen: (u32, u32), w: f32, h: f32) -> (f32, f32) {
+pub(crate) fn side_panel_origin(screen: (u32, u32), w: f32, h: f32) -> (f32, f32) {
     let k = theme::scale(screen);
     let (sw, sh) = (screen.0 as f32, screen.1 as f32);
     let margin = 22.0 * k;
@@ -323,192 +322,324 @@ fn side_panel_origin(screen: (u32, u32), w: f32, h: f32) -> (f32, f32) {
     }
 }
 
-/// Hitched implement: name, fold state, width, speed limit, keys, work done.
-pub fn draw_implement_hud(
-    ui: &mut UiDraw,
-    screen: (u32, u32),
-    hud: &crate::machinery::ImplementHud,
-) {
-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
-    // Wide enough for the name and state side by side.
-    let state_text = if hud.working { hud.effect } else { &hud.state };
-    let title_w = ui.text_width(true, 19.0 * k, hud.name)
-        + ui.text_width(false, 15.0 * k, state_text)
-        + 64.0 * k;
-    let w = title_w.max(300.0 * k);
-    let line = 22.0 * k;
-    let rows_n = 5.0 + hud.seed.is_some() as u8 as f32 + hud.fill_l.is_some() as u8 as f32;
-    let h = line * rows_n + 22.0 * k;
-    let (x, y) = side_panel_origin(screen, w, h);
-    theme::card(ui, (x, y, w, h), k);
-    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
-    let pad = 12.0 * k;
-    let mut ty = y + pad;
-    theme::icon(
-        ui,
-        Icon::Implement,
-        [x + pad + 10.0 * k, ty + 10.0 * k],
-        22.0 * k,
-    );
-    ui.text(true, 19.0 * k, x + pad + 28.0 * k, ty, hud.name, INK);
-    let (status, color) = if hud.working {
-        (hud.effect.to_string(), GREEN)
-    } else if hud.state.starts_with("Folded") || hud.state.starts_with("Raised") {
-        (hud.state.clone(), DIM)
-    } else {
-        (hud.state.clone(), AMBER)
-    };
-    let sw = ui.text_width(false, 15.0 * k, &status);
-    ui.text(
-        false,
-        15.0 * k,
-        x + w - pad - sw,
-        ty + 3.0 * k,
-        &status,
-        color,
-    );
-    ty += line + 4.0 * k;
-    let mut rows = vec![
-        format!("Working width  {:.1} m", hud.width_m),
-        format!("Speed limit    {:.0} km/h", hud.limit_kmh),
-        format!(
-            "Worked         {:.2} ha  ({:.0} m²)",
-            hud.worked_ha,
-            hud.worked_ha * 10_000.0
-        ),
-        "X fold / unfold    H detach".to_string(),
-    ];
-    if let Some(seed) = hud.seed {
-        rows.insert(3, format!("Seed           {seed}  (G)"));
-    }
-    if let Some((fill, cap)) = hud.fill_l {
-        rows.insert(3, format!("Load           {fill:.0} / {cap:.0} L"));
-    }
-    let keys_row = rows.len() - 1;
-    for (i, r) in rows.iter().enumerate() {
-        let c = if i == keys_row { DIM } else { INK };
-        ui.text(false, 15.0 * k, x + pad, ty, r, c);
-        ty += line;
+/// Text colour role inside a status box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Ink,
+    Dim,
+    Good,
+    Warn,
+    Bad,
+}
+
+impl Tone {
+    fn color(self) -> [f32; 4] {
+        match self {
+            Tone::Ink => INK,
+            Tone::Dim => DIM,
+            Tone::Good => GREEN,
+            Tone::Warn => AMBER,
+            Tone::Bad => RED,
+        }
     }
 }
 
-/// Harvester: header and its power need, auger, tank and the keys (where the
-/// implement panel sits).
-pub fn draw_combine_hud(ui: &mut UiDraw, screen: (u32, u32), hud: &crate::combine::CombineHud) {
-    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
-    let line = 22.0 * k;
-    let pad = 12.0 * k;
-    let name = hud.header.unwrap_or("No header");
-    let fuel = format!(
-        "Fuel           {:.0}/{:.0} L ({:.1} L/km)",
-        hud.fuel_l, hud.fuel_capacity_l, hud.l_per_km
-    );
-    let lowered = if hud.lowered { "lowered" } else { "raised" };
-    let on = if hud.header_on { "on" } else { "off" };
-    let auger = if hud.auger_open {
-        "extended"
-    } else {
-        "collapsed"
-    };
-    let dumping = if hud.dumping { ", dumping" } else { "" };
-    let tank = if hud.tank_l >= hud.capacity_l - 1.0 {
-        AMBER
-    } else {
-        INK
-    };
-    let mut rows = vec![(name.to_string(), INK), (fuel, INK)];
-    if hud.header.is_some() {
-        rows.push((
-            format!("Header         {lowered}, {on}"),
-            if hud.header_on && hud.lowered {
-                GREEN
-            } else {
-                INK
-            },
-        ));
-    }
-    rows.extend([
-        (
-            format!("Auger          {auger}{dumping}"),
-            if hud.dumping { GREEN } else { INK },
-        ),
-        (
-            format!("Tank           {:.0} / {:.0} L", hud.tank_l, hud.capacity_l),
-            tank,
-        ),
-        (
-            format!("Crop           {}", hud.crop.unwrap_or("empty")),
-            tank,
-        ),
-    ]);
-    rows.extend(hud.keys.iter().map(|keys| (keys.clone(), DIM)));
-    let widest = rows
+/// One HUD box: a vehicle or one of its attachments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusBox {
+    pub icon: Icon,
+    pub title: String,
+    /// Right-aligned in the title row (e.g. "Lowered", "Collecting").
+    pub status: Option<(String, Tone)>,
+    /// Wear 0..1, drawn as a labelled bar "Condition  87%".
+    pub condition: Option<f32>,
+    /// Extra line under the condition bar, e.g. "Yield 64%".
+    pub yield_pct: Option<f32>,
+    /// Label / value rows, e.g. ("Load", "420 / 800 L").
+    pub rows: Vec<(String, String, Tone)>,
+    /// Available keys only: (key label, action), e.g. ("X", "Lower").
+    pub keys: Vec<(String, String)>,
+    /// Red banner, e.g. "Needs repair: take it to the garage".
+    pub alert: Option<String>,
+}
+
+/// The driven vehicle's box with its attachments' boxes stacked above it
+/// (first attachment directly above the vehicle box).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StatusStack {
+    pub vehicle: Option<StatusBox>,
+    pub attachments: Vec<StatusBox>,
+}
+
+/// A key chip placed inside a box (offsets from the keys block origin).
+struct Chip {
+    x: f32,
+    y: f32,
+    key_w: f32,
+}
+
+/// Measured layout of one box, shared by sizing and drawing.
+#[derive(Default)]
+struct BoxLayout {
+    h: f32,
+    cond_y: f32,
+    yield_y: f32,
+    rows_y: f32,
+    label_w: f32,
+    alert_y: f32,
+    alert_h: f32,
+    alert_lines: Vec<String>,
+    keys_y: f32,
+    chips: Vec<Chip>,
+}
+
+const PAD: f32 = 12.0;
+const LINE: f32 = 22.0;
+const CHIP_H: f32 = 20.0;
+const CHIP_ROW: f32 = 26.0;
+const CHIP_GAP: f32 = 14.0;
+
+fn pct(frac: f32) -> String {
+    format!("{:.0}%", (frac * 100.0).clamp(0.0, 100.0))
+}
+
+/// Widest row label (and "Yield" when shown), for the value column.
+fn label_width(ui: &mut UiDraw, b: &StatusBox, k: f32) -> f32 {
+    let mut w = b
+        .rows
         .iter()
-        .map(|(row, _)| ui.text_width(false, 15.0 * k, row))
+        .map(|(label, _, _)| ui.text_width(false, 15.0 * k, label))
         .fold(0.0, f32::max);
-    let w = (widest + 2.0 * pad).max(300.0 * k);
-    let h = line * (rows.len() + 1) as f32 + 22.0 * k;
-    let (x, y) = side_panel_origin(screen, w, h);
-    theme::card(ui, (x, y, w, h), k);
-    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
-    let mut ty = y + pad;
-    theme::icon(
-        ui,
-        Icon::Harvester,
-        [x + pad + 11.0 * k, ty + 10.0 * k],
-        24.0 * k,
-    );
-    ui.text(true, 19.0 * k, x + pad + 30.0 * k, ty, "Harvester", INK);
-    ty += line + 4.0 * k;
-    for (row, color) in &rows {
-        ui.text(false, 15.0 * k, x + pad, ty, row, *color);
-        ty += line;
+    if b.yield_pct.is_some() {
+        w = w.max(ui.text_width(false, 15.0 * k, "Yield"));
     }
-    if let Some(t) = &hud.trailer {
-        draw_trailer_box(ui, (x, y, w), k, t);
+    w
+}
+
+/// Chip width: key cap, a small gap, then the action text.
+fn chip_size(ui: &mut UiDraw, key: &str, action: &str, k: f32) -> (f32, f32) {
+    let key_w = (ui.text_width(true, 13.0 * k, key) + 12.0 * k).max(20.0 * k);
+    let w = key_w + 6.0 * k + ui.text_width(false, 14.0 * k, action);
+    (key_w, w)
+}
+
+/// Width this box's content needs without wrapping.
+fn min_width(ui: &mut UiDraw, b: &StatusBox, k: f32) -> f32 {
+    let mut need = 28.0 * k + ui.text_width(true, 19.0 * k, &b.title);
+    if let Some((text, _)) = &b.status {
+        need += 20.0 * k + ui.text_width(false, 15.0 * k, text);
+    }
+    let value_w = b
+        .rows
+        .iter()
+        .map(|(_, value, _)| ui.text_width(false, 15.0 * k, value))
+        .fold(0.0, f32::max);
+    let label_w = label_width(ui, b, k);
+    if value_w > 0.0 {
+        need = need.max(label_w + 16.0 * k + value_w);
+    }
+    for (key, action) in &b.keys {
+        need = need.max(chip_size(ui, key, action, k).1);
+    }
+    need + 2.0 * PAD * k
+}
+
+/// Positions every section of `b` inside a box `w` wide.
+fn layout(ui: &mut UiDraw, b: &StatusBox, w: f32, k: f32) -> BoxLayout {
+    let (pad, line) = (PAD * k, LINE * k);
+    let mut l = BoxLayout {
+        label_w: label_width(ui, b, k),
+        ..BoxLayout::default()
+    };
+    let mut y = pad + line + 4.0 * k;
+    if b.condition.is_some() {
+        l.cond_y = y;
+        y += line + 10.0 * k;
+    }
+    if b.yield_pct.is_some() {
+        l.yield_y = y;
+        y += line;
+    }
+    l.rows_y = y;
+    y += line * b.rows.len() as f32;
+    if let Some(text) = &b.alert {
+        l.alert_lines = theme::wrap(ui, false, 14.0 * k, text, w - 2.0 * pad - 34.0 * k);
+        l.alert_y = y + 2.0 * k;
+        l.alert_h = (l.alert_lines.len() as f32 * 18.0 * k + 12.0 * k).max(28.0 * k);
+        y = l.alert_y + l.alert_h + 6.0 * k;
+    }
+    if !b.keys.is_empty() {
+        l.keys_y = y + 2.0 * k;
+        let avail = w - 2.0 * pad;
+        let (mut cx, mut row) = (0.0_f32, 0.0_f32);
+        for (key, action) in &b.keys {
+            let (key_w, cw) = chip_size(ui, key, action, k);
+            if cx > 0.0 && cx + cw > avail {
+                row += 1.0;
+                cx = 0.0;
+            }
+            l.chips.push(Chip {
+                x: cx,
+                y: row * CHIP_ROW * k,
+                key_w,
+            });
+            cx += cw + CHIP_GAP * k;
+        }
+        y = l.keys_y + (row + 1.0) * CHIP_ROW * k;
+    }
+    l.h = y + 8.0 * k;
+    l
+}
+
+/// Draws one measured box at `(x, y)`.
+fn draw_box(
+    ui: &mut UiDraw,
+    b: &StatusBox,
+    l: &BoxLayout,
+    at: (f32, f32, f32),
+    k: f32,
+    accent: [f32; 4],
+) {
+    let (x, y, w) = at;
+    let (pad, line) = (PAD * k, LINE * k);
+    let rect = (x, y, w, l.h);
+    theme::card(ui, rect, k);
+    theme::accent(ui, rect, k, accent);
+    let ty = y + pad;
+    theme::icon(ui, b.icon, [x + pad + 11.0 * k, ty + 11.0 * k], 24.0 * k);
+    ui.text(true, 19.0 * k, x + pad + 30.0 * k, ty, &b.title, INK);
+    if let Some((text, tone)) = &b.status {
+        let sw = ui.text_width(false, 15.0 * k, text);
+        ui.text(
+            false,
+            15.0 * k,
+            x + w - pad - sw,
+            ty + 3.0 * k,
+            text,
+            tone.color(),
+        );
+    }
+    let value_x = x + pad + l.label_w + 16.0 * k;
+    let right = x + w - pad;
+    if let Some(c) = b.condition {
+        let cy = y + l.cond_y;
+        let color = if c >= 0.5 {
+            GREEN
+        } else if c >= 0.2 {
+            AMBER
+        } else {
+            RED
+        };
+        ui.text(false, 15.0 * k, x + pad, cy, "Condition", DIM);
+        let p = pct(c);
+        let pw = ui.text_width(true, 15.0 * k, &p);
+        ui.text(true, 15.0 * k, right - pw, cy, &p, color);
+        theme::progress(
+            ui,
+            (x + pad, cy + line - 1.0 * k, w - 2.0 * pad, 7.0 * k),
+            c,
+            color,
+            None,
+        );
+    }
+    if let Some(yp) = b.yield_pct {
+        let cy = y + l.yield_y;
+        ui.text(false, 15.0 * k, x + pad, cy, "Yield", DIM);
+        let tone = if yp < 0.995 { AMBER } else { INK };
+        ui.text(false, 15.0 * k, value_x, cy, &pct(yp), tone);
+    }
+    for (i, (label, value, tone)) in b.rows.iter().enumerate() {
+        let ry = y + l.rows_y + i as f32 * line;
+        ui.text(false, 15.0 * k, x + pad, ry, label, DIM);
+        ui.text(false, 15.0 * k, value_x, ry, value, tone.color());
+    }
+    if b.alert.is_some() {
+        let (ax, ay, aw) = (x + pad, y + l.alert_y, w - 2.0 * pad);
+        let r = 7.0 * k;
+        ui.rounded_rect(ax, ay, aw, l.alert_h, r, theme::fade(RED, 0.8));
+        ui.rounded_rect(
+            ax + 1.5,
+            ay + 1.5,
+            aw - 3.0,
+            l.alert_h - 3.0,
+            r - 1.0,
+            theme::rgb(92, 26, 22, 0.92),
+        );
+        theme::icon(
+            ui,
+            Icon::Warning,
+            [ax + 16.0 * k, ay + l.alert_h * 0.5],
+            20.0 * k,
+        );
+        for (i, text) in l.alert_lines.iter().enumerate() {
+            ui.text(
+                false,
+                14.0 * k,
+                ax + 32.0 * k,
+                ay + 6.0 * k + i as f32 * 18.0 * k,
+                text,
+                INK,
+            );
+        }
+    }
+    for (chip, (key, action)) in l.chips.iter().zip(&b.keys) {
+        let (cx, cy) = (x + pad + chip.x, y + l.keys_y + chip.y);
+        let ch = CHIP_H * k;
+        ui.rounded_rect(cx, cy, chip.key_w, ch, 5.0 * k, [1.0, 1.0, 1.0, 0.45]);
+        ui.rounded_rect(
+            cx + 1.2,
+            cy + 1.2,
+            chip.key_w - 2.4,
+            ch - 2.4,
+            4.0 * k,
+            theme::rgb(22, 30, 34, 1.0),
+        );
+        theme::text_center(
+            ui,
+            true,
+            13.0 * k,
+            [cx + chip.key_w * 0.5, cy + ch * 0.5],
+            key,
+            INK,
+        );
+        theme::text_left(
+            ui,
+            false,
+            14.0 * k,
+            cx + chip.key_w + 6.0 * k,
+            cy + ch * 0.5,
+            action,
+            DIM,
+        );
     }
 }
 
-/// What the trailer under the auger holds, stacked above the harvester box
-/// whose `(left, top, width)` is `below`.
-fn draw_trailer_box(
-    ui: &mut UiDraw,
-    below: (f32, f32, f32),
-    k: f32,
-    t: &crate::combine::TrailerHud,
-) {
-    let line = 22.0 * k;
-    let pad = 12.0 * k;
-    let (x, top, w) = below;
-    let h = line * 4.0 + 22.0 * k;
-    let y = top - h - 8.0 * k;
-    let holds = match t.produce {
-        Some(Produce::Grass) => "Grass",
-        Some(Produce::Wheat) => "Wheat",
-        Some(Produce::Sunflower) => "Sunflower",
-        None if t.bags > 0 => "Bags",
-        None => "Empty",
-    };
-    let status = match t.status {
-        "Filling" => GREEN,
-        "Ready to fill" => INK,
-        _ => AMBER,
-    };
-    theme::card(ui, (x, y, w, h), k);
-    theme::accent(ui, (x, y, w, h), k, theme::GOLD);
-    ui.text(true, 19.0 * k, x + pad, y + pad, "Trailer", INK);
-    let rows = [
-        (format!("Holds          {holds}"), INK),
-        (
-            format!("Load           {:.0} / {:.0} L", t.litres, t.capacity_l),
-            INK,
-        ),
-        (t.status.to_string(), status),
-    ];
-    let mut ty = y + pad + line + 4.0 * k;
-    for (row, color) in &rows {
-        ui.text(false, 15.0 * k, x + pad, ty, row, *color);
-        ty += line;
+/// Draws the vehicle box at the side-panel spot with attachment boxes
+/// stacked upwards above it, all sharing one width. Draws nothing for an
+/// empty stack.
+pub fn draw_status_stack(ui: &mut UiDraw, screen: (u32, u32), stack: &StatusStack) {
+    let k = theme::scale(screen);
+    // Bottom-up: vehicle first, then each attachment.
+    let boxes: Vec<(&StatusBox, [f32; 4])> = stack
+        .vehicle
+        .iter()
+        .map(|b| (b, theme::GOLD))
+        .chain(stack.attachments.iter().map(|b| (b, theme::INFO)))
+        .collect();
+    if boxes.is_empty() {
+        return;
+    }
+    let w = boxes
+        .iter()
+        .map(|(b, _)| min_width(ui, b, k))
+        .fold(300.0 * k, f32::max);
+    let layouts: Vec<BoxLayout> = boxes.iter().map(|(b, _)| layout(ui, b, w, k)).collect();
+    let (x, mut y) = side_panel_origin(screen, w, layouts[0].h);
+    for (i, ((b, accent), l)) in boxes.iter().zip(&layouts).enumerate() {
+        if i > 0 {
+            y -= l.h + 8.0 * k;
+        }
+        draw_box(ui, b, l, (x, y, w), k, *accent);
     }
 }
 

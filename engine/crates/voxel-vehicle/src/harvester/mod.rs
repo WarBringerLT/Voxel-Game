@@ -140,6 +140,8 @@ pub struct Harvester {
     /// Tank drain right now, litres per real hour.
     pub fuel_lph: f32,
     pub header_on: bool,
+    /// Wear 0..1 of the fitted header.
+    pub header_condition: f32,
     /// Where the header is heading: down to cut, or up.
     pub header_down: bool,
     /// Header position: 0 = raised, 1 = lowered.
@@ -168,6 +170,7 @@ impl Harvester {
             header: None,
             fuel_lph: 0.0,
             header_on: false,
+            header_condition: 1.0,
             header_down: false,
             lower: 0.0,
             auger: 0.0,
@@ -194,6 +197,7 @@ impl Harvester {
             });
         }
         self.header = Some(header);
+        self.header_condition = 1.0;
         self.header_on = false;
         self.header_down = false;
         self.lower = 0.0;
@@ -207,6 +211,7 @@ impl Harvester {
         // Power and occupancy are reported even from a distance.
         let mut next = self.clone();
         next.fit_header(header.spec)?;
+        next.header_condition = header.condition;
         if !self.lined_up(header) {
             return Err(AttachError::NotLinedUp);
         }
@@ -235,7 +240,9 @@ impl Harvester {
         self.header_down = false;
         self.lower = 0.0;
         self.last_bar = None;
-        Some(DetachedHeader::new(spec, pos, self.state.yaw))
+        let mut out = DetachedHeader::new(spec, pos, self.state.yaw);
+        out.condition = self.header_condition;
+        Some(out)
     }
 
     /// Lowers or raises the fitted header.
@@ -546,6 +553,7 @@ impl Harvester {
             fold: self.auger,
             rolled: self.state.rolled,
             steer: -self.state.steer,
+            aux: 0.0,
         }
     }
 

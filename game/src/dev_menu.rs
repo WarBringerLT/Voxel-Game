@@ -151,6 +151,8 @@ pub enum DevAction {
     SpawnHeader(usize),
     RecoverTractor,
     BringImplement(usize),
+    /// Sets every machine's condition to this percent.
+    SetCondition(u8),
     DespawnSpawned,
     // Teleport.
     Teleport(TeleportTarget),
@@ -1385,6 +1387,19 @@ fn vehicle_rows(play: &WalkablePlay) -> Vec<DevRow> {
                 .collect(),
         ),
     ]);
+    rows.push(DevRow::heading("Condition"));
+    rows.push(DevRow::buttons(
+        "All machines",
+        vec![
+            btn("100%", DevAction::SetCondition(100)),
+            btn("50%", DevAction::SetCondition(50)),
+            btn("15%", DevAction::SetCondition(15)),
+            btn("5%", DevAction::SetCondition(5)),
+        ],
+    ));
+    rows.push(DevRow::info(
+        "Under 20% an attachment's yield drops; under 10% it refuses to work until repaired at the garage.",
+    ));
     rows.push(DevRow::buttons(
         format!("Spawned  {spawned}"),
         vec![btn("Despawn all spawned", DevAction::DespawnSpawned)],
@@ -1650,6 +1665,10 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
                 }
                 Err(e) => e,
             }
+        }
+        DevAction::SetCondition(pct) => {
+            let n = play.machinery.set_condition_all(f32::from(pct) / 100.0);
+            format!("Condition set to {pct}% on {n} machines")
         }
         DevAction::BringImplement(k) => match place_ahead(play) {
             Ok((pos, yaw)) => {

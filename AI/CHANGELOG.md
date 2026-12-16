@@ -2,6 +2,15 @@
 
 Append-only. **Newest entries at the bottom** (avoids every parallel worker conflicting on the first heading).
 
+## 2026-12-16 — Machine condition, grass collector rebuild, vehicle/attachment HUD
+
+- Every tractor, harvester, implement and header has condition 0–100 % (new = 100 %). Wear from driving, engine hours, field work and towing; impact damage above 1.5 m/s, capped at 30 % per hit.
+- Yield scales with condition (floor 20 %). Below 10 % an attachment refuses to lower, turn on or unload; below 20 % the HUD shows a red alert.
+- Repair at the mechanic garage (F, within ~9 m): 15 % of buy price × missing condition, min £5. Condition saved in `progress.json` under `condition`; old saves load at 100 %. F8 → Vehicles → Condition sets 100/50/15/5 %.
+- Grass collector rebuilt (no floating voxels, gooseneck drawbar, rear discharge elevator). X raises/lowers the pickup; U swings the elevator over a trailer and pours 120 L/s; collects while reversing.
+- HUD: vehicle status box bottom-right for every driven vehicle; each attachment gets its own box above with condition, yield and only the keys usable now.
+- Docs: new `docs/gameplay/MACHINE_CONDITION.md`, linked from `docs/README.md`.
+
 ## 2026-12-11 — WP-E05-min / WP-E06 ray marcher (`voxel-march`)
 
 - New crate `engine/crates/voxel-march`: walkable-minimum GPU brick upload (page table + expanded cells), primary WGSL ray marcher into E04 `RenderTarget`, `CameraSnapshot` / `MarchView` for P00, upload channel for I01, CPU `trace_brick_map` for tests.

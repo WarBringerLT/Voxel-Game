@@ -210,6 +210,8 @@ pub struct VehicleState {
     pub recoil_s: f32,
     /// Hull samples inside solids at the last move (0 = free).
     pub hull_hits: u32,
+    /// Wear state 0..1 (1 = new); the game wears and repairs it.
+    pub condition: f32,
 }
 
 impl VehicleState {
@@ -231,6 +233,7 @@ impl VehicleState {
             last_impact_ms: 0.0,
             recoil_s: 0.0,
             hull_hits: 0,
+            condition: 1.0,
         }
     }
 
