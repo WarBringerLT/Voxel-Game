@@ -48,7 +48,7 @@ pub fn for_action(action: MenuAction) -> u64 {
         write(seed);
         return seed;
     }
-    if action == MenuAction::Continue
+    if action.loads_save()
         && let Some(seed) = read_saved()
     {
         log::info!("world seed 0x{seed:016x} (save)");

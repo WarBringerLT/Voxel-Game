@@ -20,17 +20,52 @@ use crate::ui_draw::UiDraw;
 use crate::version;
 
 /// What the menu asks the boot session to do.
+///
+/// Contract shared by the menu (UI), the boot session and loading
+/// (`AI/MENUS_MP_PLAN.md`). `host: true` opens the world to other players
+/// (embedded host listener) as soon as play starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
     #[allow(dead_code)]
     Quit,
-    NewGame,
-    Continue,
+    /// New world in a fresh save slot (character select first).
+    NewGame { host: bool },
+    /// Most recently played save slot.
+    Continue { host: bool },
+    /// A specific save slot picked in the Load Save panel.
+    LoadSlot { slot: u32, host: bool },
+    /// Join another player's game or a server (invite code or IP + port).
+    Join { addr: std::net::SocketAddrV4 },
 }
 
 impl MenuAction {
     pub const fn enters_play(self) -> bool {
-        matches!(self, Self::NewGame | Self::Continue)
+        !matches!(self, Self::Quit)
+    }
+
+    /// A brand-new world (new seed, new slot).
+    pub const fn is_new_world(self) -> bool {
+        matches!(self, Self::NewGame { .. })
+    }
+
+    /// Loads an existing save slot (Continue or Load Save).
+    pub const fn loads_save(self) -> bool {
+        matches!(self, Self::Continue { .. } | Self::LoadSlot { .. })
+    }
+
+    /// Opens the world to other players once play starts.
+    pub const fn hosts(self) -> bool {
+        matches!(
+            self,
+            Self::NewGame { host: true }
+                | Self::Continue { host: true }
+                | Self::LoadSlot { host: true, .. }
+        )
+    }
+
+    /// Joins a remote host; nothing is read from or written to a save slot.
+    pub const fn is_join(self) -> bool {
+        matches!(self, Self::Join { .. })
     }
 }
 
@@ -280,11 +315,11 @@ impl MenuSim {
         match Entry::from_index(self.selected) {
             Entry::NewGame => {
                 log::info!("Main Menu: New Game → walkable test build");
-                self.request_play(MenuAction::NewGame);
+                self.request_play(MenuAction::NewGame { host: false });
             }
             Entry::Continue => {
                 log::info!("Main Menu: Continue stub → walkable test build");
-                self.request_play(MenuAction::Continue);
+                self.request_play(MenuAction::Continue { host: false });
             }
             Entry::LoadSave => {
                 self.status = "Load Save: not available yet".to_owned();
@@ -335,6 +370,27 @@ impl MenuSim {
         }
         let i = ((y - top) / item_h) as usize;
         (i < Entry::ALL.len()).then_some(i)
+    }
+
+    /// Contract (`AI/MENUS_MP_PLAN.md`): shows an error popup over the
+    /// menu (e.g. a failed join or a vanished save).
+    #[allow(dead_code)]
+    pub fn show_error(&mut self, message: impl Into<String>) {
+        self.status = message.into();
+    }
+
+    /// Contract: `Some(text)` shows the "Connecting…" overlay with a
+    /// Cancel button while a join runs; `None` hides it.
+    #[allow(dead_code)]
+    pub fn set_connecting(&mut self, label: Option<String>) {
+        let _ = label;
+    }
+
+    /// Contract: true once after the player pressed Cancel on the
+    /// connecting overlay.
+    #[allow(dead_code)]
+    pub fn take_cancel_join(&mut self) -> bool {
+        false
     }
 
     #[cfg(test)]
@@ -1385,11 +1441,10 @@ pub fn draw_pause_overlay(
     ui: &mut UiDraw,
     width: u32,
     height: u32,
-    selected: usize,
-    hover: Option<usize>,
-    pressed: bool,
+    pause: &crate::pause::PauseState,
     settings_open: Option<&MenuSnapshot>,
 ) {
+    let (selected, hover, pressed) = (pause.selected, pause.hover, pause.pressed);
     theme::scrim(ui, (width, height), 0.35);
     if let Some(snap) = settings_open {
         draw_settings_board(ui, width, height, snap, true);
@@ -1456,8 +1511,8 @@ mod tests {
 
     #[test]
     fn play_actions_enter_play_quit_does_not() {
-        assert!(MenuAction::NewGame.enters_play());
-        assert!(MenuAction::Continue.enters_play());
+        assert!(MenuAction::NewGame { host: false }.enters_play());
+        assert!(MenuAction::Continue { host: false }.enters_play());
         assert!(!MenuAction::Quit.enters_play());
     }
 
@@ -1482,13 +1537,13 @@ mod tests {
         menu.select_for_test(0);
         menu.activate_for_test(&step);
         assert!(!app.exit_requested());
-        assert_eq!(*play.lock().unwrap(), Some(MenuAction::NewGame));
+        assert_eq!(*play.lock().unwrap(), Some(MenuAction::NewGame { host: false }));
 
         *play.lock().unwrap() = None;
         menu.select_for_test(1);
         menu.activate_for_test(&step);
         assert!(!app.exit_requested());
-        assert_eq!(*play.lock().unwrap(), Some(MenuAction::Continue));
+        assert_eq!(*play.lock().unwrap(), Some(MenuAction::Continue { host: false }));
 
         menu.select_for_test(6);
         menu.activate_for_test(&step);

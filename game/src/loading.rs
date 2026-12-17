@@ -368,7 +368,7 @@ impl Loading {
             .name("vx-load".into())
             .spawn(move || {
                 set(0, 0.0);
-                if action == MenuAction::Continue {
+                if action.loads_save() {
                     log::info!("Continue: no save system yet — loading the stored farm");
                 }
                 let seed = crate::world_seed::for_action(action);
@@ -563,7 +563,7 @@ impl Loading {
             p.step
         };
         LoadingSnapshot {
-            new_game: self.action == MenuAction::NewGame,
+            new_game: self.action.is_new_world(),
             step,
             fraction: if step == p.step { p.fraction } else { 0.0 },
             ticks: self.ticks,

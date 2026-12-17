@@ -226,6 +226,25 @@ pub fn save_meta_character(id: u8) {
     }
 }
 
+/// Contract (`AI/MENUS_MP_PLAN.md`, agent A): stores the multiplayer
+/// username (4–16 `A-Za-z0-9`), keeping the character.
+#[allow(dead_code)]
+pub fn save_username(name: &str) {
+    todo!("agent A: {name}")
+}
+
+/// Contract (agent A): skin this player picked for a joined world `seed`.
+#[allow(dead_code)]
+pub fn mp_skin(seed: u64) -> Option<u8> {
+    todo!("agent A: {seed}")
+}
+
+/// Contract (agent A).
+#[allow(dead_code)]
+pub fn set_mp_skin(seed: u64, character: u8) {
+    todo!("agent A: {seed} {character}")
+}
+
 /// What grandpa leaves in the tin: covers the first two leases (£820).
 pub const STARTING_WALLET_PENCE: i64 = 100_000;
 

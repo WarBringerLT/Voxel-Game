@@ -112,7 +112,7 @@ pub fn read_saved() -> Option<GameClock> {
 /// `clock.json` (same default when absent). Launch overrides apply last.
 pub fn load_for(action: MenuAction) -> GameClock {
     let mut clock = match action {
-        MenuAction::Continue => read_saved().unwrap_or_default(),
+        a if a.loads_save() => read_saved().unwrap_or_default(),
         _ => GameClock::default(),
     };
     let args = ARGS.get().copied().unwrap_or_default();

@@ -45,7 +45,7 @@ pub fn prepare(
         let plot = plots.plot_at(x as f32, z as f32)?;
         Some(start_stage(crop.map_crop(), plot.stage).index())
     });
-    if action == MenuAction::Continue {
+    if action.loads_save() {
         load_into(fields);
     }
     fields.set_clock(clock);

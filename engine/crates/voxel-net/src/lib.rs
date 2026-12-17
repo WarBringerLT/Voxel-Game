@@ -13,7 +13,9 @@
 mod client;
 mod error;
 mod frame;
+pub mod game_msg;
 mod hello;
+mod invite;
 mod username;
 mod world;
 
@@ -27,6 +29,7 @@ pub use frame::{
 pub use hello::{
     HelloAck, RejectReason, decode_hello_ack, decode_hello_reject, encode_hello, encode_hello_bytes,
 };
+pub use invite::{InviteError, decode_invite, encode_invite};
 pub use username::{USERNAME_MAX, USERNAME_MIN, Username, is_valid_username, validate_username};
 
 /// Default TCP port for the Python session server (**LOCKED**).

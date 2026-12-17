@@ -269,16 +269,16 @@ impl BootSim {
         // Character persistence (CHARACTERS.md P4): a new world records the
         // chosen character in the save meta; Continue restores it.
         match action {
-            MenuAction::NewGame => {
+            MenuAction::NewGame { .. } => {
                 crate::story::reset_for_new_game();
                 crate::profile::save_meta_character(crate::profile::character_id());
             }
-            MenuAction::Continue => {
+            MenuAction::Continue { .. } | MenuAction::LoadSlot { .. } => {
                 if let Some(id) = crate::profile::meta_character() {
                     crate::profile::save_character_id(id);
                 }
             }
-            MenuAction::Quit => {}
+            MenuAction::Join { .. } | MenuAction::Quit => {}
         }
         log::info!("Boot session: {action:?} → loading screen (same EventLoop)");
         let world = self
@@ -645,7 +645,7 @@ impl Simulation for BootSim {
                         match play.pause.tick(step, &mut settings, self.allow_mouse_lock) {
                             PauseOutcome::MainMenu => leave_to_menu = true,
                             PauseOutcome::Quit => step.app.request_exit(),
-                            PauseOutcome::None => {}
+                            PauseOutcome::None | PauseOutcome::InviteRequested => {}
                         }
                     }
                 }
@@ -1029,7 +1029,7 @@ impl Simulation for BootSim {
                 // The chosen farmer is persisted before the world loads
                 // (CHARACTERS.md P4); the meta records it for Continue.
                 crate::profile::save_character_id(id);
-                self.enter_walkable(MenuAction::NewGame);
+                self.enter_walkable(MenuAction::NewGame { host: false });
             }
             Some(SelectResult::Cancel) => {
                 log::info!("Character select → Main Menu (same EventLoop)");
@@ -1046,7 +1046,7 @@ impl Simulation for BootSim {
             None => {}
         }
         if let Some(action) = enter_play {
-            if action == MenuAction::NewGame {
+            if action.is_new_world() {
                 // New worlds pick a character first (CHARACTERS.md P4).
                 let preselect = crate::profile::character_id();
                 self.mode = SessionMode::CharacterSelect(Box::new(CharacterSelectSim::new(
@@ -1479,9 +1479,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     &mut self.ui,
                     frame.target.width,
                     frame.target.height,
-                    play.pause.selected,
-                    play.pause.hover,
-                    play.pause.pressed,
+                    &play.pause,
                     settings_snap.as_ref(),
                 );
             }
@@ -1549,7 +1547,7 @@ pub fn run_boot(
             .map(|s| crate::loading::WorldStart::from_settings(&s))
             .unwrap_or_default();
         SessionMode::Loading(Box::new(Loading::start(
-            MenuAction::NewGame,
+            MenuAction::NewGame { host: false },
             upload_tx.clone(),
             Arc::clone(&gpu_resident),
             world,
@@ -1720,8 +1718,8 @@ mod tests {
 
     #[test]
     fn play_intent_enters_walkable_without_second_run_contract() {
-        assert!(MenuAction::Continue.enters_play());
-        assert!(MenuAction::NewGame.enters_play());
+        assert!(MenuAction::Continue { host: false }.enters_play());
+        assert!(MenuAction::NewGame { host: false }.enters_play());
         assert!(!MenuAction::Quit.enters_play());
     }
 

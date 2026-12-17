@@ -23,8 +23,37 @@ impl PauseAction {
     ];
 }
 
+/// How this session is connected (decides "Invite a player" and the
+/// Main Menu / Leave Game label). Set by the boot session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PauseNetRole {
+    /// Single player (Invite opens the world to others).
+    #[default]
+    Offline,
+    Host,
+    Guest,
+}
+
+/// The invite popup's content, fed by the boot session after
+/// [`PauseOutcome::InviteRequested`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum InviteState {
+    /// Popup closed / nothing asked yet.
+    #[default]
+    Unavailable,
+    /// Hosting is starting or the public IP lookup is running.
+    Looking,
+    /// `code` is `XXXXX-XXXXX`; `lan` is e.g. `192.168.1.20:43933`.
+    Ready { code: String, lan: Option<String> },
+    Failed(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct PauseState {
+    /// Contract (`AI/MENUS_MP_PLAN.md`): set by the boot session.
+    pub net_role: PauseNetRole,
+    /// Contract: written by the boot session, shown by the invite popup.
+    pub invite: InviteState,
     pub open: bool,
     pub settings_open: bool,
     pub selected: usize,
@@ -37,6 +66,8 @@ pub struct PauseState {
 impl Default for PauseState {
     fn default() -> Self {
         Self {
+            net_role: PauseNetRole::Offline,
+            invite: InviteState::Unavailable,
             open: false,
             settings_open: false,
             selected: 0,
@@ -51,6 +82,10 @@ impl Default for PauseState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseOutcome {
     None,
+    /// "Invite a player" was clicked: the boot session starts hosting if
+    /// needed and fills [`PauseState::invite`].
+    #[allow(dead_code)]
+    InviteRequested,
     MainMenu,
     Quit,
 }
