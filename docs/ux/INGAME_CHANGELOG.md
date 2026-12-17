@@ -12,7 +12,7 @@ whole file before editing anything.
 | [assets/changelog/ingame_changelog.md](../../assets/changelog/ingame_changelog.md) | The data. Embedded via `include_str!` in `game/src/changelog.rs`. **Newest release first.** |
 | `game/src/version.rs` | `BUILD` const (the PR number of the PR shipping the change), `version_line()`, and the `version.txt` acknowledgement file helpers. |
 | `game/src/changelog.rs` | Strict lazy parser (`ChangelogDoc`) + `Category`/`Release` types. Parse errors carry line numbers. |
-| `game/src/changelog_ui.rs` | The panel: collapsible rows, category colours, X + Okay, wheel scroll, lazy loading. |
+| `game/src/changelog_ui.rs` | The panel: accordion rows (one expanded at a time), category colours, X + Okay, smooth wheel scroll, lazy loading, scissor-clipped list. |
 | `game/src/menu.rs` | `Entry::Changelog`, `Phase::Changelog`, auto-popup, version string bottom-right. |
 
 ## Data file format (STRICT)
@@ -107,6 +107,14 @@ systematically without hallucinating.
   gold panel header with `Icon::Scroll`.
 - Bullets are plain text in v1 — no inline `**bold**` markup (the parser does
   not parse inline formatting). Keep bullets to one logical line.
+- The list is scissor-clipped to its viewport (`UiDraw::begin_clip`):
+  scrolling text never paints over the header, the Okay button or the panel
+  edges.
+- The newest release's row is highlighted with a 2px lime glowing border
+  (`theme::LIME`); every other entry gets a thin 1px rounded border.
+- Accordion: expanding an entry collapses all others (click a header or
+  press Enter/Space). Wheel scroll eases toward its target instead of
+  jumping.
 
 ## Related
 

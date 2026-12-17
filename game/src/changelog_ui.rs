@@ -40,14 +40,29 @@ const INDENT: f32 = 20.0;
 /// List side padding inside the panel.
 const SIDE: f32 = 18.0;
 /// Space reserved at the panel bottom for the Okay button.
-const FOOTER: f32 = 58.0;
+const FOOTER: f32 = 66.0;
 /// Height of the "Loading more…" hint.
 const HINT_H: f32 = 26.0;
+/// Padding between a release header and its body text.
+const HEADER_GAP: f32 = 10.0;
+/// Content padding at the top / bottom of the list viewport, so row
+/// borders and glows are never clipped by the viewport edge.
+const PAD_TOP: f32 = 10.0;
+const PAD_BOTTOM: f32 = 12.0;
+/// Corner radius of the per-entry border.
+const ROW_RADIUS: f32 = 6.0;
+/// Thin border around every entry except the latest one.
+const ROW_BORDER: theme::Color = theme::rgb(138, 162, 172, 0.55);
+/// The latest entry's border sits this far inside the row so its glow
+/// stays within the clipped viewport.
+const GLOW_INSET: f32 = 6.0;
+/// Scroll easing rate (per second): higher is snappier.
+const SCROLL_EASE: f32 = 12.0;
 
 /// The changelog panel rectangle for a window.
 pub fn panel_rect(width: u32, height: u32) -> Rect {
     let w = (width as f32 * 0.62).clamp(560.0, 900.0);
-    let h = (height as f32 * 0.78).clamp(460.0, 760.0);
+    let h = (height as f32 * 0.88).clamp(460.0, 880.0);
     ((width as f32 - w) * 0.5, (height as f32 - h) * 0.5, w, h)
 }
 
@@ -123,7 +138,7 @@ fn wrap(bold: bool, size: f32, text: &str, max: f32) -> Vec<String> {
 
 /// Height of one release row: the header plus the wrapped body when expanded.
 fn row_height(release: &Release, expanded: bool, tw: f32) -> f32 {
-    let mut h = ROW_H + 6.0;
+    let mut h = ROW_H + HEADER_GAP;
     if !expanded {
         return h;
     }
@@ -160,8 +175,12 @@ pub struct ChangelogView {
 pub struct ChangelogUi {
     doc: ChangelogDoc,
     scroll: f32,
+    /// Where the wheel wants the scroll to end up; `scroll` eases toward
+    /// it so the list glides instead of jumping.
+    target: f32,
     selected: usize,
-    /// Per loaded release; the newest release starts expanded.
+    /// Per loaded release; the newest release starts expanded. Only one
+    /// entry is expanded at a time (accordion).
     expanded: Vec<bool>,
     hover: Option<usize>,
     pressed: bool,
@@ -191,6 +210,7 @@ impl ChangelogUi {
         Self {
             doc,
             scroll: 0.0,
+            target: 0.0,
             selected: 0,
             expanded,
             hover: None,
@@ -202,11 +222,21 @@ impl ChangelogUi {
     /// (Re)open the panel: back to the top with the newest release selected.
     pub fn open(&mut self) {
         self.scroll = 0.0;
+        self.target = 0.0;
         self.selected = 0;
         self.hover = None;
         if self.doc.loaded() == 0 && self.doc.error().is_none() {
             let _ = self.doc.load_initial();
             self.expanded = vec![true];
+        }
+    }
+
+    /// Expand row `i` and collapse every other row (accordion), or collapse
+    /// row `i` when it is already the open one.
+    fn toggle(&mut self, i: usize) {
+        let open = !self.expanded.get(i).copied().unwrap_or(false);
+        for (j, entry) in self.expanded.iter_mut().enumerate() {
+            *entry = open && j == i;
         }
     }
 
@@ -234,7 +264,7 @@ impl ChangelogUi {
     fn row_layout(&self, surface: (u32, u32)) -> Vec<(f32, f32)> {
         let tw = self.text_w(surface);
         let mut out = Vec::with_capacity(self.doc.loaded());
-        let mut y = 0.0;
+        let mut y = PAD_TOP;
         for (i, release) in self.doc.releases().iter().enumerate() {
             let expanded = self.expanded.get(i).copied().unwrap_or(false);
             let h = row_height(release, expanded, tw);
@@ -250,13 +280,14 @@ impl ChangelogUi {
         if self.doc.has_more() {
             h += HINT_H;
         }
-        h
+        h + PAD_BOTTOM
     }
 
     fn clamp_scroll(&mut self, surface: (u32, u32)) {
         let view_h = list_rect(surface).3;
         let max = (self.content_height(surface) - view_h).max(0.0);
         self.scroll = self.scroll.clamp(0.0, max);
+        self.target = self.target.clamp(0.0, max);
     }
 
     fn ensure_selected_visible(&mut self, surface: (u32, u32)) {
@@ -269,6 +300,7 @@ impl ChangelogUi {
         } else if top - self.scroll + h > view_h {
             self.scroll = top + h - view_h;
         }
+        self.target = self.scroll;
     }
 
     /// One simulation tick. Returns [`ChangelogOutcome::Close`] when the
@@ -287,10 +319,11 @@ impl ChangelogUi {
             }
         }
 
-        // Wheel scroll (same sign convention as the settings lists).
+        // Wheel scroll feeds the target (same sign convention as the
+        // settings lists); the view eases toward it below.
         let (_, dy) = step.input.scroll_delta();
         if dy != 0.0 {
-            self.scroll -= dy * 18.0;
+            self.target -= dy * 18.0;
         }
 
         // Keyboard: move, expand, close.
@@ -306,9 +339,7 @@ impl ChangelogUi {
                 moved = true;
             }
             if step.input.key_pressed(KeyCode::Enter) || step.input.key_pressed(KeyCode::Space) {
-                if let Some(open) = self.expanded.get_mut(self.selected) {
-                    *open = !*open;
-                }
+                self.toggle(self.selected);
             }
         }
         if step.input.key_pressed(KeyCode::Escape) {
@@ -319,6 +350,13 @@ impl ChangelogUi {
         // snap back to the selected row.
         if moved {
             self.ensure_selected_visible(surface);
+        }
+
+        // Smooth scrolling: ease toward the wheel target.
+        let ease = 1.0 - (-step.dt * SCROLL_EASE).exp();
+        self.scroll += (self.target - self.scroll) * ease;
+        if (self.target - self.scroll).abs() < 0.05 {
+            self.scroll = self.target;
         }
         self.clamp_scroll(surface);
 
@@ -334,14 +372,14 @@ impl ChangelogUi {
             self.hover = None;
             let list = list_rect(surface);
             if in_rect(list, cx, cy) {
-                let ly = cy - list.1 + self.scroll;
+                let ly = cy - list.1 + self.scroll - PAD_TOP;
                 for (i, (top, h)) in self.row_layout(surface).into_iter().enumerate() {
                     if ly >= top && ly < top + h {
                         self.hover = Some(i);
                         // Only the header toggles; the body is read-only.
                         if click && ly < top + ROW_H && i < self.expanded.len() {
                             self.selected = i;
-                            self.expanded[i] = !self.expanded[i];
+                            self.toggle(i);
                         }
                         break;
                     }
@@ -398,13 +436,17 @@ pub fn draw_changelog(ui: &mut UiDraw, width: u32, height: u32, view: &Changelog
         };
         theme::text_center(ui, false, 16.0, [lx + lw * 0.5, ly + lh * 0.5], &msg, color);
     } else {
-        let mut y = ly - view.scroll;
+        // Everything in the list is clipped to the viewport, so scrolling
+        // can never paint text over the header, the Okay button or outside
+        // the panel.
+        ui.begin_clip((lx, ly, lw, lh));
+        let mut y = ly - view.scroll + PAD_TOP;
         for (i, release) in view.releases.iter().enumerate() {
             let expanded = view.expanded.get(i).copied().unwrap_or(false);
             let h = row_height(release, expanded, tw);
-            // Skip rows outside the viewport; there is no scissor.
+            // Skip rows fully outside the viewport.
             if y + h >= ly && y <= ly + lh {
-                draw_release_row(ui, release, expanded, i, view, (lx, y, lw), tw);
+                draw_release_row(ui, release, expanded, i, view, (lx, y, lw, h), tw);
             }
             y += h;
         }
@@ -434,6 +476,7 @@ pub fn draw_changelog(ui: &mut UiDraw, width: u32, height: u32, view: &Changelog
                 theme::MUTED,
             );
         }
+        ui.clear_clip();
     }
 
     // Okay button, bottom centre.
@@ -453,7 +496,7 @@ fn draw_release_row(
     expanded: bool,
     index: usize,
     view: &ChangelogView,
-    (x, y, w): (f32, f32, f32),
+    (x, y, w, h): (f32, f32, f32, f32),
     tw: f32,
 ) {
     let state = State {
@@ -462,6 +505,34 @@ fn draw_release_row(
         pressed: view.pressed && view.hover == Some(index),
     };
     theme::row(ui, (x, y, w, ROW_H), 1.0, state);
+
+    // Entry border around the whole row (header, plus body when expanded):
+    // the latest release gets a lime glow so it stands out, every other
+    // entry a thin line so the rows do not blend into the panel.
+    if index == 0 {
+        let i = GLOW_INSET;
+        let r = (x + i, y + i, w - i * 2.0, h - i * 2.0);
+        for (g, a) in [(6.0, 0.10), (4.0, 0.20), (2.0, 0.32)] {
+            theme::rounded_border(
+                ui,
+                (r.0 - g, r.1 - g, r.2 + g * 2.0, r.3 + g * 2.0),
+                ROW_RADIUS + g,
+                2.0 + g,
+                theme::fade(theme::LIME, a),
+            );
+        }
+        theme::rounded_border(ui, r, ROW_RADIUS, 2.0, theme::LIME);
+    } else {
+        let i = 2.0;
+        theme::rounded_border(
+            ui,
+            (x + i, y + i, w - i * 2.0, h - i * 2.0),
+            ROW_RADIUS,
+            1.0,
+            ROW_BORDER,
+        );
+    }
+
     let cy = y + ROW_H * 0.5;
 
     // Chevron: right when collapsed, down when expanded.
@@ -511,7 +582,7 @@ fn draw_release_row(
     if !expanded {
         return;
     }
-    let mut ty = y + ROW_H + 6.0;
+    let mut ty = y + ROW_H + HEADER_GAP;
     if !release.summary.is_empty() {
         for line in wrap(false, BODY, &release.summary, tw) {
             theme::text_left(ui, false, BODY, x + INDENT, ty, &line, theme::INK);
@@ -634,7 +705,12 @@ Summary of the oldest release.
         collector.key(KeyCode::Enter, false);
         let input = collector.take_tick();
         ui.tick(&step(&input, &app, &workers), SURFACE);
-        assert!(ui.view().expanded[1]);
+        let view = ui.view();
+        assert!(view.expanded[1]);
+        assert!(
+            !view.expanded[0],
+            "accordion: expanding row 1 collapses row 0"
+        );
         let _ = workers.shutdown();
     }
 
@@ -661,9 +737,40 @@ Summary of the oldest release.
         collector.scroll(0.0, -1000.0);
         let input = collector.take_tick();
         ui.tick(&step(&input, &app, &workers), SURFACE);
+        // The eased scroll converges on the clamped target.
+        for _ in 0..240 {
+            let input = collector.take_tick();
+            ui.tick(&step(&input, &app, &workers), SURFACE);
+        }
         let view_h = list_rect(SURFACE).3;
         let content = ui.content_height(SURFACE);
-        assert!(ui.scroll <= (content - view_h).max(0.0) + 0.01);
+        let max = (content - view_h).max(0.0);
+        assert!(ui.scroll <= max + 0.01);
+        assert!(
+            (ui.scroll - max).abs() < 1.0,
+            "scroll {} vs max {max}",
+            ui.scroll
+        );
+        let _ = workers.shutdown();
+    }
+
+    #[test]
+    fn expanding_a_row_collapses_the_others() {
+        let workers = Workers::start(1).expect("workers");
+        let app = AppHandle::detached();
+        // Row 0 starts expanded; clicking row 2's header must collapse it.
+        let list = list_rect(SURFACE);
+        let rows = panel().row_layout(SURFACE);
+        let (top, _) = rows[2];
+        let mut collector = InputCollector::default();
+        collector.cursor_moved(list.0 + 40.0, list.1 + top + 10.0);
+        collector.mouse_button(MouseButton::Left, true);
+        collector.mouse_button(MouseButton::Left, false);
+        let input = collector.take_tick();
+        let mut ui = panel();
+        ui.tick(&step(&input, &app, &workers), SURFACE);
+        let view = ui.view();
+        assert_eq!(view.expanded, vec![false, false, true]);
         let _ = workers.shutdown();
     }
 

@@ -826,3 +826,13 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 ## 2026-12-16 — Tractor HUD fuel back to L/km
 
 - Tractor status box Fuel row now reads `116 / 160 L  (4.2 L/km)`, same unit as the harvester and the old HUD. `VehicleState::km_per_litre()` replaced by `litres_per_km()` (0 when the engine is off or below 1 km/h).
+
+## 2026-12-16 — In-game changelog panel upgrade (clipping, smoothing, accordion, highlight)
+
+- The changelog list is now clipped with a real scissor: `UiDraw::begin_clip(rect)` routes draws into a dedicated vertex buffer that `encode()` draws in its own render pass with `set_scissor_rect`, so scrolling text can never paint over the panel title, the Okay button or the panel edges (previously partially visible rows drew in full).
+- Smooth scrolling: the wheel moves a target offset and the view eases toward it each tick instead of jumping.
+- Accordion: expanding any entry collapses all others (mouse click on a header or Enter/Space); only one release is open at a time.
+- The newest release gets a 2px lime glowing border; every other entry a thin 1px rounded border so rows no longer blend into the panel.
+- Taller panel (0.88 of window height, clamp 460–880), larger header→body gap, and bottom padding so no text renders under the Okay button.
+- `theme::LIME` + `theme::rounded_border` helpers.
+- Branch: `feat/changelog-panel-upgrade`
