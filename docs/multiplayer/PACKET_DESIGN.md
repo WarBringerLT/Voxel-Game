@@ -354,3 +354,22 @@ Joiners regenerate the identical seeded world locally, then fetch the live state
 - The host then uploads the map image (`MapImageChunk`, total must equal `map_image_len`) and pushes `WorldStatus` whenever it changes; the server keeps only the latest of each in memory.
 - Joiners receive `WorldInfo` immediately after `HelloAck` if a host world exists. `MapImageRequest` is answered with the chunked image; `WorldStatusRequest` is answered with the chunked latest status only after `WorldReady`. Requests with nothing stored are ignored (no error opcode yet). Host-only opcodes from a non-host, or any other opcode, disconnect.
 - Frames after `HelloAck` must carry the assigned `session_id`.
+
+## Gameplay packets (embedded host, "magic packets")
+
+Used by the in-game host (`game/src/net`, `voxel_net::game_msg`). Same VXMP frame, little endian, no flags. After `HelloAck` peers are addressed by their 1-byte id (host = 0); names travel once in `PlayerJoined`. Every body is fixed length (or length-prefixed) and decoders reject any other length.
+
+| Opcode | Name | Dir | Body |
+|---|---|---|---|
+| 0x0051 | `SessionEnd` | H→G | `reason u8` (0 shutdown, 1 kicked) |
+| 0x0070 | `ClientVersion` | G→H | `build u32` |
+| 0x0071 | `VersionVerdict` | H→G | `host_build u32`, `ok u8` (host closes after `ok = 0`) |
+| 0x0080 | `PlayerJoined` | H→G | `id u8`, `character u8`, `name_len u8` (1–16), `name` |
+| 0x0081 | `PlayerLeft` | H→G | `id u8` |
+| 0x0082 | `SkinChange` | G→H: `character u8` · H→G: `id u8`, `character u8` | |
+| 0x0083 | `PoseUpdate` | G→H | 15 B: `x,y,z i32` (1/16 cube), `yaw u16` (2π/65536), `flags u8` (bit0 = driving) |
+| 0x0084 | `PoseBatch` | H→G | `count u8` (≤ 8), then per player `id u8` + 15 B pose (16 B each) |
+
+Flow after `HelloAck`: guest sends `ClientVersion` → host answers `VersionVerdict` (guest compares builds: host lower = "Host/Server is outdated!", host higher = "Your client is outdated! Please update and try again!") → host sends `WorldInfo`, then `PlayerJoined` for the host and every guest present, and announces the newcomer to the others → guest sends its `SkinChange` at once (default skin) → guest generates the world, sends `WorldReady` + `WorldStatusRequest` → host answers with chunked `WorldStatus` (cached ≤ 10 s, otherwise refreshed first). Poses: guests send ≤ 20 Hz; the host sends each guest one `PoseBatch` (everyone else, host included) every 50 ms when something changed. A full 4-player update is at most 49 bytes + the 28-byte frame prefix/header.
+
+Limits: 4 players including the host (peer ids 1..=3 for guests), Hello within 10 s of connect, `ClientVersion` within 10 s of the ack. Reject reasons as in the handshake section (`SERVER_FULL`, `USERNAME_TAKEN` also against the host's own name, `BAD_USERNAME`).

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::settings::{NO_SAVE, config_dir};
 
 /// The PR number of the PR shipping this feature.
-pub const BUILD: u32 = 132;
+pub const BUILD: u32 = 133;
 
 /// Short version label, e.g. `ALPHA V1.0.119`.
 pub fn version_label() -> String {
@@ -76,8 +76,8 @@ mod tests {
 
     #[test]
     fn version_line_is_the_alpha_label() {
-        assert_eq!(version_label(), "ALPHA V1.0.119");
-        assert_eq!(version_line(), "Game Version: ALPHA V1.0.119");
+        assert_eq!(version_label(), format!("ALPHA V1.0.{BUILD}"));
+        assert_eq!(version_line(), format!("Game Version: ALPHA V1.0.{BUILD}"));
     }
 
     #[test]

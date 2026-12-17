@@ -130,6 +130,12 @@ pub fn load_for(action: MenuAction) -> GameClock {
     clock
 }
 
+/// The clock of a joined game: the host's time of day and date, no
+/// elapsed play (the guest folder starts empty). Launch overrides do not apply.
+pub fn for_join(game_seconds: f64) -> GameClock {
+    GameClock::at(voxel_time::GameDate::from_seconds(game_seconds))
+}
+
 /// Writes `clock.json` beside the wallet, unless this is a test run.
 pub fn save(clock: &GameClock) {
     if saving_disabled() {
@@ -164,6 +170,13 @@ pub fn hud_lines(date: GameDate) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_clock_follows_the_host_time() {
+        let host = GameClock::default();
+        let joined = for_join(host.seconds_since_epoch());
+        assert_eq!(joined.date(), host.date());
+    }
 
     #[test]
     fn hud_text_matches_start_date() {

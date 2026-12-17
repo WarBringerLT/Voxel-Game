@@ -1,3 +1,19 @@
+## 133 — New main menu, save slots and multiplayer
+2026-12-17
+A redesigned main menu, separate save slots you can load or delete, and multiplayer: host your world or join a friend with a game invite code.
+
+### What's New?
+- Load Save: every world has its own save slot showing when it was created, how long you played it and when you last played. Double-click a slot to load it, or select it and use Load or Delete.
+- Deleting a world asks for confirmation first. Load Save and Continue are greyed out when you have no saves.
+- Multiplayer: Host a game (new world, continue, or load a save) or Join a game with an invite code or a server IP and port.
+- Invite a player from the pause menu: a short game invite code with a copy button. Friends outside your network need TCP port 43933 forwarded to your PC.
+- Other players are visible in your world, with their chosen farmer. Joiners pick a farmer once per world.
+
+### What has changed?
+- The main menu has a new look with an animated wheat title and a wheat field along the bottom.
+- Your existing farm moves into Save slot 1 automatically.
+- Under the pause menu the world keeps running while other players are connected.
+
 ## 132 — Changelog panel: clipped list, smooth scroll, accordion, latest-release glow
 2026-12-16
 The Changelog panel no longer lets text escape its box, scrolls smoothly, keeps one update open at a time, and highlights the newest release.

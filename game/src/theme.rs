@@ -683,3 +683,254 @@ pub fn badge(ui: &mut UiDraw, which: Glyph, c: [f32; 2], size: f32, fill: Color)
     ui.arc(c, 0.0, r - 2.2, 0.0, tau, 28, fill);
     glyph(ui, which, c, size * 0.64, WHITE, fill);
 }
+
+// ---------------------------------------------------------------------
+// Menu kit: glass panel, toned buttons, tabs, spinner, photo placeholder.
+// ---------------------------------------------------------------------
+
+/// Point-in-rect test shared by every menu hit test.
+pub fn in_rect(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3
+}
+
+/// Quadratic ease-out, `t` in 0..=1.
+pub fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t) * (1.0 - t)
+}
+
+/// Moves `value` toward `target` at `rate` per second (never overshoots).
+pub fn approach(value: f32, target: f32, rate: f32, dt: f32) -> f32 {
+    let step = rate * dt;
+    if (target - value).abs() <= step {
+        target
+    } else {
+        value + step * (target - value).signum()
+    }
+}
+
+/// Translucent warm-dark panel with a soft gold edge: the menu "glass".
+pub fn glass(ui: &mut UiDraw, r: Rect, k: f32) {
+    surface(
+        ui,
+        r,
+        k,
+        rgb(40, 52, 56, 0.86),
+        rgb(14, 20, 24, 0.90),
+        rgb(190, 158, 92, 0.75),
+    );
+}
+
+/// What a button means; colours the face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    /// Gold call-to-action.
+    Primary,
+    /// Green (confirm / safe).
+    Success,
+    /// Red (destructive).
+    Danger,
+}
+
+impl Tone {
+    fn faces(self, down: bool, active: bool) -> (Color, Color, Color) {
+        // (top, bottom, border)
+        match (self, down, active) {
+            (Tone::Neutral, true, _) => (rgb(104, 80, 32, 1.0), rgb(134, 104, 42, 1.0), GOLD),
+            (Tone::Neutral, _, true) => (rgb(84, 112, 104, 1.0), rgb(44, 66, 66, 1.0), GOLD),
+            (Tone::Neutral, _, _) => (
+                rgb(62, 76, 80, 1.0),
+                rgb(36, 46, 52, 1.0),
+                fade(BORDER, 0.55),
+            ),
+            (Tone::Primary, true, _) => (rgb(150, 104, 24, 1.0), rgb(190, 136, 36, 1.0), WHITE),
+            (Tone::Primary, _, true) => (rgb(226, 170, 52, 1.0), rgb(170, 118, 28, 1.0), WHITE),
+            (Tone::Primary, _, _) => (rgb(196, 146, 44, 1.0), rgb(136, 94, 24, 1.0), GOLD),
+            (Tone::Success, true, _) => (rgb(42, 112, 58, 1.0), rgb(60, 140, 74, 1.0), WHITE),
+            (Tone::Success, _, true) => (rgb(92, 190, 104, 1.0), rgb(52, 130, 66, 1.0), WHITE),
+            (Tone::Success, _, _) => (
+                rgb(72, 160, 86, 1.0),
+                rgb(40, 104, 54, 1.0),
+                rgb(150, 230, 160, 0.9),
+            ),
+            (Tone::Danger, true, _) => (rgb(120, 34, 30, 1.0), rgb(160, 48, 42, 1.0), WHITE),
+            (Tone::Danger, _, true) => (rgb(238, 100, 86, 1.0), rgb(170, 52, 44, 1.0), WHITE),
+            (Tone::Danger, _, _) => (
+                rgb(206, 72, 60, 1.0),
+                rgb(138, 40, 36, 1.0),
+                rgb(255, 150, 138, 0.9),
+            ),
+        }
+    }
+}
+
+/// Button with a [`Tone`] and an enabled flag. Disabled buttons are
+/// greyed, flat and ignore hover / selection.
+#[allow(clippy::too_many_arguments)]
+pub fn button_tone(
+    ui: &mut UiDraw,
+    r: Rect,
+    k: f32,
+    mark: Option<Icon>,
+    label: &str,
+    size: f32,
+    state: State,
+    enabled: bool,
+    tone: Tone,
+) {
+    let (x, y, w, h) = r;
+    let was = ui.opacity();
+    if !enabled {
+        ui.set_opacity(was * 0.38);
+    }
+    let state = if enabled { state } else { State::default() };
+    let radius = (10.0 * k).min(h * 0.4);
+    let sink = if state.down() { 1.5 } else { 0.0 };
+    ui.rounded_rect(x, y + 3.0, w, h, radius, [0.0, 0.0, 0.0, 0.35]);
+    let (top, bottom, border) = if enabled {
+        tone.faces(state.down(), state.active())
+    } else {
+        (
+            rgb(58, 66, 68, 1.0),
+            rgb(34, 40, 42, 1.0),
+            fade(BORDER, 0.35),
+        )
+    };
+    ui.rounded_rect(x, y + sink, w, h, radius, border);
+    let b = if state.active() { 2.0 } else { 1.0 };
+    ui.rounded_gradient(
+        (x + b, y + b + sink, w - b * 2.0, h - b * 2.0),
+        radius - b,
+        top,
+        bottom,
+    );
+    ui.rect(
+        x + radius,
+        y + b + sink,
+        w - radius * 2.0,
+        1.0,
+        [1.0, 1.0, 1.0, 0.16],
+    );
+    let cy = y + h * 0.5 + sink;
+    let mut room = w - PAD;
+    if let Some(mark) = mark {
+        let s = (h * 0.58).min(size * 1.3);
+        icon(ui, mark, [x + h * 0.55, cy], s);
+        room = w - h * 2.2;
+    }
+    let ink = if !enabled {
+        MUTED
+    } else if tone == Tone::Neutral {
+        state.ink()
+    } else {
+        WHITE
+    };
+    let label = fit(ui, true, size, label, room);
+    text_center(ui, true, size, [x + w * 0.5, cy], &label, ink);
+    ui.set_opacity(was);
+}
+
+/// Tab header: lit underline and gold text when `on`.
+pub fn tab(ui: &mut UiDraw, r: Rect, k: f32, label: &str, on: bool, hover: bool) {
+    let (x, y, w, h) = r;
+    let radius = (9.0 * k).min(h * 0.4);
+    if on {
+        ui.rounded_gradient(r, radius, rgb(86, 104, 98, 0.95), rgb(44, 58, 60, 0.95));
+        ui.rounded_rect(
+            x + w * 0.2,
+            y + h - 3.0 * k,
+            w * 0.6,
+            3.0 * k,
+            1.5 * k,
+            GOLD,
+        );
+    } else if hover {
+        ui.rounded_rect(x, y, w, h, radius, rgb(70, 88, 86, 0.5));
+    } else {
+        ui.rounded_rect(x, y, w, h, radius, rgb(10, 15, 18, 0.55));
+    }
+    let ink = if on {
+        GOLD
+    } else if hover {
+        INK
+    } else {
+        MUTED
+    };
+    text_center(
+        ui,
+        true,
+        17.0 * k,
+        [x + w * 0.5, y + h * 0.5 - 1.0],
+        label,
+        ink,
+    );
+}
+
+/// Spinning arc (busy indicator).
+pub fn spinner(ui: &mut UiDraw, c: [f32; 2], radius: f32, time: f32, color: Color) {
+    let tau = std::f32::consts::TAU;
+    ui.arc(c, radius * 0.78, radius, 0.0, tau, 28, fade(color, 0.18));
+    let a = time * 4.2;
+    ui.arc(c, radius * 0.78, radius, a, a + tau * 0.28, 12, color);
+}
+
+/// Empty picture slot: dark frame with a faint landscape and camera
+/// glyph. Used as the save-slot thumbnail placeholder.
+pub fn photo_placeholder(ui: &mut UiDraw, r: Rect, k: f32, glow: bool) {
+    let (x, y, w, h) = r;
+    let radius = (8.0 * k).min(h * 0.3);
+    ui.rounded_rect(
+        x,
+        y,
+        w,
+        h,
+        radius,
+        if glow {
+            fade(GOLD, 0.85)
+        } else {
+            rgb(120, 140, 140, 0.55)
+        },
+    );
+    ui.rounded_gradient(
+        (x + 1.5, y + 1.5, w - 3.0, h - 3.0),
+        radius - 1.5,
+        rgb(30, 42, 50, 1.0),
+        rgb(14, 20, 24, 1.0),
+    );
+    let faint = rgb(120, 150, 150, 0.22);
+    let base = y + h * 0.78;
+    // Mountains and a sun.
+    ui.tri(
+        [x + w * 0.18, base],
+        [x + w * 0.40, y + h * 0.42],
+        [x + w * 0.62, base],
+        faint,
+    );
+    ui.tri(
+        [x + w * 0.46, base],
+        [x + w * 0.66, y + h * 0.52],
+        [x + w * 0.86, base],
+        fade(faint, 0.8),
+    );
+    ui.arc(
+        [x + w * 0.74, y + h * 0.28],
+        0.0,
+        h * 0.09,
+        0.0,
+        std::f32::consts::TAU,
+        14,
+        faint,
+    );
+    ui.rect(x + w * 0.12, base, w * 0.76, 2.0 * k, faint);
+}
+
+/// Dim label above a form field.
+pub fn field_label(ui: &mut UiDraw, x: f32, cy: f32, size: f32, text: &str) {
+    text_left(ui, true, size, x, cy, text, MUTED);
+}
+
+/// Scale for menu panels: 1.0 at 900 px window height.
+pub fn menu_k(screen: (u32, u32)) -> f32 {
+    (screen.1 as f32 / 900.0).clamp(0.7, 1.6)
+}

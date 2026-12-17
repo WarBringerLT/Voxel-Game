@@ -1,7 +1,8 @@
 //! In-process splash → Main Menu shell.
 //!
-//! English UI. New Game / Continue request play. Settings open a real
-//! category panel. Escape on the main menu still quits.
+//! English UI. Main menu, Load Save, Multiplayer (host / join) and the
+//! settings and changelog panels all live here as phases of [`MenuSim`].
+//! Escape on the main menu still quits.
 
 use std::sync::{Arc, Mutex};
 
@@ -10,12 +11,15 @@ use voxel_engine::input::{KeyCode, MouseButton};
 
 use crate::changelog_ui::{ChangelogOutcome, ChangelogUi, ChangelogView};
 use crate::loading::LoadingSnapshot;
+use crate::menu_mp::{CardId, CardMenu, CardOutcome, JoinOutcome, JoinUi};
+use crate::menu_saves::{LoadSavesOutcome, LoadSavesUi, NOT_FOUND_MSG};
+use crate::saves::{self, SlotInfo};
 use crate::settings::{BindAction, GameSettings, SettingsCategory, key_label};
 use crate::settings_ui::{
     PAD_ACTIONS, SettingsUi, SettingsUiOutcome, controls_chip_rect, controls_look_row,
     controls_row_rect, controls_sensitivity_row, settings_box, slider_fraction, slider_track,
 };
-use crate::theme::{self, Icon, State};
+use crate::theme::{self, Icon, Rect, State, Tone};
 use crate::ui_draw::UiDraw;
 use crate::version;
 
@@ -81,6 +85,15 @@ pub enum MenuShot {
     SettingsControls,
     SettingsRebind,
     Changelog,
+    /// Load Save over fake slots.
+    LoadSaves,
+    /// Load Save with the delete confirmation open.
+    LoadSavesDelete,
+    MpChoice,
+    MpHost,
+    MpJoin,
+    /// Pause overlay with the invite popup (drawn over the menu scene).
+    PauseInvite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +102,12 @@ pub enum Phase {
     MainMenu,
     Settings,
     Changelog,
+    LoadSave,
+    MpChoice,
+    MpHost,
+    MpJoin,
+    /// Screenshot-only preview of the pause overlay.
+    PausePreview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,13 +159,37 @@ impl Entry {
     fn from_index(i: usize) -> Self {
         Self::ALL[i % Self::ALL.len()]
     }
+
+    /// Continue and Load Save need at least one save.
+    fn enabled(self, has_saves: bool) -> bool {
+        has_saves || !matches!(self, Entry::Continue | Entry::LoadSave)
+    }
+}
+
+/// Which sub-panel the snapshot carries.
+#[derive(Debug, Clone, Default)]
+pub enum PanelView {
+    #[default]
+    None,
+    LoadSaves(Box<LoadSavesUi>),
+    Cards(Box<CardMenu>),
+    Join(Box<JoinUi>),
+    Pause(Box<crate::pause::PauseState>),
+}
+
+/// Popup over everything (errors, "Connecting…").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ModalView {
+    #[default]
+    None,
+    Error(String),
+    Connecting(String),
 }
 
 /// Snapshot shared with the menu renderer.
 #[derive(Debug, Clone)]
 pub struct MenuSnapshot {
     pub phase: Phase,
-    pub(crate) selected: usize,
     pub(crate) status: String,
     pub(crate) splash_progress: f32,
     pub(crate) hover: Option<usize>,
@@ -164,13 +207,23 @@ pub struct MenuSnapshot {
     pub(crate) pad_capture: Option<voxel_input::PadButton>,
     pub(crate) calibration_step: Option<voxel_input::calibration::CalibrationStep>,
     pub(crate) changelog: ChangelogView,
+    /// Seconds since the menu opened (animation clock).
+    pub(crate) time: f32,
+    /// Hover / select glow per main entry, 0..=1.
+    pub(crate) anim: [f32; 7],
+    /// False greys out Continue and Load Save.
+    pub(crate) has_saves: bool,
+    /// "Save slot 2 · 2 hours ago" under Continue.
+    pub(crate) continue_hint: String,
+    pub(crate) panel: PanelView,
+    pub(crate) modal: ModalView,
+    pub(crate) modal_hover: bool,
 }
 
 impl MenuSnapshot {
     pub(crate) fn settings_view(settings: GameSettings, ui: &SettingsUi) -> Self {
         Self {
             phase: Phase::Settings,
-            selected: 0,
             status: String::new(),
             splash_progress: 1.0,
             hover: ui.hover,
@@ -199,8 +252,36 @@ impl MenuSnapshot {
                 total: 0,
                 error: None,
             },
+            time: 0.0,
+            anim: [0.0; 7],
+            has_saves: false,
+            continue_hint: String::new(),
+            panel: PanelView::None,
+            modal: ModalView::None,
+            modal_hover: false,
         }
     }
+}
+
+/// Fake slots for the Load Save screenshots.
+fn demo_slots(now: u64) -> Vec<SlotInfo> {
+    const DAY: u64 = 86_400;
+    [
+        (3, 4, 2 * 3600, 3 * 3600 + 12 * 60),
+        (1, 41, 5 * DAY, 18 * 3600 + 5 * 60),
+        (2, 12, 9 * DAY, 45 * 60),
+        (4, 400, 70 * DAY, 2 * DAY + 4 * 3600),
+    ]
+    .into_iter()
+    .map(|(id, created_days, played_ago, playtime)| SlotInfo {
+        id,
+        created_unix: now.saturating_sub(created_days * DAY),
+        last_played_unix: now.saturating_sub(played_ago),
+        playtime_seconds: playtime,
+        character: 0,
+        seed: Some(u64::from(id)),
+    })
+    .collect()
 }
 
 pub struct MenuSim {
@@ -220,6 +301,21 @@ pub struct MenuSim {
     changelog_popup_done: bool,
     hover: Option<usize>,
     pressed: bool,
+    time: f32,
+    anim: [f32; 7],
+    has_saves: bool,
+    world_count: usize,
+    continue_hint: String,
+    rescan_in: f32,
+    /// Shots and tests pin the save state instead of reading the disk.
+    scan_frozen: bool,
+    saves_ui: Option<LoadSavesUi>,
+    cards: Option<CardMenu>,
+    join: Option<JoinUi>,
+    pause_preview: Option<crate::pause::PauseState>,
+    modal: ModalView,
+    modal_hover: bool,
+    cancel_join: bool,
 }
 
 impl MenuSim {
@@ -248,6 +344,13 @@ impl MenuSim {
                 (Phase::Settings, SettingsCategory::Controls)
             }
             MenuShot::Changelog => (Phase::Changelog, SettingsCategory::Video),
+            MenuShot::LoadSaves | MenuShot::LoadSavesDelete => {
+                (Phase::LoadSave, SettingsCategory::Video)
+            }
+            MenuShot::MpChoice => (Phase::MpChoice, SettingsCategory::Video),
+            MenuShot::MpHost => (Phase::MpHost, SettingsCategory::Video),
+            MenuShot::MpJoin => (Phase::MpJoin, SettingsCategory::Video),
+            MenuShot::PauseInvite => (Phase::PausePreview, SettingsCategory::Video),
         };
         let mut ui = SettingsUi::default();
         if let Ok(guard) = settings.lock() {
@@ -270,10 +373,30 @@ impl MenuSim {
             changelog: ChangelogUi::new(),
             // A forced changelog shot is the popup itself; it must not
             // auto-open again after being closed.
-            changelog_popup_done: shot == MenuShot::Changelog,
+            changelog_popup_done: shot == MenuShot::Changelog || !matches!(shot, MenuShot::Main),
             hover: None,
             pressed: false,
+            time: 0.0,
+            anim: [0.0; 7],
+            has_saves: false,
+            world_count: 0,
+            continue_hint: String::new(),
+            rescan_in: saves_rescan_secs(),
+            scan_frozen: false,
+            saves_ui: None,
+            cards: None,
+            join: None,
+            pause_preview: None,
+            modal: ModalView::None,
+            modal_hover: false,
+            cancel_join: false,
         };
+        sim.rescan();
+        sim.arm_shot(shot);
+        // Land on Continue when there is a world to continue.
+        if sim.phase == Phase::MainMenu && sim.has_saves {
+            sim.selected = Entry::Continue as usize;
+        }
         // A skipped splash lands straight on the main menu, which is where
         // the changelog auto-opens for a first run of a new build.
         if sim.phase == Phase::MainMenu {
@@ -282,8 +405,87 @@ impl MenuSim {
         sim
     }
 
-    /// Opens the changelog once per session when the player has not yet
-    /// acknowledged the current build.
+    /// Fake data for the new-panel screenshots (never touches the disk).
+    fn arm_shot(&mut self, shot: MenuShot) {
+        let now = saves::now_unix();
+        match shot {
+            MenuShot::LoadSaves | MenuShot::LoadSavesDelete => {
+                self.scan_frozen = true;
+                self.has_saves = true;
+                let mut ui = LoadSavesUi::with_fake_slots(false, demo_slots(now), now);
+                ui.select(Some(1));
+                if shot == MenuShot::LoadSavesDelete {
+                    ui.ask_delete();
+                }
+                self.saves_ui = Some(ui);
+            }
+            MenuShot::PauseInvite => {
+                let mut pause = crate::pause::PauseState::default();
+                pause.demo_invite();
+                self.pause_preview = Some(pause);
+            }
+            MenuShot::MpChoice => self.cards = Some(CardMenu::choice()),
+            MenuShot::MpHost => {
+                self.scan_frozen = true;
+                self.has_saves = true;
+                self.world_count = 3;
+                self.continue_hint = "Save slot 3 · 2 hours ago".into();
+                self.cards = Some(CardMenu::host(true, &self.continue_hint, 3));
+            }
+            MenuShot::MpJoin => {
+                let recent = [
+                    std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(203, 0, 113, 42), 43933),
+                    std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(198, 51, 100, 7), 43933),
+                ]
+                .to_vec();
+                let mut join = JoinUi::new("FarmerM", recent);
+                let code = voxel_net::encode_invite(std::net::SocketAddrV4::new(
+                    std::net::Ipv4Addr::new(203, 0, 113, 42),
+                    43933,
+                ));
+                join.demo(&code, None);
+                self.join = Some(join);
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-reads the save folder (Continue / Load Save enabled state).
+    fn rescan(&mut self) {
+        if self.scan_frozen {
+            return;
+        }
+        let list = saves::list_slots();
+        self.has_saves = !list.is_empty();
+        self.world_count = list.len();
+        let now = saves::now_unix();
+        self.continue_hint = list
+            .first()
+            .map(|s| {
+                format!(
+                    "Save slot {} · {}",
+                    s.id,
+                    saves::format_ago(now, s.last_played_unix)
+                )
+            })
+            .unwrap_or_default();
+        if let Some(cards) = &mut self.cards
+            && self.phase == Phase::MpHost
+        {
+            cards.set_saves(self.has_saves, &self.continue_hint, self.world_count);
+        }
+        self.fix_selection();
+    }
+
+    /// Keeps the keyboard selection off disabled entries.
+    fn fix_selection(&mut self) {
+        if !Entry::from_index(self.selected).enabled(self.has_saves) {
+            self.selected = 0;
+        }
+    }
+
+    /// Opens the once-per-build changelog popup when the player has not
+    /// yet acknowledged the current build.
     fn maybe_auto_popup(&mut self) {
         if !self.changelog_popup_done && version::needs_changelog() {
             self.changelog_popup_done = true;
@@ -311,22 +513,68 @@ impl MenuSim {
         self.surface_size.lock().map(|g| *g).unwrap_or((1920, 1080))
     }
 
+    /// True when a "Continue" target exists right now.
+    fn continue_target_exists(&self) -> bool {
+        self.scan_frozen || saves::most_recent().is_some()
+    }
+
+    /// Back to the main menu from any sub-panel.
+    fn return_to_main(&mut self) {
+        self.phase = Phase::MainMenu;
+        self.saves_ui = None;
+        self.cards = None;
+        self.join = None;
+        self.status.clear();
+        self.rescan();
+    }
+
+    fn open_load_saves(&mut self, host: bool) {
+        let ui = LoadSavesUi::open(host);
+        if ui.is_empty() {
+            // Nothing to load (e.g. deleted by hand): stay put, grey out.
+            self.rescan();
+            return;
+        }
+        self.saves_ui = Some(ui);
+        self.phase = Phase::LoadSave;
+    }
+
+    fn open_mp_choice(&mut self) {
+        self.cards = Some(CardMenu::choice());
+        self.phase = Phase::MpChoice;
+    }
+
+    fn open_mp_host(&mut self) {
+        self.rescan();
+        self.cards = Some(CardMenu::host(
+            self.has_saves,
+            &self.continue_hint,
+            self.world_count,
+        ));
+        self.phase = Phase::MpHost;
+    }
+
     fn activate(&mut self, step: &StepContext<'_>) {
-        match Entry::from_index(self.selected) {
+        let entry = Entry::from_index(self.selected);
+        if !entry.enabled(self.has_saves) {
+            return;
+        }
+        match entry {
             Entry::NewGame => {
                 log::info!("Main Menu: New Game → walkable test build");
                 self.request_play(MenuAction::NewGame { host: false });
             }
             Entry::Continue => {
-                log::info!("Main Menu: Continue stub → walkable test build");
-                self.request_play(MenuAction::Continue { host: false });
+                if self.continue_target_exists() {
+                    log::info!("Main Menu: Continue");
+                    self.request_play(MenuAction::Continue { host: false });
+                } else {
+                    self.show_error(NOT_FOUND_MSG);
+                    self.rescan();
+                }
             }
-            Entry::LoadSave => {
-                self.status = "Load Save: not available yet".to_owned();
-            }
-            Entry::Multiplayer => {
-                self.status = "Multiplayer: not available yet".to_owned();
-            }
+            Entry::LoadSave => self.open_load_saves(false),
+            Entry::Multiplayer => self.open_mp_choice(),
             Entry::Settings => {
                 self.phase = Phase::Settings;
                 let current = self.settings.lock().map(|s| s.clone()).unwrap_or_default();
@@ -347,50 +595,75 @@ impl MenuSim {
         }
     }
 
-    fn board_layout(&self) -> (f32, f32, f32, f32, f32) {
-        let (width, height) = self.surface_size();
-        let w = (width as f32 * 0.34).clamp(360.0, 520.0);
-        // Seven entries at 42 px pitch need 464 px before the status line
-        // would overlap the last button.
-        let h = (height as f32 * 0.62).clamp(464.0, 640.0);
-        let x = (width as f32 - w) * 0.5;
-        let y = (height as f32 - h) * 0.5;
-        let item_h = 42.0;
-        (x, y, w, h, item_h)
+    fn hit_main(&self, x: f32, y: f32) -> Option<usize> {
+        let layout = main_layout(self.surface_size());
+        layout
+            .items
+            .iter()
+            .position(|r| theme::in_rect(*r, x, y))
+            .filter(|i| Entry::from_index(*i).enabled(self.has_saves))
     }
 
-    fn hit_main(&self, x: f32, y: f32) -> Option<usize> {
-        let (bx, by, bw, _bh, item_h) = self.board_layout();
-        let top = by + 150.0;
-        if x < bx + 28.0 || x > bx + bw - 28.0 {
-            return None;
+    /// Moves the selection to the next enabled entry.
+    fn step_selection(&mut self, dir: isize) {
+        let n = Entry::ALL.len() as isize;
+        let mut i = self.selected as isize;
+        for _ in 0..n {
+            i = (i + dir).rem_euclid(n);
+            if Entry::from_index(i as usize).enabled(self.has_saves) {
+                self.selected = i as usize;
+                return;
+            }
         }
-        if y < top {
-            return None;
-        }
-        let i = ((y - top) / item_h) as usize;
-        (i < Entry::ALL.len()).then_some(i)
     }
 
     /// Contract (`AI/MENUS_MP_PLAN.md`): shows an error popup over the
     /// menu (e.g. a failed join or a vanished save).
-    #[allow(dead_code)]
     pub fn show_error(&mut self, message: impl Into<String>) {
-        self.status = message.into();
+        self.modal = ModalView::Error(message.into());
+        self.cancel_join = false;
     }
 
     /// Contract: `Some(text)` shows the "Connecting…" overlay with a
     /// Cancel button while a join runs; `None` hides it.
-    #[allow(dead_code)]
     pub fn set_connecting(&mut self, label: Option<String>) {
-        let _ = label;
+        match label {
+            Some(text) => {
+                if !matches!(self.modal, ModalView::Connecting(_)) {
+                    self.cancel_join = false;
+                }
+                self.modal = ModalView::Connecting(text);
+            }
+            None => {
+                if matches!(self.modal, ModalView::Connecting(_)) {
+                    self.modal = ModalView::None;
+                }
+            }
+        }
     }
 
     /// Contract: true once after the player pressed Cancel on the
     /// connecting overlay.
-    #[allow(dead_code)]
     pub fn take_cancel_join(&mut self) -> bool {
-        false
+        std::mem::take(&mut self.cancel_join)
+    }
+
+    /// Error / connecting popup input.
+    fn tick_modal(&mut self, step: &StepContext<'_>) {
+        let surface = self.surface_size();
+        let (_, button) = modal_layout(surface);
+        let at = step.input.cursor_position();
+        self.modal_hover = at.is_some_and(|(x, y)| theme::in_rect(button, x, y));
+        self.pressed = step.input.mouse_button_down(MouseButton::Left);
+        let click = self.modal_hover && step.input.mouse_button_pressed(MouseButton::Left);
+        let enter =
+            step.input.key_pressed(KeyCode::Enter) || step.input.key_pressed(KeyCode::NumpadEnter);
+        let esc = step.input.key_pressed(KeyCode::Escape);
+        match self.modal {
+            ModalView::Error(_) if click || enter || esc => self.modal = ModalView::None,
+            ModalView::Connecting(_) if click || esc => self.cancel_join = true,
+            _ => {}
+        }
     }
 
     #[cfg(test)]
@@ -403,6 +676,24 @@ impl MenuSim {
     pub fn activate_for_test(&mut self, step: &StepContext<'_>) {
         self.activate(step);
     }
+
+    /// Pins the save state (no disk reads afterwards).
+    #[cfg(test)]
+    pub fn force_saves_for_test(&mut self, count: usize) {
+        self.scan_frozen = true;
+        self.has_saves = count > 0;
+        self.world_count = count;
+        self.continue_hint = if count > 0 {
+            "Save slot 1 · just now".into()
+        } else {
+            String::new()
+        };
+        self.fix_selection();
+    }
+}
+
+fn saves_rescan_secs() -> f32 {
+    crate::menu_saves::RESCAN_SECS
 }
 
 impl Simulation for MenuSim {
@@ -412,6 +703,26 @@ impl Simulation for MenuSim {
         if step.app.cursor_capture_requested() {
             step.app.set_cursor_captured(false);
         }
+        let dt = step.dt;
+        self.time += dt;
+        for (i, a) in self.anim.iter_mut().enumerate() {
+            let lit = self.phase == Phase::MainMenu
+                && Entry::from_index(i).enabled(self.has_saves)
+                && (self.selected == i || self.hover == Some(i));
+            *a = theme::approach(*a, if lit { 1.0 } else { 0.0 }, 7.0, dt);
+        }
+        if matches!(self.phase, Phase::MainMenu | Phase::MpHost) {
+            self.rescan_in -= dt;
+            if self.rescan_in <= 0.0 {
+                self.rescan_in = saves_rescan_secs();
+                self.rescan();
+            }
+        }
+        if self.modal != ModalView::None {
+            self.tick_modal(step);
+            return;
+        }
+        let size = self.surface_size();
 
         match self.phase {
             Phase::Splash => {
@@ -439,17 +750,16 @@ impl Simulation for MenuSim {
                     .lock()
                     .map(|s| s.binds.clone())
                     .unwrap_or_default();
-                let n = Entry::ALL.len();
                 if step.input.key_pressed(binds.key(BindAction::MenuUp))
                     || step.input.key_pressed(binds.key(BindAction::MenuUpAlt))
                 {
-                    self.selected = (self.selected + n - 1) % n;
+                    self.step_selection(-1);
                     self.status.clear();
                 }
                 if step.input.key_pressed(binds.key(BindAction::MenuDown))
                     || step.input.key_pressed(binds.key(BindAction::MenuDownAlt))
                 {
-                    self.selected = (self.selected + 1) % n;
+                    self.step_selection(1);
                     self.status.clear();
                 }
                 if step.input.key_pressed(binds.key(BindAction::Confirm))
@@ -459,18 +769,18 @@ impl Simulation for MenuSim {
                 }
                 self.hover = None;
                 self.pressed = step.input.mouse_button_down(MouseButton::Left);
-                if let Some((cx, cy)) = step.input.cursor_position() {
-                    if let Some(i) = self.hit_main(cx, cy) {
-                        self.hover = Some(i);
-                        self.selected = i;
-                        if step.input.mouse_button_pressed(MouseButton::Left) {
-                            self.activate(step);
-                        }
+                if self.phase == Phase::MainMenu
+                    && let Some((cx, cy)) = step.input.cursor_position()
+                    && let Some(i) = self.hit_main(cx, cy)
+                {
+                    self.hover = Some(i);
+                    self.selected = i;
+                    if step.input.mouse_button_pressed(MouseButton::Left) {
+                        self.activate(step);
                     }
                 }
             }
             Phase::Settings => {
-                let size = self.surface_size();
                 let outcome = if let Ok(mut settings) = self.settings.lock() {
                     self.ui.tick(step, &mut settings, size)
                 } else {
@@ -481,7 +791,6 @@ impl Simulation for MenuSim {
                 }
             }
             Phase::Changelog => {
-                let size = self.surface_size();
                 match self.changelog.tick(step, size) {
                     ChangelogOutcome::None => {}
                     ChangelogOutcome::Close => {
@@ -490,6 +799,59 @@ impl Simulation for MenuSim {
                         version::write_acknowledged();
                         self.phase = Phase::MainMenu;
                         log::info!("Changelog closed (build acknowledged)");
+                    }
+                }
+            }
+            Phase::PausePreview => {}
+            Phase::LoadSave => self.tick_load_saves(step, size),
+            Phase::MpChoice => {
+                let Some(cards) = &mut self.cards else {
+                    return self.return_to_main();
+                };
+                match cards.tick(step.input, size) {
+                    CardOutcome::Back => self.return_to_main(),
+                    CardOutcome::Pick(CardId::HostGame) => self.open_mp_host(),
+                    CardOutcome::Pick(CardId::JoinGame) => {
+                        self.join = Some(JoinUi::new(
+                            &crate::profile::nickname(),
+                            crate::profile::recent_servers(),
+                        ));
+                        self.phase = Phase::MpJoin;
+                    }
+                    _ => {}
+                }
+            }
+            Phase::MpHost => {
+                let Some(cards) = &mut self.cards else {
+                    return self.return_to_main();
+                };
+                match cards.tick(step.input, size) {
+                    CardOutcome::Back => self.open_mp_choice(),
+                    CardOutcome::Pick(CardId::NewGame) => {
+                        self.request_play(MenuAction::NewGame { host: true });
+                    }
+                    CardOutcome::Pick(CardId::Continue) => {
+                        if self.continue_target_exists() {
+                            self.request_play(MenuAction::Continue { host: true });
+                        } else {
+                            self.show_error(NOT_FOUND_MSG);
+                            self.rescan();
+                        }
+                    }
+                    CardOutcome::Pick(CardId::LoadSave) => self.open_load_saves(true),
+                    _ => {}
+                }
+            }
+            Phase::MpJoin => {
+                let Some(join) = &mut self.join else {
+                    return self.return_to_main();
+                };
+                match join.tick(step.input, step.dt, size) {
+                    JoinOutcome::None => {}
+                    JoinOutcome::Back => self.open_mp_choice(),
+                    JoinOutcome::Join(addr) => {
+                        log::info!("Multiplayer: join {addr}");
+                        self.request_play(MenuAction::Join { addr });
                     }
                 }
             }
@@ -513,9 +875,27 @@ impl Simulation for MenuSim {
         } else {
             (self.hover, self.pressed)
         };
+        let panel = match self.phase {
+            Phase::LoadSave => self
+                .saves_ui
+                .clone()
+                .map_or(PanelView::None, |u| PanelView::LoadSaves(Box::new(u))),
+            Phase::MpChoice | Phase::MpHost => self
+                .cards
+                .clone()
+                .map_or(PanelView::None, |c| PanelView::Cards(Box::new(c))),
+            Phase::MpJoin => self
+                .join
+                .clone()
+                .map_or(PanelView::None, |j| PanelView::Join(Box::new(j))),
+            Phase::PausePreview => self
+                .pause_preview
+                .clone()
+                .map_or(PanelView::None, |p| PanelView::Pause(Box::new(p))),
+            _ => PanelView::None,
+        };
         MenuSnapshot {
             phase: self.phase,
-            selected: self.selected,
             status: self.status.clone(),
             splash_progress,
             hover,
@@ -533,6 +913,44 @@ impl Simulation for MenuSim {
             pad_capture: self.ui.capturing_pad,
             calibration_step: self.ui.calibration.as_ref().map(|w| w.step()),
             changelog: self.changelog.view(),
+            time: self.time,
+            anim: self.anim,
+            has_saves: self.has_saves,
+            continue_hint: self.continue_hint.clone(),
+            panel,
+            modal: self.modal.clone(),
+            modal_hover: self.modal_hover,
+        }
+    }
+}
+
+impl MenuSim {
+    fn tick_load_saves(&mut self, step: &StepContext<'_>, size: (u32, u32)) {
+        let Some(ui) = &mut self.saves_ui else {
+            return self.return_to_main();
+        };
+        let host = ui.host;
+        let outcome = ui.tick(step.input, step.dt, size);
+        let empty = ui.is_empty();
+        let mut leave = empty;
+        match outcome {
+            LoadSavesOutcome::None => {}
+            LoadSavesOutcome::Back => leave = true,
+            LoadSavesOutcome::Closed => leave = true,
+            LoadSavesOutcome::Load { slot, host } => {
+                log::info!("Load Save: slot {slot} (host: {host})");
+                self.request_play(MenuAction::LoadSlot { slot, host });
+            }
+            LoadSavesOutcome::Error(msg) => self.show_error(msg),
+            LoadSavesOutcome::ErrorText(msg) => self.show_error(msg),
+        }
+        if leave {
+            self.saves_ui = None;
+            if host {
+                self.open_mp_host();
+            } else {
+                self.return_to_main();
+            }
         }
     }
 }
@@ -573,9 +991,7 @@ impl MenuRenderer {
                     size,
                 );
             }
-            Phase::MainMenu | Phase::Settings | Phase::Changelog => {
-                self.draw_photo_menu(frame, snap);
-            }
+            _ => self.draw_photo_menu(frame, snap),
         }
     }
 
@@ -586,16 +1002,48 @@ impl MenuRenderer {
         self.ui.draw_menu_background(w, h);
         self.ui
             .rect(0.0, 0.0, w as f32, h as f32, [0.0, 0.006, 0.008, 0.25]);
+        let ui = &mut self.ui;
+        let modal = snap.modal != ModalView::None;
         match snap.phase {
-            Phase::MainMenu => draw_main_board(&mut self.ui, w, h, snap),
+            Phase::MainMenu => {
+                draw_backdrop(ui, w, h, snap.time, true);
+                draw_main_board(ui, w, h, snap);
+            }
             Phase::Changelog => {
                 // The changelog is a popup over the main menu board.
-                draw_main_board(&mut self.ui, w, h, snap);
-                theme::scrim(&mut self.ui, (w, h), 0.55);
-                crate::changelog_ui::draw_changelog(&mut self.ui, w, h, &snap.changelog);
+                draw_backdrop(ui, w, h, snap.time, true);
+                draw_main_board(ui, w, h, snap);
+                theme::scrim(ui, (w, h), 0.55);
+                crate::changelog_ui::draw_changelog(ui, w, h, &snap.changelog);
             }
-            Phase::Settings => draw_settings_board(&mut self.ui, w, h, snap, false),
+            Phase::Settings => draw_settings_board(ui, w, h, snap, false),
+            Phase::LoadSave | Phase::MpChoice | Phase::MpHost | Phase::MpJoin => {
+                draw_backdrop(ui, w, h, snap.time, false);
+                draw_brand_corner(ui, w, h, snap.time);
+                match &snap.panel {
+                    PanelView::LoadSaves(p) => p.draw(ui, w, h, modal),
+                    PanelView::Cards(p) => p.draw(ui, w, h, snap.time),
+                    PanelView::Join(p) => p.draw(ui, w, h, !modal),
+                    PanelView::None | PanelView::Pause(_) => {}
+                }
+            }
+            Phase::PausePreview => {
+                draw_backdrop(ui, w, h, snap.time, false);
+                if let PanelView::Pause(p) = &snap.panel {
+                    draw_pause_overlay(ui, w, h, p, None);
+                }
+            }
             Phase::Splash => {}
+        }
+        if modal {
+            draw_modal(
+                ui,
+                (w, h),
+                &snap.modal,
+                snap.time,
+                snap.modal_hover,
+                snap.pressed,
+            );
         }
         self.ui.encode(
             frame.target.queue,
@@ -639,6 +1087,513 @@ fn draw_splash(ui: &mut UiDraw, width: u32, height: u32, progress: f32) {
     theme::text_center(ui, false, 13.0, [mid, y + 164.0], skip, theme::MUTED);
 }
 
+// ---------------------------------------------------------------------
+// Main menu look
+// ---------------------------------------------------------------------
+
+struct MainLayout {
+    k: f32,
+    panel: Rect,
+    items: [Rect; 7],
+}
+
+fn main_layout(surface: (u32, u32)) -> MainLayout {
+    let k = theme::menu_k(surface);
+    let (sw, sh) = (surface.0 as f32, surface.1 as f32);
+    let pw = (470.0 * k).min(sw - 32.0);
+    let item_h = 56.0 * k;
+    let gap = 8.0 * k;
+    let sep = 18.0 * k;
+    let head = 200.0 * k;
+    let foot = 58.0 * k;
+    let list_h = 7.0 * item_h + 6.0 * gap + sep;
+    let ph = head + list_h + foot;
+    let px = (sw * 0.075).max(24.0).min((sw - pw) * 0.5);
+    let py = ((sh - ph) * 0.5).max(8.0);
+    let mut items = [(0.0, 0.0, 0.0, 0.0); 7];
+    let mut y = py + head;
+    for (i, item) in items.iter_mut().enumerate() {
+        if i == 4 {
+            y += sep;
+        }
+        *item = (px + 26.0 * k, y, pw - 52.0 * k, item_h);
+        y += item_h + gap;
+    }
+    MainLayout {
+        k,
+        panel: (px, py, pw, ph),
+        items,
+    }
+}
+
+fn hash(i: u32) -> u32 {
+    let mut x = i.wrapping_mul(0x9E37_79B1) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^ (x >> 15)
+}
+
+fn unit(i: u32) -> f32 {
+    (hash(i) & 0xFFFF) as f32 / 65535.0
+}
+
+/// Scenery over the photo: shading, a swaying wheat field and drifting
+/// motes. `side_shade` darkens the left so the menu panel reads well.
+fn draw_backdrop(ui: &mut UiDraw, w: u32, h: u32, time: f32, side_shade: bool) {
+    let (wf, hf) = (w as f32, h as f32);
+    let k = theme::menu_k((w, h));
+    // Soft vertical vignette.
+    ui.rounded_gradient(
+        (0.0, 0.0, wf, hf * 0.35),
+        0.0,
+        [0.0, 0.01, 0.015, 0.45],
+        [0.0, 0.01, 0.015, 0.0],
+    );
+    ui.rounded_gradient(
+        (0.0, hf * 0.62, wf, hf * 0.38),
+        0.0,
+        [0.0, 0.008, 0.01, 0.0],
+        [0.0, 0.008, 0.01, 0.62],
+    );
+    if side_shade {
+        let strips = 36;
+        let span = (wf * 0.62).floor();
+        for i in 0..strips {
+            let t = i as f32 / strips as f32;
+            let a = 0.5 * (1.0 - t) * (1.0 - t);
+            let x0 = (span * t).round();
+            let x1 = (span * (i + 1) as f32 / strips as f32).round();
+            ui.rect(x0, 0.0, x1 - x0, hf, [0.0, 0.008, 0.012, a]);
+        }
+    }
+    draw_wheat(ui, wf, hf, k, time);
+    // Pollen motes rising.
+    for i in 0..26u32 {
+        let s = unit(i * 3 + 1);
+        let speed = 0.012 + unit(i * 3 + 2) * 0.02;
+        let rise = (s + time * speed).fract();
+        let x = unit(i * 3 + 3) * wf + (time * 0.7 + s * 20.0).sin() * 14.0 * k;
+        let y = hf * (1.02 - rise * 0.9);
+        let twinkle = 0.5 + 0.5 * (time * 1.6 + s * 30.0).sin();
+        let a = 0.34 * twinkle * (rise * (1.0 - rise) * 4.0).min(1.0);
+        let r = (1.4 + s * 2.2) * k;
+        ui.arc(
+            [x, y],
+            0.0,
+            r,
+            0.0,
+            std::f32::consts::TAU,
+            8,
+            theme::fade(theme::GOLD, a),
+        );
+    }
+}
+
+/// Two rows of wheat stalks swaying along the bottom edge.
+fn draw_wheat(ui: &mut UiDraw, w: f32, h: f32, k: f32, time: f32) {
+    let straw = theme::rgb(196, 160, 82, 1.0);
+    let grain = theme::rgb(238, 192, 84, 1.0);
+    for (layer, (pitch, height, alpha)) in [(26.0, 78.0, 0.5), (22.0, 58.0, 0.9)]
+        .into_iter()
+        .enumerate()
+    {
+        let pitch = pitch * k;
+        let n = (w / pitch) as u32 + 2;
+        for i in 0..n {
+            let s = hash(i + layer as u32 * 977);
+            let jitter = (s & 0xFF) as f32 / 255.0;
+            let x = i as f32 * pitch + jitter * pitch * 0.8;
+            let tall = (height + ((s >> 8) & 0x3F) as f32 * 0.9) * k;
+            let sway = (time * 1.3 + x * 0.011 + layer as f32).sin() * 9.0 * k
+                + (time * 0.5 + x * 0.004).sin() * 5.0 * k;
+            let base = [x, h + 4.0];
+            let tip = [x + sway, h - tall];
+            let dim = 0.55 + 0.45 * layer as f32;
+            ui.line(base, tip, 2.2 * k, theme::fade(straw, alpha * dim));
+            // Grain head: pairs of leaflets down from the tip.
+            for j in 0..5 {
+                let t = j as f32 * 0.07;
+                let p = [
+                    tip[0] + (base[0] - tip[0]) * t,
+                    tip[1] + (base[1] - tip[1]) * t,
+                ];
+                let wing = (5.5 - j as f32 * 0.5) * k;
+                let col = theme::fade(grain, alpha * dim);
+                ui.tri(
+                    p,
+                    [p[0] - wing, p[1] - 8.0 * k],
+                    [p[0] - 1.0 * k, p[1] + 1.0 * k],
+                    col,
+                );
+                ui.tri(
+                    p,
+                    [p[0] + wing, p[1] - 8.0 * k],
+                    [p[0] + 1.0 * k, p[1] + 1.0 * k],
+                    col,
+                );
+            }
+        }
+    }
+}
+
+/// Compact logo in the top-left corner of sub-menus.
+fn draw_brand_corner(ui: &mut UiDraw, w: u32, h: u32, time: f32) {
+    let k = theme::menu_k((w, h));
+    let y = 40.0 * k;
+    theme::icon(
+        ui,
+        Icon::Wheat,
+        [46.0 * k, y + (time * 2.0).sin() * 1.5],
+        34.0 * k,
+    );
+    theme::text_left(
+        ui,
+        true,
+        26.0 * k,
+        74.0 * k + 2.0,
+        y + 2.0,
+        "VOXEL-GAME",
+        [0.0, 0.0, 0.0, 0.5],
+    );
+    theme::text_left(ui, true, 26.0 * k, 74.0 * k, y, "VOXEL-GAME", theme::GOLD);
+}
+
+/// Small keyboard-key chip followed by its meaning; returns the right edge.
+fn keycap(ui: &mut UiDraw, x: f32, cy: f32, k: f32, key: &str, meaning: &str) -> f32 {
+    let size = 12.0 * k;
+    let kw = (ui.text_width(true, size, key) + 14.0 * k).max(22.0 * k);
+    let kh = 20.0 * k;
+    ui.rounded_rect(
+        x,
+        cy - kh * 0.5 + 1.5,
+        kw,
+        kh,
+        5.0 * k,
+        [0.0, 0.0, 0.0, 0.4],
+    );
+    ui.rounded_rect(
+        x,
+        cy - kh * 0.5,
+        kw,
+        kh,
+        5.0 * k,
+        theme::rgb(150, 160, 160, 0.8),
+    );
+    ui.rounded_gradient(
+        (x + 1.0, cy - kh * 0.5 + 1.0, kw - 2.0, kh - 2.0),
+        4.0 * k,
+        theme::rgb(70, 82, 86, 1.0),
+        theme::rgb(40, 50, 54, 1.0),
+    );
+    theme::text_center(ui, true, size, [x + kw * 0.5, cy], key, theme::INK);
+    let tx = x + kw + 6.0 * k;
+    theme::text_left(ui, false, 13.0 * k, tx, cy, meaning, theme::MUTED);
+    tx + ui.text_width(false, 13.0 * k, meaning) + 14.0 * k
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_entry(
+    ui: &mut UiDraw,
+    r: Rect,
+    k: f32,
+    entry: Entry,
+    enabled: bool,
+    glow: f32,
+    pressed: bool,
+    sub: Option<&str>,
+) {
+    let (x, y, w, h) = r;
+    let was = ui.opacity();
+    if !enabled {
+        ui.set_opacity(was * 0.4);
+    }
+    let glow = if enabled { glow } else { 0.0 };
+    let down = pressed && glow > 0.5;
+    let radius = 12.0 * k;
+    let y = y - glow * 1.5 * k + if down { 2.0 * k } else { 0.0 };
+    ui.rounded_rect(x, y + 3.0, w, h, radius, [0.0, 0.0, 0.0, 0.3]);
+    let lerp = |a: theme::Color, b: theme::Color| -> theme::Color {
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * glow)
+    };
+    let border = lerp(theme::rgb(130, 150, 150, 0.4), theme::GOLD);
+    ui.rounded_rect(x, y, w, h, radius, border);
+    let (top, bottom) = if down {
+        (theme::rgb(112, 86, 34, 0.98), theme::rgb(70, 52, 22, 0.98))
+    } else {
+        (
+            lerp(theme::rgb(40, 52, 56, 0.92), theme::rgb(74, 98, 92, 0.96)),
+            lerp(theme::rgb(22, 30, 34, 0.92), theme::rgb(36, 54, 54, 0.96)),
+        )
+    };
+    ui.rounded_gradient(
+        (x + 1.5, y + 1.5, w - 3.0, h - 3.0),
+        radius - 1.5,
+        top,
+        bottom,
+    );
+    // Gold bar growing from the left edge.
+    if glow > 0.01 {
+        ui.rounded_rect(
+            x + 3.0 * k,
+            y + h * 0.18,
+            (3.0 + 3.0 * glow) * k,
+            h * 0.64,
+            2.0 * k,
+            theme::fade(theme::GOLD, glow),
+        );
+    }
+    // Icon chip.
+    let chip = [x + 14.0 * k + 19.0 * k, y + h * 0.5];
+    ui.rounded_rect(
+        chip[0] - 20.0 * k,
+        chip[1] - 20.0 * k,
+        40.0 * k,
+        40.0 * k,
+        10.0 * k,
+        theme::rgb(8, 12, 14, 0.62),
+    );
+    theme::icon(ui, entry.icon(), chip, 26.0 * k);
+    let tx = x + 70.0 * k;
+    let ink = if !enabled {
+        theme::MUTED
+    } else if down {
+        theme::WHITE
+    } else {
+        lerp(theme::INK, theme::GOLD)
+    };
+    let slide = glow * 3.0 * k;
+    match sub {
+        Some(sub) => {
+            theme::text_left(
+                ui,
+                true,
+                21.0 * k,
+                tx + slide,
+                y + h * 0.5 - 9.0 * k,
+                entry.label(),
+                ink,
+            );
+            let sub = theme::fit(ui, false, 14.0 * k, sub, w - 70.0 * k - 40.0 * k);
+            theme::text_left(
+                ui,
+                false,
+                14.0 * k,
+                tx + slide,
+                y + h * 0.5 + 13.0 * k,
+                &sub,
+                theme::MUTED,
+            );
+        }
+        None => theme::text_left(
+            ui,
+            true,
+            22.0 * k,
+            tx + slide,
+            y + h * 0.5,
+            entry.label(),
+            ink,
+        ),
+    }
+    // Chevron slides in on hover.
+    if glow > 0.02 {
+        let c = [x + w - 24.0 * k + (1.0 - glow) * -8.0 * k, y + h * 0.5];
+        let col = theme::fade(theme::GOLD, glow);
+        ui.line(
+            [c[0] - 5.0 * k, c[1] - 8.0 * k],
+            [c[0] + 3.0 * k, c[1]],
+            3.0 * k,
+            col,
+        );
+        ui.line(
+            [c[0] + 3.0 * k, c[1]],
+            [c[0] - 5.0 * k, c[1] + 8.0 * k],
+            3.0 * k,
+            col,
+        );
+    }
+    ui.set_opacity(was);
+}
+
+fn draw_main_board(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapshot) {
+    let l = main_layout((width, height));
+    let k = l.k;
+    let (x, y, w, h) = l.panel;
+    let time = snap.time;
+    theme::glass(ui, l.panel, k);
+    theme::accent(ui, l.panel, k, theme::GOLD);
+    let mid = x + w * 0.5;
+    // Title lockup with swaying wheat.
+    let title = "VOXEL-GAME";
+    let size = 46.0 * k;
+    let tw = ui.text_width(true, size, title);
+    theme::text_center(
+        ui,
+        true,
+        size,
+        [mid + 2.0, y + 74.0 * k + 3.0],
+        title,
+        [0.0, 0.0, 0.0, 0.55],
+    );
+    theme::text_center(ui, true, size, [mid, y + 74.0 * k], title, theme::GOLD);
+    for (n, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+        let sway = (time * 1.8 + n as f32 * 1.7).sin();
+        let at = [
+            mid + side * (tw * 0.5 + 34.0 * k) + sway * 3.0 * k,
+            y + 72.0 * k - sway.abs() * 1.5 * k,
+        ];
+        theme::icon(ui, Icon::Wheat, at, 52.0 * k);
+    }
+    let sub = "F A R M S T E A D";
+    theme::text_center(
+        ui,
+        true,
+        15.0 * k,
+        [mid, y + 118.0 * k],
+        sub,
+        theme::fade(theme::INK, 0.75),
+    );
+    // Divider with a diamond.
+    let dy = y + 146.0 * k;
+    let line = theme::fade(theme::GOLD, 0.45);
+    ui.rect(x + 54.0 * k, dy, w * 0.5 - 54.0 * k - 12.0 * k, 1.5, line);
+    ui.rect(mid + 12.0 * k, dy, w * 0.5 - 54.0 * k - 12.0 * k, 1.5, line);
+    let d = 5.0 * k;
+    ui.tri([mid - d, dy], [mid, dy - d], [mid + d, dy], theme::GOLD);
+    ui.tri([mid - d, dy], [mid, dy + d], [mid + d, dy], theme::GOLD);
+
+    for (i, entry) in Entry::ALL.iter().enumerate() {
+        let enabled = entry.enabled(snap.has_saves);
+        let sub = match entry {
+            Entry::Continue if !enabled => Some("No saved worlds yet".to_owned()),
+            Entry::Continue => Some(snap.continue_hint.clone()).filter(|s| !s.is_empty()),
+            Entry::LoadSave if !enabled => Some("No saved worlds yet".to_owned()),
+            Entry::Multiplayer => Some("Host or join a game".to_owned()),
+            _ => None,
+        };
+        draw_entry(
+            ui,
+            l.items[i],
+            k,
+            *entry,
+            enabled,
+            snap.anim[i],
+            snap.pressed,
+            sub.as_deref(),
+        );
+    }
+    // Footer: key hints or the status line.
+    let fy = y + h - 30.0 * k;
+    if snap.status.is_empty() {
+        let mut at = x + 28.0 * k;
+        at = keycap(ui, at, fy, k, "↑ ↓", "Navigate");
+        at = keycap(ui, at, fy, k, "Enter", "Select");
+        keycap(ui, at, fy, k, "Esc", "Quit");
+    } else {
+        theme::text_center(ui, true, 14.0 * k, [mid, fy], &snap.status, theme::WARN);
+    }
+    // Version badge.
+    let badge = version::version_line();
+    let bw = ui.text_width(false, 13.0 * k, &badge) + 24.0 * k;
+    let bh = 26.0 * k;
+    let bx = width as f32 - bw - 16.0 * k;
+    let by = height as f32 - bh - 14.0 * k;
+    ui.rounded_rect(bx, by, bw, bh, bh * 0.5, [0.0, 0.0, 0.0, 0.45]);
+    ui.rounded_rect(bx, by, bw, bh, bh * 0.5, theme::rgb(190, 158, 92, 0.25));
+    ui.rounded_rect(
+        bx + 1.0,
+        by + 1.0,
+        bw - 2.0,
+        bh - 2.0,
+        bh * 0.5 - 1.0,
+        theme::rgb(12, 18, 20, 0.7),
+    );
+    theme::text_center(
+        ui,
+        false,
+        13.0 * k,
+        [bx + bw * 0.5, by + bh * 0.5],
+        &badge,
+        theme::MUTED,
+    );
+}
+
+// ---------------------------------------------------------------------
+// Error / connecting popup
+// ---------------------------------------------------------------------
+
+/// `(panel, button)` of the popup.
+fn modal_layout(surface: (u32, u32)) -> (Rect, Rect) {
+    let k = theme::menu_k(surface);
+    let w = (540.0 * k).min(surface.0 as f32 - 24.0);
+    let h = 270.0 * k;
+    let x = (surface.0 as f32 - w) * 0.5;
+    let y = (surface.1 as f32 - h) * 0.5;
+    (
+        (x, y, w, h),
+        (
+            x + (w - 200.0 * k) * 0.5,
+            y + h - 46.0 * k - 24.0 * k,
+            200.0 * k,
+            46.0 * k,
+        ),
+    )
+}
+
+fn draw_modal(
+    ui: &mut UiDraw,
+    surface: (u32, u32),
+    modal: &ModalView,
+    time: f32,
+    hover: bool,
+    pressed: bool,
+) {
+    let k = theme::menu_k(surface);
+    theme::scrim(ui, surface, 0.62);
+    let (panel, button) = modal_layout(surface);
+    let (x, y, w, _) = panel;
+    let cx = x + w * 0.5;
+    theme::panel(ui, panel, k);
+    let (accent, text, label, tone) = match modal {
+        ModalView::Error(msg) => (theme::BAD, msg.as_str(), "OK", Tone::Primary),
+        ModalView::Connecting(msg) => (theme::INFO, msg.as_str(), "Cancel", Tone::Neutral),
+        ModalView::None => return,
+    };
+    theme::accent(ui, panel, k, accent);
+    if matches!(modal, ModalView::Connecting(_)) {
+        theme::spinner(ui, [cx, y + 58.0 * k], 26.0 * k, time, theme::GOLD);
+    } else {
+        theme::icon(ui, Icon::Warning, [cx, y + 58.0 * k], 52.0 * k);
+    }
+    let lines = theme::wrap(ui, true, 20.0 * k, text, w - 72.0 * k);
+    for (i, line) in lines.iter().take(3).enumerate() {
+        theme::text_center(
+            ui,
+            true,
+            20.0 * k,
+            [cx, y + 116.0 * k + i as f32 * 26.0 * k],
+            line,
+            theme::INK,
+        );
+    }
+    theme::button_tone(
+        ui,
+        button,
+        k,
+        None,
+        label,
+        20.0 * k,
+        State {
+            selected: true,
+            hover,
+            pressed,
+        },
+        true,
+        tone,
+    );
+}
+
 fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
     State {
         selected,
@@ -646,50 +1601,6 @@ fn item_color(selected: bool, hover: bool, pressed: bool) -> [f32; 4] {
         pressed,
     }
     .ink()
-}
-
-fn draw_main_board(ui: &mut UiDraw, width: u32, height: u32, snap: &MenuSnapshot) {
-    let w = (width as f32 * 0.34).clamp(360.0, 520.0);
-    // Must match `MenuSim::board_layout` (hit tests use the same numbers).
-    let h = (height as f32 * 0.62).clamp(464.0, 640.0);
-    let x = (width as f32 - w) * 0.5;
-    let y = (height as f32 - h) * 0.5;
-    ui.notice_board(x, y, w, h);
-    theme::accent(ui, (x, y, w, h), 1.0, theme::GOLD);
-    let title = "VOXEL-GAME";
-    let tw = ui.text_width(true, 36.0, title);
-    let mid = x + w * 0.5;
-    theme::text_center(ui, true, 36.0, [mid, y + 72.0], title, theme::GOLD);
-    for side in [-1.0, 1.0] {
-        let at = [mid + side * (tw * 0.5 + 28.0), y + 72.0];
-        theme::icon(ui, Icon::Wheat, at, 38.0);
-    }
-    theme::text_center(ui, false, 18.0, [mid, y + 112.0], "Farmstead", theme::MUTED);
-    for (i, entry) in Entry::ALL.iter().enumerate() {
-        let state = State {
-            selected: snap.selected == i,
-            hover: snap.hover == Some(i),
-            pressed: snap.pressed,
-        };
-        let iy = y + 150.0 + i as f32 * 42.0;
-        let r = (x + 36.0, iy - 2.0, w - 72.0, 37.0);
-        theme::button(ui, r, 1.0, Some(entry.icon()), entry.label(), 22.0, state);
-    }
-    let status = if snap.status.is_empty() {
-        "Enter or click to choose"
-    } else {
-        snap.status.as_str()
-    };
-    theme::text_center(ui, false, 14.0, [mid, y + h - 13.0], status, theme::MUTED);
-    theme::text_right(
-        ui,
-        false,
-        13.0,
-        width as f32 - 18.0,
-        height as f32 - 18.0,
-        &version::version_line(),
-        theme::MUTED,
-    );
 }
 
 pub fn draw_settings_board(
@@ -1444,34 +2355,12 @@ pub fn draw_pause_overlay(
     pause: &crate::pause::PauseState,
     settings_open: Option<&MenuSnapshot>,
 ) {
-    let (selected, hover, pressed) = (pause.selected, pause.hover, pause.pressed);
     theme::scrim(ui, (width, height), 0.35);
     if let Some(snap) = settings_open {
         draw_settings_board(ui, width, height, snap, true);
         return;
     }
-    let w = 380.0;
-    let h = 340.0;
-    let x = (width as f32 - w) * 0.5;
-    let y = (height as f32 - h) * 0.5;
-    ui.notice_board(x, y, w, h);
-    theme::header(ui, (x, y, w, h), 1.0, 72.0, Icon::Clock, "Paused");
-    const ITEMS: [(&str, Icon); 4] = [
-        ("Resume", Icon::Play),
-        ("Settings", Icon::Gear),
-        ("Main Menu", Icon::Home),
-        ("Quit", Icon::Power),
-    ];
-    for (i, (label, mark)) in ITEMS.into_iter().enumerate() {
-        let iy = y + 110.0 + i as f32 * 46.0;
-        let state = State {
-            selected: selected == i,
-            hover: hover == Some(i),
-            pressed,
-        };
-        let r = (x + 32.0, iy - 6.0, w - 64.0, 39.0);
-        theme::button(ui, r, 1.0, Some(mark), label, 22.0, state);
-    }
+    crate::pause::draw_pause(ui, width, height, pause);
 }
 
 #[cfg(test)]
@@ -1537,13 +2426,25 @@ mod tests {
         menu.select_for_test(0);
         menu.activate_for_test(&step);
         assert!(!app.exit_requested());
-        assert_eq!(*play.lock().unwrap(), Some(MenuAction::NewGame { host: false }));
+        assert_eq!(
+            *play.lock().unwrap(),
+            Some(MenuAction::NewGame { host: false })
+        );
 
         *play.lock().unwrap() = None;
+        // Continue needs a save: disabled (no request) without one.
+        menu.force_saves_for_test(0);
+        menu.select_for_test(1);
+        menu.activate_for_test(&step);
+        assert_eq!(*play.lock().unwrap(), None);
+        menu.force_saves_for_test(2);
         menu.select_for_test(1);
         menu.activate_for_test(&step);
         assert!(!app.exit_requested());
-        assert_eq!(*play.lock().unwrap(), Some(MenuAction::Continue { host: false }));
+        assert_eq!(
+            *play.lock().unwrap(),
+            Some(MenuAction::Continue { host: false })
+        );
 
         menu.select_for_test(6);
         menu.activate_for_test(&step);
@@ -1572,5 +2473,110 @@ mod tests {
         menu.activate_for_test(&step);
         assert_eq!(menu.phase, Phase::Settings);
         let _ = workers.shutdown();
+    }
+
+    fn menu() -> MenuSim {
+        let play = Arc::new(Mutex::new(None));
+        let size = Arc::new(Mutex::new((1600, 900)));
+        let settings = Arc::new(Mutex::new(GameSettings::default()));
+        MenuSim::new(true, play, size, settings, MenuShot::Main)
+    }
+
+    #[test]
+    fn disabled_entries_without_saves_are_skipped_and_unclickable() {
+        let mut m = menu();
+        m.force_saves_for_test(0);
+        assert!(!Entry::Continue.enabled(false));
+        assert!(!Entry::LoadSave.enabled(false));
+        assert!(Entry::NewGame.enabled(false) && Entry::Multiplayer.enabled(false));
+        m.selected = Entry::NewGame as usize;
+        m.step_selection(1);
+        assert_eq!(m.selected, Entry::Multiplayer as usize);
+        m.step_selection(-1);
+        assert_eq!(m.selected, Entry::NewGame as usize);
+        m.step_selection(-1);
+        assert_eq!(m.selected, Entry::Quit as usize);
+        // Mouse: the Continue / Load Save rows do not register hovers.
+        let l = main_layout((1600, 900));
+        let c = l.items[Entry::Continue as usize];
+        assert_eq!(m.hit_main(c.0 + 10.0, c.1 + 10.0), None);
+        let n = l.items[Entry::NewGame as usize];
+        assert_eq!(m.hit_main(n.0 + 10.0, n.1 + 10.0), Some(0));
+        // With a save they come alive.
+        m.force_saves_for_test(1);
+        assert_eq!(m.hit_main(c.0 + 10.0, c.1 + 10.0), Some(1));
+    }
+
+    #[test]
+    fn selection_moves_off_an_entry_that_becomes_disabled() {
+        let mut m = menu();
+        m.force_saves_for_test(2);
+        m.selected = Entry::LoadSave as usize;
+        m.force_saves_for_test(0);
+        assert_eq!(m.selected, 0);
+    }
+
+    #[test]
+    fn error_popup_connecting_overlay_and_cancel_contract() {
+        let mut m = menu();
+        assert!(!m.take_cancel_join());
+        m.set_connecting(Some("Connecting…".into()));
+        assert!(matches!(m.snapshot().modal, ModalView::Connecting(_)));
+        m.cancel_join = true;
+        assert!(m.take_cancel_join());
+        assert!(!m.take_cancel_join());
+        m.set_connecting(None);
+        assert_eq!(m.snapshot().modal, ModalView::None);
+        m.show_error("Host/Server is outdated!");
+        assert_eq!(
+            m.snapshot().modal,
+            ModalView::Error("Host/Server is outdated!".into())
+        );
+        // A failed join replaces the connecting overlay.
+        m.set_connecting(Some("x".into()));
+        m.show_error("boom");
+        assert_eq!(m.snapshot().modal, ModalView::Error("boom".into()));
+        // `None` never dismisses an error.
+        m.set_connecting(None);
+        assert!(matches!(m.snapshot().modal, ModalView::Error(_)));
+    }
+
+    #[test]
+    fn menu_actions_cover_the_contract() {
+        let join = MenuAction::Join {
+            addr: "1.2.3.4:43933".parse().unwrap(),
+        };
+        assert!(join.is_join() && join.enters_play() && !join.loads_save());
+        assert!(
+            MenuAction::LoadSlot {
+                slot: 2,
+                host: true
+            }
+            .hosts()
+        );
+        assert!(
+            MenuAction::LoadSlot {
+                slot: 2,
+                host: false
+            }
+            .loads_save()
+        );
+        assert!(MenuAction::NewGame { host: true }.hosts());
+        assert!(!MenuAction::Continue { host: false }.hosts());
+    }
+
+    #[test]
+    fn main_layout_fits_common_windows_without_overlap() {
+        for surface in [(1600, 900), (1280, 720), (1920, 1080), (1024, 600)] {
+            let l = main_layout(surface);
+            let (px, py, pw, ph) = l.panel;
+            assert!(px >= 0.0 && py >= 0.0 && px + pw <= surface.0 as f32);
+            assert!(py + ph <= surface.1 as f32 + 1.0, "{surface:?} {py} {ph}");
+            for w in l.items.windows(2) {
+                assert!(w[0].1 + w[0].3 <= w[1].1, "rows overlap at {surface:?}");
+            }
+            let last = l.items[6];
+            assert!(last.1 + last.3 <= py + ph);
+        }
     }
 }

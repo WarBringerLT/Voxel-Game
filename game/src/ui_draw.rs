@@ -331,6 +331,11 @@ impl UiDraw {
         }
     }
 
+    /// Current fade set by [`Self::set_opacity`].
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
     /// Fades everything drawn until the next call (1 = opaque).
     pub fn set_opacity(&mut self, opacity: f32) {
         self.opacity = opacity.clamp(0.0, 1.0);

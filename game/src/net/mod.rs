@@ -11,6 +11,7 @@
 pub mod client;
 pub mod host;
 pub mod public_ip;
+mod wire;
 
 use std::net::SocketAddrV4;
 
@@ -50,9 +51,13 @@ pub enum JoinError {
     /// Name fails the 4–16 `A-Za-z0-9` rule.
     BadName,
     /// The host runs an older build than this client.
-    HostOutdated { host_build: u32 },
+    HostOutdated {
+        host_build: u32,
+    },
     /// The host runs a newer build than this client.
-    ClientOutdated { host_build: u32 },
+    ClientOutdated {
+        host_build: u32,
+    },
     /// The host closed the connection (session ended, kicked, lost).
     Closed,
     Other(String),
@@ -62,7 +67,19 @@ impl JoinError {
     /// Player-facing text, e.g. "Host/Server is outdated!" or
     /// "Your client is outdated! Please update and try again!".
     pub fn message(&self) -> String {
-        todo!("agent C: {self:?}")
+        match self {
+            Self::Refused => "Could not connect: nothing is listening at that address.".into(),
+            Self::Timeout => "The connection timed out. Check the address and try again.".into(),
+            Self::Full => "This game is full.".into(),
+            Self::NameTaken => "Another player on that game already uses your name.".into(),
+            Self::BadName => "Your player name is not allowed (4-16 letters or digits).".into(),
+            Self::HostOutdated { .. } => "Host/Server is outdated!".into(),
+            Self::ClientOutdated { .. } => {
+                "Your client is outdated! Please update and try again!".into()
+            }
+            Self::Closed => "The host closed the connection.".into(),
+            Self::Other(msg) => msg.clone(),
+        }
     }
 }
 
@@ -70,7 +87,9 @@ impl JoinError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum NetEvent {
     /// Guest: handshake + version check passed.
-    Connected { peer_id: PeerId },
+    Connected {
+        peer_id: PeerId,
+    },
     /// Guest: the host's world (seed, spawn, clock…).
     WorldInfo(WorldInfo),
     /// Guest: field state to apply after the world is generated.
@@ -79,9 +98,18 @@ pub enum NetEvent {
     Failed(JoinError),
     /// Both: someone joined (the host also gets this for each guest; a
     /// guest gets one per player already in the session, host included).
-    PlayerJoined { id: PeerId, name: String, character: u8 },
-    PlayerLeft { id: PeerId },
-    SkinChanged { id: PeerId, character: u8 },
+    PlayerJoined {
+        id: PeerId,
+        name: String,
+        character: u8,
+    },
+    PlayerLeft {
+        id: PeerId,
+    },
+    SkinChanged {
+        id: PeerId,
+        character: u8,
+    },
     /// Latest poses of other players (never includes our own).
     Poses(Vec<(PeerId, Pose)>),
 }
@@ -96,79 +124,141 @@ pub struct HostConfig {
     pub world_info: WorldInfo,
 }
 
+enum Inner {
+    Host(host::HostNet),
+    Guest(client::GuestNet),
+}
+
 /// A running multiplayer session (host or guest). Dropping it shuts the
 /// session down (host: `SessionEnd` to every guest; guest: close).
 pub struct NetHandle {
-    _private: (),
+    inner: Inner,
+    /// Tests: events seen but not yet matched by a `wait`.
+    #[cfg(test)]
+    backlog: std::sync::Mutex<Vec<NetEvent>>,
 }
 
 impl NetHandle {
     /// Binds `0.0.0.0:port` and starts accepting guests. Err when the port
     /// is taken.
     pub fn host(config: HostConfig) -> std::io::Result<NetHandle> {
-        todo!("agent C: {config:?}")
+        Self::host_with_build(config, crate::version::BUILD)
+    }
+
+    pub(crate) fn host_with_build(config: HostConfig, build: u32) -> std::io::Result<NetHandle> {
+        Ok(NetHandle {
+            inner: Inner::Host(host::HostNet::start(config, build)?),
+            #[cfg(test)]
+            backlog: Default::default(),
+        })
     }
 
     /// Starts a join attempt in the background; never blocks. Progress and
     /// failure arrive as [`NetEvent`]s.
     pub fn join(addr: SocketAddrV4, username: String, character: u8) -> NetHandle {
-        todo!("agent C: {addr} {username} {character}")
+        Self::join_with_build(addr, username, character, crate::version::BUILD)
+    }
+
+    pub(crate) fn join_with_build(
+        addr: SocketAddrV4,
+        username: String,
+        character: u8,
+        build: u32,
+    ) -> NetHandle {
+        NetHandle {
+            inner: Inner::Guest(client::GuestNet::join(addr, username, character, build)),
+            #[cfg(test)]
+            backlog: Default::default(),
+        }
     }
 
     pub fn role(&self) -> NetRole {
-        todo!("agent C")
+        match self.inner {
+            Inner::Host(_) => NetRole::Host,
+            Inner::Guest(_) => NetRole::Guest,
+        }
     }
 
     /// Drains pending events (non-blocking).
     pub fn poll(&self) -> Vec<NetEvent> {
-        todo!("agent C")
+        match &self.inner {
+            Inner::Host(h) => h.poll(),
+            Inner::Guest(g) => g.poll(),
+        }
     }
 
     /// Our own pose; rate-limited inside (20 Hz on the wire).
     pub fn send_pose(&self, pose: Pose) {
-        todo!("agent C: {pose:?}")
+        match &self.inner {
+            Inner::Host(h) => h.send_pose(pose),
+            Inner::Guest(g) => g.send_pose(pose),
+        }
     }
 
     /// Our own skin changed (guest picked one, or host).
     pub fn set_skin(&self, character: u8) {
-        todo!("agent C: {character}")
+        match &self.inner {
+            Inner::Host(h) => h.set_skin(character),
+            Inner::Guest(g) => g.set_skin(character),
+        }
     }
 
     /// Guest: the world is generated; sends `WorldReady` and asks for the
     /// field state (answered with [`NetEvent::WorldStatus`]).
     pub fn world_ready(&self, generated_radius: u32) {
-        todo!("agent C: {generated_radius}")
+        if let Inner::Guest(g) = &self.inner {
+            g.world_ready(generated_radius);
+        }
     }
 
     /// Host: true when a guest is waiting for field state or the cached
     /// copy is older than ~10 s. The sim then calls
     /// [`Self::publish_world_status`].
     pub fn wants_world_status(&self) -> bool {
-        todo!("agent C")
+        match &self.inner {
+            Inner::Host(h) => h.wants_world_status(),
+            Inner::Guest(_) => false,
+        }
     }
 
     /// Host: the latest field state (encoded and cached on the net thread).
     pub fn publish_world_status(&self, status: WorldStatus) {
-        todo!("agent C: {status:?}")
+        if let Inner::Host(h) = &self.inner {
+            h.publish_world_status(status);
+        }
     }
 
     /// Host: refreshes the `WorldInfo` sent to later joiners (clock).
     pub fn update_world_info(&self, info: WorldInfo) {
-        todo!("agent C: {info:?}")
+        if let Inner::Host(h) = &self.inner {
+            h.update_world_info(info);
+        }
     }
 
     /// Players connected besides us.
     pub fn peer_count(&self) -> usize {
-        todo!("agent C")
+        match &self.inner {
+            Inner::Host(h) => h.peer_count(),
+            Inner::Guest(_) => 0,
+        }
     }
 
     /// Guest: the address joined. Host: `None`.
     pub fn remote_addr(&self) -> Option<SocketAddrV4> {
-        todo!("agent C")
+        match &self.inner {
+            Inner::Host(_) => None,
+            Inner::Guest(g) => Some(g.remote_addr()),
+        }
     }
 
     /// Host: the port being listened on.
     pub fn local_port(&self) -> Option<u16> {
-        todo!("agent C")
+        match &self.inner {
+            Inner::Host(h) => Some(h.local_port()),
+            Inner::Guest(_) => None,
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

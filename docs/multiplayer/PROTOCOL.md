@@ -79,3 +79,7 @@ Live play uses small `DeltaLive` ops; if desync suspected, host starts a new tra
 6. Live play (`DeltaLive`, snapshots). The host pushes fresh `WorldStatus` to the server periodically; late joiners get the latest.
 
 Byte layouts, caps and host election: [PACKET_DESIGN.md](PACKET_DESIGN.md) "World sync (open world)".
+
+## Embedded host (in-game hosting)
+
+The game can host without the Python server: `net::NetHandle::host` listens on TCP `0.0.0.0:43933` and speaks the same framing, `Hello`/`HelloAck`/`HelloReject` and world-sync opcodes (`WorldInfo`, `WorldReady`, `WorldStatusRequest`, `WorldStatus`), plus the gameplay opcodes in [PACKET_DESIGN.md](PACKET_DESIGN.md#gameplay-packets-embedded-host-magic-packets) (version check, join/leave, skins, quantised batched poses). The map image is not transferred; joiners render it from the seed (`MapImageRequest` is never sent). The Python server does not know the gameplay opcodes yet.

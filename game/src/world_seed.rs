@@ -24,6 +24,7 @@ pub fn read_saved() -> Option<u64> {
 }
 
 fn write(seed: u64) {
+    crate::saves::set_meta_seed(seed);
     if crate::clock::saving_disabled() {
         return;
     }
@@ -58,4 +59,9 @@ pub fn for_action(action: MenuAction) -> u64 {
     log::info!("world seed 0x{seed:016x} (new)");
     write(seed);
     seed
+}
+
+/// Multiplayer joiner: stores the host's seed in the active (guest) folder.
+pub fn for_join(seed: u64) {
+    write(seed);
 }

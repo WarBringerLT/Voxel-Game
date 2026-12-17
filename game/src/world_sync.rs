@@ -15,10 +15,6 @@
 //! then open-world fields in reading order (`FrontierLayout`), identical on
 //! every machine with the same seed.
 
-// The join flow in the game client lands with the multiplayer session
-// (WP-N04); the server side and wire codecs are in place.
-#![allow(dead_code)]
-
 use std::collections::{HashMap, HashSet};
 
 use voxel_field::{

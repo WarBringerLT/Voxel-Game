@@ -836,3 +836,8 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Taller panel (0.88 of window height, clamp 460–880), larger header→body gap, and bottom padding so no text renders under the Okay button.
 - `theme::LIME` + `theme::rounded_border` helpers.
 - Branch: `feat/changelog-panel-upgrade`
+
+## 2026-12-17 — Menus, save slots, multiplayer session (build 133)
+
+- Save slots under `saves/slot_NN/` with meta (created, last played, play time); guest folder for joiners. Load Save panel with delete confirm; Load Save/Continue greyed with no saves; vanished slots report "This world could not be found in the save folder!".
+- Multiplayer: embedded TCP host on 43933, join by invite code (`XXXXX-XXXXX`, Feistel-obfuscated IPv4+port) or IP:port, build version check both ways, seed → world → WorldStatus, per-seed joiner skin. Compact pose/skin/join packets. See `AI/MENUS_MP_PLAN.md`, `docs/multiplayer/PACKET_DESIGN.md`.

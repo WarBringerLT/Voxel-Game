@@ -189,8 +189,19 @@ fn load_or_render_world_map(
     map
 }
 
+/// Joining another player's world: their seed and clock replace the
+/// save's (nothing is read from a save slot).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JoinPlan {
+    pub seed: u64,
+    /// The host's game clock, seconds since the epoch.
+    pub game_seconds: f64,
+}
+
 /// Built world + player, handed from the worker to the sim.
 pub struct Loaded {
+    /// Open-world layout (field numbers for multiplayer world status).
+    pub layout: Arc<FrontierLayout>,
     /// The save's world seed (map generator; multiplayer joiners use it).
     pub seed: u64,
     /// Open-world chunk generation round the player.
@@ -343,6 +354,7 @@ impl Loading {
         upload_tx: Sender<BrickUploadBatch>,
         gpu_resident: Arc<AtomicU32>,
         start: WorldStart,
+        join: Option<JoinPlan>,
     ) -> Self {
         let progress = Arc::new(Mutex::new(Progress::default()));
         let (tx, rx) = channel();
@@ -368,10 +380,13 @@ impl Loading {
             .name("vx-load".into())
             .spawn(move || {
                 set(0, 0.0);
-                if action.loads_save() {
-                    log::info!("Continue: no save system yet — loading the stored farm");
-                }
-                let seed = crate::world_seed::for_action(action);
+                let seed = match join {
+                    Some(plan) => {
+                        log::info!("joining: world seed 0x{:016x} (host)", plan.seed);
+                        plan.seed
+                    }
+                    None => crate::world_seed::for_action(action),
+                };
                 let (WalkableMap { mut world, meta }, overview) = load_or_build(seed, &set);
                 // Open world round the farm: layout, map image, nearby land.
                 set(STEP_WORLD_MAP, 0.0);
@@ -426,7 +441,10 @@ impl Loading {
                 );
                 // Crop calendar: stock fields, the save's fields, stages
                 // for the save's date (CROPS_AND_SEASONS.md).
-                let clock = crate::clock::load_for(action);
+                let clock = match join {
+                    Some(plan) => crate::clock::for_join(plan.game_seconds),
+                    None => crate::clock::load_for(action),
+                };
                 crate::crop_growth::prepare(
                     &mut fields,
                     &mut world,
@@ -487,6 +505,7 @@ impl Loading {
                 let mut pois = voxel_walkable_map::core_pois();
                 pois.extend(world_map.pois.iter().cloned());
                 let _ = tx.send(Loaded {
+                    layout: Arc::clone(&layout),
                     seed,
                     frontier,
                     refuel_spots,
@@ -564,6 +583,7 @@ impl Loading {
         };
         LoadingSnapshot {
             new_game: self.action.is_new_world(),
+            joining: self.action.is_join(),
             step,
             fraction: if step == p.step { p.fraction } else { 0.0 },
             ticks: self.ticks,
@@ -575,6 +595,7 @@ impl Loading {
 #[derive(Debug, Clone)]
 pub struct LoadingSnapshot {
     new_game: bool,
+    joining: bool,
     step: usize,
     fraction: f32,
     ticks: u64,
@@ -606,7 +627,9 @@ impl LoadingSnapshot {
         let pad = 28.0 * k;
         theme::scrim(ui, (width, height), 0.35);
         theme::panel(ui, (x, y, w, h), k);
-        let title = if self.new_game {
+        let title = if self.joining {
+            "Joining game…"
+        } else if self.new_game {
             "Voxel-Game · New farm"
         } else {
             "Voxel-Game · Continue"
@@ -628,7 +651,9 @@ impl LoadingSnapshot {
         );
         let mut cy = y + 122.0 * k;
         for (i, label) in STEPS.iter().enumerate() {
-            let label = if i == 0 && self.new_game {
+            let label = if i == 0 && self.joining {
+                "Joining game…"
+            } else if i == 0 && self.new_game {
                 "Creating a new farm"
             } else {
                 label
@@ -678,6 +703,7 @@ mod tests {
             for f in [0.0, 0.5, 1.0] {
                 let snap = LoadingSnapshot {
                     new_game: true,
+                    joining: false,
                     step,
                     fraction: f,
                     ticks: 0,
