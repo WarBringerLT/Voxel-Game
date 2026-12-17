@@ -87,8 +87,9 @@ pub struct UiDraw {
     opacity: f32,
     /// While set, draws go to `clip_verts` instead of `verts`.
     clip: Option<(f32, f32, f32, f32)>,
-    /// Scissor rectangle for the clip pass, kept until the next [`Self::begin`].
-    scissor: Option<(f32, f32, f32, f32)>,
+    /// Scissor regions of the clip pass, each with the index of the first
+    /// `clip_verts` entry it owns; cleared by the next [`Self::begin`].
+    scissors: Vec<((f32, f32, f32, f32), usize)>,
 }
 
 impl UiDraw {
@@ -294,7 +295,7 @@ impl UiDraw {
             clip_verts: Vec::new(),
             opacity: 1.0,
             clip: None,
-            scissor: None,
+            scissors: Vec::new(),
         }
     }
 
@@ -304,17 +305,17 @@ impl UiDraw {
         self.clip_verts.clear();
         self.opacity = 1.0;
         self.clip = None;
-        self.scissor = None;
+        self.scissors.clear();
     }
 
     /// Routes subsequent draws into a scissored pass: at [`Self::encode`]
     /// they are drawn clipped to `rect` (screen pixels, top-left origin),
     /// so scrolling lists never paint outside their viewport. One region
-    /// per frame; pair with [`Self::clear_clip`] to go back to the normal
+    /// per call (several regions per frame are allowed); pair with [`Self::clear_clip`] to go back to the normal
     /// pass. The clip pass is drawn after the normal pass.
     pub fn begin_clip(&mut self, rect: (f32, f32, f32, f32)) {
         self.clip = Some(rect);
-        self.scissor = Some(rect);
+        self.scissors.push((rect, self.clip_verts.len()));
     }
 
     /// Ends the scissored region; draws return to the normal pass.
@@ -604,23 +605,65 @@ impl UiDraw {
         if !self.verts.is_empty() {
             self.draw_verts(queue, encoder, view, &self.verts.clone(), false, None);
         }
-        if !self.clip_verts.is_empty() {
-            if let Some(scissor) = self.scissor_for(target) {
-                self.draw_verts(
-                    queue,
-                    encoder,
-                    view,
-                    &self.clip_verts.clone(),
-                    false,
-                    Some(scissor),
-                );
+        if !self.clip_verts.is_empty() && !self.scissors.is_empty() {
+            self.draw_clipped(queue, encoder, view, target);
+        }
+    }
+
+    /// Draws every scissored region in one pass: all clip vertices share one
+    /// buffer upload, each region draws its own slice under its scissor.
+    fn draw_clipped(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        target: (u32, u32),
+    ) {
+        let count = self.clip_verts.len().min(MAX_VERTS);
+        queue.write_buffer(
+            &self.clip_vertex_buf,
+            0,
+            as_bytes(&self.clip_verts[..count]),
+        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ui_draw"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.atlas_bind, &[]);
+        pass.set_vertex_buffer(0, self.clip_vertex_buf.slice(..));
+        for (i, &(rect, start)) in self.scissors.iter().enumerate() {
+            let end = self
+                .scissors
+                .get(i + 1)
+                .map_or(count, |next| next.1)
+                .min(count);
+            let start = start.min(end);
+            if start == end {
+                continue;
+            }
+            if let Some((x, y, w, h)) = Self::scissor_rect(rect, target) {
+                pass.set_scissor_rect(x, y, w, h);
+                pass.draw(start as u32..end as u32, 0..1);
             }
         }
     }
 
     /// The clip rectangle in whole pixels, clamped to the render target.
-    fn scissor_for(&self, target: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
-        let (x, y, w, h) = self.scissor?;
+    fn scissor_rect(
+        rect: (f32, f32, f32, f32),
+        target: (u32, u32),
+    ) -> Option<(u32, u32, u32, u32)> {
+        let (x, y, w, h) = rect;
         let x0 = x.max(0.0) as u32;
         let y0 = y.max(0.0) as u32;
         let x1 = (x + w).min(target.0 as f32).max(x0 as f32) as u32;

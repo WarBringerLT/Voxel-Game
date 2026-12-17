@@ -11,6 +11,7 @@ A redesigned main menu, separate save slots you can load or delete, and multipla
 
 ### What has changed?
 - The main menu has a new look with an animated wheat title and a wheat field along the bottom.
+- The Changelog window is redesigned: a list of updates on the left with LATEST and NEW badges, and the chosen update on the right with colour-coded sections.
 - Your existing farm moves into Save slot 1 automatically.
 - Under the pause menu the world keeps running while other players are connected.
 
