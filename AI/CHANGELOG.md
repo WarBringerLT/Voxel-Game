@@ -823,6 +823,10 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - **RAM chunk cache** (`game/src/frontier/cache.rs`): workers store compact chunks (~750 KiB, 10× smaller) and serve repeats (hit ~44 ms vs ~230–270 ms generate); idle workers prefetch ahead (1.5× load radius); workers = threads − 3 (≤ 12). Setting "World cache (RAM)": Auto = 25% RAM (1–16 GB).
 - Known unrelated failure on main: `voxel-vehicle` `drives_up_a_hill_instead_of_hitting_it` (from PR #128).
 
+## 2026-12-16 — Tractor HUD fuel back to L/km
+
+- Tractor status box Fuel row now reads `116 / 160 L  (4.2 L/km)`, same unit as the harvester and the old HUD. `VehicleState::km_per_litre()` replaced by `litres_per_km()` (0 when the engine is off or below 1 km/h).
+
 ## 2026-12-16 — In-game changelog panel upgrade (clipping, smoothing, accordion, highlight)
 
 - The changelog list is now clipped with a real scissor: `UiDraw::begin_clip(rect)` routes draws into a dedicated vertex buffer that `encode()` draws in its own render pass with `set_scissor_rect`, so scrolling text can never paint over the panel title, the Okay button or the panel edges (previously partially visible rows drew in full).

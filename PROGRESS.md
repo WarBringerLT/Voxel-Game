@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Goal
-Upgrade the in-game changelog panel (owner feedback) on `feat/changelog-panel-upgrade` (off `origin/main` `ba6cd05`; base feature merged as PR #119): scissor-clip the list so text never escapes the panel, smooth scrolling, accordion (one expanded entry), lime 2px glow border on the latest release, 1px borders on other rows, more header→body padding, taller panel, bottom padding clear of the Okay button.
+Upgrade the in-game changelog panel (owner feedback) on `feat/changelog-panel-upgrade` (base feature merged as PR #119): scissor-clip the list so text never escapes the panel, smooth scrolling, accordion (one expanded entry), lime 2px glow border on the latest release, 1px borders on other rows, more header→body padding, taller panel, bottom padding clear of the Okay button.
 
 ## Decisions
 - Real scissor clipping: `UiDraw::begin_clip(rect)` routes draws into a dedicated clip vertex buffer; `encode()` draws it in its own render pass with `set_scissor_rect` (wgpu 31) after the normal pass. Header/Okay button stay unclipped.
@@ -24,5 +24,4 @@ Upgrade the in-game changelog panel (owner feedback) on `feat/changelog-panel-up
 - (none)
 
 ## Next
-- PR #132 opened (commit `fac6fab`); awaiting owner review/merge. Pre-existing vehicle failure noted in the PR body.
-- Changelog data updated per `docs/ux/INGAME_CHANGELOG.md` workflow: subagent compiled rows for merged PRs 120–131; coordinator added the #132 row, bumped `BUILD` to 132, updated the contract doc's panel description. Parser test 21/21, gate green (except pre-existing vehicle hill test), capture shows V1.0.132 glowing at top. Commit + push to PR #132.
+- Merging `origin/main` (c83062a, PR #131) into the branch to clear the PR conflict; then merge PR #132.

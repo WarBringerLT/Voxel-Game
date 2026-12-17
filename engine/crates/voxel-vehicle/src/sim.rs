@@ -556,14 +556,14 @@ impl VehicleState {
         (self.fuel_l / spec.fuel_capacity_l).clamp(0.0, 1.0)
     }
 
-    /// Kilometres per litre at the present speed and load; 0 when the
-    /// engine is off or the vehicle is standing.
-    pub fn km_per_litre(&self) -> f32 {
+    /// Tank litres drained per km at the present speed and load; 0 when
+    /// the engine is off or the vehicle is standing.
+    pub fn litres_per_km(&self) -> f32 {
         let kmh = self.speed.abs() * 3.6;
-        if !self.engine_on || kmh < 1.0 || self.fuel_lph <= 0.0 {
+        if !self.engine_on || kmh < 1.0 {
             0.0
         } else {
-            kmh / self.fuel_lph
+            self.fuel_lph / kmh
         }
     }
 
