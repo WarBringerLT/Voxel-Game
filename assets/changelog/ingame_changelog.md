@@ -1,3 +1,117 @@
+## 132 — Changelog panel: clipped list, smooth scroll, accordion, latest-release glow
+2026-12-16
+The Changelog panel no longer lets text escape its box, scrolls smoothly, keeps one update open at a time, and highlights the newest release.
+
+### What has changed?
+- Scrolling list text is clipped to the panel: it can no longer draw over the title, the Okay button or the panel edges.
+- Wheel scrolling is smoothed: the list glides instead of jumping.
+- Only one update stays expanded at a time — opening one collapses the others.
+- The newest release is highlighted with a lime glowing border, and the other entries get a thin border so they stand out from the panel.
+- The panel is taller, with roomier spacing around the entry headers and the Okay button.
+
+## 131 — Tractor HUD: fuel line shows L/km like the harvester
+2026-12-16
+The tractor fuel line now shows fuel use in litres per kilometre, matching the harvester's readout.
+
+### What has changed?
+- The tractor status box shows fuel use in litres per kilometre at the current engine speed and load, like the harvester.
+
+## 130 — Perf/render world round2
+2026-12-16
+A rendering and world round: new View distance and Upscaling settings, sharper temporal upscaling, and a RAM chunk cache that keeps the open world loading smoothly.
+
+### What's New?
+- A View distance setting with Auto, Near, Normal, Far, Very far and Extreme presets, applied live.
+- An Upscaling setting: temporal upscaling, the new default, for a sharper image at speed, or spatial upscaling.
+- A World cache (RAM) setting: built terrain is cached in memory and pre-fetched ahead of you, so the open world loads faster.
+
+### What has changed?
+- The renderer traces far fewer rays per pixel for the same image, improving frame rate.
+
+## 129 — Tractor HUD: fuel line shows km/L at the present RPM/load
+2026-12-16
+The tractor status box now shows live fuel efficiency next to the fuel level.
+
+### What has changed?
+- The Fuel row in the vehicle status box appends the live fuel efficiency at the current engine speed and load, for example 123 / 200 L (12.3 km/L).
+
+## 128 — Vehicle impacts: bank rule and speed-scaled terrain tests, contact-frame hull, impact kinds, no damage at the world edge
+2026-12-16
+Vehicle collisions are fairer: raised tracks and field edges are banks you can climb, and nothing at the world edge damages you.
+
+### What has changed?
+- Raised tracks and field edges now count as banks rather than walls, and the climb test keeps up with your speed.
+- A fast climb onto a raised track no longer points the hull into it.
+- Damage now comes only from real obstacles and hard landings; a kerb too tall to climb stops you with half a bounce.
+- Hits at the world edge no longer damage the vehicle.
+
+## 127 — Add Raw Input/HID fallback backend for Bluetooth PS pads
+2026-12-16
+Bluetooth PlayStation pads now work.
+
+### What's New?
+- DualShock 4 and DualSense pads connect over Bluetooth and are recognised, where Windows previously reported them as unknown.
+
+## 126 — Vehicle terrain physics: per-wheel ground search, terrain-aware obstacles, gravity/landing, buried rescue, climb traction, implements on hills
+2026-12-16
+Vehicles handle hills and rough ground properly: they climb slopes, fall off ledges and land, and are rescued when buried.
+
+### What has changed?
+- Vehicles climb slopes of up to about 48 degrees instead of reading hills as walls.
+- Rising ground under the bumper is now terrain, so hills no longer bump or wear vehicles.
+- Vehicles fall with gravity off ledges and land, with wear only on drops past about 3 m.
+- A vehicle buried in ground or fallen below the world is lifted back out, with a notice in the HUD.
+- Low-gear climb traction cancels slope pull up to about 32 degrees, at a lower top speed.
+- Towed implements follow the hitch up and down hills and hold over unbuilt land.
+
+## 125 — Frontier: wider insert/drop slices, per-brick-column height ops, off-thread brick freeing, land-ahead metric
+2026-12-16
+Open-world streaming keeps up at driving speed.
+
+### What has changed?
+- Terrain chunks load and unload faster around the player, so the open world keeps up at 40-50 km/h without hitches.
+
+## 124 — Streaming throughput: newest-first add queue, off-thread record builder, GPU scatter for small writes, fast hashing
+2026-12-16
+World streaming lands the terrain ahead of you first and uploads it more cheaply.
+
+### What has changed?
+- New terrain loads ahead of the player first, instead of waiting behind older queued strips.
+- Upload work moved off the main thread, keeping the frame rate steady while streaming.
+
+## 123 — Fix snapshot hitches from residue cache rebuilds; direction-weighted frontier streaming; longer GPU window lead
+2026-12-16
+Driving hitches are fixed, and terrain now loads ahead in the direction of travel.
+
+### What has changed?
+- The brief freezes while driving, caused by residue caches rebuilding, are fixed.
+- While moving, terrain builds and loads ahead of the direction of travel, and drops behind you sooner.
+- The GPU window now leads the driven vehicle by 3 seconds of travel.
+
+## 122 — Sim tick: incremental crop-growth check for streamed tiles; time-sliced window batches; F3 frontier row
+2026-12-16
+Crop growth no longer slows the game while new field tiles stream in.
+
+### What has changed?
+- Newly streamed field tiles are checked for crop growth individually, so driving no longer crawls when new terrain loads.
+- The F3 overlay gains a row for open-world chunk loading.
+
+## 121 — FPS cap: precise deadline pacer; F3 names the active Max FPS cap
+2026-12-16
+The frame-rate cap now holds precisely, and F3 names the active cap.
+
+### What has changed?
+- The Max FPS cap is paced precisely, so a 60 cap no longer drops to about 30 fps.
+- F3 names the active Max FPS cap when the cap is what limits the frame rate.
+
+## 120 — Perf/open world streaming
+2026-12-16
+Open-world streaming is rebuilt so driving no longer hitches as new terrain loads.
+
+### What has changed?
+- The GPU column grid and residue plane are now fixed-size wrap-around windows that re-centre on the camera, so moving never re-uploads whole buffers.
+- Terrain chunks insert and drop in small time slices, keeping the frame rate steady while the open world streams.
+
 ## 119 — Changelog panel and version display
 2026-12-16
 A Changelog panel opens once after each game update, and the main menu shows the game version in the bottom-right corner.

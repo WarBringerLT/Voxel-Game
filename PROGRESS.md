@@ -25,3 +25,4 @@ Upgrade the in-game changelog panel (owner feedback) on `feat/changelog-panel-up
 
 ## Next
 - PR #132 opened (commit `fac6fab`); awaiting owner review/merge. Pre-existing vehicle failure noted in the PR body.
+- Changelog data updated per `docs/ux/INGAME_CHANGELOG.md` workflow: subagent compiled rows for merged PRs 120–131; coordinator added the #132 row, bumped `BUILD` to 132, updated the contract doc's panel description. Parser test 21/21, gate green (except pre-existing vehicle hill test), capture shows V1.0.132 glowing at top. Commit + push to PR #132.
