@@ -24,4 +24,4 @@ Upgrade the in-game changelog panel (owner feedback) on `feat/changelog-panel-up
 - (none)
 
 ## Next
-- Merging `origin/main` (c83062a, PR #131) into the branch to clear the PR conflict; then merge PR #132.
+- PR #132 merged (2026-12-17); worktree on local `main` @ 6c52e8a. Task complete — nothing pending.
