@@ -9,7 +9,7 @@
 - **`feat/story-progression`: NOT compiled or tested.** Harvester, sleep / wait-until-ripe, Farm panel, grandpa and seed-bag drill are written (`game/src/combine.rs`, `farm.rs`). Next: `cargo build`, `cargo test`, clippy, then an in-game pass (harvester delivery spot, porch and grandpa positions, header/auger/unload, Controls tab layout).
 - **`main`** tip includes wider sunflower heads and solid field stalks (#82). This branch tilts grown sunflower heads 45 degrees toward the sunrise, thickens the seed center, and makes the heads a little smaller. Barn size, farm envelope, shop buying, jump, and the compass stay as on `main`.
 - **Memory rule:** the full farm needs several GB of RAM. Tests and captures still use `MapRegion` (`build_walkable_map_region`); `full_farm` stays `#[ignore]`. The 2.6 M brick GPU window streams; the larger farm does not stay fully resident on the RTX 3060.
-- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep the old stored farm. Current generator version is **31** (joined post-and-rail fences).
+- **World cache:** bump `voxel_walkable_map::GENERATOR_VERSION` whenever generation output changes, or players keep old generated content. Current generator version is **33** (frontier/core structures and POIs).
 
 ## Read first (new agents)
 
@@ -47,6 +47,7 @@
 
 | Agent / human | WP | Notes |
 |---|---|---|
+| OpenCode session `qwen4` | Voxel structures library | Preparing PR from `feat/voxel-props` (2026-12-18): stages 0–2 complete; Stage 3 integrated. Shared `voxel-model` leaf crate removes the vehicle/field/map cycle; map generator owns seeded frontier/core props, terrain pads and POIs. Final fmt/clippy/diff-check pass; map 29 unit + 19 integration tests pass (1 ignored); Python 46 + 45 (1 skipped) pass. Full workspace tests pass except documented `voxel-vehicle::sim::tests::drives_up_a_hill_instead_of_hitting_it`. Owner-approved to PR as-is; follow-up notes in `PROGRESS.md`: operable barn doors, clear structure footprints, context-driven corner placement, no field trees, remove/redesign bush, improve functional windmill rotor. Frontier visual review remains. Plan: `C:\Users\WarBringerLT\.opencode\plan\voxel-structures-plan.md` |
 | OpenCode session `qwen4` | Raw Input BT pad fallback | **PR #127** (branch `feat/rawinput-bt-fallback` off `origin/main` `6e14ba3`): `engine/crates/voxel-input/src/rawinput_backend.rs` — Windows Raw Input worker reads Sony HID reports (DualSense USB 64B / BT+DS4 10B) when gilrs sees no pad; diagnostics + PeekMessageW loop. Suite green; owner verifies BT pad on real hardware |
 | OpenCode session `qwen4` | In-game changelog panel upgrade | Branch `feat/changelog-panel-upgrade` (off `origin/main` `ba6cd05`; base feature merged as #119): scissor clipping via `UiDraw::begin_clip`, smooth scroll, accordion, lime glow on latest entry, 1px row borders, taller panel. Gate green except pre-existing `voxel-vehicle` hill test; merged as #132 |
 | OpenCode session `qwen4` | First-person body camera offset | **PR #108** (branch `fix/playback-camera-offset` off `origin/main` `488ccea`): drawn first-person body pulled back along its facing (`FP_BODY_BACK` = 4 voxels, `game/src/overlay.rs` `body_world_matrix`) so a downward look frames the chest; NPC not offset. Suite green; owner in-game check pending |

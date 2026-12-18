@@ -21,6 +21,7 @@ use voxel_bricks::{
 mod farmstead;
 pub(crate) mod frontier;
 pub(crate) mod petrol;
+mod props;
 
 use crate::crops::{
     CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, TALL_REACH, assign_plot,
@@ -2620,6 +2621,7 @@ fn build_region(
     progress(BuildStage::Farmyard, 0.0);
     let y0 = FARMSTEAD.y;
     let (house_wall, barn_wall) = farmstead::build(&mut world, &p, y0);
+    props::build_core_farm(&mut world);
     place_plot_buildings(&mut world, &f, &p);
     let silo_grate = build_silo_tank(&mut world, &f, &p);
     let garage_door = build_garage(&mut world, &p, COMMERCIAL.y);
