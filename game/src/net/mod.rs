@@ -123,8 +123,11 @@ pub enum NetEvent {
 /// Gameplay messages beyond poses (`AI/FARMS_MP_PLAN.md`, "Messages").
 /// Opaque `body` fields are encoded by the owning module (postcard).
 /// Routing on the host: requests (G→H) are delivered to the host's sim
-/// only; `Train`, `FieldOps` and `Seat` from a guest are delivered to the
-/// host's sim and relayed to every other guest with the sender's id.
+/// only; `Train` and `FieldOps` from a guest are delivered to the host's
+/// sim and relayed to every other guest with the sender's id. `Occupy` /
+/// `Vacate` go to the host sim only (the host answers with `Occupancy`).
+/// Host `send` reaches every guest (`Train` / `FieldOps` as sender 0).
+/// Wire: `voxel_net::game_msg`, `docs/multiplayer/PACKET_DESIGN.md`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GameMsg {
     /// G→H: `economy::EconCommand`.
@@ -284,22 +287,33 @@ impl NetHandle {
 
     /// Guest: to the host. Host: to every guest.
     pub fn send(&self, msg: GameMsg) {
-        todo!("W2 {msg:?}")
+        match &self.inner {
+            Inner::Host(h) => h.send_msg(None, &msg),
+            Inner::Guest(g) => g.send_msg(&msg),
+        }
     }
 
     /// Host: to one guest (no-op on a guest).
     pub fn send_to(&self, peer: PeerId, msg: GameMsg) {
-        todo!("W2 {peer} {msg:?}")
+        if let Inner::Host(h) = &self.inner {
+            h.send_msg(Some(peer), &msg);
+        }
     }
 
     /// Our own peer id (host 0).
     pub fn my_id(&self) -> PeerId {
-        todo!("W2")
+        match &self.inner {
+            Inner::Host(_) => 0,
+            Inner::Guest(g) => g.my_id(),
+        }
     }
 
     /// Display names by peer id (host included), as joined.
     pub fn names(&self) -> Vec<(PeerId, String)> {
-        todo!("W2")
+        match &self.inner {
+            Inner::Host(h) => h.names(),
+            Inner::Guest(g) => g.names(),
+        }
     }
 
     /// Players connected besides us.

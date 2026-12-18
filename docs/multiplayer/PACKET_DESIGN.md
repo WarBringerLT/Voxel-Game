@@ -373,3 +373,32 @@ Used by the in-game host (`game/src/net`, `voxel_net::game_msg`). Same VXMP fram
 Flow after `HelloAck`: guest sends `ClientVersion` → host answers `VersionVerdict` (guest compares builds: host lower = "Host/Server is outdated!", host higher = "Your client is outdated! Please update and try again!") → host sends `WorldInfo`, then `PlayerJoined` for the host and every guest present, and announces the newcomer to the others → guest sends its `SkinChange` at once (default skin) → guest generates the world, sends `WorldReady` + `WorldStatusRequest` → host answers with chunked `WorldStatus` (cached ≤ 10 s, otherwise refreshed first). Poses: guests send ≤ 20 Hz; the host sends each guest one `PoseBatch` (everyone else, host included) every 50 ms when something changed. A full 4-player update is at most 49 bytes + the 28-byte frame prefix/header.
 
 Limits: 4 players including the host (peer ids 1..=3 for guests), Hello within 10 s of connect, `ClientVersion` within 10 s of the ack. Reject reasons as in the handshake section (`SERVER_FULL`, `USERNAME_TAKEN` also against the host's own name, `BAD_USERNAME`).
+
+## Farm and vehicle sync (opcodes 0x0090–0x009F)
+
+Little endian, same VXMP frame. `blob` = `len u32` + bytes (host → guest ≤ 4 MiB, guest → host ≤ 256 KiB); bodies above 100 KiB travel as `FLAG_CHUNK` frames (`split_into_chunk_frames`, one transfer per opcode, frames back to back). `text` = `len u8` + UTF-8 (≤ 255 bytes). Every decoder checks exact lengths and never panics; a corrupt frame or > 1000 frames/s drops the guest. Opcodes sent in the wrong direction are ignored. Positions are `i32` at 1/16 cube, angles `u16` (2π/65536, decoded to −π..π).
+
+| Opcode | Name | Dir | Body |
+|---|---|---|---|
+| 0x0090 | `EconRequest` | G→H | `id u16`, blob (`economy::EconCommand`, postcard) |
+| 0x0091 | `EconReply` | H→G | `id u16`, `ok u8`, text |
+| 0x0092 | `EconState` | H→G | blob (postcard snapshot) |
+| 0x0093 | `QuestEvent` | G→H | blob |
+| 0x0094 | `QuestState` | H→G | blob |
+| 0x0095 | `Clock` | H→G | blob |
+| 0x0096 | `Weather` | H→G | blob |
+| 0x0097 | `DevCommand` | G→H | blob |
+| 0x0098 | `DevReply` | H→G | `ok u8`, text |
+| 0x0099 | `VehicleRoster` | H→G | blob (postcard `Roster`, see `vehicle_net.rs`) |
+| 0x009A | `Occupy` | G→H | `vehicle u32` |
+| 0x009B | `Vacate` | G→H | `vehicle u32` |
+| 0x009C | `Occupancy` | H→G | `count u8` (≤ 64), `(vehicle u32, peer u8)` each |
+| 0x009D | `Train` | G→H · H→G | G→H: body; H→G: `from u8` + body |
+| 0x009E | `FieldOps` | G→H · H→G | same prefix rule; `count u16` (≤ 512) + ops |
+| 0x009F | `Notice` | H→G | text |
+
+Routing: requests, `Occupy`, `Vacate` reach the host sim only. `Train` / `FieldOps` from a guest reach the host sim and are relayed unchanged to every other guest with the sender's id prepended; the host's own `send` reaches all guests (sender 0), `send_to` one guest.
+
+`Train` (27 B + 25 B per part, ≤ 8 parts): `vehicle u32`, `x,y,z i32`, `yaw,pitch,roll u16`, `speed i16` (1/128 m/s), `steer i8` (×127), `flags u8`, `parts u8`. Flags: bit0 engine, bit1 lights, bit2 beacon, bit3 working, bit4 auger out, bit5 dumping, bit6 header down, bit7 header on (bits 4–7 combine). Part: `vehicle u32`, `x,y,z i32`, `yaw,pitch,roll u16`, `flags u8` (bit0 lowered, bit1 powered, bit2 unloading), `fold u8`, `fill u8` (×255).
+
+`FieldOps` op (40 B): `kind u8`, `arg u8`, `prev 4×i32` (bar ends x0,z0,x1,z1), `cur 4×i32`, `yaw u16`, `extra f32`. Kinds: 1 `work_bar` (`arg & 15` attachment id, `arg >> 4` seed crop), 2 `collect_bar` (`extra` = room litres), 3 `harvest_bar` (`arg` crop bitmask, `extra` = room litres). Senders snap bars and yaw to the wire grid (`snap_pos`, `snap_yaw`) before making the call themselves, so replays are identical.

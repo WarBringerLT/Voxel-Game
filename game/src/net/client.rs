@@ -1,6 +1,7 @@
 //! Join client: connect, Hello, version check, world info, world status,
 //! live poses. OWNER: agent C.
 
+use std::collections::BTreeMap;
 use std::net::{Shutdown, SocketAddrV4, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,8 +15,10 @@ use voxel_net::{
     decode_world_status, encode_frame, encode_world_ready, hello_with_timeouts, read_frame,
 };
 
-use super::wire::{Out, pose_to_wire, spawn_writer, wire_to_pose};
-use super::{JoinError, NetEvent, Pose};
+use super::wire::{
+    Dir, GameAssembler, Out, decode_game, encode_game, pose_to_wire, spawn_writer, wire_to_pose,
+};
+use super::{GameMsg, JoinError, NetEvent, PeerId, Pose};
 
 const POSE_INTERVAL: Duration = Duration::from_millis(50);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
@@ -30,6 +33,8 @@ pub struct GuestNet {
     character: Arc<AtomicU8>,
     stream: Arc<Mutex<Option<TcpStream>>>,
     last_pose: Mutex<Option<Instant>>,
+    my_id: Arc<AtomicU8>,
+    names: Arc<Mutex<BTreeMap<PeerId, String>>>,
 }
 
 struct Ctx {
@@ -43,6 +48,8 @@ struct Ctx {
     closing: Arc<AtomicBool>,
     character: Arc<AtomicU8>,
     stream: Arc<Mutex<Option<TcpStream>>>,
+    my_id: Arc<AtomicU8>,
+    names: Arc<Mutex<BTreeMap<PeerId, String>>>,
 }
 
 impl GuestNet {
@@ -58,6 +65,8 @@ impl GuestNet {
             character: Arc::new(AtomicU8::new(character)),
             stream: Arc::new(Mutex::new(None)),
             last_pose: Mutex::new(None),
+            my_id: Arc::new(AtomicU8::new(0)),
+            names: Arc::new(Mutex::new(BTreeMap::new())),
         };
         let mut ctx = Ctx {
             addr,
@@ -70,6 +79,8 @@ impl GuestNet {
             closing: this.closing.clone(),
             character: this.character.clone(),
             stream: this.stream.clone(),
+            my_id: this.my_id.clone(),
+            names: this.names.clone(),
         };
         // Detached: it ends by itself once the socket closes.
         std::thread::spawn(move || {
@@ -117,6 +128,26 @@ impl GuestNet {
             Opcode::PoseUpdate,
             gm::encode_pose_update(&pose_to_wire(&pose)),
         );
+    }
+
+    /// Queues a gameplay message for the host.
+    pub fn send_msg(&self, msg: &GameMsg) {
+        if self.connected.load(Ordering::SeqCst) {
+            for o in encode_game(msg, None) {
+                let _ = self.out.send(o);
+            }
+        }
+    }
+
+    pub fn my_id(&self) -> PeerId {
+        self.my_id.load(Ordering::SeqCst)
+    }
+
+    pub fn names(&self) -> Vec<(PeerId, String)> {
+        self.names
+            .lock()
+            .map(|n| n.iter().map(|(i, s)| (*i, s.clone())).collect())
+            .unwrap_or_default()
     }
 
     pub fn set_skin(&self, character: u8) {
@@ -239,10 +270,14 @@ fn run(ctx: &mut Ctx) -> Result<(), JoinError> {
         return Err(JoinError::Other("The host refused this version.".into()));
     }
 
+    ctx.my_id.store(sess.peer_id, Ordering::SeqCst);
+    if let Ok(mut n) = ctx.names.lock() {
+        n.insert(sess.peer_id, ctx.username.clone());
+    }
+    ctx.connected.store(true, Ordering::SeqCst);
     let _ = ctx.tx.send(NetEvent::Connected {
         peer_id: sess.peer_id,
     });
-    ctx.connected.store(true, Ordering::SeqCst);
     if let (Ok(write_half), Some(rx)) = (stream.try_clone(), ctx.out_rx.take()) {
         let _ = spawn_writer(write_half, session_id, 2, rx);
     }
@@ -253,10 +288,11 @@ fn run(ctx: &mut Ctx) -> Result<(), JoinError> {
     ));
 
     let mut assembler = ChunkAssembler::new(MAX_WORLD_STATUS_BYTES);
+    let mut game = GameAssembler::new(Dir::ToGuest);
     let mut got_info = false;
     loop {
         let frame = read_frame(&mut stream).map_err(map_read)?;
-        if handle_frame(ctx, &frame, &mut assembler)? && !got_info {
+        if handle_frame(ctx, &frame, &mut assembler, &mut game)? && !got_info {
             got_info = true;
             let _ = stream.set_read_timeout(None);
         }
@@ -264,11 +300,24 @@ fn run(ctx: &mut Ctx) -> Result<(), JoinError> {
 }
 
 /// Returns true when the frame was the `WorldInfo`.
-fn handle_frame(ctx: &Ctx, f: &Frame, asm: &mut ChunkAssembler) -> Result<bool, JoinError> {
+fn handle_frame(
+    ctx: &Ctx,
+    f: &Frame,
+    asm: &mut ChunkAssembler,
+    game: &mut GameAssembler,
+) -> Result<bool, JoinError> {
     let send = |e: NetEvent| {
         let _ = ctx.tx.send(e);
     };
     match Opcode::from_u16(f.opcode) {
+        Some(op) if op.is_game() => {
+            if let Some(body) = game.feed(op, f).map_err(|_| bad_packet())?
+                && let Some((from, msg)) =
+                    decode_game(op, &body, Dir::ToGuest).map_err(|_| bad_packet())?
+            {
+                send(NetEvent::Msg { from, msg });
+            }
+        }
         Some(Opcode::WorldInfo) => {
             send(NetEvent::WorldInfo(
                 decode_world_info(&f.payload).map_err(|_| bad_packet())?,
@@ -285,6 +334,9 @@ fn handle_frame(ctx: &Ctx, f: &Frame, asm: &mut ChunkAssembler) -> Result<bool, 
         Some(Opcode::PlayerJoined) => {
             let (id, character, name) =
                 gm::decode_player_joined(&f.payload).map_err(|_| bad_packet())?;
+            if let Ok(mut n) = ctx.names.lock() {
+                n.insert(id, name.clone());
+            }
             send(NetEvent::PlayerJoined {
                 id,
                 name,
@@ -293,6 +345,9 @@ fn handle_frame(ctx: &Ctx, f: &Frame, asm: &mut ChunkAssembler) -> Result<bool, 
         }
         Some(Opcode::PlayerLeft) => {
             let id = gm::decode_player_left(&f.payload).map_err(|_| bad_packet())?;
+            if let Ok(mut n) = ctx.names.lock() {
+                n.remove(&id);
+            }
             send(NetEvent::PlayerLeft { id });
         }
         Some(Opcode::SkinChange) => {

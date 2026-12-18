@@ -293,6 +293,14 @@ pub fn money_pence() -> i64 {
     }
 }
 
+/// The saved wallet, or `None` when this world has none yet (migration).
+pub fn saved_wallet() -> Option<i64> {
+    let text = fs::read_to_string(wallet_path()).ok()?;
+    serde_json::from_str::<WalletFile>(&text)
+        .ok()
+        .map(|w| w.pence)
+}
+
 /// Writes the wallet. Shop captures and tests use a temp config dir so a
 /// spend never touches another run's balance.
 pub fn save_money_pence(pence: i64) {
@@ -308,6 +316,7 @@ pub fn save_money_pence(pence: i64) {
 }
 
 /// Debit `amount` pence when the balance covers it. Returns the new balance.
+#[cfg(test)]
 pub fn try_spend(amount: i64) -> Option<i64> {
     if amount < 0 {
         return None;

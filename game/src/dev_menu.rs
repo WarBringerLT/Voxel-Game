@@ -175,6 +175,8 @@ pub enum DevAction {
     ClearResidue,
     /// Weather tab; the id is defined by [`weather_rows`].
     Weather(u32),
+    /// Host checkbox: let other players use this menu (off by default).
+    AllowGuestDev(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -190,6 +192,10 @@ pub enum RowStyle {
     Heading,
     Info,
     Buttons,
+    /// Boxed notice across the tab (`ok`: calm blue, else amber).
+    Banner {
+        ok: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -728,9 +734,39 @@ pub fn resting_y(
 // Menu state, input and layout
 // ---------------------------------------------------------------------------
 
+/// Who is using the menu (decides what the buttons may do).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(dead_code)] // wired by the session (wave 2)
+pub enum DevAccess {
+    /// Single player: everything works.
+    #[default]
+    Full,
+    /// Hosting: everything works and the "allow other players" checkbox
+    /// shows `allow_guests`.
+    Host { allow_guests: bool },
+    /// Guest, and the host has allowed it: actions are applied by the host.
+    GuestAllowed,
+    /// Guest, host has not allowed it: read-only.
+    GuestLocked,
+}
+
+impl DevAccess {
+    /// True when button clicks may produce actions.
+    pub fn can_act(self) -> bool {
+        self != DevAccess::GuestLocked
+    }
+}
+
+pub const GUEST_LOCKED_BANNER: &str =
+    "The host has not allowed other players to use the developer menu.";
+pub const GUEST_ALLOWED_BANNER: &str = "Changes are applied by the host.";
+pub const ALLOW_GUESTS_LABEL: &str = "Allow other players to use the developer menu";
+
 /// Menu state. Lives in the play session; cloned into each snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct DevMenu {
+    /// Set by the session each tick (multiplayer role + host checkbox).
+    pub access: DevAccess,
     pub open: bool,
     pub tab: DevTab,
     /// Rows of the current tab (rebuilt every tick while open).
@@ -775,6 +811,10 @@ impl DevMenu {
         log::info!("developer menu closed");
     }
 
+    pub fn set_access(&mut self, access: DevAccess) {
+        self.access = access;
+    }
+
     pub fn set_tab(&mut self, tab: DevTab) {
         if self.tab != tab {
             self.tab = tab;
@@ -786,6 +826,37 @@ impl DevMenu {
     /// New rows for this tick; keeps the selection on a button row.
     pub fn set_rows(&mut self, rows: Vec<DevRow>) {
         self.rows = rows;
+        // Role rows go on top of every tab.
+        match self.access {
+            DevAccess::Host { allow_guests } => self.rows.insert(
+                0,
+                DevRow::buttons(
+                    "Multiplayer",
+                    vec![toggle(
+                        ALLOW_GUESTS_LABEL,
+                        DevAction::AllowGuestDev(!allow_guests),
+                        allow_guests,
+                    )],
+                ),
+            ),
+            DevAccess::GuestLocked => self.rows.insert(
+                0,
+                DevRow {
+                    label: GUEST_LOCKED_BANNER.into(),
+                    style: RowStyle::Banner { ok: false },
+                    buttons: Vec::new(),
+                },
+            ),
+            DevAccess::GuestAllowed => self.rows.insert(
+                0,
+                DevRow {
+                    label: GUEST_ALLOWED_BANNER.into(),
+                    style: RowStyle::Banner { ok: true },
+                    buttons: Vec::new(),
+                },
+            ),
+            DevAccess::Full => {}
+        }
         let has = |r: &DevRow| !r.buttons.is_empty();
         if !self.rows.get(self.sel.0).is_some_and(has) {
             self.sel = (self.rows.iter().position(has).unwrap_or(0), 0);
@@ -912,6 +983,7 @@ impl DevMenu {
             || input.key_pressed(binds.key(BindAction::ConfirmAlt))
             || (self.hover.is_some() && click);
         if activate
+            && self.access.can_act()
             && let Some(b) = self
                 .rows
                 .get(self.sel.0)
@@ -992,11 +1064,17 @@ pub fn layout(screen: (u32, u32), rows: &[DevRow], scroll: f32) -> DevLayout {
         let (h, buttons) = match row.style {
             RowStyle::Heading => (if y > 0.0 { 38.0 } else { 30.0 }, Vec::new()),
             RowStyle::Info => (26.0, Vec::new()),
+            RowStyle::Banner { .. } => (44.0, Vec::new()),
             RowStyle::Buttons => {
                 let mut rects = Vec::with_capacity(row.buttons.len());
                 let (mut cx, mut line) = (x0, 0.0f32);
                 for b in &row.buttons {
-                    let w = button_width(&b.text).min(x1 - x0);
+                    let extra = if matches!(b.action, DevAction::AllowGuestDev(_)) {
+                        28.0
+                    } else {
+                        0.0
+                    };
+                    let w = (button_width(&b.text) + extra).min(x1 - x0);
                     if cx + w > x1 && cx > x0 {
                         line += 1.0;
                         cx = x0;
@@ -1131,8 +1209,23 @@ pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
             RowStyle::Info => {
                 ui.text(false, 14.0, c[0] + 8.0, rl.y + 4.0, &row.label, MUTED);
             }
+            RowStyle::Banner { ok } => {
+                let fill = if ok {
+                    theme::rgb(40, 84, 120, 0.8)
+                } else {
+                    theme::rgb(120, 78, 24, 0.85)
+                };
+                ui.rounded_rect(c[0] + 4.0, rl.y + 2.0, c[2] - 20.0, rl.h - 8.0, 8.0, fill);
+                theme::icon(
+                    ui,
+                    if ok { Icon::Info } else { Icon::Lock },
+                    [c[0] + 26.0, rl.y + rl.h * 0.5 - 2.0],
+                    22.0,
+                );
+                ui.text(true, 15.0, c[0] + 46.0, rl.y + 11.0, &row.label, CREAM);
+            }
             RowStyle::Buttons => {
-                let row_sel = menu.sel.0 == i;
+                let row_sel = menu.sel.0 == i && menu.access.can_act();
                 ui.text(
                     row_sel,
                     15.0,
@@ -1143,9 +1236,12 @@ pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
                 );
                 for (j, b) in row.buttons.iter().enumerate() {
                     let r = rl.buttons[j];
-                    let sel = menu.sel == (i, j);
-                    let hover = menu.hover == Some((i, j));
-                    let bg = if sel && menu.pressed {
+                    let locked = !menu.access.can_act();
+                    let sel = menu.sel == (i, j) && !locked;
+                    let hover = menu.hover == Some((i, j)) && !locked;
+                    let bg = if locked {
+                        theme::rgb(44, 52, 54, 0.7)
+                    } else if sel && menu.pressed {
                         theme::rgb(150, 112, 40, 1.0)
                     } else if sel || hover {
                         theme::rgb(84, 112, 104, 1.0)
@@ -1161,11 +1257,42 @@ pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
                         ui.rect(r[0] + 5.0, r[1] + r[3] - 2.0, r[2] - 10.0, 2.0, theme::GOOD);
                     }
                     let tw = ui.text_width(sel, BTN_TEXT, &b.text);
-                    let color = if sel || hover { HILITE } else { CREAM };
+                    let color = if locked {
+                        theme::fade(MUTED, 0.7)
+                    } else if sel || hover {
+                        HILITE
+                    } else {
+                        CREAM
+                    };
+                    let mut shift = 0.0;
+                    if matches!(b.action, DevAction::AllowGuestDev(_)) {
+                        let (bx, by) = (r[0] + 10.0, r[1] + r[3] * 0.5 - 8.0);
+                        ui.rounded_rect(bx, by, 16.0, 16.0, 3.0, theme::rgb(10, 15, 18, 1.0));
+                        ui.rounded_rect(
+                            bx + 1.0,
+                            by + 1.0,
+                            14.0,
+                            14.0,
+                            2.0,
+                            theme::rgb(120, 140, 140, 0.9),
+                        );
+                        ui.rounded_rect(
+                            bx + 2.0,
+                            by + 2.0,
+                            12.0,
+                            12.0,
+                            2.0,
+                            theme::rgb(14, 20, 24, 1.0),
+                        );
+                        if b.on {
+                            theme::icon(ui, Icon::Check, [bx + 8.0, by + 8.0], 18.0);
+                        }
+                        shift = 14.0;
+                    }
                     ui.text(
                         sel,
                         BTN_TEXT,
-                        r[0] + ((r[2] - tw) * 0.5).max(4.0),
+                        r[0] + ((r[2] - tw) * 0.5).max(4.0) + shift,
                         r[1] + 6.0,
                         &b.text,
                         color,
@@ -1194,6 +1321,205 @@ pub fn draw_dev_menu(ui: &mut UiDraw, screen: (u32, u32), menu: &DevMenu) {
         "F8 / Esc close · Tab or 1-5 section · arrows move · Enter or click runs",
         MUTED,
     );
+}
+
+// ---------------------------------------------------------------------------
+// Wire form (guest actions travel to the host)
+// ---------------------------------------------------------------------------
+
+/// Compact binary form of an action: tag byte + little-endian fields.
+/// (`TractorKind` / `ImplementKind` live in the engine and have no serde, so
+/// kinds go by their index in `ALL`.)
+#[allow(dead_code)]
+pub fn encode_action(action: &DevAction) -> Option<Vec<u8>> {
+    use DevAction::*;
+    let mut b: Vec<u8> = Vec::with_capacity(16);
+    match action {
+        AddHours(n) => {
+            b.tag(0).and_u32(*n);
+        }
+        AddDays(n) => {
+            b.tag(1).and_u32(*n);
+        }
+        AddMonths(n) => {
+            b.tag(2).and_u32(*n);
+        }
+        SkipToHour(h) => b.extend([3, *h]),
+        TimeStep { hours, minutes } => {
+            b.tag(4).and_i32(*hours).and_i32(*minutes);
+        }
+        ApplyTime => b.push(5),
+        DateStep {
+            years,
+            months,
+            days,
+        } => {
+            b.tag(6).and_i32(*years).and_i32(*months).and_i32(*days);
+        }
+        ApplyDate => b.push(7),
+        DraftFromClock => b.push(8),
+        TimeScale(s) => {
+            b.push(9);
+            b.extend(s.to_le_bytes());
+        }
+        TogglePause => b.push(10),
+        SpawnTractor(k) => {
+            let i = TractorKind::ALL.iter().position(|x| x == k)?;
+            b.extend([11, i as u8]);
+        }
+        SpawnImplement(k) => {
+            let i = ImplementKind::ALL.iter().position(|x| x == k)?;
+            b.extend([12, i as u8]);
+        }
+        SpawnCombine => b.push(13),
+        SpawnHeader(i) => {
+            b.tag(14).and_u32(u32::try_from(*i).ok()?);
+        }
+        RecoverTractor => b.push(15),
+        BringImplement(i) => {
+            b.tag(16).and_u32(u32::try_from(*i).ok()?);
+        }
+        SetCondition(p) => b.extend([17, *p]),
+        DespawnSpawned => b.push(18),
+        Teleport(t) => {
+            let label = t.label.as_bytes();
+            let len = u8::try_from(label.len()).ok()?;
+            b.push(19);
+            b.extend(t.x.to_le_bytes());
+            b.extend(t.z.to_le_bytes());
+            b.push(len);
+            b.extend(label);
+        }
+        CoordStep { dx_m, dz_m } => {
+            b.push(20);
+            b.extend(dx_m.to_le_bytes());
+            b.extend(dz_m.to_le_bytes());
+        }
+        CoordFromPlayer => b.push(21),
+        TeleportCoord => b.push(22),
+        AddMoney(n) => {
+            b.push(23);
+            b.extend(n.to_le_bytes());
+        }
+        ToggleOverlay => b.push(24),
+        ToggleLodTint => b.push(25),
+        ToggleParticles => b.push(26),
+        ToggleResidue => b.push(27),
+        ResidueKind(k) => b.extend([28, *k]),
+        ResidueAmount(a) => b.extend([29, *a as u8]),
+        ResidueRadius(r) => {
+            b.tag(30).and_i32(*r);
+        }
+        PaintResidue => b.push(31),
+        ClearResidue => b.push(32),
+        Weather(id) => {
+            b.tag(33).and_u32(*id);
+        }
+        AllowGuestDev(on) => b.extend([34, u8::from(*on)]),
+    }
+    Some(b)
+}
+
+/// Small helpers so the encoder reads as one line per variant.
+#[allow(dead_code)]
+trait PushExt {
+    fn tag(&mut self, t: u8) -> &mut Self;
+    fn and_u32(&mut self, v: u32) -> &mut Self;
+    fn and_i32(&mut self, v: i32) -> &mut Self;
+}
+
+impl PushExt for Vec<u8> {
+    fn tag(&mut self, t: u8) -> &mut Self {
+        self.push(t);
+        self
+    }
+    fn and_u32(&mut self, v: u32) -> &mut Self {
+        self.extend(v.to_le_bytes());
+        self
+    }
+    fn and_i32(&mut self, v: i32) -> &mut Self {
+        self.extend(v.to_le_bytes());
+        self
+    }
+}
+
+/// Inverse of [`encode_action`]; `None` for anything malformed (the host
+/// never trusts a guest's bytes).
+#[allow(dead_code)]
+pub fn decode_action(bytes: &[u8]) -> Option<DevAction> {
+    use DevAction::*;
+    let (&tag, mut r) = bytes.split_first()?;
+    fn take<const N: usize>(r: &mut &[u8]) -> Option<[u8; N]> {
+        let (head, rest) = r.split_first_chunk::<N>()?;
+        *r = rest;
+        Some(*head)
+    }
+    let u32_ = |r: &mut &[u8]| take::<4>(r).map(u32::from_le_bytes);
+    let i32_ = |r: &mut &[u8]| take::<4>(r).map(i32::from_le_bytes);
+    let f32_ = |r: &mut &[u8]| take::<4>(r).map(f32::from_le_bytes);
+    let action = match tag {
+        0 => AddHours(u32_(&mut r)?),
+        1 => AddDays(u32_(&mut r)?),
+        2 => AddMonths(u32_(&mut r)?),
+        3 => SkipToHour(take::<1>(&mut r)?[0]),
+        4 => TimeStep {
+            hours: i32_(&mut r)?,
+            minutes: i32_(&mut r)?,
+        },
+        5 => ApplyTime,
+        6 => DateStep {
+            years: i32_(&mut r)?,
+            months: i32_(&mut r)?,
+            days: i32_(&mut r)?,
+        },
+        7 => ApplyDate,
+        8 => DraftFromClock,
+        9 => {
+            let s = f64::from_le_bytes(take::<8>(&mut r)?);
+            s.is_finite().then_some(())?;
+            TimeScale(s)
+        }
+        10 => TogglePause,
+        11 => SpawnTractor(*TractorKind::ALL.get(take::<1>(&mut r)?[0] as usize)?),
+        12 => SpawnImplement(*ImplementKind::ALL.get(take::<1>(&mut r)?[0] as usize)?),
+        13 => SpawnCombine,
+        14 => SpawnHeader(u32_(&mut r)? as usize),
+        15 => RecoverTractor,
+        16 => BringImplement(u32_(&mut r)? as usize),
+        17 => SetCondition(take::<1>(&mut r)?[0]),
+        18 => DespawnSpawned,
+        19 => {
+            let x = f32_(&mut r)?;
+            let z = f32_(&mut r)?;
+            let len = take::<1>(&mut r)?[0] as usize;
+            let label = std::str::from_utf8(r.get(..len)?).ok()?.to_string();
+            r = &r[len..];
+            (x.is_finite() && z.is_finite()).then_some(())?;
+            Teleport(TeleportTarget { label, x, z })
+        }
+        20 => {
+            let dx_m = f32_(&mut r)?;
+            let dz_m = f32_(&mut r)?;
+            (dx_m.is_finite() && dz_m.is_finite()).then_some(())?;
+            CoordStep { dx_m, dz_m }
+        }
+        21 => CoordFromPlayer,
+        22 => TeleportCoord,
+        23 => AddMoney(i64::from_le_bytes(take::<8>(&mut r)?)),
+        24 => ToggleOverlay,
+        25 => ToggleLodTint,
+        26 => ToggleParticles,
+        27 => ToggleResidue,
+        28 => ResidueKind(take::<1>(&mut r)?[0]),
+        29 => ResidueAmount(take::<1>(&mut r)?[0] as i8),
+        30 => ResidueRadius(i32_(&mut r)?),
+        31 => PaintResidue,
+        32 => ClearResidue,
+        33 => Weather(u32_(&mut r)?),
+        34 => AllowGuestDev(take::<1>(&mut r)?[0] != 0),
+        _ => return None,
+    };
+    r.is_empty().then_some(action)
 }
 
 // ---------------------------------------------------------------------------
@@ -1775,6 +2101,14 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
             format!("Cleared residue on {n} columns")
         }
         DevAction::Weather(id) => dev_weather_actions(play, id),
+        // The session applies the checkbox (it owns the farm settings).
+        DevAction::AllowGuestDev(on) => {
+            if on {
+                "Other players may use this menu".into()
+            } else {
+                "Other players can no longer use this menu".into()
+            }
+        }
         // Time actions returned above.
         _ => String::new(),
     };
@@ -2342,5 +2676,153 @@ mod tests {
         assert!(w.is_locked());
         apply_weather_action(&mut w, WX_LOCK);
         assert!(!w.is_locked());
+    }
+
+    #[test]
+    fn actions_round_trip_on_the_wire() {
+        let all = [
+            DevAction::AddHours(5),
+            DevAction::SkipToHour(18),
+            DevAction::TimeStep {
+                hours: -2,
+                minutes: 30,
+            },
+            DevAction::DateStep {
+                years: 1,
+                months: -3,
+                days: 4,
+            },
+            DevAction::TimeScale(60.0),
+            DevAction::SpawnTractor(TractorKind::Titan),
+            DevAction::SpawnImplement(ImplementKind::Sprayer),
+            DevAction::SpawnHeader(3),
+            DevAction::Teleport(TeleportTarget {
+                label: "Plot 12".into(),
+                x: 123.5,
+                z: -40.25,
+            }),
+            DevAction::CoordStep {
+                dx_m: 1.5,
+                dz_m: -2.0,
+            },
+            DevAction::AddMoney(-5_000),
+            DevAction::ResidueAmount(-3),
+            DevAction::ResidueRadius(7),
+            DevAction::Weather(142),
+            DevAction::AllowGuestDev(true),
+            DevAction::ApplyDate,
+            DevAction::TogglePause,
+        ];
+        for a in all {
+            let bytes = encode_action(&a).expect("encodes");
+            assert!(bytes.len() <= 40, "{a:?} is compact");
+            assert_eq!(decode_action(&bytes), Some(a));
+        }
+    }
+
+    #[test]
+    fn malformed_action_bytes_are_rejected() {
+        assert_eq!(decode_action(&[]), None);
+        assert_eq!(decode_action(&[200]), None);
+        assert_eq!(decode_action(&[0, 1, 2]), None, "truncated");
+        assert_eq!(decode_action(&[5, 0]), None, "trailing byte");
+        assert_eq!(decode_action(&[11, 99]), None, "unknown tractor");
+        let nan = {
+            let mut v = vec![9];
+            v.extend(f64::NAN.to_le_bytes());
+            v
+        };
+        assert_eq!(decode_action(&nan), None);
+        // Label length longer than the data.
+        assert_eq!(decode_action(&[19, 0, 0, 0, 0, 0, 0, 0, 0, 9, b'a']), None);
+    }
+
+    #[test]
+    fn host_gets_the_checkbox_guests_get_banners() {
+        let clock = GameClock::default();
+        let mut m = DevMenu {
+            surface: (1600, 900),
+            ..DevMenu::default()
+        };
+        m.set_rows(time_rows(&clock, &TimeDraft::default()));
+        let plain = m.rows.len();
+        assert!(!m.rows.iter().any(|r| r.label == "Multiplayer"));
+
+        m.set_access(DevAccess::Host {
+            allow_guests: false,
+        });
+        m.set_rows(time_rows(&clock, &TimeDraft::default()));
+        assert_eq!(m.rows.len(), plain + 1);
+        let b = &m.rows[0].buttons[0];
+        assert_eq!(b.text, ALLOW_GUESTS_LABEL);
+        assert_eq!(b.action, DevAction::AllowGuestDev(true));
+        assert!(!b.on, "off by default");
+        m.set_access(DevAccess::Host { allow_guests: true });
+        m.set_rows(time_rows(&clock, &TimeDraft::default()));
+        assert_eq!(m.rows[0].buttons[0].action, DevAction::AllowGuestDev(false));
+        assert!(m.rows[0].buttons[0].on);
+
+        m.set_access(DevAccess::GuestLocked);
+        m.set_rows(time_rows(&clock, &TimeDraft::default()));
+        assert_eq!(m.rows[0].label, GUEST_LOCKED_BANNER);
+        m.set_access(DevAccess::GuestAllowed);
+        m.set_rows(time_rows(&clock, &TimeDraft::default()));
+        assert_eq!(m.rows[0].label, GUEST_ALLOWED_BANNER);
+    }
+
+    #[test]
+    fn locked_guests_produce_no_actions() {
+        use voxel_engine::app::AppHandle;
+        use voxel_engine::input::InputCollector;
+        use voxel_engine::threads::Workers;
+        let workers = Workers::start(1).expect("workers");
+        let app = AppHandle::detached();
+        let clock = GameClock::default();
+        let binds = ControlBinds::default();
+        let mut m = DevMenu {
+            surface: (1600, 900),
+            tab: DevTab::Time,
+            open: true,
+            ..DevMenu::default()
+        };
+        m.set_access(DevAccess::GuestLocked);
+        m.set_rows(time_rows(&clock, &TimeDraft::default()));
+        let l = layout(m.surface, &m.rows, 0.0);
+        let (i, j) = m
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(i, r)| (!r.buttons.is_empty()).then_some((i, 0)))
+            .unwrap();
+        let r = l.rows[i].buttons[j];
+        let click = |at: [f32; 2]| {
+            let mut c = InputCollector::default();
+            c.cursor_moved(at[0], at[1]);
+            c.mouse_button(MouseButton::Left, true);
+            c.take_tick()
+        };
+        let input = click([r[0] + 3.0, r[1] + 3.0]);
+        let step = StepContext {
+            dt: 1.0 / 60.0,
+            tick: 0,
+            input: &input,
+            app: &app,
+            workers: &workers,
+        };
+        assert_eq!(m.tick_input(&step, &binds), DevInput::None);
+        m.set_access(DevAccess::GuestAllowed);
+        m.set_rows(time_rows(&clock, &TimeDraft::default()));
+        let l = layout(m.surface, &m.rows, 0.0);
+        let r = l.rows[i].buttons[j];
+        let input = click([r[0] + 3.0, r[1] + 3.0]);
+        let step = StepContext {
+            dt: 1.0 / 60.0,
+            tick: 0,
+            input: &input,
+            app: &app,
+            workers: &workers,
+        };
+        assert!(matches!(m.tick_input(&step, &binds), DevInput::Action(_)));
+        let _ = workers.shutdown();
     }
 }

@@ -168,6 +168,8 @@ struct WalkablePlay {
     time: f32,
     nickname: String,
     money_pence: i64,
+    /// Farms, money and assets (`docs/gameplay/FARMS_AND_ECONOMY.md`).
+    economy: crate::economy::Economy,
     shop: crate::shop::ShopUi,
     /// Quests, leases and selling (`STORY_AND_PROGRESSION.md`).
     story: crate::story::Story,
@@ -895,10 +897,24 @@ impl Simulation for BootSim {
                         interactive,
                     );
                     let guest = self.join.is_some();
-                    if guest {
-                        // Joiners skip the host save's welcome modal.
-                        story.modal = false;
+                    story.set_guest(guest);
+                    let economy = if guest {
+                        crate::economy::Economy::new_guest(&crate::profile::nickname())
                     } else {
+                        let areas: Vec<(u16, f32)> = loaded
+                            .map_data
+                            .plots
+                            .plots
+                            .iter()
+                            .map(|p| (p.number, p.area_m2))
+                            .collect();
+                        crate::economy::Economy::load_or_new(
+                            &crate::profile::nickname(),
+                            &[1, 2],
+                            &areas,
+                        )
+                    };
+                    if !guest {
                         crate::saves::set_meta_seed(loaded.seed);
                     }
                     let join_flow = self.join.take();
@@ -933,7 +949,8 @@ impl Simulation for BootSim {
                         prompt: None,
                         time: 0.0,
                         nickname: crate::profile::nickname(),
-                        money_pence: crate::profile::money_pence(),
+                        money_pence: economy.balance_pence(),
+                        economy,
                         shop: crate::shop::ShopUi::default(),
                         story,
                         clock: loaded.clock,
@@ -1214,7 +1231,8 @@ impl Simulation for BootSim {
                             PauseOutcome::MainMenu => leave_to_menu = true,
                             PauseOutcome::Quit => step.app.request_exit(),
                             PauseOutcome::InviteRequested => play.request_invite(),
-                            PauseOutcome::None => {}
+                            // W4 opens the Farms panel here.
+                            PauseOutcome::OpenFarms | PauseOutcome::None => {}
                         }
                     }
                 }
@@ -1268,23 +1286,15 @@ impl Simulation for BootSim {
                             step.app.set_cursor_captured(false);
                         }
                         let today = play.clock.game_days_elapsed().floor() as u64;
-                        let (tick, next) = play.shop.tick(
-                            step,
-                            &binds,
-                            play.money_pence,
-                            &mut play.machinery,
-                            &mut play.story.leases,
-                            today,
-                        );
-                        play.money_pence = next;
+                        play.economy.set_today(today);
+                        let tick =
+                            play.shop
+                                .tick(step, &binds, &mut play.economy, &mut play.machinery);
                         if matches!(
                             tick,
                             crate::shop::ShopTick::Bought | crate::shop::ShopTick::Leased
                         ) {
                             play.story.save(&play.machinery);
-                        }
-                        if matches!(tick, crate::shop::ShopTick::Bought) {
-                            play.machinery.settle_bought(&play.world);
                         }
                         if matches!(tick, crate::shop::ShopTick::Closed) && self.allow_mouse_lock {
                             step.app.set_cursor_captured(true);
@@ -1337,11 +1347,8 @@ impl Simulation for BootSim {
                         if let Some((action, text)) = action.filter(|_| slow) {
                             play.prompt = Some(text);
                             if interact {
-                                play.story.perform(
-                                    action,
-                                    &mut play.machinery,
-                                    &mut play.money_pence,
-                                );
+                                play.story
+                                    .perform(action, &mut play.machinery, &mut play.economy);
                             }
                         } else if interact && slow {
                             play.player = match &mut play.machinery.combine {
@@ -1410,11 +1417,8 @@ impl Simulation for BootSim {
                         ) {
                             play.prompt = Some(text);
                             if interact {
-                                play.story.perform(
-                                    action,
-                                    &mut play.machinery,
-                                    &mut play.money_pence,
-                                );
+                                play.story
+                                    .perform(action, &mut play.machinery, &mut play.economy);
                             }
                         } else if let Some(kind) =
                             crate::shop::ShopUi::nearby(play.player.feet_position())
@@ -1457,22 +1461,32 @@ impl Simulation for BootSim {
                         play.ripe_scan_timer = 0.0;
                     }
                     play.grandpa.tick(feet, step.dt);
-                    let has_harvester = play.shop.inventory.owns_harvester()
-                        || play
-                            .story
-                            .leases
-                            .is_leased(voxel_economy::Equipment::Harvester);
-                    let headers =
-                        crate::shop::farm_headers(&play.shop.inventory, &play.story.leases);
+                    let homestead = play.economy.assets(voxel_farms::HOMESTEAD_FARM);
+                    let owned = homestead.map(|a| &a.inventory);
+                    let leased = homestead.map(|a| &a.leases);
+                    let has_harvester = owned.is_some_and(|i| i.owns_harvester())
+                        || leased.is_some_and(|l| l.is_leased(voxel_economy::Equipment::Harvester));
+                    let headers = match (owned, leased) {
+                        (Some(i), Some(l)) => crate::shop::farm_headers(i, l),
+                        _ => Vec::new(),
+                    };
                     play.machinery
                         .sync_harvester(has_harvester, &headers, &play.world);
                     play.story.tick(
                         &mut play.machinery,
                         &play.fields,
                         &play.clock,
-                        &mut play.shop.inventory,
-                        &mut play.money_pence,
+                        &mut play.economy,
                     );
+                    // Homestead side of bought / returned equipment.
+                    for effect in play.economy.take_effects() {
+                        crate::shop::apply_homestead_effect(
+                            &effect,
+                            &mut play.machinery,
+                            &play.world,
+                        );
+                    }
+                    play.money_pence = play.economy.balance_pence();
                     let feet = play
                         .machinery
                         .driven_state()
@@ -2254,7 +2268,11 @@ fn porch(
         prompt.push_str(&format!(
             " · {key} to wait until the wheat is ripe ({days} days"
         ));
-        let rent = play.story.leases.daily_pence() * days;
+        let rent = play
+            .economy
+            .my_assets()
+            .map_or(0, |a| a.leases.daily_pence())
+            * days;
         if rent > 0 {
             prompt.push_str(&format!(", rent {}", crate::profile::format_money(rent)));
         }
@@ -2426,10 +2444,7 @@ mod tests {
             time: 0.0,
             nickname: "Farmer".into(),
             money_pence: 0,
-            shop: crate::shop::ShopUi {
-                inventory: crate::shop::Inventory::default(),
-                ..crate::shop::ShopUi::default()
-            },
+            shop: crate::shop::ShopUi::default(),
             story: crate::story::StoryHud {
                 quest: voxel_quest::QuestLog::new().view(&voxel_quest::WorldStatus::default()),
                 modal: false,

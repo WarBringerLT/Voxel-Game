@@ -120,7 +120,7 @@ pub struct Machinery {
     pub tractor: Tractor,
     pub implements: Vec<Implement>,
     /// Parts (geometry) per implement — for tool bar positions.
-    parts: Vec<Articulated>,
+    pub(crate) parts: Vec<Articulated>,
     /// HUD message from the last action (e.g. "Plough attached").
     pub notice: Option<(String, f32)>,
     /// Parking spot of each implement (machinery park).
@@ -135,7 +135,7 @@ pub struct Machinery {
     /// bought ones).
     pub dev_tractors: Vec<(voxel_vehicle::TractorKind, voxel_vehicle::VehicleState)>,
     /// The active tractor came from the developer menu (despawn removes it).
-    active_is_dev: bool,
+    pub(crate) active_is_dev: bool,
     /// Farm implements that are neither owned nor leased (cannot be hitched).
     pub locked: Vec<ImplementKind>,
     /// The sprayer needs fertilizer and the drill wheat / grass seed.
@@ -146,6 +146,8 @@ pub struct Machinery {
     pub headers: Vec<WorldHeader>,
     /// Seconds until the tractor train can take another impact.
     impact_cd: f32,
+    /// Vehicle ids, owners, seats, remote trains, recorded field work.
+    pub(crate) net: crate::vehicle_net::NetBook,
     /// Condition of machines not in play yet (bought tractors restored
     /// later), keyed like [`Self::condition_book`].
     pub pending_condition: std::collections::BTreeMap<String, f32>,
@@ -192,6 +194,7 @@ impl Machinery {
             });
             parts.push(a);
         }
+        let n_impl = implements.len();
         Self {
             tractor: Tractor::new(tractor_spawn),
             implements,
@@ -207,6 +210,7 @@ impl Machinery {
             combine: None,
             headers: Vec::new(),
             impact_cd: 0.0,
+            net: crate::vehicle_net::NetBook::starter(n_impl),
             pending_condition: std::collections::BTreeMap::new(),
         }
     }
@@ -229,6 +233,8 @@ impl Machinery {
         let spec = voxel_vehicle::spec_of(kind);
         self.dev_tractors
             .push((kind, voxel_vehicle::VehicleState::parked(&spec, pos, yaw)));
+        let id = self.net.alloc();
+        self.net.dev.push(id);
         self.notice(format!(
             "{} spawned (F to drive)",
             voxel_vehicle::tractor_def(kind).name
@@ -270,12 +276,23 @@ impl Machinery {
         if self.tractor.occupied {
             return false;
         }
+        self.net.fit(
+            self.bought_tractors.len(),
+            self.dev_tractors.len(),
+            self.implements.len(),
+        );
+        if let Some(why) = self.parked_id(i).and_then(|id| self.net.blocked_reason(id)) {
+            self.notice(why);
+            return false;
+        }
         let n_bought = self.bought_tractors.len();
         let from_dev = i >= n_bought;
-        let (kind, state) = if !from_dev {
-            self.bought_tractors.remove(i)
+        let (kind, state, new_id) = if !from_dev {
+            let (k, s) = self.bought_tractors.remove(i);
+            (k, s, self.net.bought.remove(i))
         } else if i - n_bought < self.dev_tractors.len() {
-            self.dev_tractors.remove(i - n_bought)
+            let (k, s) = self.dev_tractors.remove(i - n_bought);
+            (k, s, self.net.dev.remove(i - n_bought))
         } else {
             return false;
         };
@@ -283,13 +300,17 @@ impl Machinery {
         let mut parked = self.tractor.state.clone();
         parked.speed = 0.0;
         let old = (self.tractor.kind, parked);
+        let old_id = std::mem::replace(&mut self.net.tractor, new_id);
         if self.active_is_dev {
             self.dev_tractors.push(old);
+            self.net.dev.push(old_id);
         } else {
             self.bought_tractors.push(old);
+            self.net.bought.push(old_id);
         }
         self.active_is_dev = from_dev;
         self.set_active(kind, state);
+        self.refresh_gates();
         self.notice(format!("Switched to the {}", kind.name()));
         true
     }
@@ -327,6 +348,8 @@ impl Machinery {
             position_voxels: pos,
             yaw_radians: yaw,
         });
+        let id = self.net.alloc();
+        self.net.impls.push(id);
         self.notice(format!("{} spawned", kind.name()));
     }
 
@@ -335,6 +358,7 @@ impl Machinery {
     pub fn despawn_dev(&mut self) -> usize {
         let mut removed = self.dev_tractors.len();
         self.dev_tractors.clear();
+        self.net.dev.clear();
         // A developer tractor being driven stays until the player gets out;
         // a parked-but-active one goes, and an owned tractor takes its place.
         if self.active_is_dev
@@ -344,6 +368,10 @@ impl Machinery {
             self.unhitch_all();
             self.set_active(kind, state);
             self.active_is_dev = false;
+            if let Some(id) = self.net.bought.pop() {
+                self.net.tractor = id;
+            }
+            self.refresh_gates();
             removed += 1;
         }
         for k in (0..self.implements.len()).rev() {
@@ -351,6 +379,9 @@ impl Machinery {
                 self.implements.remove(k);
                 self.parts.remove(k);
                 self.parks.remove(k);
+                if k < self.net.impls.len() {
+                    self.net.impls.remove(k);
+                }
                 removed += 1;
             }
         }
@@ -404,6 +435,8 @@ impl Machinery {
             state.condition = c;
         }
         self.bought_tractors.push((kind, state));
+        let id = self.net.alloc();
+        self.net.bought.push(id);
         self.notice(format!(
             "{} parked at the tractor shop",
             voxel_vehicle::tractor_def(kind).name
@@ -454,6 +487,8 @@ impl Machinery {
             position_voxels: pos,
             yaw_radians: yaw,
         });
+        let id = self.net.alloc();
+        self.net.impls.push(id);
         self.notice(format!("{} parked at the attachment shop", kind.name()));
     }
 
@@ -542,7 +577,7 @@ impl Machinery {
         self.implements
             .iter()
             .enumerate()
-            .filter(|(_, i)| !i.state.attached)
+            .filter(|(k, i)| !i.state.attached && !self.implement_remote(*k))
             .map(|(k, i)| {
                 let h = self.hitch_for_implement(k);
                 let e = i.state.eye_world(&i.spec);
@@ -669,7 +704,7 @@ impl Machinery {
 
     fn is_locked(&self, k: usize) -> bool {
         let i = &self.implements[k];
-        !i.dev_spawned && self.locked.contains(&i.spec.kind)
+        !i.dev_spawned && !self.implement_is_extra(k) && self.locked.contains(&i.spec.kind)
     }
 
     /// The farm's unit of `kind` stands unhitched at its park spot.
@@ -876,6 +911,11 @@ impl Machinery {
         dt: f32,
     ) -> Option<String> {
         let mut c = self.combine.take()?;
+        if self.combine_remote() {
+            // Shown for another player: placed, not simulated.
+            self.combine = Some(c);
+            return None;
+        }
         if let Some((step, binds, _)) = controls.filter(|_| c.occupied)
             && step.input.key_pressed(binds.key(BindAction::Hitch))
         {
@@ -891,10 +931,23 @@ impl Machinery {
         }
         // A worn header leaves crop behind: the tank gets its yield share.
         let output = condition::yield_factor(c.h.header_condition);
+        let mut denied = None;
         c.h.harvest(|prev, cur, yaw, room, crops| {
-            let report = fields.harvest_bar(prev, cur, yaw, room / output, crops);
-            report.crop.map(|crop| (crop, report.liters * output))
+            let w = crate::vehicle_net::harvest_bar(
+                &mut self.net,
+                fields,
+                prev,
+                cur,
+                yaw,
+                room / output,
+                crops,
+            );
+            denied = w.denied;
+            w.report.crop.map(|crop| (crop, w.report.liters * output))
         });
+        if let Some(why) = denied {
+            crate::vehicle_net::rights_notice(self, why);
+        }
         let blocked = self.unload_combine(&mut c, dt);
         let prompt = controls
             .filter(|_| c.occupied)
@@ -923,6 +976,10 @@ impl Machinery {
                 self.notice = None;
             }
         }
+        self.net.tick(dt);
+        self.refresh_gates();
+        crate::vehicle_net::tick_remote(self, dt);
+        let remote_tractor = self.tractor_remote();
         let mut prompt = None;
         let driving = controls.is_some() && self.tractor.occupied;
         if let Some((step, binds, _)) = controls.filter(|_| driving) {
@@ -1140,95 +1197,104 @@ impl Machinery {
             }
         }
 
-        // Tractor (with every attached implement's load), then the train.
-        let mut load = TowLoad::NONE;
-        for i in &self.implements {
-            if i.state.attached {
-                let working = i.state.cutting(i.powered, i.spec.kind.needs_power())
-                    && !condition::broken(i.state.condition)
-                    && working_speed(i.spec.kind, self.tractor.state.speed, 0.1);
-                load = load.combine(i.spec.load(i.state.fold, working));
-            }
-        }
-        let tractor_before = self.tractor.state.clone();
-        let timer = scope(Probe::Drive);
-        self.tractor
-            .tick(controls.filter(|_| driving), world, dt, &load);
-        drop(timer);
-        let rescued = self.tractor.state.rescued;
-        if rescued && driving {
-            self.notice("Tractor was stuck in the ground: put back on top");
-        }
-        let timer = (!load_free(&self.implements)).then(|| scope(Probe::Towing));
-        let attached: Vec<usize> = self
-            .implements
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.state.attached)
-            .map(|(k, _)| k)
-            .collect();
-        let mut blocked = false;
-        let mut hit: Vec<usize> = Vec::new();
-        for k in attached {
-            let hitch = self.hitch_for_implement(k);
-            let yaw = if self.implements[k].spec.kind == ImplementKind::GrassTrailer
-                && let Some(c) = self.collector_index()
-                && self.implements[c].state.attached
-            {
-                self.implements[c].state.yaw
-            } else {
-                self.tractor.state.yaw
-            };
-            let parts = &self.parts[k];
-            let i = &mut self.implements[k];
-            let before = i.state.clone();
-            let world = &crate::walls::Walled(world);
-            let (hits, edge_was) = before.body_scan(parts, world);
-            let moved = i.state.follow(&i.spec, hitch, yaw, world, dt);
-            let (now, edge_now) = i.state.body_scan(parts, world);
-            // A rescued tractor was lifted out of the ground: the train
-            // comes with it, whatever the implement touches on the way.
-            if !rescued && now > hits {
-                i.state = before;
-                blocked = true;
-                // Only the invisible world-edge wall: stop, no damage.
-                if now - edge_now > hits - edge_was {
-                    hit.push(k);
+        // Tractor (with every attached implement's load), then the train. A
+        // tractor shown for another player is placed, not simulated.
+        if !remote_tractor {
+            let mut load = TowLoad::NONE;
+            for i in &self.implements {
+                if i.state.attached {
+                    let working = i.state.cutting(i.powered, i.spec.kind.needs_power())
+                        && !condition::broken(i.state.condition)
+                        && working_speed(i.spec.kind, self.tractor.state.speed, 0.1);
+                    load = load.combine(i.spec.load(i.state.fold, working));
                 }
-            } else {
-                // Towing wears the running gear a little.
-                let km = moved.abs() * VOXEL_SIZE_M / 1000.0;
-                condition::wear(&mut i.state.condition, km * condition::TOW_WEAR_PER_KM);
             }
-        }
-        if blocked {
-            // The implement would go into a wall: the whole train bounces
-            // back a little (or stops on a light tap), like the tractor.
-            let fuel = self.tractor.state.fuel_l;
-            let impact = self.tractor.state.speed;
-            let recoiling = tractor_before.recoil_s > 0.0;
-            let worn = self.tractor.state.condition;
-            self.tractor.state = tractor_before.clone();
-            self.tractor.state.fuel_l = fuel;
-            self.tractor.state.condition = worn;
-            if recoiling {
-                self.tractor.state.speed = 0.0;
-                self.tractor.state.recoil_s = 0.0;
-                self.tractor.state.bumped = true;
-            } else {
-                self.tractor.state.bounce(impact);
+            let tractor_before = self.tractor.state.clone();
+            let timer = scope(Probe::Drive);
+            self.tractor
+                .tick(controls.filter(|_| driving), world, dt, &load);
+            drop(timer);
+            let rescued = self.tractor.state.rescued;
+            if rescued && driving {
+                self.notice("Tractor was stuck in the ground: put back on top");
             }
-            self.tractor.state.impact = if hit.is_empty() {
-                voxel_vehicle::Impact::WorldEdge
-            } else {
-                voxel_vehicle::Impact::Obstacle
-            };
+            let timer = (!load_free(&self.implements)).then(|| scope(Probe::Towing));
+            let attached: Vec<usize> = self
+                .implements
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.state.attached)
+                .map(|(k, _)| k)
+                .collect();
+            let mut blocked = false;
+            let mut hit: Vec<usize> = Vec::new();
+            for k in attached {
+                let hitch = self.hitch_for_implement(k);
+                let yaw = if self.implements[k].spec.kind == ImplementKind::GrassTrailer
+                    && let Some(c) = self.collector_index()
+                    && self.implements[c].state.attached
+                {
+                    self.implements[c].state.yaw
+                } else {
+                    self.tractor.state.yaw
+                };
+                let parts = &self.parts[k];
+                let i = &mut self.implements[k];
+                let before = i.state.clone();
+                let world = &crate::walls::Walled(world);
+                let (hits, edge_was) = before.body_scan(parts, world);
+                let moved = i.state.follow(&i.spec, hitch, yaw, world, dt);
+                let (now, edge_now) = i.state.body_scan(parts, world);
+                // A rescued tractor was lifted out of the ground: the train
+                // comes with it, whatever the implement touches on the way.
+                if !rescued && now > hits {
+                    i.state = before;
+                    blocked = true;
+                    // Only the invisible world-edge wall: stop, no damage.
+                    if now - edge_now > hits - edge_was {
+                        hit.push(k);
+                    }
+                } else {
+                    // Towing wears the running gear a little.
+                    let km = moved.abs() * VOXEL_SIZE_M / 1000.0;
+                    condition::wear(&mut i.state.condition, km * condition::TOW_WEAR_PER_KM);
+                }
+            }
+            if blocked {
+                // The implement would go into a wall: the whole train bounces
+                // back a little (or stops on a light tap), like the tractor.
+                let fuel = self.tractor.state.fuel_l;
+                let impact = self.tractor.state.speed;
+                let recoiling = tractor_before.recoil_s > 0.0;
+                let worn = self.tractor.state.condition;
+                self.tractor.state = tractor_before.clone();
+                self.tractor.state.fuel_l = fuel;
+                self.tractor.state.condition = worn;
+                if recoiling {
+                    self.tractor.state.speed = 0.0;
+                    self.tractor.state.recoil_s = 0.0;
+                    self.tractor.state.bumped = true;
+                } else {
+                    self.tractor.state.bounce(impact);
+                }
+                self.tractor.state.impact = if hit.is_empty() {
+                    voxel_vehicle::Impact::WorldEdge
+                } else {
+                    voxel_vehicle::Impact::Obstacle
+                };
+            }
+            drop(timer);
+            self.wear_tractor(&tractor_before, &hit, dt);
         }
-        drop(timer);
-        self.wear_tractor(&tractor_before, &hit, dt);
         // Fold animations and parked implements on their stands.
         let timer = scope(Probe::ImplementAnim);
-        for i in self.implements.iter_mut() {
+        let remote_impl: Vec<bool> = (0..self.implements.len())
+            .map(|k| self.implement_remote(k))
+            .collect();
+        for (k, i) in self.implements.iter_mut().enumerate() {
+            if remote_impl.get(k).copied().unwrap_or(false) {
+                continue;
+            }
             i.state.animate(&i.spec, dt);
             if !i.state.attached {
                 i.state.settle(&i.spec, None, world, dt);
@@ -1239,6 +1305,7 @@ impl Machinery {
         // picks up while reversing.
         let speed = self.tractor.state.speed;
         let mut refused = None;
+        let mut denied: Option<String> = None;
         let workers: Vec<usize> = self
             .implements
             .iter()
@@ -1288,15 +1355,32 @@ impl Machinery {
                 if let Some(last) = i.state.last_bar {
                     match i.spec.kind.effect() {
                         ToolEffect::Mow => {
-                            let report =
-                                fields.work_bar(last, bar, AttachmentKind::Mower, i.state.yaw);
+                            let w = crate::vehicle_net::work_bar(
+                                &mut self.net,
+                                fields,
+                                last,
+                                bar,
+                                AttachmentKind::Mower,
+                                None,
+                                i.state.yaw,
+                            );
+                            denied = denied.or(w.denied);
+                            let report = w.report;
                             i.worked_ha +=
                                 report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
                         }
                         ToolEffect::Collect => {
                             let room = (i.spec.capacity_l - i.hopper_l).max(0.0);
-                            let (report, liters) =
-                                fields.collect_bar(last, bar, i.state.yaw, room / output);
+                            let w = crate::vehicle_net::collect_bar(
+                                &mut self.net,
+                                fields,
+                                last,
+                                bar,
+                                i.state.yaw,
+                                room / output,
+                            );
+                            denied = denied.or(w.denied);
+                            let (report, liters) = w.report;
                             i.hopper_l = (i.hopper_l + liters * output).min(i.spec.capacity_l);
                             i.worked_ha +=
                                 report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M / 10_000.0;
@@ -1322,9 +1406,17 @@ impl Machinery {
                                 _ => AttachmentKind::None,
                             };
                             let seed = (kind == AttachmentKind::Seeder).then_some(self.seed);
-                            fields.set_seed_crop(seed);
-                            let report = fields.work_bar(last, bar, kind, i.state.yaw);
-                            fields.set_seed_crop(None);
+                            let w = crate::vehicle_net::work_bar(
+                                &mut self.net,
+                                fields,
+                                last,
+                                bar,
+                                kind,
+                                seed,
+                                i.state.yaw,
+                            );
+                            denied = denied.or(w.denied);
+                            let report = w.report;
                             refused = refused.or(fields.take_sow_refusal());
                             let m2 = report.converted as f32 * VOXEL_SIZE_M * VOXEL_SIZE_M;
                             i.worked_ha += m2 / 10_000.0;
@@ -1346,6 +1438,9 @@ impl Machinery {
             } else {
                 i.state.last_bar = None;
             }
+        }
+        if let Some(why) = denied {
+            crate::vehicle_net::rights_notice(self, why);
         }
         for name in broke {
             self.notice(format!(
@@ -1370,7 +1465,10 @@ impl Machinery {
         }
         gauge(Gauge::ActiveImplements, working);
         self.unload_collectors(dt);
-        self.tick_combine(controls, world, fields, dt).or(prompt)
+        let out = self.tick_combine(controls, world, fields, dt).or(prompt);
+        self.pick_up_refusals();
+        self.update_seat();
+        out
     }
 
     /// Normal wear of the tractor (distance, engine hours) and impact
@@ -1442,7 +1540,8 @@ impl Machinery {
     fn unload_collectors(&mut self, dt: f32) {
         for c in 0..self.implements.len() {
             let i = &self.implements[c];
-            if !i.spec.kind.unloads()
+            if self.implement_remote(c)
+                || !i.spec.kind.unloads()
                 || !i.state.unloading_pose()
                 || i.hopper_l <= 0.0
                 || condition::broken(i.state.condition)
@@ -1469,7 +1568,7 @@ impl Machinery {
 
     /// Attached implements in HUD order: front, rear, then what the rear
     /// one tows.
-    fn attached_in_order(&self) -> Vec<usize> {
+    pub(crate) fn attached_in_order(&self) -> Vec<usize> {
         let mut out: Vec<usize> = Vec::new();
         out.extend(self.hitched_on(HitchMount::Front));
         let rear: Vec<usize> = self

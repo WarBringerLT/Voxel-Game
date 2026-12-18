@@ -102,9 +102,13 @@ pub struct Combine {
     camera: VehicleCamera,
     look_yaw: f32,
     look_pitch: f32,
-    beacon_t: f32,
+    pub(crate) beacon_t: f32,
     /// Seconds until another impact counts.
     impact_cd: f32,
+    /// Entering is refused with this notice (set by `vehicle_net`).
+    pub blocked: Option<String>,
+    /// A refused entry waiting to be shown as a notice.
+    pub refused: Option<String>,
 }
 
 impl Combine {
@@ -135,7 +139,14 @@ impl Combine {
             look_pitch: -0.08,
             beacon_t: 0.0,
             impact_cd: 0.0,
+            blocked: None,
+            refused: None,
         }
+    }
+
+    /// A harvester parked at `pos` (roster / farm spawns).
+    pub(crate) fn spawn_at(pos: [f32; 3], yaw: f32) -> Self {
+        Self::new(Harvester::parked(pos, yaw))
     }
 
     /// A newly delivered harvester without its header: full tank of fuel, at
@@ -176,6 +187,10 @@ impl Combine {
     }
 
     pub fn enter(&mut self) {
+        if let Some(why) = &self.blocked {
+            self.refused = Some(why.clone());
+            return;
+        }
         self.occupied = true;
         self.look_yaw = 0.0;
         self.look_pitch = -0.08;

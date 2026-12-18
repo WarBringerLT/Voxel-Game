@@ -239,6 +239,13 @@ enum UiScreen {
     ShopTractors,
     ShopAttachments,
     DevMenu,
+    FarmsVisitor,
+    FarmsMine,
+    FarmsInvites,
+    FarmsConfirm,
+    MapLand,
+    DevLocked,
+    Nametags,
 }
 
 impl Default for Cli {
@@ -486,6 +493,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "shop-tractors" => UiScreen::ShopTractors,
                     "shop-attachments" => UiScreen::ShopAttachments,
                     "dev-menu" => UiScreen::DevMenu,
+                    "farms-visitor" => UiScreen::FarmsVisitor,
+                    "farms-mine" => UiScreen::FarmsMine,
+                    "farms-invites" => UiScreen::FarmsInvites,
+                    "farms-confirm" => UiScreen::FarmsConfirm,
+                    "map-land" => UiScreen::MapLand,
+                    "dev-locked" => UiScreen::DevLocked,
+                    "nametags" => UiScreen::Nametags,
                     other => {
                         return Err(format!(
                             "--ui-screen expected menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|pause-invite|load-saves|load-saves-delete|mp-choice|mp-host|mp-join|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
@@ -716,6 +730,20 @@ fn run(cli: Cli) -> ExitCode {
         UiScreen::PauseInvite => crate::menu::MenuShot::PauseInvite,
         _ => crate::menu::MenuShot::Main,
     };
+    use crate::ui_fx::DemoScreen;
+    let demo = match cli.ui_screen {
+        UiScreen::FarmsVisitor => Some(DemoScreen::FarmsVisitor),
+        UiScreen::FarmsMine => Some(DemoScreen::FarmsMine),
+        UiScreen::FarmsInvites => Some(DemoScreen::FarmsInvites),
+        UiScreen::FarmsConfirm => Some(DemoScreen::FarmsConfirm),
+        UiScreen::MapLand => Some(DemoScreen::MapLand),
+        UiScreen::DevLocked => Some(DemoScreen::DevLocked),
+        UiScreen::Nametags => Some(DemoScreen::Nametags),
+        _ => None,
+    };
+    if let Some(d) = demo {
+        let _ = crate::ui_fx::DEMO.set(d);
+    }
     let pause_shot = cli.ui_screen == UiScreen::Pause;
     let shop_shot = match cli.ui_screen {
         UiScreen::ShopSeeds => Some(crate::shop::ShopKind::Seeds),

@@ -912,6 +912,118 @@ pub fn draw_compass(
     }
 }
 
+/// Bearing (radians, 0 = north +Z, clockwise) from `me` to `to`, relative
+/// to `yaw`, wrapped to -pi..pi. Positive = to the right.
+pub fn relative_bearing(yaw: f32, me: [f32; 3], to: [f32; 3]) -> f32 {
+    let mut rel = (to[0] - me[0]).atan2(to[2] - me[2]) - yaw;
+    while rel > std::f32::consts::PI {
+        rel -= std::f32::consts::TAU;
+    }
+    while rel < -std::f32::consts::PI {
+        rel += std::f32::consts::TAU;
+    }
+    rel
+}
+
+/// Short compass label: names over 9 chars are cut with an ellipsis.
+pub fn short_name(name: &str) -> String {
+    if name.chars().count() > 9 {
+        let cut: String = name.chars().take(8).collect();
+        format!("{cut}…")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Other players on the compass strip: a small person icon in the farm
+/// colour at their bearing with the short name and distance underneath.
+/// Players outside the visible arc stick to the strip's ends, dimmed.
+pub fn draw_compass_players(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    yaw: f32,
+    me: [f32; 3],
+    markers: &[crate::map_ui::PlayerMarker],
+) {
+    let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
+    let w = 460.0 * k;
+    let h = 36.0 * k;
+    let x = screen.0 as f32 * 0.5 - w * 0.5;
+    let y = 14.0 * k;
+    let mid = x + w * 0.5;
+    let visible = 1.15;
+    let strip = w * 0.46;
+    // Far ones first so near ones draw on top.
+    let mut list: Vec<(f32, &crate::map_ui::PlayerMarker)> = markers
+        .iter()
+        .map(|m| ((m.pos[0] - me[0]).hypot(m.pos[2] - me[2]), m))
+        .collect();
+    list.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let was = ui.opacity();
+    for (dist, m) in list {
+        let rel = relative_bearing(yaw, me, m.pos);
+        let off = rel.abs() > visible;
+        let px = mid + rel.clamp(-visible, visible) / visible * strip;
+        let alpha = if m.stale {
+            0.55
+        } else if off {
+            0.7
+        } else {
+            1.0
+        };
+        ui.set_opacity(was * alpha);
+        let col = if m.stale {
+            [0.62, 0.64, 0.64, 1.0]
+        } else {
+            m.colour
+        };
+        // Person icon on the strip's lower edge.
+        let r = 5.5 * k;
+        let cy = y + h + 9.0 * k;
+        ui.rounded_rect(
+            px - r - 3.0 * k,
+            cy - r - 3.0 * k,
+            (r + 3.0 * k) * 2.0,
+            (r + 3.0 * k) * 2.0 + 4.0 * k,
+            5.0 * k,
+            [0.02, 0.03, 0.03, 0.8],
+        );
+        ui.arc(
+            [px, cy - r * 0.55],
+            0.0,
+            r * 0.62,
+            0.0,
+            std::f32::consts::TAU,
+            12,
+            col,
+        );
+        ui.rounded_rect(px - r, cy + r * 0.05, r * 2.0, r * 1.1, r * 0.5, col);
+        let metres = dist * voxel_bricks::VOXEL_SIZE_M;
+        let label = format!("{} · {:.0} m", short_name(&m.name), metres);
+        let size = 13.0 * k;
+        let tw = ui.text_width(true, size, &label);
+        let lx = (px - tw * 0.5).clamp(x, x + w - tw);
+        ui.rounded_rect(
+            lx - 4.0 * k,
+            cy + r + 4.0 * k,
+            tw + 8.0 * k,
+            size + 6.0 * k,
+            4.0 * k,
+            [0.02, 0.03, 0.03, 0.72],
+        );
+        theme::text_left(
+            ui,
+            true,
+            size,
+            lx,
+            cy + r + 4.0 * k + (size + 6.0 * k) * 0.5,
+            &label,
+            [1.0, 1.0, 1.0, 1.0],
+        );
+    }
+    ui.set_opacity(was);
+}
+
 /// Field card while looking at or standing on a field.
 pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_hud::FieldHud) {
     let k = (screen.1 as f32 / 1080.0).clamp(0.6, 2.0);
@@ -946,5 +1058,29 @@ pub fn draw_field_hud(ui: &mut UiDraw, screen: (u32, u32), field: &crate::field_
             row,
             *color,
         );
+    }
+}
+
+#[cfg(test)]
+mod compass_player_tests {
+    use super::*;
+
+    #[test]
+    fn bearing_is_relative_to_the_view() {
+        let me = [0.0, 0.0, 0.0];
+        // Facing north: a player due east is +90 degrees (right).
+        let r = relative_bearing(0.0, me, [100.0, 0.0, 0.0]);
+        assert!((r - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        // Turn to face east: the same player is dead ahead.
+        let r = relative_bearing(std::f32::consts::FRAC_PI_2, me, [100.0, 0.0, 0.0]);
+        assert!(r.abs() < 1e-4);
+        // Behind wraps into -pi..pi.
+        assert!(relative_bearing(0.0, me, [0.0, 0.0, -50.0]).abs() > 3.0);
+    }
+
+    #[test]
+    fn long_names_are_shortened() {
+        assert_eq!(short_name("Marta"), "Marta");
+        assert_eq!(short_name("VeryLongPlayerName"), "VeryLong…");
     }
 }

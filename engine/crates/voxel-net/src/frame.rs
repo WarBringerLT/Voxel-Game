@@ -44,9 +44,31 @@ pub enum Opcode {
     SkinChange = 0x0082,
     PoseUpdate = 0x0083,
     PoseBatch = 0x0084,
+    // Farms / sync gameplay messages (`game_msg`, PACKET_DESIGN "Farm and vehicle sync").
+    EconRequest = 0x0090,
+    EconReply = 0x0091,
+    EconState = 0x0092,
+    QuestEvent = 0x0093,
+    QuestState = 0x0094,
+    Clock = 0x0095,
+    Weather = 0x0096,
+    DevCommand = 0x0097,
+    DevReply = 0x0098,
+    VehicleRoster = 0x0099,
+    Occupy = 0x009A,
+    Vacate = 0x009B,
+    Occupancy = 0x009C,
+    Train = 0x009D,
+    FieldOps = 0x009E,
+    Notice = 0x009F,
 }
 
 impl Opcode {
+    /// Farm / vehicle sync messages (0x0090..=0x009F).
+    pub fn is_game(self) -> bool {
+        (0x0090..=0x009F).contains(&(self as u16))
+    }
+
     pub fn from_u16(value: u16) -> Option<Self> {
         match value {
             0x0001 => Some(Self::Hello),
@@ -66,6 +88,22 @@ impl Opcode {
             0x0082 => Some(Self::SkinChange),
             0x0083 => Some(Self::PoseUpdate),
             0x0084 => Some(Self::PoseBatch),
+            0x0090 => Some(Self::EconRequest),
+            0x0091 => Some(Self::EconReply),
+            0x0092 => Some(Self::EconState),
+            0x0093 => Some(Self::QuestEvent),
+            0x0094 => Some(Self::QuestState),
+            0x0095 => Some(Self::Clock),
+            0x0096 => Some(Self::Weather),
+            0x0097 => Some(Self::DevCommand),
+            0x0098 => Some(Self::DevReply),
+            0x0099 => Some(Self::VehicleRoster),
+            0x009A => Some(Self::Occupy),
+            0x009B => Some(Self::Vacate),
+            0x009C => Some(Self::Occupancy),
+            0x009D => Some(Self::Train),
+            0x009E => Some(Self::FieldOps),
+            0x009F => Some(Self::Notice),
             _ => None,
         }
     }
