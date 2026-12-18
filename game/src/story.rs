@@ -9,7 +9,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use voxel_economy::{LeaseLedger, Produce, refuel, sale_payout_pence, tractor_fuel};
+use voxel_economy::{Bag, LeaseLedger, Produce, refuel, sale_payout_pence, tractor_fuel};
+use voxel_farms::{Command, EarnKind, HOMESTEAD_FARM, SpendKind, wire};
 use voxel_field::{CropKind, FieldMap};
 use voxel_quest::{
     ALPHA_MODAL_TEXT, FieldStatus, QuestEvent, QuestId, QuestLog, QuestOutput, QuestView,
@@ -20,9 +21,10 @@ use voxel_vehicle::ImplementKind;
 use voxel_walkable_map::{shop_stands, starter_field_rects};
 
 use crate::combine::{Combine, CombineSave, HeaderSave};
+use crate::economy::{Authority, EconCommand, Economy, RequestId};
 use crate::machinery::{Cargo, Machinery};
 use crate::profile::{self, format_money};
-use crate::shop::{Inventory, equipment_of};
+use crate::shop::equipment_of;
 use crate::theme::{self, Icon, Rect, State};
 use crate::ui_draw::UiDraw;
 use crate::ui_fx::{QUEST_STRIKE, QUEST_TICK, QuestCard};
@@ -71,13 +73,14 @@ struct SaveFile {
     condition: std::collections::BTreeMap<String, f32>,
 }
 
-/// Deletes the story, wallet and inventory of the previous game.
+/// Deletes the story, wallet, inventory and farms of the previous game.
 pub fn reset_for_new_game() {
     if crate::clock::saving_disabled() {
         return;
     }
     let _ = fs::remove_file(save_path());
     let _ = fs::remove_file(profile::save_dir().join("inventory.json"));
+    let _ = fs::remove_file(profile::save_dir().join("farms.json"));
     profile::save_money_pence(profile::STARTING_WALLET_PENCE);
 }
 
@@ -199,9 +202,30 @@ pub struct StoryHud {
     pub owed_pence: i64,
 }
 
+/// What to do when the economy answers a request.
+#[derive(Debug, Clone, Copy)]
+enum Deferred {
+    /// Show the sale text, then report the sale to the quests.
+    Sale(Option<QuestEvent>),
+    Refuel(f32),
+    Repair(i64),
+}
+
 pub struct Story {
     pub log: QuestLog,
-    pub leases: LeaseLedger,
+    /// Old `progress.json` leases, kept untouched for the farms migration.
+    legacy_leases: LeaseLedger,
+    /// Unpaid rent of my farm (HUD).
+    owed_pence: i64,
+    /// This client is a guest: the host's quest log is the only one.
+    guest: bool,
+    /// Guest: a quest snapshot has arrived.
+    synced: bool,
+    /// Guest: the welcome OK was pressed here.
+    modal_acked: bool,
+    /// Guest: events to send to the host.
+    guest_out: Vec<QuestEvent>,
+    pending: Vec<(RequestId, Deferred)>,
     /// The sale message, shown with what the next quest step says.
     receipt: Option<String>,
     /// Events for the next quest step.
@@ -272,7 +296,13 @@ impl Story {
         let story = Self {
             modal: interactive && !saved.quest.alpha_modal_shown(),
             log: saved.quest,
-            leases: saved.leases,
+            legacy_leases: saved.leases,
+            owed_pence: 0,
+            guest: false,
+            synced: false,
+            modal_acked: false,
+            guest_out: Vec::new(),
+            pending: Vec::new(),
             events: Vec::new(),
             receipt: None,
             fields: Default::default(),
@@ -305,7 +335,7 @@ impl Story {
         let load = |kind| machinery.farm_unit(kind).map_or(0.0, |i| i.hopper_l);
         let file = SaveFile {
             quest: self.log.clone(),
-            leases: self.leases.clone(),
+            leases: self.legacy_leases.clone(),
             trailer_l: load(ImplementKind::GrassTrailer),
             trailer: machinery
                 .farm_unit(ImplementKind::GrassTrailer)
@@ -339,7 +369,93 @@ impl Story {
 
     pub fn accept_modal(&mut self) {
         self.modal = false;
-        self.events.push(QuestEvent::AlphaModalOk);
+        self.modal_acked = true;
+        self.emit(QuestEvent::AlphaModalOk);
+    }
+
+    /// Reports a quest event: the host's log takes it, a guest sends it on.
+    fn emit(&mut self, event: QuestEvent) {
+        if self.guest {
+            self.guest_out.push(event);
+        } else {
+            self.events.push(event);
+        }
+    }
+
+    /// The quest log, encoded for guests (host side).
+    pub fn quest_snapshot(&self) -> Vec<u8> {
+        wire::encode(&self.log)
+    }
+
+    /// Guest: replaces the quest log with the host's. The welcome modal
+    /// shows only while the shared log still waits for it.
+    pub fn apply_quest_snapshot(&mut self, body: &[u8]) {
+        let Some(log) = wire::decode::<QuestLog>(body) else {
+            return;
+        };
+        self.log = log;
+        self.synced = true;
+        self.modal = self.gating && !self.modal_acked && !self.log.alpha_modal_shown();
+    }
+
+    /// Guests don't step the quest log: their events go to the host.
+    pub fn set_guest(&mut self, guest: bool) {
+        self.guest = guest;
+        if guest {
+            self.modal = false;
+        }
+    }
+
+    /// Guest: events for the host, encoded.
+    pub fn take_guest_events(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.guest_out)
+            .iter()
+            .map(wire::encode)
+            .collect()
+    }
+
+    /// Host: applies a guest's event to the shared log (any player counts).
+    pub fn apply_remote_event(&mut self, body: &[u8]) {
+        if self.guest {
+            return;
+        }
+        if let Some(event) = wire::decode::<QuestEvent>(body) {
+            self.events.push(event);
+        }
+    }
+
+    /// Carries out the answers of finished requests.
+    fn settle(&mut self, machinery: &mut Machinery, economy: &mut Economy) {
+        let pending = std::mem::take(&mut self.pending);
+        for (id, what) in pending {
+            let Some(result) = economy.take_result(id) else {
+                self.pending.push((id, what));
+                continue;
+            };
+            match (result, what) {
+                (Err(text), _) => machinery.notice(text),
+                (Ok(text), Deferred::Sale(event)) => {
+                    if let Some(event) = event {
+                        self.emit(event);
+                    }
+                    self.receipt = Some(text);
+                }
+                (Ok(_), Deferred::Refuel(litres)) => {
+                    machinery.refuel_driven(litres);
+                    machinery.notice(format!("Refuelled {litres:.0} L"));
+                }
+                (Ok(_), Deferred::Repair(cost)) => {
+                    if let Some(inside) = self.garage_zone() {
+                        let n = machinery.repair_all(inside);
+                        machinery.notice(format!(
+                            "Repaired {n} machine{} for {}",
+                            if n == 1 { "" } else { "s" },
+                            format_money(cost)
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     /// One sim step while the world runs.
@@ -348,10 +464,10 @@ impl Story {
         machinery: &mut Machinery,
         fields: &FieldMap,
         clock: &GameClock,
-        inventory: &mut Inventory,
-        money_pence: &mut i64,
+        economy: &mut Economy,
     ) {
         let mut changed = false;
+        self.settle(machinery, economy);
         let mut lines: Vec<String> = self.receipt.take().into_iter().collect();
 
         let k = self.scanning;
@@ -361,23 +477,31 @@ impl Story {
             self.scanning = 1 - k;
         }
 
-        // Lease rent.
+        // Lease rent: one bill per game day, paid from the farm's money.
         let today = clock.game_days_elapsed().floor() as u64;
-        let before = self.leases.clone();
-        let charge = self.leases.charge(today, *money_pence);
-        if charge.paid_pence > 0
-            && let Some(next) = profile::try_spend(charge.paid_pence)
-        {
-            *money_pence = next;
-            lines.push(format!("Lease rent {}", format_money(charge.paid_pence)));
+        let before = economy.balance_pence();
+        economy.daily_tick(today);
+        let rent = before - economy.balance_pence();
+        if rent > 0 {
+            lines.push(format!("Lease rent {}", format_money(rent)));
+            changed = true;
         }
-        changed |= self.leases != before;
 
+        // Machines are unlocked by what my farm (the homestead, for a
+        // visitor) owns or leases.
+        let assets = economy
+            .my_assets()
+            .or_else(|| economy.assets(HOMESTEAD_FARM));
+        self.owed_pence = assets.map_or(0, |a| a.leases.owed_pence());
         if self.gating {
             machinery.uses_supplies = true;
             machinery.locked = ImplementKind::ALL
                 .into_iter()
-                .filter(|&kind| !inventory.owns(kind) && !self.leases.is_leased(equipment_of(kind)))
+                .filter(|&kind| {
+                    !assets.is_some_and(|a| {
+                        a.inventory.owns(kind) || a.leases.is_leased(equipment_of(kind))
+                    })
+                })
                 .collect();
         }
 
@@ -387,26 +511,39 @@ impl Story {
             machinery.tractor.spec.fuel_full_lph = fuel.full_lph();
         }
 
-        if let Some(line) = load_bags(machinery, inventory) {
+        if let Some(line) = load_bags(machinery, economy) {
             lines.push(line);
             changed = true;
         }
 
-        self.status = self.world_status(machinery, *money_pence);
+        self.status = self.world_status(machinery, economy.balance_pence());
         let events = std::mem::take(&mut self.events);
         changed |= !events.is_empty();
-        for out in self.log.step(&events, &self.status) {
-            changed = true;
-            match out {
-                QuestOutput::Completed(id) => lines.push(format!("Done: {}", id.title())),
-                QuestOutput::PayBonus { pence } => {
-                    *money_pence = profile::add_money(pence);
-                    lines.push(format!("First delivery bonus {}", format_money(pence)));
+        if self.guest {
+            // The host's log is the only one: report, don't step.
+            self.guest_out.extend(events);
+        } else {
+            for out in self.log.step(&events, &self.status) {
+                changed = true;
+                match out {
+                    QuestOutput::Completed(id) => lines.push(format!("Done: {}", id.title())),
+                    QuestOutput::PayBonus { pence } => {
+                        economy.request(EconCommand::Farm(Command::Earn {
+                            pence,
+                            what: EarnKind::Other,
+                        }));
+                        lines.push(format!("First delivery bonus {}", format_money(pence)));
+                    }
+                    QuestOutput::GrandpaNod => lines.push("Grandpa gives you a proud nod".into()),
+                    QuestOutput::ChapterStarted(n) => lines.push(format!("Chapter {n}")),
+                    QuestOutput::ExpansionUnlocked => lines.push("Expansion unlocked".into()),
                 }
-                QuestOutput::GrandpaNod => lines.push("Grandpa gives you a proud nod".into()),
-                QuestOutput::ChapterStarted(n) => lines.push(format!("Chapter {n}")),
-                QuestOutput::ExpansionUnlocked => lines.push("Expansion unlocked".into()),
             }
+        }
+        // Any player's OK on the welcome message closes it for everyone; a
+        // guest sees it only once the host's log has arrived.
+        if self.log.alpha_modal_shown() || (self.guest && !self.synced) {
+            self.modal = false;
         }
         if !lines.is_empty() {
             machinery.notice(lines.join(" · "));
@@ -534,24 +671,28 @@ impl Story {
         None
     }
 
-    pub fn perform(&mut self, action: Action, machinery: &mut Machinery, money_pence: &mut i64) {
+    pub fn perform(&mut self, action: Action, machinery: &mut Machinery, economy: &mut Economy) {
+        if economy.my_farm().is_none()
+            && matches!(action, Action::Sell | Action::Refuel(_) | Action::Repair(_))
+        {
+            machinery.notice("Join or create a farm first.");
+            return;
+        }
         match action {
             Action::Sell => {
                 let Some((produce, litres)) = machinery.take_trailer_load() else {
                     return;
                 };
-                let pay = sale_payout_pence(produce, litres);
-                *money_pence = profile::add_money(pay);
-                let (name, event) = match produce {
-                    Produce::Grass => ("grass", Some(QuestEvent::GrassSold)),
-                    Produce::Wheat => ("wheat", Some(QuestEvent::WheatSold)),
-                    Produce::Sunflower => ("sunflower seed", None),
+                let event = match produce {
+                    Produce::Grass => Some(QuestEvent::GrassSold),
+                    Produce::Wheat => Some(QuestEvent::WheatSold),
+                    Produce::Sunflower => None,
                 };
-                self.events.extend(event);
-                self.receipt = Some(format!(
-                    "Sold {litres:.0} L of {name} for {}",
-                    format_money(pay)
-                ));
+                let id = economy.request(EconCommand::SellProduce {
+                    produce: produce as u8,
+                    litres,
+                });
+                self.pending.push((id, Deferred::Sale(event)));
             }
             Action::RefillSprayer => {
                 let bags = machinery.refill_sprayer();
@@ -566,41 +707,40 @@ impl Story {
                 }
             }
             Action::Refuel(wanted) => {
-                let fill = refuel(wanted, *money_pence);
-                // A penniless farmer still gets half a jerry can.
-                let litres = if *money_pence <= 0 {
-                    JERRY_CAN_L * 0.5
+                let money = economy.balance_pence();
+                if money <= 0 {
+                    // A penniless farmer still gets half a jerry can.
+                    let litres = JERRY_CAN_L * 0.5;
+                    machinery.refuel_driven(litres);
+                    machinery.notice(format!("Refuelled {litres:.0} L"));
                 } else {
-                    if let Some(next) = profile::try_spend(fill.cost_pence) {
-                        *money_pence = next;
-                    } else {
-                        return;
-                    }
-                    fill.litres
-                };
-                machinery.refuel_driven(litres);
-                machinery.notice(format!("Refuelled {litres:.0} L"));
+                    let fill = refuel(wanted, money);
+                    let id = economy.request(EconCommand::Spend {
+                        pence: fill.cost_pence.max(1),
+                        what: SpendKind::Fuel,
+                    });
+                    self.pending.push((id, Deferred::Refuel(fill.litres)));
+                }
             }
             Action::Repair(cost) => {
-                let Some(inside) = self.garage_zone() else {
+                if self.garage_zone().is_none() {
                     return;
-                };
-                let Some(next) = profile::try_spend(cost) else {
+                }
+                if economy.balance_pence() < cost {
                     machinery.notice(format!(
                         "Repairs cost {}: not enough money",
                         format_money(cost)
                     ));
                     return;
-                };
-                *money_pence = next;
-                let n = machinery.repair_all(inside);
-                machinery.notice(format!(
-                    "Repaired {n} machine{} for {}",
-                    if n == 1 { "" } else { "s" },
-                    format_money(cost)
-                ));
+                }
+                let id = economy.request(EconCommand::Spend {
+                    pence: cost,
+                    what: SpendKind::Repair,
+                });
+                self.pending.push((id, Deferred::Repair(cost)));
             }
         }
+        self.settle(machinery, economy);
         self.save(machinery);
     }
 
@@ -626,14 +766,19 @@ impl Story {
             quest: self.log.view(&self.status),
             modal: self.modal,
             ok_hover: self.ok_hover,
-            owed_pence: self.leases.owed_pence(),
+            owed_pence: self.owed_pence,
         }
     }
 }
 
-/// Moves wheat / grass seed and fertilizer bags from the inventory onto the trailer
-/// while it stands at the seed shop.
-fn load_bags(machinery: &mut Machinery, inventory: &mut Inventory) -> Option<String> {
+/// Moves wheat / grass seed and fertilizer bags from my farm's inventory onto
+/// the trailer while it stands at the seed shop (host and single player; a
+/// guest's trailer is loaded by the host's copy).
+fn load_bags(machinery: &mut Machinery, economy: &mut Economy) -> Option<String> {
+    if economy.authority() != Authority::Local {
+        return None;
+    }
+    let inventory = &economy.my_assets()?.inventory;
     let seed = inventory.wheat_seed_bags();
     let grass = inventory.grass_seed_bags();
     let fert = inventory.fertilizer_bags;
@@ -649,13 +794,36 @@ fn load_bags(machinery: &mut Machinery, inventory: &mut Inventory) -> Option<Str
     {
         return None;
     }
-    trailer.cargo.seed_bags += seed;
-    trailer.cargo.grass_bags += grass;
-    trailer.cargo.fert_bags += fert;
-    inventory.take_bags();
-    inventory.save();
+    let mut took = [0u32; 3];
+    for (slot, (bag, count)) in [
+        (Bag::WheatSeed, seed),
+        (Bag::GrassSeed, grass),
+        (Bag::Fertilizer, fert),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if count == 0 {
+            continue;
+        }
+        let id = economy.request(EconCommand::UseBags {
+            bag: bag as u8,
+            count,
+        });
+        if matches!(economy.take_result(id), Some(Ok(_))) {
+            took[slot] = count;
+        }
+    }
+    let trailer = machinery.farm_unit_mut(ImplementKind::GrassTrailer)?;
+    trailer.cargo.seed_bags += took[0];
+    trailer.cargo.grass_bags += took[1];
+    trailer.cargo.fert_bags += took[2];
+    if took == [0; 3] {
+        return None;
+    }
     Some(format!(
-        "Loaded {seed} wheat seed, {grass} grass seed and {fert} fertilizer bags onto the trailer"
+        "Loaded {} wheat seed, {} grass seed and {} fertilizer bags onto the trailer",
+        took[0], took[1], took[2]
     ))
 }
 
@@ -955,4 +1123,109 @@ pub fn draw_alpha_modal(ui: &mut UiDraw, screen: (u32, u32), hover: bool) {
         pressed: false,
     };
     theme::button(ui, ok_button(screen), 1.0, None, "OK", 20.0, state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bare(gating: bool) -> Story {
+        Story {
+            log: QuestLog::new(),
+            legacy_leases: LeaseLedger::default(),
+            owed_pence: 0,
+            guest: false,
+            synced: false,
+            modal_acked: false,
+            guest_out: Vec::new(),
+            pending: Vec::new(),
+            receipt: None,
+            events: Vec::new(),
+            fields: Default::default(),
+            crops: Default::default(),
+            passes: Default::default(),
+            scanning: 0,
+            status: WorldStatus::default(),
+            modal: gating,
+            ok_hover: false,
+            gating,
+            silo_grate: [0.0; 2],
+            yard: [0.0; 2],
+            pumps: Vec::new(),
+            garage: None,
+        }
+    }
+
+    fn step(story: &mut Story) {
+        let events = std::mem::take(&mut story.events);
+        story.log.step(&events, &WorldStatus::default());
+    }
+
+    #[test]
+    fn host_ok_advances_the_shared_log() {
+        let mut host = bare(true);
+        assert!(host.modal);
+        host.accept_modal();
+        step(&mut host);
+        assert!(!host.modal && host.log.alpha_modal_shown());
+        let snap = host.quest_snapshot();
+        let mut guest = bare(true);
+        guest.set_guest(true);
+        assert!(!guest.modal, "no modal before the host's log arrived");
+        guest.apply_quest_snapshot(&snap);
+        assert!(guest.log.alpha_modal_shown());
+        assert!(!guest.modal);
+        assert!(guest.take_guest_events().is_empty());
+    }
+
+    #[test]
+    fn guest_ok_reaches_the_host() {
+        let mut host = bare(true);
+        let mut guest = bare(true);
+        guest.set_guest(true);
+        guest.apply_quest_snapshot(&host.quest_snapshot());
+        assert!(guest.modal, "the welcome step waits for an OK from anyone");
+        guest.accept_modal();
+        assert!(!guest.modal);
+        assert!(guest.events.is_empty(), "a guest never steps its own log");
+        let sent = guest.take_guest_events();
+        assert_eq!(sent.len(), 1);
+        assert!(guest.take_guest_events().is_empty());
+        // A stale snapshot does not bring the modal back.
+        guest.apply_quest_snapshot(&host.quest_snapshot());
+        assert!(!guest.modal);
+        // The host applies it, its modal closes and the guests follow.
+        host.apply_remote_event(&sent[0]);
+        host.apply_remote_event(&[250, 250]);
+        assert_eq!(host.events, vec![QuestEvent::AlphaModalOk]);
+        step(&mut host);
+        assert!(host.log.alpha_modal_shown());
+        guest.apply_quest_snapshot(&host.quest_snapshot());
+        assert!(guest.log.alpha_modal_shown());
+    }
+
+    #[test]
+    fn guests_ignore_remote_events_and_bad_snapshots() {
+        let mut guest = bare(true);
+        guest.set_guest(true);
+        let bytes = wire::encode(&QuestEvent::GrassSold);
+        guest.apply_remote_event(&bytes);
+        assert!(guest.events.is_empty());
+        let before = guest.log.clone();
+        guest.apply_quest_snapshot(&[200, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(guest.log, before);
+        assert!(!guest.synced);
+    }
+
+    #[test]
+    fn sales_by_any_player_count() {
+        let mut host = bare(false);
+        let mut guest = bare(false);
+        guest.set_guest(true);
+        guest.emit(QuestEvent::WheatSold);
+        for body in guest.take_guest_events() {
+            host.apply_remote_event(&body);
+        }
+        assert_eq!(host.events, vec![QuestEvent::WheatSold]);
+    }
 }

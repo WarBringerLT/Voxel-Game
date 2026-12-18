@@ -397,6 +397,14 @@ pub enum Icon {
     Info,
     Map,
     Scroll,
+    /// Leader's crown.
+    Crown,
+    Pencil,
+    /// One person (head and shoulders).
+    #[allow(dead_code)]
+    Person,
+    /// Envelope (invites).
+    Mail,
 }
 
 /// Draws `which` inside a `size` square centred on `c`.
@@ -567,6 +575,32 @@ pub fn icon(ui: &mut UiDraw, which: Icon, c: [f32; 2], size: f32) {
             tri(ui, [4.0, -7.0], [11.0, -10.0], [11.0, 8.0], tan);
             tri(ui, [4.0, -7.0], [11.0, 8.0], [4.0, 11.0], tan);
             disc(ui, 1.0, -2.0, 3.0, red);
+        }
+        Icon::Crown => {
+            block(ui, -10.0, 4.0, 20.0, 5.0, 1.2, GOLD);
+            tri(ui, [-10.0, 4.0], [-10.0, -7.0], [-3.5, 0.0], GOLD);
+            tri(ui, [-4.0, 4.0], [0.0, -10.0], [4.0, 4.0], GOLD);
+            tri(ui, [10.0, 4.0], [10.0, -7.0], [3.5, 0.0], GOLD);
+            disc(ui, -10.0, -7.5, 1.9, rgb(255, 236, 170, 1.0));
+            disc(ui, 0.0, -10.5, 1.9, rgb(255, 236, 170, 1.0));
+            disc(ui, 10.0, -7.5, 1.9, rgb(255, 236, 170, 1.0));
+            disc(ui, 0.0, 6.5, 1.3, rgb(188, 126, 26, 1.0));
+        }
+        Icon::Pencil => {
+            stroke(ui, [-6.0, 6.0], [6.0, -6.0], 5.0, GOLD);
+            stroke(ui, [4.5, -7.5], [7.5, -4.5], 5.0, rgb(232, 110, 96, 1.0));
+            tri(ui, [-10.0, 10.0], [-8.5, 3.5], [-3.5, 8.5], tan);
+            tri(ui, [-10.0, 10.0], [-9.2, 7.0], [-7.0, 9.2], DARK);
+        }
+        Icon::Person => {
+            disc(ui, 0.0, -4.5, 5.0, INK);
+            block(ui, -8.0, 2.0, 16.0, 9.0, 4.5, INK);
+        }
+        Icon::Mail => {
+            block(ui, -10.0, -7.0, 20.0, 14.0, 2.0, INK);
+            tri(ui, [-10.0, -6.0], [10.0, -6.0], [0.0, 2.5], tan);
+            stroke(ui, [-9.0, 6.0], [-3.0, -0.5], 1.4, tan);
+            stroke(ui, [9.0, 6.0], [3.0, -0.5], 1.4, tan);
         }
         Icon::Scroll => {
             // Parchment sheet between two rolled rods.
@@ -933,4 +967,36 @@ pub fn field_label(ui: &mut UiDraw, x: f32, cy: f32, size: f32, text: &str) {
 /// Scale for menu panels: 1.0 at 900 px window height.
 pub fn menu_k(screen: (u32, u32)) -> f32 {
     (screen.1 as f32 / 900.0).clamp(0.7, 1.6)
+}
+
+/// Map / panel colours of the eight farm colour slots (`Farm::colour`).
+pub fn farm_colour(index: u8) -> Color {
+    const PALETTE: [Color; 8] = [
+        rgb(38, 170, 160, 1.0),
+        rgb(236, 130, 48, 1.0),
+        rgb(156, 112, 226, 1.0),
+        rgb(226, 74, 66, 1.0),
+        rgb(74, 146, 238, 1.0),
+        rgb(124, 204, 72, 1.0),
+        rgb(236, 104, 164, 1.0),
+        rgb(236, 204, 62, 1.0),
+    ];
+    PALETTE[index as usize % PALETTE.len()]
+}
+
+/// Small rounded label (rank, open / invite only, counts). Text is drawn
+/// at `size`, bold, centred; `fill` is the pill, `ink` the text.
+pub fn pill(ui: &mut UiDraw, r: Rect, size: f32, text: &str, fill: Color, ink: Color) {
+    let (x, y, w, h) = r;
+    ui.rounded_rect(x, y, w, h, h * 0.5, fade(fill, 0.95));
+    ui.rounded_rect(
+        x + 1.0,
+        y + 1.0,
+        w - 2.0,
+        h * 0.5,
+        h * 0.25,
+        [1.0, 1.0, 1.0, 0.10],
+    );
+    let t = fit(ui, true, size, text, w - h * 0.5);
+    text_center(ui, true, size, [x + w * 0.5, y + h * 0.5], &t, ink);
 }

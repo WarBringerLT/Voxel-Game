@@ -17,8 +17,10 @@ use voxel_net::{
     encode_hello_ack, encode_hello_reject, encode_world_info, encode_world_status, read_frame,
 };
 
-use super::wire::{Out, pose_to_wire, spawn_writer, wire_to_pose};
-use super::{HostConfig, NetEvent, PeerId, Pose};
+use super::wire::{
+    Dir, GameAssembler, Out, decode_game, encode_game, pose_to_wire, spawn_writer, wire_to_pose,
+};
+use super::{GameMsg, HostConfig, NetEvent, PeerId, Pose};
 
 /// Players including the host.
 const MAX_PLAYERS: usize = 4;
@@ -26,6 +28,8 @@ const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 const STATUS_MAX_AGE: Duration = Duration::from_secs(10);
 const POSE_TICK: Duration = Duration::from_millis(50);
 const MAX_PENDING_CONNS: usize = 16;
+/// Gameplay frames one guest may send per second before it is dropped.
+const MAX_FRAMES_PER_SEC: u32 = 1_000;
 
 struct Guest {
     name: String,
@@ -218,6 +222,45 @@ impl HostNet {
                 }
             }
         });
+    }
+
+    /// Queues `msg` for every joined guest (`to = None`) or one. `Train` /
+    /// `FieldOps` carry the host's id 0 as the sender.
+    pub fn send_msg(&self, to: Option<PeerId>, msg: &GameMsg) {
+        self.send_relay(to, 0, None, msg);
+    }
+
+    /// Like `send_msg`, but tagged with `sender` (a relayed guest message)
+    /// and skipping guest `except`.
+    pub fn send_relay(
+        &self,
+        to: Option<PeerId>,
+        sender: PeerId,
+        except: Option<PeerId>,
+        msg: &GameMsg,
+    ) {
+        let outs = encode_game(msg, Some(sender));
+        let st = self.shared.lock();
+        for (id, g) in &st.guests {
+            if g.joined && to.is_none_or(|t| t == *id) && except != Some(*id) {
+                for o in &outs {
+                    let _ = g.out.send(o.clone());
+                }
+            }
+        }
+    }
+
+    /// Host name first, then every joined guest.
+    pub fn names(&self) -> Vec<(PeerId, String)> {
+        let st = self.shared.lock();
+        let mut v = vec![(0, self.shared.host_name.clone())];
+        v.extend(
+            st.guests
+                .iter()
+                .filter(|(_, g)| g.joined)
+                .map(|(id, g)| (*id, g.name.clone())),
+        );
+        v
     }
 
     pub fn update_world_info(&self, info: WorldInfo) {
@@ -493,13 +536,27 @@ fn run_connection(stream: &mut TcpStream, shared: &Arc<Shared>) -> Option<PeerId
     }
 
     let _ = stream.set_read_timeout(None);
+    let mut assembler = GameAssembler::new(Dir::ToHost);
+    let (mut window, mut count) = (Instant::now(), 0u32);
     loop {
         let frame = match read_frame(stream) {
             Ok(f) => f,
             Err(ReadFrameError::TimedOut) => continue,
             Err(_) => break,
         };
+        if window.elapsed() >= Duration::from_secs(1) {
+            (window, count) = (Instant::now(), 0);
+        }
+        count += 1;
+        if count > MAX_FRAMES_PER_SEC {
+            break;
+        }
         match Opcode::from_u16(frame.opcode) {
+            Some(op) if op.is_game() => {
+                if handle_game(shared, id, op, &frame, &mut assembler).is_err() {
+                    break;
+                }
+            }
             Some(Opcode::WorldReady) => {
                 if decode_world_ready(&frame.payload).is_err() {
                     break;
@@ -537,6 +594,38 @@ fn run_connection(stream: &mut TcpStream, shared: &Arc<Shared>) -> Option<PeerId
         }
     }
     Some(id)
+}
+
+/// One gameplay frame from guest `id`: delivered to the host sim, and
+/// `Train` relayed to the other guests with the sender id (`FieldOps` are
+/// relayed by the sim, after it checked them).
+/// `Err` drops the guest (corrupt data).
+fn handle_game(
+    shared: &Arc<Shared>,
+    id: PeerId,
+    op: Opcode,
+    frame: &voxel_net::Frame,
+    assembler: &mut GameAssembler,
+) -> Result<(), ()> {
+    let Some(body) = assembler.feed(op, frame)? else {
+        return Ok(());
+    };
+    let Some((_, msg)) = decode_game(op, &body, Dir::ToHost)? else {
+        return Ok(());
+    };
+    if matches!(msg, GameMsg::Train(_)) && frame.flags == 0 {
+        let mut relayed = Vec::with_capacity(1 + body.len());
+        relayed.push(id);
+        relayed.extend_from_slice(&body);
+        let st = shared.lock();
+        for (gid, g) in &st.guests {
+            if g.joined && *gid != id {
+                let _ = g.out.send(Out::msg(op, relayed.clone()));
+            }
+        }
+    }
+    let _ = shared.tx.send(NetEvent::Msg { from: id, msg });
+    Ok(())
 }
 
 fn serve_status(shared: &Arc<Shared>, id: PeerId) {

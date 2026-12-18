@@ -40,6 +40,7 @@ use crate::saves::SaveError;
 use crate::settings::BindAction;
 use crate::settings::GameSettings;
 use crate::ui_draw::UiDraw;
+use crate::vehicle_net;
 
 /// While driving, the GPU window is centred this far ahead of the tractor
 /// (seconds at its current speed), so bricks in front stream in first.
@@ -57,6 +58,9 @@ type ResidueTiles = voxel_field::ResidueTiles;
 /// F8 developer menu. A child module so it can reach `WalkablePlay`.
 #[path = "dev_menu.rs"]
 pub(crate) mod dev_menu;
+/// Multiplayer world glue (farms, economy, vehicles, clock, permissions).
+#[path = "world_net.rs"]
+pub(crate) mod world_net;
 
 #[derive(Clone)]
 enum SessionSnapshot {
@@ -123,6 +127,15 @@ struct PlaySnapshot {
     work_particles: Vec<voxel_march::WorkParticle>,
     /// Other players: (character id, feet, yaw, pose). Drivers are left out.
     remote: Vec<(u8, [f32; 3], f32, voxel_character::CharacterPose)>,
+    /// Name tags (remote players, NPCs) and their range in cubes.
+    name_tags: Vec<crate::nametags::NameTag>,
+    tag_range: f32,
+    /// Other players on the map, minimap and compass.
+    player_markers: Vec<crate::map_ui::PlayerMarker>,
+    /// Land card of the selected field (full map open).
+    land: Option<crate::map_ui::LandInfo>,
+    /// Farms panel and its data while open.
+    farms: Option<(crate::farms_ui::FarmsUi, crate::farms_ui::FarmsView)>,
 }
 
 impl MarchView for SessionSnapshot {
@@ -168,6 +181,8 @@ struct WalkablePlay {
     time: f32,
     nickname: String,
     money_pence: i64,
+    /// Farms, money and assets (`docs/gameplay/FARMS_AND_ECONOMY.md`).
+    economy: crate::economy::Economy,
     shop: crate::shop::ShopUi,
     /// Quests, leases and selling (`STORY_AND_PROGRESSION.md`).
     story: crate::story::Story,
@@ -209,6 +224,17 @@ struct WalkablePlay {
     layout: Arc<voxel_walkable_map::FrontierLayout>,
     /// Multiplayer session (host or guest); `None` while single player.
     net: Option<NetSession>,
+    /// Farms panel (K / pause menu).
+    farms_ui: crate::farms_ui::FarmsUi,
+    farms_pending: Option<crate::economy::RequestId>,
+    land_pending: Option<crate::economy::RequestId>,
+    /// Open the panel next tick (a visitor's first join).
+    farms_open_request: bool,
+    /// Registry revision + name the work rights were built for.
+    rights_key: Option<(u32, String)>,
+    /// Host applying a guest's F8 action: the guest's pose and name.
+    dev_actor: Option<([f32; 3], f32)>,
+    dev_actor_name: Option<String>,
 }
 
 impl Drop for WalkablePlay {
@@ -226,9 +252,14 @@ impl Drop for WalkablePlay {
             c.bytes_per_chunk() >> 10,
             c.evictions
         );
-        crate::clock::save(&self.clock);
+        // A guest's clock and weather are the host's: never saved.
+        if self.net_role() != Some(NetRole::Guest) {
+            crate::clock::save(&self.clock);
+            crate::weather::save(&self.weather);
+            vehicle_net::save_extras(&self.machinery);
+            self.economy.save();
+        }
         crate::crop_growth::save(&self.fields);
-        crate::weather::save(&self.weather);
         self.story.save(&self.machinery);
         crate::saves::flush_meta();
     }
@@ -294,8 +325,26 @@ enum SelectCtx {
 struct JoinFlow {
     net: NetHandle,
     addr: SocketAddrV4,
+    /// Joined with an invite code: the address is never shown.
+    invite: bool,
     info: Option<voxel_net::WorldInfo>,
     queued: Vec<NetEvent>,
+}
+
+/// Player-facing text for a failed join. A refused connection gets the
+/// port-forwarding hint; invite joins never reveal the address.
+fn join_failure_message(error: &crate::net::JoinError, invite: bool) -> String {
+    match error {
+        crate::net::JoinError::Refused if invite => format!(
+            "If you're guaranteed that this is a correct code the host needs to port forward port {} as connection was refused!",
+            voxel_net::DEFAULT_PORT
+        ),
+        crate::net::JoinError::Refused => format!(
+            "The connection was refused. Check the IP and port, and that the host has port {} forwarded.",
+            voxel_net::DEFAULT_PORT
+        ),
+        other => other.message(),
+    }
 }
 
 /// Which save slot a menu action touches.
@@ -409,6 +458,10 @@ struct RemotePeer {
     driving: bool,
     has_pose: bool,
     target: Pose,
+    /// Player name as joined (name tags, farms).
+    name: String,
+    /// Seconds since the last pose (markers go stale).
+    pose_age: f32,
 }
 
 /// A running host or guest session inside play.
@@ -421,6 +474,8 @@ struct NetSession {
     /// Host: the info sent to joiners (only the clock changes).
     info: Option<voxel_net::WorldInfo>,
     info_timer: f32,
+    /// Farms, seats and clock traffic (`world_net`).
+    world: world_net::WorldNet,
 }
 
 impl NetSession {
@@ -432,10 +487,11 @@ impl NetSession {
             queued: Vec::new(),
             info,
             info_timer: 0.0,
+            world: world_net::WorldNet::default(),
         }
     }
 
-    fn peer_joined(&mut self, id: PeerId, character: u8) {
+    fn peer_joined(&mut self, id: PeerId, name: String, character: u8) {
         let character = voxel_character::CharacterCatalog::def(character).map_or(1, |d| d.id);
         self.peers.insert(
             id,
@@ -451,6 +507,8 @@ impl NetSession {
                     yaw: 0.0,
                     driving: false,
                 },
+                name,
+                pose_age: 0.0,
             },
         );
     }
@@ -562,11 +620,21 @@ impl WalkablePlay {
         let mut events = std::mem::take(&mut net.queued);
         events.extend(net.handle.poll());
         let mut ended = None;
+        let mut msgs: Vec<(PeerId, crate::net::GameMsg)> = Vec::new();
+        let (mut joined, mut left) = (Vec::new(), Vec::new());
         for event in events {
             match event {
-                NetEvent::PlayerJoined { id, character, .. } => net.peer_joined(id, character),
+                NetEvent::PlayerJoined {
+                    id,
+                    name,
+                    character,
+                } => {
+                    net.peer_joined(id, name, character);
+                    joined.push(id);
+                }
                 NetEvent::PlayerLeft { id } => {
                     net.peers.remove(&id);
+                    left.push(id);
                 }
                 NetEvent::SkinChanged { id, character } => {
                     if let Some(p) = net.peers.get_mut(&id) {
@@ -578,9 +646,16 @@ impl WalkablePlay {
                 NetEvent::Poses(list) => {
                     for (id, pose) in list {
                         if !net.peers.contains_key(&id) {
-                            net.peer_joined(id, 1);
+                            let name = net
+                                .handle
+                                .names()
+                                .into_iter()
+                                .find(|(i, _)| *i == id)
+                                .map_or_else(|| "Player".to_string(), |(_, n)| n);
+                            net.peer_joined(id, name, 1);
                         }
                         if let Some(p) = net.peers.get_mut(&id) {
+                            p.pose_age = 0.0;
                             if !p.has_pose {
                                 p.shown = pose.feet;
                                 p.yaw = pose.yaw;
@@ -603,10 +678,12 @@ impl WalkablePlay {
                 NetEvent::Failed(e) if role == NetRole::Guest => {
                     ended = Some(session_end_message(&e));
                 }
+                NetEvent::Msg { from, msg } => msgs.push((from, msg)),
                 NetEvent::Failed(_) | NetEvent::Connected { .. } | NetEvent::WorldInfo(_) => {}
             }
         }
         for p in net.peers.values_mut() {
+            p.pose_age += dt;
             if !p.has_pose {
                 continue;
             }
@@ -623,7 +700,12 @@ impl WalkablePlay {
         }
         if role == NetRole::Host {
             if net.handle.wants_world_status() {
-                let owned: Vec<u16> = self.map_data.plots.plots.iter().map(|p| p.number).collect();
+                let owned: Vec<u16> = self
+                    .economy
+                    .registry()
+                    .farm(voxel_farms::HOMESTEAD_FARM)
+                    .map(|f| f.fields.iter().copied().collect())
+                    .unwrap_or_default();
                 net.handle
                     .publish_world_status(crate::world_sync::world_status(
                         &self.fields,
@@ -642,6 +724,7 @@ impl WalkablePlay {
                 net.handle.update_world_info(info.clone());
             }
         }
+        self.world_inbound(role, msgs, &joined, &left);
         ended
     }
 
@@ -684,20 +767,25 @@ impl BootSim {
     }
 
     /// Menu → Connecting…: starts the join in the background.
-    fn begin_join(&mut self, addr: SocketAddrV4) {
+    fn begin_join(&mut self, addr: SocketAddrV4, invite: bool) {
         if self.join.is_some() {
             return;
         }
-        log::info!("joining {addr}");
+        if invite {
+            log::info!("joining a game by invite code");
+        } else {
+            log::info!("joining {addr}");
+        }
         let net = NetHandle::join(addr, crate::profile::nickname(), 1);
         self.join = Some(JoinFlow {
             net,
             addr,
+            invite,
             info: None,
             queued: Vec::new(),
         });
         if let SessionMode::Menu(menu) = &mut self.mode {
-            menu.set_connecting(Some(format!("Connecting to {addr}…")));
+            menu.set_connecting(Some("Attempting to establish connection...".into()));
         }
     }
 
@@ -721,7 +809,7 @@ impl BootSim {
         for event in flow.net.poll() {
             match event {
                 NetEvent::Failed(e) => {
-                    failed = Some(e.message());
+                    failed = Some(join_failure_message(&e, flow.invite));
                     break;
                 }
                 NetEvent::WorldInfo(i) if flow.info.is_none() => info = Some(i),
@@ -743,7 +831,7 @@ impl BootSim {
             return;
         };
         flow.info = Some(info.clone());
-        crate::profile::remember_server(flow.addr);
+        crate::profile::remember_server(flow.addr, flow.invite);
         match crate::profile::mp_skin(info.seed) {
             Some(id) => {
                 flow.net.set_skin(id);
@@ -762,7 +850,7 @@ impl BootSim {
 
     /// Loads the host's world (its seed and clock) into the guest folder.
     fn start_join_loading(&mut self, info: &voxel_net::WorldInfo) {
-        let Some(addr) = self.join.as_ref().map(|j| j.addr) else {
+        let Some((addr, invite)) = self.join.as_ref().map(|j| (j.addr, j.invite)) else {
             return;
         };
         crate::saves::activate_guest();
@@ -774,7 +862,7 @@ impl BootSim {
             .map(|s| crate::loading::WorldStart::from_settings(&s))
             .unwrap_or_default();
         self.mode = SessionMode::Loading(Box::new(Loading::start(
-            MenuAction::Join { addr },
+            MenuAction::Join { addr, invite },
             self.upload_tx.clone(),
             Arc::clone(&self.gpu_resident),
             world,
@@ -869,10 +957,21 @@ impl Simulation for BootSim {
                         interactive,
                     );
                     let guest = self.join.is_some();
-                    if guest {
-                        // Joiners skip the host save's welcome modal.
-                        story.modal = false;
+                    story.set_guest(guest);
+                    if !guest {
+                        vehicle_net::load_extras(&mut machinery);
+                    }
+                    let economy = if guest {
+                        crate::economy::Economy::new_guest(&crate::profile::nickname())
                     } else {
+                        let areas = world_net::field_areas(&loaded.map_data.plots, &loaded.layout);
+                        crate::economy::Economy::load_or_new(
+                            &crate::profile::nickname(),
+                            &world_net::permanent_fields(&loaded.map_data.plots),
+                            &areas,
+                        )
+                    };
+                    if !guest {
                         crate::saves::set_meta_seed(loaded.seed);
                     }
                     let join_flow = self.join.take();
@@ -907,7 +1006,8 @@ impl Simulation for BootSim {
                         prompt: None,
                         time: 0.0,
                         nickname: crate::profile::nickname(),
-                        money_pence: crate::profile::money_pence(),
+                        money_pence: economy.balance_pence(),
+                        economy,
                         shop: crate::shop::ShopUi::default(),
                         story,
                         clock: loaded.clock,
@@ -925,6 +1025,13 @@ impl Simulation for BootSim {
                         view: None,
                         layout: loaded.layout,
                         net: None,
+                        farms_ui: crate::farms_ui::FarmsUi::new(),
+                        farms_pending: None,
+                        land_pending: None,
+                        farms_open_request: false,
+                        rights_key: None,
+                        dev_actor: None,
+                        dev_actor_name: None,
                     }));
                     if let SessionMode::Walkable(play) = &mut self.mode {
                         if let Some(flow) = join_flow {
@@ -1057,13 +1164,45 @@ impl Simulation for BootSim {
                         step.app.set_cursor_captured(ok);
                     }
                 }
+                // Farms panel (K, pause menu, a visitor's first join): a
+                // window over play that frees the mouse.
+                let farms_was_open = play.farms_ui.is_open();
+                if !modal
+                    && !play.pause.open
+                    && play.shop.open.is_none()
+                    && !play.dev.open
+                    && !play.map_view.open
+                    && !farms_was_open
+                    && (play.farms_open_request
+                        || step.input.key_pressed(voxel_engine::input::KeyCode::KeyK))
+                {
+                    play.farms_open_request = false;
+                    play.farms_ui.open();
+                    play.quest_menu = false;
+                    play.farm_panel = false;
+                    step.app.set_cursor_captured(false);
+                }
+                if play.farms_ui.is_open() && !play.pause.open {
+                    let view = play.farms_view();
+                    let surface = play.pause.surface;
+                    match play.farms_ui.tick(step, surface, &view) {
+                        crate::farms_ui::FarmsOutcome::Close => {
+                            play.farms_ui.close();
+                            if self.allow_mouse_lock {
+                                step.app.set_cursor_captured(true);
+                            }
+                        }
+                        out => play.farms_outcome(out),
+                    }
+                }
+                let farms_open = play.farms_ui.is_open();
                 // F8 developer menu (docs/ux/DEV_MENU.md): opens over play
                 // and frees the mouse; the world and the clock keep running.
                 let mut dev_consumed_esc = false;
                 if let Ok(size) = self.surface_size.lock() {
                     play.dev.surface = *size;
                 }
-                if !modal && !play.pause.open && play.shop.open.is_none() {
+                if !modal && !play.pause.open && play.shop.open.is_none() && !farms_open {
                     let env = dev_menu::DevEnv {
                         overlay: &self.overlay_enabled,
                         settings: &self.settings,
@@ -1092,7 +1231,10 @@ impl Simulation for BootSim {
                                 }
                             }
                             dev_menu::DevInput::Action(action) => {
-                                play.dev.status = dev_menu::apply(play, action, &env);
+                                play.dev.status = match play.net_role() {
+                                    Some(NetRole::Guest) => play.guest_dev_action(action, &env),
+                                    _ => play.host_dev_action(action, &env),
+                                };
                             }
                             dev_menu::DevInput::None => {}
                         }
@@ -1104,7 +1246,12 @@ impl Simulation for BootSim {
                 // Full map (M): opens over play, frees the mouse; M or Esc
                 // closes it (Esc does not also open pause).
                 let mut map_consumed_esc = false;
-                if !modal && !play.pause.open && play.shop.open.is_none() && !play.dev.open {
+                if !modal
+                    && !play.pause.open
+                    && play.shop.open.is_none()
+                    && !play.dev.open
+                    && !farms_open
+                {
                     let toggle = step.input.key_pressed(binds.key(BindAction::Map));
                     let esc = step.input.key_pressed(binds.key(BindAction::Pause));
                     if toggle || (esc && play.map_view.open) {
@@ -1133,12 +1280,23 @@ impl Simulation for BootSim {
                     if play.map_view.open {
                         let screen = self.surface_size.lock().map(|g| *g).unwrap_or((1920, 1080));
                         play.map_view.handle_input(step, &play.map_data, screen);
+                        let info = play.land_info();
+                        match play.map_view.land_tick(step.input, screen, info.as_ref()) {
+                            Some(crate::map_ui::LandAction::Buy(f)) => {
+                                play.land_command(voxel_farms::Command::BuyLand(f));
+                            }
+                            Some(crate::map_ui::LandAction::Sell(f)) => {
+                                play.land_command(voxel_farms::Command::SellLand(f));
+                            }
+                            None => {}
+                        }
                     }
                 }
                 if !modal
                     && !play.pause.open
                     && play.shop.open.is_none()
                     && !play.dev.open
+                    && !farms_open
                     && step.input.key_pressed(binds.key(BindAction::FarmPanel))
                 {
                     play.farm_panel = !play.farm_panel;
@@ -1146,7 +1304,7 @@ impl Simulation for BootSim {
                 }
                 // Quest log: opens over play; its key or Esc closes it.
                 let mut quest_consumed_esc = false;
-                if play.map_view.open || play.shop.open.is_some() || play.dev.open {
+                if play.map_view.open || play.shop.open.is_some() || play.dev.open || farms_open {
                     play.quest_menu = false;
                 } else if !modal && !play.pause.open {
                     if step.input.key_pressed(binds.key(BindAction::QuestLog)) {
@@ -1167,7 +1325,8 @@ impl Simulation for BootSim {
                     play.pause.open
                         || play.map_view.open
                         || play.shop.open.is_some()
-                        || play.dev.open,
+                        || play.dev.open
+                        || farms_open,
                     &binds,
                 );
                 play.player.set_mouse_sensitivity_scale(sensitivity);
@@ -1182,12 +1341,15 @@ impl Simulation for BootSim {
                         && !dev_consumed_esc
                         && !quest_consumed_esc
                         && !play.dev.open
+                        && !farms_open
+                        && !farms_was_open
                         && play.shop.open.is_none()
                     {
                         match play.pause.tick(step, &mut settings, self.allow_mouse_lock) {
                             PauseOutcome::MainMenu => leave_to_menu = true,
                             PauseOutcome::Quit => step.app.request_exit(),
                             PauseOutcome::InviteRequested => play.request_invite(),
+                            PauseOutcome::OpenFarms => play.farms_open_request = true,
                             PauseOutcome::None => {}
                         }
                     }
@@ -1196,6 +1358,14 @@ impl Simulation for BootSim {
                 if let Some(message) = play.net_tick(step.dt) {
                     leave_to_menu = true;
                     leave_error = Some(message);
+                }
+                if play.net_role() == Some(NetRole::Host) {
+                    let env = dev_menu::DevEnv {
+                        overlay: &self.overlay_enabled,
+                        settings: &self.settings,
+                        sensitivity,
+                    };
+                    play.apply_guest_dev(&env);
                 }
                 // A multiplayer session keeps the world running under the
                 // pause menu; only single player freezes.
@@ -1228,9 +1398,12 @@ impl Simulation for BootSim {
                     if play.clock_save_timer >= crate::clock::AUTOSAVE_REAL_SECONDS {
                         play.clock_save_timer = 0.0;
                         let _t = scope(Probe::Autosave);
-                        crate::clock::save(&play.clock);
+                        if play.net_role() != Some(NetRole::Guest) {
+                            crate::clock::save(&play.clock);
+                            crate::weather::save(&play.weather);
+                            vehicle_net::save_extras(&play.machinery);
+                        }
                         crate::crop_growth::save(&play.fields);
-                        crate::weather::save(&play.weather);
                         play.story.save(&play.machinery);
                         crate::saves::flush_meta();
                     }
@@ -1242,23 +1415,15 @@ impl Simulation for BootSim {
                             step.app.set_cursor_captured(false);
                         }
                         let today = play.clock.game_days_elapsed().floor() as u64;
-                        let (tick, next) = play.shop.tick(
-                            step,
-                            &binds,
-                            play.money_pence,
-                            &mut play.machinery,
-                            &mut play.story.leases,
-                            today,
-                        );
-                        play.money_pence = next;
+                        play.economy.set_today(today);
+                        let tick =
+                            play.shop
+                                .tick(step, &binds, &mut play.economy, &mut play.machinery);
                         if matches!(
                             tick,
                             crate::shop::ShopTick::Bought | crate::shop::ShopTick::Leased
                         ) {
                             play.story.save(&play.machinery);
-                        }
-                        if matches!(tick, crate::shop::ShopTick::Bought) {
-                            play.machinery.settle_bought(&play.world);
                         }
                         if matches!(tick, crate::shop::ShopTick::Closed) && self.allow_mouse_lock {
                             step.app.set_cursor_captured(true);
@@ -1270,6 +1435,7 @@ impl Simulation for BootSim {
                         || play.map_view.open
                         || play.shop.open.is_some()
                         || play.dev.open
+                        || farms_open
                     {
                         input = voxel_player::PlayerInput::default();
                     }
@@ -1278,6 +1444,7 @@ impl Simulation for BootSim {
                         && !play.map_view.open
                         && play.shop.open.is_none()
                         && !play.dev.open
+                        && !farms_open
                         && step.input.key_pressed(binds.key(BindAction::Interact));
                     play.prompt = None;
                     crate::lod_shots::tick(step, &self.settings);
@@ -1295,7 +1462,11 @@ impl Simulation for BootSim {
                     if scripted {
                         // The tour drives the machinery itself this tick.
                     } else if play.machinery.driven_state().is_some() {
-                        let controls = (!modal && !paused && !play.map_view.open && !play.dev.open)
+                        let controls = (!modal
+                            && !paused
+                            && !play.map_view.open
+                            && !play.dev.open
+                            && !farms_open)
                             .then_some((step, &binds, sensitivity));
                         play.prompt =
                             play.machinery
@@ -1311,11 +1482,8 @@ impl Simulation for BootSim {
                         if let Some((action, text)) = action.filter(|_| slow) {
                             play.prompt = Some(text);
                             if interact {
-                                play.story.perform(
-                                    action,
-                                    &mut play.machinery,
-                                    &mut play.money_pence,
-                                );
+                                play.story
+                                    .perform(action, &mut play.machinery, &mut play.economy);
                             }
                         } else if interact && slow {
                             play.player = match &mut play.machinery.combine {
@@ -1384,11 +1552,8 @@ impl Simulation for BootSim {
                         ) {
                             play.prompt = Some(text);
                             if interact {
-                                play.story.perform(
-                                    action,
-                                    &mut play.machinery,
-                                    &mut play.money_pence,
-                                );
+                                play.story
+                                    .perform(action, &mut play.machinery, &mut play.economy);
                             }
                         } else if let Some(kind) =
                             crate::shop::ShopUi::nearby(play.player.feet_position())
@@ -1431,22 +1596,26 @@ impl Simulation for BootSim {
                         play.ripe_scan_timer = 0.0;
                     }
                     play.grandpa.tick(feet, step.dt);
-                    let has_harvester = play.shop.inventory.owns_harvester()
-                        || play
-                            .story
-                            .leases
-                            .is_leased(voxel_economy::Equipment::Harvester);
-                    let headers =
-                        crate::shop::farm_headers(&play.shop.inventory, &play.story.leases);
+                    let homestead = play.economy.assets(voxel_farms::HOMESTEAD_FARM);
+                    let owned = homestead.map(|a| &a.inventory);
+                    let leased = homestead.map(|a| &a.leases);
+                    let has_harvester = owned.is_some_and(|i| i.owns_harvester())
+                        || leased.is_some_and(|l| l.is_leased(voxel_economy::Equipment::Harvester));
+                    let headers = match (owned, leased) {
+                        (Some(i), Some(l)) => crate::shop::farm_headers(i, l),
+                        _ => Vec::new(),
+                    };
                     play.machinery
                         .sync_harvester(has_harvester, &headers, &play.world);
                     play.story.tick(
                         &mut play.machinery,
                         &play.fields,
                         &play.clock,
-                        &mut play.shop.inventory,
-                        &mut play.money_pence,
+                        &mut play.economy,
                     );
+                    // Farms, seats, work rights, trains, snapshots, clock.
+                    play.world_tick(step.dt);
+                    play.money_pence = play.economy.balance_pence();
                     let feet = play
                         .machinery
                         .driven_state()
@@ -1603,8 +1772,8 @@ impl Simulation for BootSim {
             None => {}
         }
         if let Some(action) = enter_play {
-            if let MenuAction::Join { addr } = action {
-                self.begin_join(addr);
+            if let MenuAction::Join { addr, invite } = action {
+                self.begin_join(addr, invite);
             } else if action.is_new_world() {
                 // New worlds pick a character first (CHARACTERS.md P4).
                 self.select_ctx = SelectCtx::NewGame {
@@ -1645,6 +1814,7 @@ impl Simulation for BootSim {
                     CameraSnapshot::from_pose(pose.eye, pose.yaw, pose.pitch)
                 };
                 let feet = play.player.feet_position();
+                let (tags, markers) = play.tags_and_markers();
                 SessionSnapshot::Walkable(Box::new(PlaySnapshot {
                     camera,
                     pause: play.pause.clone(),
@@ -1736,6 +1906,16 @@ impl Simulation for BootSim {
                     residue_gen: play.fields.residue_generation(),
                     residue_visible: play.residue_visible && play.fields.residue_visible(),
                     remote: play.remote_draw(),
+                    name_tags: tags,
+                    tag_range: world_net::name_tag_range_cubes(
+                        settings.view_distance.params().load_m(),
+                    ),
+                    player_markers: markers,
+                    land: play.land_info(),
+                    farms: play
+                        .farms_ui
+                        .is_open()
+                        .then(|| (play.farms_ui.clone(), play.farms_view())),
                     work_particles: play
                         .particles
                         .draws()
@@ -1948,11 +2128,27 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     &play.map_data,
                     &play.markers,
                 );
+                crate::map_ui::draw_player_markers(&mut self.ui, &t, &play.player_markers, false);
+                crate::map_ui::draw_land_card(
+                    &mut self.ui,
+                    screen,
+                    play.land.as_ref(),
+                    &play.map_view,
+                );
             } else if !play.pause.open {
                 let t = minimap_transform(screen, play.markers.player, play.camera.yaw);
                 self.map
                     .draw(&mut frame.target, 1, &t, &play.map_data, 0, 0, play.time);
                 draw_minimap_overlay(&mut self.ui, &t, &play.map_data, &play.markers);
+                crate::map_ui::draw_player_markers(&mut self.ui, &t, &play.player_markers, true);
+                crate::nametags::draw_name_tags(
+                    &mut self.ui,
+                    screen,
+                    &play.camera,
+                    play.settings.fov,
+                    &play.name_tags,
+                    play.tag_range,
+                );
                 if let Some(hud) = &play.vehicle_hud {
                     crate::hud::draw_vehicle_hud(&mut self.ui, screen, hud);
                     if let Some(stack) = &play.status_hud {
@@ -1992,6 +2188,13 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 );
                 if play.settings.show_compass {
                     crate::hud::draw_compass(&mut self.ui, screen, play.camera.yaw, &play.compass);
+                    crate::hud::draw_compass_players(
+                        &mut self.ui,
+                        screen,
+                        play.camera.yaw,
+                        play.markers.player,
+                        &play.player_markers,
+                    );
                 }
                 if let Some(field) = &play.field {
                     crate::hud::draw_field_hud(&mut self.ui, screen, field);
@@ -2022,6 +2225,16 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     );
                 }
                 dev_menu::draw_dev_menu(&mut self.ui, screen, &play.dev);
+                if let Some((ui_state, view)) = &play.farms {
+                    crate::farms_ui::draw_farms(
+                        &mut self.ui,
+                        screen.0,
+                        screen.1,
+                        ui_state,
+                        view,
+                        self.fx.time(),
+                    );
+                }
                 let board = play.shop.open.map(|_| crate::shop::board_box(screen));
                 self.fx.draw_floaters(&mut self.ui, screen, board);
                 if play.story.modal {
@@ -2032,6 +2245,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                 let window_open = play.shop.open.is_some()
                     || play.quest_menu
                     || play.farm_panel.is_some()
+                    || play.farms.is_some()
                     || play.dev.open;
                 self.fx.draw_toasts(&mut self.ui, screen, window_open);
             }
@@ -2228,7 +2442,11 @@ fn porch(
         prompt.push_str(&format!(
             " · {key} to wait until the wheat is ripe ({days} days"
         ));
-        let rent = play.story.leases.daily_pence() * days;
+        let rent = play
+            .economy
+            .my_assets()
+            .map_or(0, |a| a.leases.daily_pence())
+            * days;
         if rent > 0 {
             prompt.push_str(&format!(", rent {}", crate::profile::format_money(rent)));
         }
@@ -2311,7 +2529,13 @@ mod tests {
             SlotPlan::Slot(3)
         );
         let addr = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 1);
-        assert_eq!(slot_plan(MenuAction::Join { addr }), SlotPlan::None);
+        assert_eq!(
+            slot_plan(MenuAction::Join {
+                addr,
+                invite: false
+            }),
+            SlotPlan::None
+        );
     }
 
     #[test]
@@ -2394,10 +2618,7 @@ mod tests {
             time: 0.0,
             nickname: "Farmer".into(),
             money_pence: 0,
-            shop: crate::shop::ShopUi {
-                inventory: crate::shop::Inventory::default(),
-                ..crate::shop::ShopUi::default()
-            },
+            shop: crate::shop::ShopUi::default(),
             story: crate::story::StoryHud {
                 quest: voxel_quest::QuestLog::new().view(&voxel_quest::WorldStatus::default()),
                 modal: false,
@@ -2417,6 +2638,11 @@ mod tests {
             residue_tiles: std::sync::Arc::new(Vec::new()),
             residue_gen: 0,
             residue_visible: true,
+            name_tags: Vec::new(),
+            tag_range: 0.0,
+            player_markers: Vec::new(),
+            land: None,
+            farms: None,
             work_particles: Vec::new(),
             remote: Vec::new(),
         }));

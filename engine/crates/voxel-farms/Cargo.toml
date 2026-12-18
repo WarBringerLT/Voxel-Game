@@ -1,0 +1,15 @@
+[package]
+name = "voxel-farms"
+description = "Farms (companies): members, ranks, permissions, invites, land ownership, money, lease caps (pure logic, host-authoritative)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"

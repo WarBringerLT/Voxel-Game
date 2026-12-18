@@ -85,6 +85,8 @@ pub struct UiDraw {
     clip_verts: Vec<Vertex>,
     /// Alpha multiplier for what is drawn next (fades).
     opacity: f32,
+    /// The `--ui-screen` demo was painted this frame.
+    demo_drawn: bool,
     /// While set, draws go to `clip_verts` instead of `verts`.
     clip: Option<(f32, f32, f32, f32)>,
     /// Scissor regions of the clip pass, each with the index of the first
@@ -294,6 +296,7 @@ impl UiDraw {
             image_verts: Vec::new(),
             clip_verts: Vec::new(),
             opacity: 1.0,
+            demo_drawn: false,
             clip: None,
             scissors: Vec::new(),
         }
@@ -304,6 +307,7 @@ impl UiDraw {
         self.image_verts.clear();
         self.clip_verts.clear();
         self.opacity = 1.0;
+        self.demo_drawn = false;
         self.clip = None;
         self.scissors.clear();
     }
@@ -568,6 +572,14 @@ impl UiDraw {
     ) {
         if target.0 == 0 || target.1 == 0 {
             return;
+        }
+        if !self.demo_drawn
+            && let Some(demo) = crate::ui_fx::DEMO.get()
+        {
+            self.demo_drawn = true;
+            self.clip = None;
+            self.opacity = 1.0;
+            crate::ui_fx::draw_demo(self, *demo, target);
         }
         if self.atlas_dirty {
             queue.write_texture(

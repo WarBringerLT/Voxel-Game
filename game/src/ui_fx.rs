@@ -322,3 +322,305 @@ impl UiFx {
         }
     }
 }
+
+// --- screenshot demos (`--ui-screen farms-*`, `map-land`, `dev-locked`, `nametags`) ---------
+
+/// Which synthetic screen to paint over the menu scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DemoScreen {
+    FarmsVisitor,
+    FarmsMine,
+    FarmsInvites,
+    FarmsConfirm,
+    MapLand,
+    DevLocked,
+    Nametags,
+}
+
+/// Set once at launch by `--ui-screen`; read by [`UiDraw::encode`].
+pub static DEMO: std::sync::OnceLock<DemoScreen> = std::sync::OnceLock::new();
+
+/// Paints `screen` with demo data (called once per frame from the UI
+/// renderer, on top of whatever the menu drew).
+pub fn draw_demo(ui: &mut UiDraw, demo: DemoScreen, size: (u32, u32)) {
+    use crate::farms_ui::{self, ConfirmKind, FarmsUi, Tab};
+    let (w, h) = size;
+    match demo {
+        DemoScreen::FarmsVisitor => {
+            let mut f = FarmsUi::new();
+            f.open();
+            f.type_for_shot("Sunny Hollow");
+            farms_ui::draw_farms(ui, w, h, &f, &farms_ui::demo_visitor(), 0.2);
+        }
+        DemoScreen::FarmsMine => {
+            let mut f = FarmsUi::new();
+            f.open();
+            f.set_status("Tobias is now a Supervisor.", true);
+            farms_ui::draw_farms(ui, w, h, &f, &farms_ui::demo_leader(), 0.2);
+        }
+        DemoScreen::FarmsInvites => {
+            let mut f = FarmsUi::new();
+            f.open();
+            f.set_tab(Tab::Invites);
+            farms_ui::draw_farms(ui, w, h, &f, &farms_ui::demo_visitor(), 0.2);
+        }
+        DemoScreen::FarmsConfirm => {
+            let mut f = FarmsUi::new();
+            f.open();
+            f.ask_for_shot(ConfirmKind::Kick("Dag".into()));
+            farms_ui::draw_farms(ui, w, h, &f, &farms_ui::demo_leader(), 0.2);
+        }
+        DemoScreen::MapLand => draw_map_demo(ui, size),
+        DemoScreen::DevLocked => {
+            use crate::session::dev_menu::{self, DevAccess, DevMenu, TimeDraft};
+            let clock = voxel_time::GameClock::default();
+            let mut m = DevMenu {
+                open: true,
+                surface: size,
+                header: "Day 3 · Spring · speed ×1 · host clock".into(),
+                status: "Ready. Actions apply at once and are not undone.".into(),
+                ..DevMenu::default()
+            };
+            m.set_access(DevAccess::GuestLocked);
+            m.set_rows(dev_menu::time_rows(&clock, &TimeDraft::default()));
+            dev_menu::draw_dev_menu(ui, size, &m);
+        }
+        DemoScreen::Nametags => draw_nametag_demo(ui, size),
+    }
+}
+
+fn draw_map_demo(ui: &mut UiDraw, size: (u32, u32)) {
+    use crate::map_ui::{self, LandInfo, MapTransform, MapView, PlayerMarker};
+    let (sw, sh) = (size.0 as f32, size.1 as f32);
+    let side = map_ui::SIDE_PANEL_W;
+    // Stand-in for the map image.
+    ui.rect(0.0, 0.0, sw - side, sh, theme::rgb(30, 52, 34, 1.0));
+    let fields = [
+        (0.08, 0.12, 0.26, 0.30, theme::rgb(112, 146, 66, 1.0)),
+        (0.38, 0.10, 0.22, 0.26, theme::rgb(166, 140, 70, 1.0)),
+        (0.62, 0.30, 0.28, 0.30, theme::rgb(92, 130, 70, 1.0)),
+        (0.12, 0.52, 0.30, 0.34, theme::rgb(138, 118, 66, 1.0)),
+        (0.50, 0.66, 0.24, 0.22, theme::rgb(104, 140, 76, 1.0)),
+    ];
+    for (i, (x, y, fw, fh, c)) in fields.into_iter().enumerate() {
+        let r = (x * (sw - side), y * sh, fw * (sw - side), fh * sh);
+        ui.rect(r.0, r.1, r.2, r.3, c);
+        let sel = i == 2;
+        theme::rounded_border(
+            ui,
+            r,
+            2.0,
+            if sel { 3.0 } else { 1.5 },
+            if sel {
+                theme::WHITE
+            } else {
+                theme::rgb(235, 178, 0, 0.9)
+            },
+        );
+        theme::text_center(
+            ui,
+            true,
+            24.0,
+            [r.0 + r.2 * 0.5, r.1 + r.3 * 0.5],
+            &format!("{}", i + 3),
+            theme::rgb(255, 238, 158, 1.0),
+        );
+    }
+    // Other players (world cubes, centre = world origin).
+    let t = MapTransform {
+        rect: [0.0, 0.0, sw - side, sh],
+        centre: map_ui::world_to_map(0.0, 0.0),
+        scale: 0.5,
+        rot: 0.0,
+    };
+    let markers = [
+        PlayerMarker {
+            pos: [-900.0, 64.0, 700.0],
+            yaw: 0.6,
+            name: "[Hollowbrook Farm] Marta".into(),
+            colour: theme::farm_colour(0),
+            stale: false,
+        },
+        PlayerMarker {
+            pos: [1100.0, 64.0, -300.0],
+            yaw: 2.4,
+            name: "[Riverbend Growers] Linnea".into(),
+            colour: theme::farm_colour(1),
+            stale: false,
+        },
+        PlayerMarker {
+            pos: [200.0, 64.0, -1400.0],
+            yaw: 4.0,
+            name: "Dag".into(),
+            colour: theme::farm_colour(2),
+            stale: true,
+        },
+    ];
+    map_ui::draw_player_markers(ui, &t, &markers, false);
+    // Side panel.
+    let px = sw - side;
+    ui.rounded_gradient(
+        (px, 0.0, side, sh),
+        0.0,
+        theme::rgb(42, 55, 60, 1.0),
+        theme::rgb(20, 27, 32, 1.0),
+    );
+    ui.rect(px, 0.0, 3.0, sh, theme::GOLD);
+    theme::icon(ui, theme::Icon::Map, [px + 40.0, 45.0], 34.0);
+    ui.text(true, 30.0, px + 66.0, 28.0, "WORLD MAP", theme::GOLD);
+    ui.text(
+        false,
+        16.0,
+        px + 24.0,
+        74.0,
+        "42 fields · 118.40 ha of land",
+        theme::INK,
+    );
+    let info = LandInfo {
+        field: 5,
+        area_ha: 3.42,
+        owner: None,
+        owner_colour: theme::WHITE,
+        mine: false,
+        permanent: false,
+        price_pence: 8_208_000,
+        sell_pence: 0,
+        can_buy: true,
+        can_sell: false,
+        reason: None,
+    };
+    let mut view = MapView::default();
+    view.selected = 5;
+    map_ui::draw_land_card(ui, size, Some(&info), &view);
+    // Minimap (bottom right of the map area) and compass.
+    let mut mt = map_ui::minimap_transform(size, [0.0, 64.0, 0.0], 0.0);
+    mt.rect[0] = 30.0;
+    let rc = mt.rect_centre();
+    let r = mt.rect[2] * 0.5;
+    ui.arc(
+        rc,
+        0.0,
+        r,
+        0.0,
+        std::f32::consts::TAU,
+        64,
+        theme::rgb(40, 66, 44, 1.0),
+    );
+    ui.arc(
+        rc,
+        r - 4.0,
+        r,
+        0.0,
+        std::f32::consts::TAU,
+        64,
+        theme::rgb(190, 158, 92, 1.0),
+    );
+    let mini = [
+        PlayerMarker {
+            pos: [60.0, 64.0, 90.0],
+            yaw: 1.0,
+            name: "Marta".into(),
+            colour: theme::farm_colour(0),
+            stale: false,
+        },
+        PlayerMarker {
+            pos: [-1200.0, 64.0, -900.0],
+            yaw: 3.0,
+            name: "Dag".into(),
+            colour: theme::farm_colour(2),
+            stale: true,
+        },
+    ];
+    let mt = MapTransform { scale: 0.35, ..mt };
+    map_ui::draw_player_markers(ui, &mt, &mini, true);
+    theme::text_center(
+        ui,
+        true,
+        14.0,
+        [rc[0], mt.rect[1] - 14.0],
+        "Plot 5 · 3.42 ha",
+        theme::GOLD,
+    );
+    crate::hud::draw_compass(ui, size, 0.35, &[]);
+    crate::hud::draw_compass_players(ui, size, 0.35, [0.0, 64.0, 0.0], &mini_compass());
+}
+
+fn mini_compass() -> Vec<crate::map_ui::PlayerMarker> {
+    use crate::map_ui::PlayerMarker;
+    vec![
+        PlayerMarker {
+            pos: [900.0, 64.0, 2600.0],
+            yaw: 0.0,
+            name: "Marta".into(),
+            colour: theme::farm_colour(0),
+            stale: false,
+        },
+        PlayerMarker {
+            pos: [-2500.0, 64.0, 1400.0],
+            yaw: 0.0,
+            name: "Linnea".into(),
+            colour: theme::farm_colour(1),
+            stale: false,
+        },
+        PlayerMarker {
+            pos: [4000.0, 64.0, -2000.0],
+            yaw: 0.0,
+            name: "Dag".into(),
+            colour: theme::farm_colour(2),
+            stale: true,
+        },
+    ]
+}
+
+fn draw_nametag_demo(ui: &mut UiDraw, size: (u32, u32)) {
+    use crate::nametags::{NameTag, draw_name_tags};
+    use voxel_march::CameraSnapshot;
+    let (sw, sh) = (size.0 as f32, size.1 as f32);
+    // Synthetic scene: dusk sky and a field below the horizon.
+    ui.rounded_gradient(
+        (0.0, 0.0, sw, sh * 0.52),
+        0.0,
+        theme::rgb(70, 110, 170, 1.0),
+        theme::rgb(240, 190, 130, 1.0),
+    );
+    ui.rounded_gradient(
+        (0.0, sh * 0.52, sw, sh * 0.48),
+        0.0,
+        theme::rgb(96, 130, 60, 1.0),
+        theme::rgb(38, 62, 30, 1.0),
+    );
+    let cam = CameraSnapshot::new([0.0, 64.0, 0.0], 0.0, 0.0);
+    let fov = 70.0f32;
+    let m = 1.0 / voxel_bricks::VOXEL_SIZE_M;
+    let people: [(f32, f32, &str); 6] = [
+        (-6.0, 14.0, "[Hollowbrook Farm] Marta"),
+        (3.0, 9.0, "Tobias"),
+        (11.0, 30.0, "[Riverbend Growers] Linnea"),
+        (-14.0, 55.0, "Old Tom"),
+        (20.0, 110.0, "[Sunny Acres] Fenna"),
+        (-3.0, 240.0, "Dag"),
+    ];
+    let mut tags = Vec::new();
+    for (x, z, name) in people {
+        let head = [x * m, 64.0 + 1.85 * m, z * m];
+        let feet = [x * m, 64.0 - 1.6 * m + 0.0, z * m];
+        let a = crate::nametags::project(&cam, fov.to_radians(), size, head, 0.0);
+        let b = crate::nametags::project(&cam, fov.to_radians(), size, feet, 0.0);
+        if let (Some(a), Some(b)) = (a, b) {
+            let bw = (b.y - a.y) * 0.32;
+            ui.rounded_rect(
+                a.x - bw * 0.5,
+                a.y,
+                bw,
+                b.y - a.y,
+                bw * 0.3,
+                [0.12, 0.10, 0.10, 0.9],
+            );
+        }
+        tags.push(NameTag {
+            head: [x * m, 64.0 + 2.0 * m, z * m],
+            text: name.into(),
+        });
+    }
+    draw_name_tags(ui, size, &cam, fov, &tags, 300.0 * m);
+}

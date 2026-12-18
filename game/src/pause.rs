@@ -12,6 +12,7 @@ use crate::ui_draw::UiDraw;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseAction {
     Resume,
+    Farms,
     Invite,
     Settings,
     MainMenu,
@@ -19,8 +20,9 @@ pub enum PauseAction {
 }
 
 impl PauseAction {
-    const ALL: [PauseAction; 5] = [
+    const ALL: [PauseAction; 6] = [
         PauseAction::Resume,
+        PauseAction::Farms,
         PauseAction::Invite,
         PauseAction::Settings,
         PauseAction::MainMenu,
@@ -31,6 +33,7 @@ impl PauseAction {
     pub fn label(self, role: PauseNetRole) -> &'static str {
         match self {
             PauseAction::Resume => "Resume",
+            PauseAction::Farms => "Farms",
             PauseAction::Invite => "Invite a player",
             PauseAction::Settings => "Settings",
             PauseAction::MainMenu if role == PauseNetRole::Guest => "Leave Game",
@@ -42,6 +45,7 @@ impl PauseAction {
     fn icon(self) -> Icon {
         match self {
             PauseAction::Resume => Icon::Play,
+            PauseAction::Farms => Icon::Wheat,
             PauseAction::Invite => Icon::People,
             PauseAction::Settings => Icon::Gear,
             PauseAction::MainMenu => Icon::Home,
@@ -118,6 +122,9 @@ impl Default for PauseState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseOutcome {
     None,
+    /// "Farms" was clicked: the session closes the pause menu and opens
+    /// the Farms panel.
+    OpenFarms,
     /// "Invite a player" was clicked: the boot session starts hosting if
     /// needed and fills [`PauseState::invite`].
     InviteRequested,
@@ -255,6 +262,10 @@ impl PauseState {
                         step.app.set_cursor_captured(true);
                     }
                     PauseOutcome::None
+                }
+                PauseAction::Farms => {
+                    self.close_pause();
+                    PauseOutcome::OpenFarms
                 }
                 PauseAction::Invite => {
                     if matches!(
@@ -407,8 +418,10 @@ mod tests {
     }
 
     #[test]
-    fn pause_has_invite_between_resume_and_settings_and_guests_leave() {
-        assert_eq!(PauseAction::ALL[1], PauseAction::Invite);
+    fn pause_has_farms_and_invite_between_resume_and_settings_and_guests_leave() {
+        assert_eq!(PauseAction::ALL[1], PauseAction::Farms);
+        assert_eq!(PauseAction::Farms.label(PauseNetRole::Guest), "Farms");
+        assert_eq!(PauseAction::ALL[2], PauseAction::Invite);
         assert_eq!(
             PauseAction::Invite.label(PauseNetRole::Host),
             "Invite a player"

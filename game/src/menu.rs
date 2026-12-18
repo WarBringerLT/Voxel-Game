@@ -39,7 +39,11 @@ pub enum MenuAction {
     /// A specific save slot picked in the Load Save panel.
     LoadSlot { slot: u32, host: bool },
     /// Join another player's game or a server (invite code or IP + port).
-    Join { addr: std::net::SocketAddrV4 },
+    /// `invite`: joined with an invite code (the address is never shown).
+    Join {
+        addr: std::net::SocketAddrV4,
+        invite: bool,
+    },
 }
 
 impl MenuAction {
@@ -422,11 +426,22 @@ impl MenuSim {
                 self.cards = Some(CardMenu::host(true, &self.continue_hint, 3));
             }
             MenuShot::MpJoin => {
-                let recent = [
-                    std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(203, 0, 113, 42), 43933),
-                    std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(198, 51, 100, 7), 43933),
-                ]
-                .to_vec();
+                let recent = vec![
+                    crate::profile::RecentServer {
+                        addr: std::net::SocketAddrV4::new(
+                            std::net::Ipv4Addr::new(203, 0, 113, 42),
+                            43933,
+                        ),
+                        invite: true,
+                    },
+                    crate::profile::RecentServer {
+                        addr: std::net::SocketAddrV4::new(
+                            std::net::Ipv4Addr::new(198, 51, 100, 7),
+                            43933,
+                        ),
+                        invite: false,
+                    },
+                ];
                 let mut join = JoinUi::new("FarmerM", recent);
                 let code = voxel_net::encode_invite(std::net::SocketAddrV4::new(
                     std::net::Ipv4Addr::new(203, 0, 113, 42),
@@ -838,9 +853,9 @@ impl Simulation for MenuSim {
                 match join.tick(step.input, step.dt, size) {
                     JoinOutcome::None => {}
                     JoinOutcome::Back => self.open_mp_choice(),
-                    JoinOutcome::Join(addr) => {
-                        log::info!("Multiplayer: join {addr}");
-                        self.request_play(MenuAction::Join { addr });
+                    JoinOutcome::Join { addr, invite } => {
+                        log::info!("Multiplayer: join (invite code: {invite})");
+                        self.request_play(MenuAction::Join { addr, invite });
                     }
                 }
             }
@@ -2534,6 +2549,7 @@ mod tests {
     fn menu_actions_cover_the_contract() {
         let join = MenuAction::Join {
             addr: "1.2.3.4:43933".parse().unwrap(),
+            invite: true,
         };
         assert!(join.is_join() && join.enters_play() && !join.loads_save());
         assert!(

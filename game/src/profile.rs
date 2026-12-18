@@ -224,22 +224,57 @@ pub fn set_mp_skin(seed: u64, character: u8) {
     });
 }
 
+/// A recently joined server. `invite` is true when it was joined with an
+/// invite code: the menu then shows the code, never the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecentServer {
+    pub addr: SocketAddrV4,
+    pub invite: bool,
+}
+
+impl RecentServer {
+    /// What the menu shows: the invite code, or `ip:port` for typed IPs.
+    pub fn label(&self) -> String {
+        if self.invite {
+            voxel_net::encode_invite(self.addr)
+        } else {
+            self.addr.to_string()
+        }
+    }
+}
+
+/// Stored as `ip:port` (typed IP) or `ip:port#invite` (invite code).
+fn parse_recent(text: &str) -> Option<RecentServer> {
+    let (addr, invite) = match text.strip_suffix("#invite") {
+        Some(a) => (a, true),
+        None => (text, false),
+    };
+    Some(RecentServer {
+        addr: addr.parse().ok()?,
+        invite,
+    })
+}
+
 /// Recently joined servers, newest first (at most 6).
-#[allow(dead_code)]
-pub fn recent_servers() -> Vec<SocketAddrV4> {
+pub fn recent_servers() -> Vec<RecentServer> {
     load_profile()
         .recent_servers
         .iter()
-        .filter_map(|s| s.parse().ok())
+        .filter_map(|s| parse_recent(s))
         .collect()
 }
 
-/// Puts `addr` at the front of the recent list (deduplicated, max 6).
-#[allow(dead_code)]
-pub fn remember_server(addr: SocketAddrV4) {
-    let text = addr.to_string();
+/// Puts `addr` at the front of the recent list (deduplicated by address,
+/// max 6).
+pub fn remember_server(addr: SocketAddrV4, invite: bool) {
+    let text = if invite {
+        format!("{addr}#invite")
+    } else {
+        addr.to_string()
+    };
     update_profile(|p| {
-        p.recent_servers.retain(|s| *s != text);
+        p.recent_servers
+            .retain(|s| parse_recent(s).is_none_or(|r| r.addr != addr));
         p.recent_servers.insert(0, text);
         p.recent_servers.truncate(6);
     });
@@ -258,6 +293,14 @@ pub fn money_pence() -> i64 {
     }
 }
 
+/// The saved wallet, or `None` when this world has none yet (migration).
+pub fn saved_wallet() -> Option<i64> {
+    let text = fs::read_to_string(wallet_path()).ok()?;
+    serde_json::from_str::<WalletFile>(&text)
+        .ok()
+        .map(|w| w.pence)
+}
+
 /// Writes the wallet. Shop captures and tests use a temp config dir so a
 /// spend never touches another run's balance.
 pub fn save_money_pence(pence: i64) {
@@ -273,6 +316,7 @@ pub fn save_money_pence(pence: i64) {
 }
 
 /// Debit `amount` pence when the balance covers it. Returns the new balance.
+#[cfg(test)]
 pub fn try_spend(amount: i64) -> Option<i64> {
     if amount < 0 {
         return None;
@@ -284,14 +328,6 @@ pub fn try_spend(amount: i64) -> Option<i64> {
     let next = have - amount;
     save_money_pence(next);
     Some(next)
-}
-
-/// Credits `amount` pence to the saved wallet (F8 developer menu). Returns
-/// the new balance; saturates instead of overflowing.
-pub fn add_money(amount: i64) -> i64 {
-    let next = money_pence().saturating_add(amount.max(0));
-    save_money_pence(next);
-    next
 }
 
 pub fn format_money(pence: i64) -> String {
@@ -321,16 +357,6 @@ mod tests {
             assert_eq!(format_money(money_pence()), "£75.00");
             assert!(try_spend(8_000).is_none());
             assert_eq!(money_pence(), 7_500);
-        });
-    }
-
-    #[test]
-    fn add_money_credits_the_saved_wallet() {
-        with_temp_saves(|| {
-            save_money_pence(500);
-            assert_eq!(add_money(100_000), 100_500);
-            assert_eq!(money_pence(), 100_500);
-            assert_eq!(add_money(-5), 100_500);
         });
     }
 
@@ -386,13 +412,20 @@ mod tests {
             assert_eq!(nickname(), "Farmer99");
             assert_eq!(character_id(), 1);
             for i in 0..8u8 {
-                remember_server(SocketAddrV4::new([10, 0, 0, i].into(), 43933));
+                remember_server(SocketAddrV4::new([10, 0, 0, i].into(), 43933), false);
             }
-            remember_server(SocketAddrV4::new([10, 0, 0, 5].into(), 43933));
+            let five = SocketAddrV4::new([10, 0, 0, 5].into(), 43933);
+            remember_server(five, true);
             let list = recent_servers();
             assert_eq!(list.len(), 6);
-            assert_eq!(list[0].ip().octets()[3], 5);
-            assert_eq!(list.iter().filter(|a| a.ip().octets()[3] == 5).count(), 1);
+            assert_eq!(list[0].addr.ip().octets()[3], 5);
+            assert!(list[0].invite);
+            assert_eq!(list[0].label(), voxel_net::encode_invite(five));
+            assert!(!list[0].label().contains("10.0.0.5"));
+            assert_eq!(
+                list.iter().filter(|r| r.addr.ip().octets()[3] == 5).count(),
+                1
+            );
         });
     }
 

@@ -46,6 +46,11 @@ pub struct Tractor {
     pub beacon_t: f32,
     /// Pedals for scripted runs (`--play-shots`); used when nobody drives.
     pub script: Option<DriveInput>,
+    /// Entering is refused with this notice (another farm's / driven by
+    /// another player). Set by `vehicle_net`.
+    pub blocked: Option<String>,
+    /// A refused entry waiting to be shown as a notice.
+    pub refused: Option<String>,
 }
 
 /// What the driver sees on the HUD.
@@ -81,6 +86,8 @@ impl Tractor {
             look_pitch: -0.08,
             beacon_t: 0.0,
             script: None,
+            blocked: None,
+            refused: None,
         }
     }
 
@@ -98,6 +105,10 @@ impl Tractor {
     }
 
     pub fn enter(&mut self) {
+        if let Some(why) = &self.blocked {
+            self.refused = Some(why.clone());
+            return;
+        }
         self.occupied = true;
         self.look_yaw = 0.0;
         self.look_pitch = -0.08;

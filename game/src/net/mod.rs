@@ -112,6 +112,60 @@ pub enum NetEvent {
     },
     /// Latest poses of other players (never includes our own).
     Poses(Vec<(PeerId, Pose)>),
+    /// A gameplay message (`from` = sender; guests see relayed driver
+    /// messages with the driver's id, host messages with id 0).
+    Msg {
+        from: PeerId,
+        msg: GameMsg,
+    },
+}
+
+/// Gameplay messages beyond poses (`AI/FARMS_MP_PLAN.md`, "Messages").
+/// Opaque `body` fields are encoded by the owning module (postcard).
+/// Routing on the host: requests (G→H) are delivered to the host's sim
+/// only; `Train` from a guest is delivered to the host's sim and relayed
+/// to every other guest with the sender's id. `FieldOps` from a guest are
+/// delivered to the host's sim only: it checks each op against that
+/// guest's rights, replays the accepted ones and sends only those on with
+/// `NetHandle::relay` (to every guest but the sender). `Occupy` /
+/// `Vacate` go to the host sim only (the host answers with `Occupancy`).
+/// Host `send` reaches every guest (`Train` / `FieldOps` as sender 0).
+/// Wire: `voxel_net::game_msg`, `docs/multiplayer/PACKET_DESIGN.md`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GameMsg {
+    /// G→H: `economy::EconCommand`.
+    EconRequest { id: u16, body: Vec<u8> },
+    /// H→G: reply to `EconRequest`.
+    EconReply { id: u16, ok: bool, text: String },
+    /// H→G: `economy::EconomyState` snapshot.
+    EconState { body: Vec<u8> },
+    /// G→H: a `voxel_quest::QuestEvent` the guest caused.
+    QuestEvent { body: Vec<u8> },
+    /// H→G: the shared `voxel_quest::QuestLog`.
+    QuestState { body: Vec<u8> },
+    /// H→G: `voxel_time::GameClock` (every ~2 s and on change).
+    Clock { body: Vec<u8> },
+    /// H→G: `voxel_weather::Weather` (every ~5 s and on change).
+    Weather { body: Vec<u8> },
+    /// G→H: a developer-menu action (`dev_menu::DevAction` subset).
+    DevCommand { body: Vec<u8> },
+    /// H→G: answer to `DevCommand` (refused when not allowed).
+    DevReply { ok: bool, text: String },
+    /// H→G: every vehicle (ids, kinds, owners, poses, loads).
+    VehicleRoster { body: Vec<u8> },
+    /// G→H: wants to drive `vehicle`.
+    Occupy { vehicle: u32 },
+    /// G→H: left `vehicle`. H→G (reverse use): the host refused or ended
+    /// the guest's seat on `vehicle`; a guest still driving it gets out.
+    Vacate { vehicle: u32 },
+    /// H→G: who sits where `(vehicle, peer)`.
+    Occupancy { seats: Vec<(u32, PeerId)> },
+    /// Driver → host → others, 20 Hz while driving.
+    Train(voxel_net::game_msg::TrainState),
+    /// Driver → host → others: field work done this tick.
+    FieldOps(Vec<voxel_net::game_msg::FieldOp>),
+    /// H→G: a short toast.
+    Notice { text: String },
 }
 
 /// Settings for the embedded host.
@@ -232,6 +286,45 @@ impl NetHandle {
     pub fn update_world_info(&self, info: WorldInfo) {
         if let Inner::Host(h) = &self.inner {
             h.update_world_info(info);
+        }
+    }
+
+    /// Guest: to the host. Host: to every guest.
+    pub fn send(&self, msg: GameMsg) {
+        match &self.inner {
+            Inner::Host(h) => h.send_msg(None, &msg),
+            Inner::Guest(g) => g.send_msg(&msg),
+        }
+    }
+
+    /// Host: relays a guest's message to every guest but `except`, tagged
+    /// with `sender` (the sim relays the `FieldOps` it accepted).
+    pub fn relay(&self, sender: PeerId, except: PeerId, msg: GameMsg) {
+        if let Inner::Host(h) = &self.inner {
+            h.send_relay(None, sender, Some(except), &msg);
+        }
+    }
+
+    /// Host: to one guest (no-op on a guest).
+    pub fn send_to(&self, peer: PeerId, msg: GameMsg) {
+        if let Inner::Host(h) = &self.inner {
+            h.send_msg(Some(peer), &msg);
+        }
+    }
+
+    /// Our own peer id (host 0).
+    pub fn my_id(&self) -> PeerId {
+        match &self.inner {
+            Inner::Host(_) => 0,
+            Inner::Guest(g) => g.my_id(),
+        }
+    }
+
+    /// Display names by peer id (host included), as joined.
+    pub fn names(&self) -> Vec<(PeerId, String)> {
+        match &self.inner {
+            Inner::Host(h) => h.names(),
+            Inner::Guest(g) => g.names(),
         }
     }
 

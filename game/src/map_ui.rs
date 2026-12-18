@@ -246,6 +246,9 @@ pub struct MapView {
     pub hover_poi: u16,
     drag_from: Option<[f32; 2]>,
     dragged: bool,
+    /// Land card button under the cursor: 0 none, 1 buy / sell.
+    land_hover: bool,
+    land_pressed: bool,
 }
 
 impl Default for MapView {
@@ -259,6 +262,8 @@ impl Default for MapView {
             hover_poi: 0,
             drag_from: None,
             dragged: false,
+            land_hover: false,
+            land_pressed: false,
         }
     }
 }
@@ -1582,6 +1587,323 @@ pub fn draw_minimap_overlay(
     );
 }
 
+// --- other players, land card (farms) ------------------------------------------------
+
+/// Another player on the map / minimap (world cubes).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerMarker {
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub name: String,
+    /// Their farm's colour.
+    pub colour: theme::Color,
+    /// Last reported position of a player who is gone quiet.
+    pub stale: bool,
+}
+
+/// Player arrow: farm colour fill, white outline.
+fn player_arrow(ui: &mut UiDraw, p: [f32; 2], angle: f32, size: f32, fill: theme::Color) {
+    let (s, c) = angle.sin_cos();
+    let f = [s, -c];
+    let r = [c, s];
+    let pt = |fw: f32, rt: f32, k: f32| {
+        [
+            p[0] + (f[0] * fw + r[0] * rt) * size * k,
+            p[1] + (f[1] * fw + r[1] * rt) * size * k,
+        ]
+    };
+    for (k, col) in [(1.35, [1.0, 1.0, 1.0, fill[3]]), (1.0, fill)] {
+        let tip = pt(1.0, 0.0, k);
+        let l = pt(-0.7, -0.65, k);
+        let rr = pt(-0.7, 0.65, k);
+        let notch = pt(-0.3, 0.0, k);
+        ui.tri(tip, l, notch, col);
+        ui.tri(tip, notch, rr, col);
+    }
+}
+
+/// Name under a marker: bold white on a dark plate, centred on `at`.
+fn marker_label(ui: &mut UiDraw, at: [f32; 2], size: f32, text: &str, alpha: f32) {
+    let w = ui.text_width(true, size, text);
+    let (bw, bh) = (w + 10.0, size + 6.0);
+    ui.rounded_rect(
+        at[0] - bw * 0.5,
+        at[1],
+        bw,
+        bh,
+        4.0,
+        [0.02, 0.03, 0.03, 0.72 * alpha],
+    );
+    theme::text_left(
+        ui,
+        true,
+        size,
+        at[0] - w * 0.5,
+        at[1] + bh * 0.5,
+        text,
+        [1.0, 1.0, 1.0, alpha],
+    );
+}
+
+/// Draws other players on the full map (`minimap == false`) or the
+/// minimap, where off-circle players stick to the rim like the tractor.
+pub fn draw_player_markers(
+    ui: &mut UiDraw,
+    t: &MapTransform,
+    markers: &[PlayerMarker],
+    minimap: bool,
+) {
+    let rc = t.rect_centre();
+    let radius = t.rect[2] * 0.5;
+    let k = if minimap { t.rect[2] / MINIMAP_D } else { 1.0 };
+    for m in markers {
+        let mut at = t.to_screen(world_to_map(m.pos[0], m.pos[2]));
+        if minimap {
+            let d = [at[0] - rc[0], at[1] - rc[1]];
+            let len = d[0].hypot(d[1]);
+            if len > radius - 16.0 * k {
+                let s = (radius - 16.0 * k) / len;
+                at = [rc[0] + d[0] * s, rc[1] + d[1] * s];
+            }
+        } else if !t.contains(at) {
+            continue;
+        }
+        let (fill, alpha) = if m.stale {
+            ([0.6, 0.62, 0.62, 0.75], 0.75)
+        } else {
+            (m.colour, 1.0)
+        };
+        let size = if minimap { 9.0 * k } else { 12.0 };
+        player_arrow(ui, at, screen_angle(m.yaw, t), size, fill);
+        let label = if m.stale {
+            format!("{} (last seen)", m.name)
+        } else {
+            m.name.clone()
+        };
+        let ls = if minimap { 12.0 * k.max(0.8) } else { 14.0 };
+        marker_label(ui, [at[0], at[1] + size * 1.4], ls, &label, alpha);
+    }
+}
+
+/// What the land card shows for the selected field (built by the session
+/// from the farm registry).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LandInfo {
+    pub field: u16,
+    pub area_ha: f32,
+    /// Owner farm name; `None` = for sale.
+    pub owner: Option<String>,
+    pub owner_colour: theme::Color,
+    /// My farm owns it.
+    pub mine: bool,
+    /// Homestead field: never sold.
+    pub permanent: bool,
+    pub price_pence: i64,
+    pub sell_pence: i64,
+    pub can_buy: bool,
+    pub can_sell: bool,
+    /// Why the button is disabled.
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandAction {
+    Buy(u16),
+    Sell(u16),
+}
+
+const LAND_CARD_H: f32 = 262.0;
+
+/// Land card rectangle and its button, at the bottom of the side panel.
+fn land_layout(screen: (u32, u32)) -> (theme::Rect, theme::Rect) {
+    let (sw, sh) = (screen.0 as f32, screen.1 as f32);
+    let x = sw - SIDE_PANEL_W + 16.0;
+    let w = SIDE_PANEL_W - 32.0;
+    let y = sh - 24.0 - 82.0 - 12.0 - LAND_CARD_H;
+    (
+        (x, y, w, LAND_CARD_H),
+        (x + 16.0, y + LAND_CARD_H - 62.0, w - 32.0, 46.0),
+    )
+}
+
+/// The land card's primary action for `info`, if it applies at all.
+fn land_action(info: &LandInfo) -> Option<(LandAction, bool, &'static str)> {
+    if info.permanent {
+        None
+    } else if info.owner.is_none() {
+        Some((LandAction::Buy(info.field), info.can_buy, "Buy field"))
+    } else if info.mine {
+        Some((LandAction::Sell(info.field), info.can_sell, "Sell field"))
+    } else {
+        None
+    }
+}
+
+impl MapView {
+    /// Mouse for the land card (call after `handle_input`). Returns the
+    /// action when its enabled button is clicked.
+    pub fn land_tick(
+        &mut self,
+        input: &voxel_engine::input::InputState,
+        screen: (u32, u32),
+        info: Option<&LandInfo>,
+    ) -> Option<LandAction> {
+        self.land_hover = false;
+        self.land_pressed = input.mouse_button_down(MouseButton::Left);
+        let info = info?;
+        let (action, enabled, _) = land_action(info)?;
+        let (_, button) = land_layout(screen);
+        let (x, y) = input.cursor_position()?;
+        self.land_hover = enabled && theme::in_rect(button, x, y);
+        (self.land_hover && input.mouse_button_pressed(MouseButton::Left)).then_some(action)
+    }
+}
+
+/// Draws the land card over the side panel's lower half (nothing without
+/// `info`).
+pub fn draw_land_card(
+    ui: &mut UiDraw,
+    screen: (u32, u32),
+    info: Option<&LandInfo>,
+    view: &MapView,
+) {
+    let Some(info) = info else {
+        return;
+    };
+    let (card, button) = land_layout(screen);
+    let (x, y, w, _) = card;
+    // Opaque backing so the field list underneath doesn't show through.
+    ui.rect(
+        x - 16.0,
+        y - 10.0,
+        SIDE_PANEL_W,
+        LAND_CARD_H + 20.0,
+        theme::rgb(28, 37, 42, 1.0),
+    );
+    theme::card(ui, card, 1.0);
+    theme::accent(ui, card, 1.0, theme::GOLD);
+    theme::text_left(
+        ui,
+        true,
+        26.0,
+        x + 16.0,
+        y + 30.0,
+        &format!("Field {}", info.field),
+        theme::GOLD,
+    );
+    theme::text_right(
+        ui,
+        true,
+        18.0,
+        x + w - 16.0,
+        y + 30.0,
+        &format!("{:.2} ha", info.area_ha),
+        theme::INK,
+    );
+    // Owner row.
+    let oy = y + 68.0;
+    match &info.owner {
+        Some(name) => {
+            ui.rounded_rect(x + 16.0, oy - 12.0, 24.0, 24.0, 6.0, [1.0, 1.0, 1.0, 0.6]);
+            ui.rounded_rect(x + 18.0, oy - 10.0, 20.0, 20.0, 5.0, info.owner_colour);
+            let t = theme::fit(ui, true, 18.0, name, w - 100.0);
+            theme::text_left(ui, true, 18.0, x + 50.0, oy, &t, theme::INK);
+            if info.mine {
+                theme::pill(
+                    ui,
+                    (x + w - 16.0 - 54.0, oy - 11.0, 54.0, 22.0),
+                    12.0,
+                    "Yours",
+                    theme::rgb(236, 176, 48, 1.0),
+                    theme::rgb(40, 28, 4, 1.0),
+                );
+            }
+        }
+        None => {
+            theme::pill(
+                ui,
+                (x + 16.0, oy - 12.0, 92.0, 24.0),
+                14.0,
+                "For sale",
+                theme::rgb(58, 150, 82, 1.0),
+                theme::WHITE,
+            );
+        }
+    }
+    let money = crate::farms_ui::money;
+    let lines: Vec<(&str, String)> = if info.permanent {
+        vec![]
+    } else if info.owner.is_none() {
+        vec![("Price", money(info.price_pence))]
+    } else if info.mine {
+        vec![("Sell value", money(info.sell_pence))]
+    } else {
+        vec![]
+    };
+    for (i, (label, value)) in lines.iter().enumerate() {
+        let ly = y + 104.0 + i as f32 * 28.0;
+        theme::text_left(ui, true, 16.0, x + 16.0, ly, label, theme::MUTED);
+        theme::text_right(ui, true, 22.0, x + w - 16.0, ly, value, theme::GOLD);
+    }
+    if info.permanent {
+        theme::icon(ui, Icon::Home, [x + 30.0, y + 122.0], 28.0);
+        theme::text_left(
+            ui,
+            true,
+            17.0,
+            x + 52.0,
+            y + 122.0,
+            "Homestead — can't be sold",
+            theme::INK,
+        );
+    } else if let Some((_, enabled, label)) = land_action(info) {
+        let tone = if info.mine {
+            theme::Tone::Danger
+        } else {
+            theme::Tone::Primary
+        };
+        theme::button_tone(
+            ui,
+            button,
+            1.0,
+            Some(if info.mine { Icon::Flag } else { Icon::Cart }),
+            label,
+            20.0,
+            theme::State {
+                selected: false,
+                hover: view.land_hover,
+                pressed: view.land_pressed,
+            },
+            enabled,
+            tone,
+        );
+        if !enabled && let Some(reason) = &info.reason {
+            let lines = theme::wrap(ui, false, 15.0, reason, w - 32.0);
+            for (i, l) in lines.iter().take(2).enumerate() {
+                theme::text_left(
+                    ui,
+                    false,
+                    15.0,
+                    x + 16.0,
+                    y + 146.0 + i as f32 * 20.0,
+                    l,
+                    theme::WARN,
+                );
+            }
+        }
+    } else {
+        theme::text_left(
+            ui,
+            false,
+            15.0,
+            x + 16.0,
+            y + 122.0,
+            "Owned by another farm",
+            theme::MUTED,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1638,5 +1960,67 @@ mod tests {
         // The world's NW corner is the frontier image origin.
         let f = map_to_frontier_px([w[0], w[1]]);
         assert!(f[0].abs() < 1e-3 && f[1].abs() < 1e-3);
+    }
+
+    fn info(owner: Option<&str>, mine: bool, permanent: bool, can: bool) -> LandInfo {
+        LandInfo {
+            field: 7,
+            area_ha: 1.25,
+            owner: owner.map(str::to_string),
+            owner_colour: [1.0; 4],
+            mine,
+            permanent,
+            price_pence: 300_000,
+            sell_pence: 270_000,
+            can_buy: can,
+            can_sell: can,
+            reason: (!can).then(|| "Supervisors only.".to_string()),
+        }
+    }
+
+    #[test]
+    fn land_action_follows_ownership() {
+        assert_eq!(
+            land_action(&info(None, false, false, true)).map(|a| (a.0, a.1)),
+            Some((LandAction::Buy(7), true))
+        );
+        assert_eq!(
+            land_action(&info(Some("Me"), true, false, false)).map(|a| (a.0, a.1)),
+            Some((LandAction::Sell(7), false))
+        );
+        assert!(land_action(&info(Some("Me"), true, true, true)).is_none());
+        assert!(land_action(&info(Some("Them"), false, false, true)).is_none());
+    }
+
+    #[test]
+    fn land_card_button_clicks_only_when_enabled() {
+        use voxel_engine::input::InputCollector;
+        let screen = (1600, 900);
+        let (_, b) = land_layout(screen);
+        let click = |at: (f32, f32)| {
+            let mut c = InputCollector::default();
+            c.cursor_moved(at.0, at.1);
+            c.mouse_button(MouseButton::Left, true);
+            c.take_tick()
+        };
+        let mid = (b.0 + b.2 * 0.5, b.1 + b.3 * 0.5);
+        let mut v = MapView::default();
+        assert_eq!(
+            v.land_tick(&click(mid), screen, Some(&info(None, false, false, true))),
+            Some(LandAction::Buy(7))
+        );
+        assert_eq!(
+            v.land_tick(&click(mid), screen, Some(&info(None, false, false, false))),
+            None
+        );
+        assert_eq!(
+            v.land_tick(
+                &click((10.0, 10.0)),
+                screen,
+                Some(&info(None, false, false, true))
+            ),
+            None
+        );
+        assert_eq!(v.land_tick(&click(mid), screen, None), None);
     }
 }

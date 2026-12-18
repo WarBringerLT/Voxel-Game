@@ -841,3 +841,9 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 
 - Save slots under `saves/slot_NN/` with meta (created, last played, play time); guest folder for joiners. Load Save panel with delete confirm; Load Save/Continue greyed with no saves; vanished slots report "This world could not be found in the save folder!".
 - Multiplayer: embedded TCP host on 43933, join by invite code (`XXXXX-XXXXX`, Feistel-obfuscated IPv4+port) or IP:port, build version check both ways, seed → world → WorldStatus, per-seed joiner skin. Compact pose/skin/join packets. See `AI/MENUS_MP_PLAN.md`, `docs/multiplayer/PACKET_DESIGN.md`.
+
+## 2026-12-18 — Farms, shared economy, full MP sync (build 135)
+
+- New crate `voxel-farms` (ranks, invites, land, lease caps); `economy.rs` facade (host authority, guest requests/snapshots); shop/story money per farm; `farms.json` per slot.
+- Vehicle ids/owners, seats, 20 Hz train sync, field-op replay with host-side rights check, `vehicles.json` extras; quest/clock/weather sync; guest F8 gate.
+- UI: Farms panel, cyan name tags, map/minimap/compass player markers, land card. See `AI/FARMS_MP_PLAN.md`.

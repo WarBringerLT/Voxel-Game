@@ -1,3 +1,22 @@
+## 135 — Farms, shared economy and full multiplayer sync
+2026-12-18
+Play together like in Farming Simulator: create or join farms with ranks, share money, land and machines, and see each other drive and work the fields live.
+
+### What's New?
+- Farms panel (pause menu or K): create a farm with your own name, rename it any time, set it open to everyone or invite only, send and answer invites, promote, demote, kick, hand over leadership, leave or disband.
+- Ranks: the Leader can do everything; Supervisors buy and sell machines and land and invite players; Members can lease (Members 5, Supervisors 20, Leader 100 leases each) and buy supplies. A new farm starts with £10,000.
+- Land: select a field on the map to buy or sell it. You can only work fields your farm owns; the homestead fields can never be sold.
+- Machines belong to a farm: only its members can drive them, one driver per vehicle, and everyone sees vehicles, implements and field work live.
+- Name tags above players and grandpa: bold cyan with the farm name, e.g. [Hollowbrook Farm] Marta.
+- Other players show on the map, minimap and compass with their name.
+- The host can allow other players to use the F8 developer menu (off by default).
+
+### What has changed?
+- Joining with an invite code no longer shows the host's IP; recent servers show the code. A refused connection tells you to forward port 43933.
+- Quests, weather, snow and the time of day are shared: everyone sees the same sky and can help progress the same quests.
+- Joining players can walk around as visitors until they join or create a farm.
+- In single player too, open-world fields must be bought before you can work them.
+
 ## 133 — New main menu, save slots and multiplayer
 2026-12-17
 A redesigned main menu, separate save slots you can load or delete, and multiplayer: host your world or join a friend with a game invite code.

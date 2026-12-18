@@ -11,12 +11,12 @@
 |---|---|
 | [architecture/](architecture/) | Engine, perf, streaming, worlds, physics, layout |
 | [architecture/INPUT.md](architecture/INPUT.md) | Controller implementation and gaps |
-| [ux/](ux/) | Menus, map UI, saves, settings, in-game changelog |
+| [ux/](ux/) | Menus, map UI, saves, settings, in-game changelog, [Farms panel](ux/FARMS_UI.md) |
 | [ux/CONTROLLER.md](ux/CONTROLLER.md) · [ux/STEERING_WHEEL.md](ux/STEERING_WHEEL.md) | Controller and wheel status |
-| [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades, [machine condition](gameplay/MACHINE_CONDITION.md) |
+| [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades, [machine condition](gameplay/MACHINE_CONDITION.md), [farms & economy](gameplay/FARMS_AND_ECONOMY.md) |
 | [content/](content/) | Blocks / palette |
 | [art/](art/) | Art direction + reference stills |
-| [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto) |
+| [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto), [vehicle sync](multiplayer/VEHICLE_SYNC.md) |
 | [research/](research/) | Cited technique summaries |
 | [../AI/](../AI/) | Agent cache (not contracts) |
 | [../scripts/windows/](../scripts/windows/) | Windows pull/build helpers |

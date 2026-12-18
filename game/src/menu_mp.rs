@@ -435,7 +435,7 @@ enum JoinHit {
 pub enum JoinOutcome {
     None,
     Back,
-    Join(SocketAddrV4),
+    Join { addr: SocketAddrV4, invite: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -446,7 +446,7 @@ pub struct JoinUi {
     pub port: TextField,
     pub name: TextField,
     pub error: Option<String>,
-    recent: Vec<SocketAddrV4>,
+    recent: Vec<crate::profile::RecentServer>,
     hover: JoinHit,
     pressed: bool,
     clock: f32,
@@ -472,7 +472,7 @@ struct JoinLayout {
 const MAX_RECENT_SHOWN: usize = 3;
 
 impl JoinUi {
-    pub fn new(name: &str, recent: Vec<SocketAddrV4>) -> Self {
+    pub fn new(name: &str, recent: Vec<crate::profile::RecentServer>) -> Self {
         let mut port = TextField::new(5, filter_digits);
         port.set_text(&DEFAULT_PORT.to_string());
         let mut name_field = TextField::new(16, filter_name);
@@ -691,10 +691,10 @@ impl JoinUi {
     }
 
     /// Persists the name and the server, returning the join request.
-    fn commit(&self, addr: SocketAddrV4, name: &str) -> JoinOutcome {
+    fn commit(&self, addr: SocketAddrV4, invite: bool, name: &str) -> JoinOutcome {
         crate::profile::save_username(name);
-        crate::profile::remember_server(addr);
-        JoinOutcome::Join(addr)
+        crate::profile::remember_server(addr, invite);
+        JoinOutcome::Join { addr, invite }
     }
 
     pub fn tick(&mut self, input: &InputState, dt: f32, surface: (u32, u32)) -> JoinOutcome {
@@ -741,10 +741,10 @@ impl JoinUi {
                         .click(cx - r.0 - 12.0 * k, size * k, r.2 - 24.0 * k, shift);
                 }
                 JoinHit::Recent(i) => {
-                    if let Some(addr) = self.recent.get(i).copied() {
+                    if let Some(server) = self.recent.get(i).copied() {
                         let name = self.name.text().to_owned();
                         if voxel_net::is_valid_username(&name) {
-                            return self.commit(addr, &name);
+                            return self.commit(server.addr, server.invite, &name);
                         }
                         self.set_focus(Focus::Name);
                         self.error = Some("Your name must be 4 to 16 letters or digits.".into());
@@ -758,7 +758,10 @@ impl JoinUi {
 
         if submit {
             match self.validate() {
-                Ok((addr, name)) => return self.commit(addr, &name),
+                Ok((addr, name)) => {
+                    let invite = self.tab == JoinTab::Invite;
+                    return self.commit(addr, invite, &name);
+                }
                 Err((focus, msg)) => {
                     self.set_focus(focus);
                     self.error = Some(msg);
@@ -881,7 +884,7 @@ impl JoinUi {
                 ui.rounded_rect(r.0, r.1, r.2, r.3, 8.0 * k, theme::rgb(10, 15, 18, 0.35));
                 theme::row(ui, *r, k, state);
                 theme::icon(ui, Icon::Map, [r.0 + 22.0 * k, r.1 + r.3 * 0.5], 22.0 * k);
-                let text = self.recent[i].to_string();
+                let text = self.recent[i].label();
                 theme::text_left(
                     ui,
                     true,
