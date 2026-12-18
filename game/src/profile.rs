@@ -3,7 +3,9 @@
 //! Username lives in `profile.json` beside settings. Money is a wallet in
 //! pence. Selling, leasing and the starting money are applied by `story`.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -23,6 +25,27 @@ struct ProfileFile {
     /// Selected character (CHARACTERS.md P4); 1 is the default.
     #[serde(default = "default_character_id")]
     character_id: u8,
+    /// Multiplayer skin per joined world, keyed by the seed in hex.
+    #[serde(default)]
+    mp_skins: BTreeMap<String, u8>,
+    /// Recently joined servers, newest first (`ip:port`).
+    #[serde(default)]
+    recent_servers: Vec<String>,
+    /// Fields written by other versions survive a rewrite.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for ProfileFile {
+    fn default() -> Self {
+        Self {
+            username: default_name(),
+            character_id: default_character_id(),
+            mp_skins: BTreeMap::new(),
+            recent_servers: Vec::new(),
+            extra: serde_json::Map::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,48 +54,12 @@ struct WalletFile {
     pence: i64,
 }
 
-/// Save meta (docs/ux/SAVES.md). The full slot system will own this file;
-/// for now it carries only the player summary the character flow needs, so
-/// every field defaults and old / partial files still parse.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SaveMeta {
-    #[serde(default = "default_meta_version")]
-    format_version: u32,
-    #[serde(default = "default_meta_version")]
-    content_version: u32,
-    #[serde(default = "default_stock_map_id")]
-    stock_map_id: String,
-    #[serde(default = "default_player_summary")]
-    player_summary: PlayerSummary,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PlayerSummary {
-    /// The character this save plays (CHARACTERS.md P4).
-    #[serde(default = "default_character_id")]
-    character: u8,
-}
-
 fn default_name() -> String {
     "Farmer".into()
 }
 
 fn default_character_id() -> u8 {
     1
-}
-
-fn default_meta_version() -> u32 {
-    1
-}
-
-fn default_stock_map_id() -> String {
-    voxel_walkable_map::STOCK_MAP_ID.into()
-}
-
-fn default_player_summary() -> PlayerSummary {
-    PlayerSummary {
-        character: default_character_id(),
-    }
 }
 
 fn profile_path() -> PathBuf {
@@ -87,43 +74,48 @@ fn profile_path() -> PathBuf {
         .join("profile.json")
 }
 
-/// Save meta lives in `saves/` beside the profile (docs/ux/SAVES.md).
-fn meta_path() -> PathBuf {
+/// Folder holding `settings.json`, `profile.json` and `saves/` (a temp
+/// folder under test).
+pub(crate) fn config_root() -> PathBuf {
     if let Ok(dir) = TEST_DIR.lock()
         && let Some(dir) = dir.as_ref()
     {
-        return dir.join("meta.json");
+        return dir.clone();
     }
     settings_path()
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("saves")
-        .join("meta.json")
-}
-
-fn wallet_path() -> PathBuf {
-    if let Ok(dir) = TEST_DIR.lock()
-        && let Some(dir) = dir.as_ref()
-    {
-        return dir.join("wallet.json");
-    }
-    settings_path()
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("wallet.json")
-}
-
-/// Folder used for inventory beside the wallet.
-pub fn save_dir() -> PathBuf {
-    wallet_path()
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
         .to_path_buf()
 }
 
+fn test_dir() -> Option<PathBuf> {
+    TEST_DIR.lock().ok().and_then(|d| d.clone())
+}
+
+/// Folder of the running world's save files: the active slot (or the guest
+/// folder). Tests with no slot active use their temp folder directly.
+pub fn save_dir() -> PathBuf {
+    if let Some(dir) = test_dir()
+        && crate::saves::active() == crate::saves::ActiveSlot::None
+    {
+        return dir;
+    }
+    crate::saves::active_dir()
+}
+
+#[cfg(test)]
+fn meta_path() -> PathBuf {
+    save_dir().join("meta.json")
+}
+
+fn wallet_path() -> PathBuf {
+    save_dir().join("wallet.json")
+}
+
 #[cfg(test)]
 pub fn with_temp_saves<T>(f: impl FnOnce() -> T) -> T {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::saves::reset_for_tests();
     let dir = std::env::temp_dir().join(format!(
         "voxel-saves-{}-{}",
         std::process::id(),
@@ -137,6 +129,7 @@ pub fn with_temp_saves<T>(f: impl FnOnce() -> T) -> T {
         *slot = Some(dir.clone());
     }
     let out = f();
+    crate::saves::reset_for_tests();
     if let Ok(mut slot) = TEST_DIR.lock() {
         *slot = None;
     }
@@ -144,86 +137,112 @@ pub fn with_temp_saves<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+fn load_profile() -> ProfileFile {
+    fs::read_to_string(profile_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<ProfileFile>(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Read-modify-write of `profile.json`, keeping fields this build does not
+/// know about.
+fn update_profile(f: impl FnOnce(&mut ProfileFile)) {
+    let mut profile = load_profile();
+    f(&mut profile);
+    let path = profile_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    match serde_json::to_string_pretty(&profile) {
+        Ok(body) => {
+            if let Err(error) = fs::write(&path, body) {
+                log::warn!("could not save profile: {error}");
+            }
+        }
+        Err(error) => log::warn!("could not serialise profile: {error}"),
+    }
+}
+
 /// Nickname shown on the HUD. Falls back to Farmer when no profile is saved.
 pub fn nickname() -> String {
-    match fs::read_to_string(profile_path()) {
-        Ok(text) => serde_json::from_str::<ProfileFile>(&text)
-            .ok()
-            .map(|p| {
-                let name = p.username.trim();
-                if name.is_empty() {
-                    default_name()
-                } else {
-                    name.chars().take(16).collect()
-                }
-            })
-            .unwrap_or_else(default_name),
-        Err(_) => default_name(),
+    let name = load_profile().username;
+    let name = name.trim();
+    if name.is_empty() {
+        default_name()
+    } else {
+        name.chars().take(16).collect()
     }
 }
 
 /// Selected character id (CHARACTERS.md P4). Missing file or field means
 /// the default character.
 pub fn character_id() -> u8 {
-    match fs::read_to_string(profile_path()) {
-        Ok(text) => serde_json::from_str::<ProfileFile>(&text)
-            .ok()
-            .map(|p| p.character_id)
-            .unwrap_or_else(default_character_id),
-        Err(_) => default_character_id(),
-    }
+    load_profile().character_id
 }
 
 /// Writes the selected character, preserving the saved username.
 pub fn save_character_id(id: u8) {
-    let username = fs::read_to_string(profile_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<ProfileFile>(&text).ok())
-        .map(|p| p.username)
-        .unwrap_or_else(default_name);
-    let path = profile_path();
-    if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
-    }
-    let body = serde_json::to_string_pretty(&ProfileFile {
-        username,
-        character_id: id,
-    })
-    .unwrap_or_else(|_| format!("{{\n  \"character_id\": {id}\n}}"));
-    if let Err(error) = fs::write(&path, body) {
-        log::warn!("could not save profile: {error}");
-    }
+    update_profile(|p| p.character_id = id);
 }
 
 /// Character recorded in the save meta (read on Continue). `None` when no
 /// save meta exists yet.
 pub fn meta_character() -> Option<u8> {
-    fs::read_to_string(meta_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<SaveMeta>(&text).ok())
-        .map(|meta| meta.player_summary.character)
+    crate::saves::read_meta_at(&save_dir()).map(|meta| meta.player_summary.character)
 }
 
 /// Records the chosen character in the save meta (written on New World).
 pub fn save_meta_character(id: u8) {
-    let path = meta_path();
-    if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
+    let dir = save_dir();
+    crate::saves::update_meta_at(&dir, |m| m.player_summary.character = id);
+}
+
+/// Stores the multiplayer username (trimmed, at most 16 characters),
+/// keeping the character.
+#[allow(dead_code)]
+pub fn save_username(name: &str) {
+    let name: String = name.trim().chars().take(16).collect();
+    if name.is_empty() {
+        return;
     }
-    let meta = SaveMeta {
-        format_version: default_meta_version(),
-        content_version: default_meta_version(),
-        stock_map_id: default_stock_map_id(),
-        player_summary: PlayerSummary { character: id },
-    };
-    match serde_json::to_string_pretty(&meta) {
-        Ok(body) => {
-            if let Err(error) = fs::write(&path, body) {
-                log::warn!("could not save meta: {error}");
-            }
-        }
-        Err(error) => log::warn!("could not serialise meta: {error}"),
-    }
+    update_profile(|p| p.username = name);
+}
+
+/// Skin this player picked for a joined world `seed`.
+#[allow(dead_code)]
+pub fn mp_skin(seed: u64) -> Option<u8> {
+    load_profile()
+        .mp_skins
+        .get(&format!("{seed:016x}"))
+        .copied()
+}
+
+#[allow(dead_code)]
+pub fn set_mp_skin(seed: u64, character: u8) {
+    update_profile(|p| {
+        p.mp_skins.insert(format!("{seed:016x}"), character);
+    });
+}
+
+/// Recently joined servers, newest first (at most 6).
+#[allow(dead_code)]
+pub fn recent_servers() -> Vec<SocketAddrV4> {
+    load_profile()
+        .recent_servers
+        .iter()
+        .filter_map(|s| s.parse().ok())
+        .collect()
+}
+
+/// Puts `addr` at the front of the recent list (deduplicated, max 6).
+#[allow(dead_code)]
+pub fn remember_server(addr: SocketAddrV4) {
+    let text = addr.to_string();
+    update_profile(|p| {
+        p.recent_servers.retain(|s| *s != text);
+        p.recent_servers.insert(0, text);
+        p.recent_servers.truncate(6);
+    });
 }
 
 /// What grandpa leaves in the tin: covers the first two leases (£820).
@@ -342,6 +361,49 @@ mod tests {
             fs::write(&path, "{\"player_summary\": {}}").unwrap();
             // Missing fields fall back to their serde defaults.
             assert_eq!(meta_character(), Some(1));
+        });
+    }
+
+    #[test]
+    fn meta_lives_in_the_active_slot() {
+        with_temp_saves(|| {
+            let id = crate::saves::create_slot().unwrap();
+            save_meta_character(4);
+            save_money_pence(77);
+            assert_eq!(meta_character(), Some(4));
+            assert!(crate::saves::slot_dir(id).join("wallet.json").exists());
+            assert_eq!(crate::saves::list_slots()[0].character, 4);
+        });
+    }
+
+    #[test]
+    fn mp_skin_and_recent_servers_round_trip() {
+        with_temp_saves(|| {
+            assert_eq!(mp_skin(5), None);
+            set_mp_skin(5, 3);
+            assert_eq!(mp_skin(5), Some(3));
+            save_username("Farmer99");
+            assert_eq!(nickname(), "Farmer99");
+            assert_eq!(character_id(), 1);
+            for i in 0..8u8 {
+                remember_server(SocketAddrV4::new([10, 0, 0, i].into(), 43933));
+            }
+            remember_server(SocketAddrV4::new([10, 0, 0, 5].into(), 43933));
+            let list = recent_servers();
+            assert_eq!(list.len(), 6);
+            assert_eq!(list[0].ip().octets()[3], 5);
+            assert_eq!(list.iter().filter(|a| a.ip().octets()[3] == 5).count(), 1);
+        });
+    }
+
+    #[test]
+    fn unknown_profile_fields_survive() {
+        with_temp_saves(|| {
+            fs::write(profile_path(), "{\"username\":\"Bob\",\"future\":42}").unwrap();
+            save_character_id(2);
+            let text = fs::read_to_string(profile_path()).unwrap();
+            assert!(text.contains("future"));
+            assert_eq!(nickname(), "Bob");
         });
     }
 }

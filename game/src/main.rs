@@ -12,6 +12,7 @@ mod changelog;
 mod changelog_ui;
 mod character;
 mod character_select;
+mod clipboard;
 mod clock;
 mod combine;
 mod condition;
@@ -23,20 +24,26 @@ mod field_hud;
 mod frontier;
 mod gpu_timer;
 mod hud;
+mod invite_ui;
 mod loading;
 mod lod_shots;
 mod machinery;
 mod map_ui;
 mod menu;
+mod menu_mp;
+mod menu_saves;
+mod net;
 mod overlay;
 mod pause;
 mod profile;
+mod saves;
 mod session;
 mod settings;
 mod settings_ui;
 mod shop;
 mod shots;
 mod story;
+mod text_field;
 mod theme;
 mod tractor_shots;
 mod ui_draw;
@@ -143,7 +150,7 @@ Options:
   --snow-depth <CM>    Snow lying on the ground, 0-60 cm
   --wetness <X>        Ground wetness, 0-1
                        Weather overrides are never saved (nor is the clock).
-  --ui-screen <NAME>   Force menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu for captures
+  --ui-screen <NAME>   Force menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|pause-invite|load-saves|load-saves-delete|mp-choice|mp-host|mp-join|shop-seeds|shop-tractors|shop-attachments|dev-menu for captures
   --dev-menu           Open the F8 developer menu as soon as play starts.
                        Implies --walkable
   --dev-tab <TAB>      Developer menu tab for --dev-menu / --ui-screen dev-menu:
@@ -218,6 +225,12 @@ enum UiScreen {
     SettingsRebind,
     Changelog,
     Pause,
+    PauseInvite,
+    LoadSaves,
+    LoadSavesDelete,
+    MpChoice,
+    MpHost,
+    MpJoin,
     ShopSeeds,
     ShopTractors,
     ShopAttachments,
@@ -447,7 +460,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             }
             "--ui-screen" => {
                 let value = args.next().ok_or(
-                    "--ui-screen needs menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause",
+                    "--ui-screen needs menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|pause-invite|load-saves|load-saves-delete|mp-choice|mp-host|mp-join",
                 )?;
                 cli.ui_screen = match value.as_str() {
                     "menu" => UiScreen::Default,
@@ -459,13 +472,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                     "settings-rebind" => UiScreen::SettingsRebind,
                     "changelog" => UiScreen::Changelog,
                     "pause" => UiScreen::Pause,
+                    "pause-invite" => UiScreen::PauseInvite,
+                    "load-saves" => UiScreen::LoadSaves,
+                    "load-saves-delete" => UiScreen::LoadSavesDelete,
+                    "mp-choice" => UiScreen::MpChoice,
+                    "mp-host" => UiScreen::MpHost,
+                    "mp-join" => UiScreen::MpJoin,
                     "shop-seeds" => UiScreen::ShopSeeds,
                     "shop-tractors" => UiScreen::ShopTractors,
                     "shop-attachments" => UiScreen::ShopAttachments,
                     "dev-menu" => UiScreen::DevMenu,
                     other => {
                         return Err(format!(
-                            "--ui-screen expected menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
+                            "--ui-screen expected menu|settings-video|settings-effects|settings-lod|settings-audio|settings-controls|settings-rebind|changelog|pause|pause-invite|load-saves|load-saves-delete|mp-choice|mp-host|mp-join|shop-seeds|shop-tractors|shop-attachments|dev-menu, got {other:?}"
                         ));
                     }
                 };
@@ -685,6 +704,12 @@ fn run(cli: Cli) -> ExitCode {
         UiScreen::SettingsControls => crate::menu::MenuShot::SettingsControls,
         UiScreen::SettingsRebind => crate::menu::MenuShot::SettingsRebind,
         UiScreen::Changelog => crate::menu::MenuShot::Changelog,
+        UiScreen::LoadSaves => crate::menu::MenuShot::LoadSaves,
+        UiScreen::LoadSavesDelete => crate::menu::MenuShot::LoadSavesDelete,
+        UiScreen::MpChoice => crate::menu::MenuShot::MpChoice,
+        UiScreen::MpHost => crate::menu::MenuShot::MpHost,
+        UiScreen::MpJoin => crate::menu::MenuShot::MpJoin,
+        UiScreen::PauseInvite => crate::menu::MenuShot::PauseInvite,
         _ => crate::menu::MenuShot::Main,
     };
     let pause_shot = cli.ui_screen == UiScreen::Pause;

@@ -1,5 +1,7 @@
 //! Boot session: splash → Main Menu → walkable inside **one** `app::run`.
 
+use std::collections::HashMap;
+use std::net::SocketAddrV4;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -22,16 +24,19 @@ use crate::character_select::{
     CharacterSelectRenderer, CharacterSelectSim, CharacterSelectSnapshot, SelectResult,
 };
 use crate::drive::{VehicleHud, lerp_state};
-use crate::loading::{Loading, LoadingSnapshot};
+use crate::loading::{JoinPlan, Loading, LoadingSnapshot};
 use crate::map_ui::{
     MapData, MapMarkers, MapRenderer, MapView, draw_full_map_overlay, draw_minimap_overlay,
     minimap_transform, world_to_map,
 };
 use crate::menu::{MenuAction, MenuRenderer, MenuShot, MenuSim, MenuSnapshot, draw_pause_overlay};
+use crate::net::public_ip::{LookupState, PublicIpLookup};
+use crate::net::{HostConfig, JoinError, NetEvent, NetHandle, NetRole, PeerId, Pose};
 use crate::overlay::{
     MarchOverlayRenderer, handle_debug_toggles, new_overlay_flag, player_input_from_step,
 };
-use crate::pause::{PauseOutcome, PauseState};
+use crate::pause::{InviteState, PauseNetRole, PauseOutcome, PauseState};
+use crate::saves::SaveError;
 use crate::settings::BindAction;
 use crate::settings::GameSettings;
 use crate::ui_draw::UiDraw;
@@ -116,6 +121,8 @@ struct PlaySnapshot {
     residue_gen: u64,
     residue_visible: bool,
     work_particles: Vec<voxel_march::WorkParticle>,
+    /// Other players: (character id, feet, yaw, pose). Drivers are left out.
+    remote: Vec<(u8, [f32; 3], f32, voxel_character::CharacterPose)>,
 }
 
 impl MarchView for SessionSnapshot {
@@ -198,6 +205,10 @@ struct WalkablePlay {
     /// View distance applied to the streamer and frontier (`None` until
     /// the first tick checks the settings).
     view: Option<crate::settings::ViewParams>,
+    /// Open-world layout (field numbers for the multiplayer field state).
+    layout: Arc<voxel_walkable_map::FrontierLayout>,
+    /// Multiplayer session (host or guest); `None` while single player.
+    net: Option<NetSession>,
 }
 
 impl Drop for WalkablePlay {
@@ -219,6 +230,7 @@ impl Drop for WalkablePlay {
         crate::crop_growth::save(&self.fields);
         crate::weather::save(&self.weather);
         self.story.save(&self.machinery);
+        crate::saves::flush_meta();
     }
 }
 
@@ -262,24 +274,520 @@ struct BootSim {
     surface_size: Arc<Mutex<(u32, u32)>>,
     shop_capture_requested: bool,
     dev_capture_requested: bool,
+    /// A join in progress (menu → connecting → select → loading).
+    join: Option<JoinFlow>,
+    /// What the character select screen is for.
+    select_ctx: SelectCtx,
+    /// Start the embedded host as soon as the loaded world lands.
+    host_on_load: bool,
+}
+
+/// What the character select screen decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectCtx {
+    NewGame { host: bool },
+    Join,
+}
+
+/// A join attempt before play: the handle, the host's world, and events
+/// that arrived while the world was still loading.
+struct JoinFlow {
+    net: NetHandle,
+    addr: SocketAddrV4,
+    info: Option<voxel_net::WorldInfo>,
+    queued: Vec<NetEvent>,
+}
+
+/// Which save slot a menu action touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotPlan {
+    /// Create the lowest free slot (new world).
+    Create,
+    /// Most recently played slot.
+    Recent,
+    Slot(u32),
+    /// Nothing to activate (joins use the guest folder).
+    None,
+}
+
+fn slot_plan(action: MenuAction) -> SlotPlan {
+    match action {
+        MenuAction::NewGame { .. } => SlotPlan::Create,
+        MenuAction::Continue { .. } => SlotPlan::Recent,
+        MenuAction::LoadSlot { slot, .. } => SlotPlan::Slot(slot),
+        MenuAction::Join { .. } | MenuAction::Quit => SlotPlan::None,
+    }
+}
+
+/// Activates the save slot for `action` (R7: a vanished slot is `NotFound`).
+fn prepare_slot(action: MenuAction) -> Result<(), SaveError> {
+    // Character persistence (CHARACTERS.md P4): a new world records the
+    // chosen character in the save meta; Continue restores it.
+    match slot_plan(action) {
+        SlotPlan::Create => {
+            crate::saves::create_slot()?;
+            crate::story::reset_for_new_game();
+            crate::profile::save_meta_character(crate::profile::character_id());
+        }
+        SlotPlan::Recent => {
+            let slot = crate::saves::most_recent().ok_or(SaveError::NotFound)?;
+            crate::saves::activate(slot.id)?;
+            restore_character();
+        }
+        SlotPlan::Slot(id) => {
+            crate::saves::activate(id)?;
+            restore_character();
+        }
+        SlotPlan::None => {}
+    }
+    Ok(())
+}
+
+fn restore_character() {
+    if let Some(id) = crate::profile::meta_character() {
+        crate::profile::save_character_id(id);
+    }
+}
+
+/// Text for the menu when a joined session ends.
+fn session_end_message(error: &JoinError) -> String {
+    match error {
+        JoinError::Closed => "The host ended the game.".into(),
+        other => other.message(),
+    }
+}
+
+/// Invite popup state from the public-IP lookup.
+fn invite_from_lookup(
+    state: LookupState,
+    port: u16,
+    lan: impl FnOnce() -> Option<std::net::Ipv4Addr>,
+) -> InviteState {
+    match state {
+        LookupState::Pending => InviteState::Looking,
+        LookupState::Failed(e) => {
+            InviteState::Failed(format!("Could not find your public IP: {e}"))
+        }
+        LookupState::Found(ip) => InviteState::Ready {
+            code: voxel_net::encode_invite(SocketAddrV4::new(ip, port)),
+            lan: lan().map(|l| format!("{l}:{port}")),
+        },
+    }
+}
+
+/// Smooths `shown` toward `target` (poses arrive at 20 Hz).
+fn smooth_toward(shown: [f32; 3], target: [f32; 3], dt: f32) -> [f32; 3] {
+    let far = (0..3).any(|i| (target[i] - shown[i]).abs() > 24.0);
+    if far {
+        return target;
+    }
+    let k = 1.0 - (-dt * 14.0).exp();
+    [
+        shown[0] + (target[0] - shown[0]) * k,
+        shown[1] + (target[1] - shown[1]) * k,
+        shown[2] + (target[2] - shown[2]) * k,
+    ]
+}
+
+fn smooth_yaw(shown: f32, target: f32, dt: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let mut d = (target - shown) % tau;
+    if d > tau / 2.0 {
+        d -= tau;
+    } else if d < -tau / 2.0 {
+        d += tau;
+    }
+    shown + d * (1.0 - (-dt * 14.0).exp())
+}
+
+/// Another player as this client shows them.
+struct RemotePeer {
+    character: u8,
+    body: CharacterBody,
+    shown: [f32; 3],
+    yaw: f32,
+    driving: bool,
+    has_pose: bool,
+    target: Pose,
+}
+
+/// A running host or guest session inside play.
+struct NetSession {
+    handle: NetHandle,
+    lookup: Option<PublicIpLookup>,
+    peers: HashMap<PeerId, RemotePeer>,
+    /// Events that arrived before the world existed.
+    queued: Vec<NetEvent>,
+    /// Host: the info sent to joiners (only the clock changes).
+    info: Option<voxel_net::WorldInfo>,
+    info_timer: f32,
+}
+
+impl NetSession {
+    fn new(handle: NetHandle, info: Option<voxel_net::WorldInfo>, lookup: bool) -> Self {
+        Self {
+            handle,
+            lookup: lookup.then(PublicIpLookup::start),
+            peers: HashMap::new(),
+            queued: Vec::new(),
+            info,
+            info_timer: 0.0,
+        }
+    }
+
+    fn peer_joined(&mut self, id: PeerId, character: u8) {
+        let character = voxel_character::CharacterCatalog::def(character).map_or(1, |d| d.id);
+        self.peers.insert(
+            id,
+            RemotePeer {
+                character,
+                body: CharacterBody::new(character),
+                shown: [0.0; 3],
+                yaw: 0.0,
+                driving: false,
+                has_pose: false,
+                target: Pose {
+                    feet: [0.0; 3],
+                    yaw: 0.0,
+                    driving: false,
+                },
+            },
+        );
+    }
+}
+
+const WORLD_INFO_REFRESH_SECONDS: f32 = 5.0;
+
+impl WalkablePlay {
+    /// Opens the world to other players (embedded host on the default port).
+    fn start_host(&mut self) -> Result<(), String> {
+        let map = std::fs::read(crate::loading::world_map_path_for(self.seed)).unwrap_or_default();
+        let info = crate::world_sync::world_info(self.seed, self.spawn.0, &map, &self.clock);
+        let port = voxel_net::DEFAULT_PORT;
+        let config = HostConfig {
+            port,
+            username: crate::profile::nickname(),
+            character: crate::profile::character_id(),
+            world_info: info.clone(),
+        };
+        match NetHandle::host(config) {
+            Ok(handle) => {
+                log::info!("hosting on port {port}");
+                self.net = Some(NetSession::new(handle, Some(info), true));
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Err(format!(
+                "Port {port} is in use. Close the other game or server using it and try again."
+            )),
+            Err(e) => Err(format!("Could not start hosting: {e}")),
+        }
+    }
+
+    /// "Invite a player" was clicked: host if still offline, then look up
+    /// the public address (guests just show the code they joined with).
+    fn request_invite(&mut self) {
+        let was = self.pause.invite.clone();
+        let mut fresh = false;
+        match &self.net {
+            None => {
+                if let Err(msg) = self.start_host() {
+                    self.pause.invite = InviteState::Failed(msg);
+                    return;
+                }
+                fresh = true;
+            }
+            Some(net) if net.handle.role() == NetRole::Guest => {
+                self.pause.invite = match net.handle.remote_addr() {
+                    Some(addr) => InviteState::Ready {
+                        code: voxel_net::encode_invite(addr),
+                        lan: None,
+                    },
+                    None => InviteState::Failed("Not connected to a host.".into()),
+                };
+                return;
+            }
+            Some(_) => {}
+        }
+        if let Some(net) = self.net.as_mut()
+            && (net.lookup.is_none()
+                || (!fresh && matches!(was, InviteState::Failed(_) | InviteState::Unavailable)))
+        {
+            net.lookup = Some(PublicIpLookup::start());
+        }
+        self.pause.invite = InviteState::Looking;
+    }
+
+    /// Looking → Ready / Failed once the public address is known.
+    fn update_invite(&mut self) {
+        if self.pause.invite != InviteState::Looking {
+            return;
+        }
+        let Some(net) = self.net.as_mut() else {
+            return;
+        };
+        let port = net.handle.local_port().unwrap_or(voxel_net::DEFAULT_PORT);
+        let Some(lookup) = net.lookup.as_mut() else {
+            return;
+        };
+        self.pause.invite =
+            invite_from_lookup(lookup.poll(), port, crate::net::public_ip::local_lan_ipv4);
+    }
+
+    /// One multiplayer tick: pose out, events in, host field state out.
+    /// Returns a message when a joined session ended.
+    fn net_tick(&mut self, dt: f32) -> Option<String> {
+        self.update_invite();
+        let Some(net) = self.net.as_mut() else {
+            self.pause.net_role = PauseNetRole::Offline;
+            return None;
+        };
+        let role = net.handle.role();
+        self.pause.net_role = match role {
+            NetRole::Host => PauseNetRole::Host,
+            NetRole::Guest => PauseNetRole::Guest,
+        };
+        let pose = match self.machinery.driven_state() {
+            Some(s) => Pose {
+                feet: s.pos,
+                yaw: s.yaw,
+                driving: true,
+            },
+            None => Pose {
+                feet: self.player.feet_position(),
+                yaw: self.player.camera_pose().yaw,
+                driving: false,
+            },
+        };
+        net.handle.send_pose(pose);
+        let mut events = std::mem::take(&mut net.queued);
+        events.extend(net.handle.poll());
+        let mut ended = None;
+        for event in events {
+            match event {
+                NetEvent::PlayerJoined { id, character, .. } => net.peer_joined(id, character),
+                NetEvent::PlayerLeft { id } => {
+                    net.peers.remove(&id);
+                }
+                NetEvent::SkinChanged { id, character } => {
+                    if let Some(p) = net.peers.get_mut(&id) {
+                        p.character =
+                            voxel_character::CharacterCatalog::def(character).map_or(1, |d| d.id);
+                        p.body = CharacterBody::new(p.character);
+                    }
+                }
+                NetEvent::Poses(list) => {
+                    for (id, pose) in list {
+                        if !net.peers.contains_key(&id) {
+                            net.peer_joined(id, 1);
+                        }
+                        if let Some(p) = net.peers.get_mut(&id) {
+                            if !p.has_pose {
+                                p.shown = pose.feet;
+                                p.yaw = pose.yaw;
+                                p.has_pose = true;
+                            }
+                            p.target = pose;
+                            p.driving = pose.driving;
+                        }
+                    }
+                }
+                NetEvent::WorldStatus(status) => {
+                    match crate::world_sync::apply_world_status(&mut self.fields, &status) {
+                        Ok(stats) => log::info!(
+                            "world status: {} fields, layout applied: {stats:?}",
+                            status.fields.len()
+                        ),
+                        Err(e) => log::warn!("world status layout rejected: {e}"),
+                    }
+                }
+                NetEvent::Failed(e) if role == NetRole::Guest => {
+                    ended = Some(session_end_message(&e));
+                }
+                NetEvent::Failed(_) | NetEvent::Connected { .. } | NetEvent::WorldInfo(_) => {}
+            }
+        }
+        for p in net.peers.values_mut() {
+            if !p.has_pose {
+                continue;
+            }
+            let before = p.shown;
+            p.shown = smooth_toward(p.shown, p.target.feet, dt);
+            p.yaw = smooth_yaw(p.yaw, p.target.yaw, dt);
+            let (dx, dz) = (p.shown[0] - before[0], p.shown[2] - before[2]);
+            let speed = if dt > 0.0 {
+                (dx * dx + dz * dz).sqrt() / dt
+            } else {
+                0.0
+            };
+            p.body.advance(speed, dt);
+        }
+        if role == NetRole::Host {
+            if net.handle.wants_world_status() {
+                let owned: Vec<u16> = self.map_data.plots.plots.iter().map(|p| p.number).collect();
+                net.handle
+                    .publish_world_status(crate::world_sync::world_status(
+                        &self.fields,
+                        &self.map_data.plots,
+                        &self.layout,
+                        &self.clock,
+                        &owned,
+                    ));
+            }
+            net.info_timer += dt;
+            if net.info_timer >= WORLD_INFO_REFRESH_SECONDS
+                && let Some(info) = net.info.as_mut()
+            {
+                net.info_timer = 0.0;
+                info.game_seconds = self.clock.seconds_since_epoch();
+                net.handle.update_world_info(info.clone());
+            }
+        }
+        ended
+    }
+
+    /// Other players to draw (drivers are inside their vehicle).
+    fn remote_draw(&self) -> Vec<(u8, [f32; 3], f32, voxel_character::CharacterPose)> {
+        let Some(net) = &self.net else {
+            return Vec::new();
+        };
+        let mut ids: Vec<&PeerId> = net.peers.keys().collect();
+        ids.sort_unstable();
+        ids.into_iter()
+            .filter_map(|id| net.peers.get(id))
+            .filter(|p| p.has_pose && !p.driving)
+            .map(|p| (p.character, p.shown, p.yaw, p.body.pose()))
+            .collect()
+    }
 }
 
 impl BootSim {
-    fn enter_walkable(&mut self, action: MenuAction) {
-        // Character persistence (CHARACTERS.md P4): a new world records the
-        // chosen character in the save meta; Continue restores it.
-        match action {
-            MenuAction::NewGame => {
-                crate::story::reset_for_new_game();
-                crate::profile::save_meta_character(crate::profile::character_id());
-            }
-            MenuAction::Continue => {
-                if let Some(id) = crate::profile::meta_character() {
-                    crate::profile::save_character_id(id);
-                }
-            }
-            MenuAction::Quit => {}
+    /// Back to the main menu (optionally with an error popup). Dropping the
+    /// old mode saves a running world; `deactivate` then releases the slot.
+    fn back_to_menu(&mut self, step: &StepContext<'_>, error: Option<String>, deactivate: bool) {
+        let mut menu = MenuSim::new(
+            true,
+            Arc::clone(&self.play_intent),
+            Arc::clone(&self.surface_size),
+            Arc::clone(&self.settings),
+            MenuShot::Main,
+        );
+        if let Some(message) = error {
+            menu.show_error(message);
         }
+        self.mode = SessionMode::Menu(Box::new(menu));
+        self.join = None;
+        self.host_on_load = false;
+        if deactivate {
+            crate::saves::deactivate();
+        }
+        step.app.set_cursor_captured(false);
+    }
+
+    /// Menu → Connecting…: starts the join in the background.
+    fn begin_join(&mut self, addr: SocketAddrV4) {
+        if self.join.is_some() {
+            return;
+        }
+        log::info!("joining {addr}");
+        let net = NetHandle::join(addr, crate::profile::nickname(), 1);
+        self.join = Some(JoinFlow {
+            net,
+            addr,
+            info: None,
+            queued: Vec::new(),
+        });
+        if let SessionMode::Menu(menu) = &mut self.mode {
+            menu.set_connecting(Some(format!("Connecting to {addr}…")));
+        }
+    }
+
+    /// Drives a join before play: failures, cancel, the host's world.
+    fn poll_join(&mut self, step: &StepContext<'_>) {
+        if matches!(self.mode, SessionMode::Walkable(_)) {
+            return;
+        }
+        let Some(flow) = self.join.as_mut() else {
+            return;
+        };
+        if let SessionMode::Menu(menu) = &mut self.mode
+            && menu.take_cancel_join()
+        {
+            menu.set_connecting(None);
+            self.join = None;
+            return;
+        }
+        let mut failed = None;
+        let mut info = None;
+        for event in flow.net.poll() {
+            match event {
+                NetEvent::Failed(e) => {
+                    failed = Some(e.message());
+                    break;
+                }
+                NetEvent::WorldInfo(i) if flow.info.is_none() => info = Some(i),
+                other => flow.queued.push(other),
+            }
+        }
+        if let Some(message) = failed {
+            let loading = matches!(self.mode, SessionMode::Loading(_));
+            if let SessionMode::Menu(menu) = &mut self.mode {
+                menu.set_connecting(None);
+                menu.show_error(message);
+                self.join = None;
+            } else {
+                self.back_to_menu(step, Some(message), loading);
+            }
+            return;
+        }
+        let Some(info) = info else {
+            return;
+        };
+        flow.info = Some(info.clone());
+        crate::profile::remember_server(flow.addr);
+        match crate::profile::mp_skin(info.seed) {
+            Some(id) => {
+                flow.net.set_skin(id);
+                self.start_join_loading(&info);
+            }
+            None => {
+                self.select_ctx = SelectCtx::Join;
+                self.mode = SessionMode::CharacterSelect(Box::new(CharacterSelectSim::new(
+                    1,
+                    Arc::clone(&self.surface_size),
+                )));
+                step.app.set_cursor_captured(false);
+            }
+        }
+    }
+
+    /// Loads the host's world (its seed and clock) into the guest folder.
+    fn start_join_loading(&mut self, info: &voxel_net::WorldInfo) {
+        let Some(addr) = self.join.as_ref().map(|j| j.addr) else {
+            return;
+        };
+        crate::saves::activate_guest();
+        crate::world_seed::for_join(info.seed);
+        self.host_on_load = false;
+        let world = self
+            .settings
+            .lock()
+            .map(|s| crate::loading::WorldStart::from_settings(&s))
+            .unwrap_or_default();
+        self.mode = SessionMode::Loading(Box::new(Loading::start(
+            MenuAction::Join { addr },
+            self.upload_tx.clone(),
+            Arc::clone(&self.gpu_resident),
+            world,
+            Some(JoinPlan {
+                seed: info.seed,
+                game_seconds: info.game_seconds,
+            }),
+        )));
+    }
+
+    fn enter_walkable(&mut self, action: MenuAction) -> Result<(), SaveError> {
+        prepare_slot(action)?;
+        self.host_on_load = action.hosts();
         log::info!("Boot session: {action:?} → loading screen (same EventLoop)");
         let world = self
             .settings
@@ -291,7 +799,9 @@ impl BootSim {
             self.upload_tx.clone(),
             Arc::clone(&self.gpu_resident),
             world,
+            None,
         )));
+        Ok(())
     }
 
     fn apply_live_settings(&self, step: &StepContext<'_>) {
@@ -314,8 +824,10 @@ impl Simulation for BootSim {
     fn fixed_update(&mut self, step: &StepContext<'_>) {
         let _tick = matches!(self.mode, SessionMode::Walkable(_)).then(|| scope(Probe::SimTick));
         self.apply_live_settings(step);
+        self.poll_join(step);
         let mut enter_play = None;
         let mut leave_to_menu = false;
+        let mut leave_error: Option<String> = None;
         let mut select_result = None;
         match &mut self.mode {
             SessionMode::Menu(menu) => {
@@ -356,6 +868,16 @@ impl Simulation for BootSim {
                         [yard[0], yard[2]],
                         interactive,
                     );
+                    let guest = self.join.is_some();
+                    if guest {
+                        // Joiners skip the host save's welcome modal.
+                        story.modal = false;
+                    } else {
+                        crate::saves::set_meta_seed(loaded.seed);
+                    }
+                    let join_flow = self.join.take();
+                    let host_on_load = std::mem::take(&mut self.host_on_load);
+                    let radius = crate::frontier::LOAD_RADIUS as u32;
                     story.set_pumps(&loaded.refuel_spots);
                     story.garage = Some(loaded.garage_door);
                     let grandpa = crate::farm::Grandpa::new(&loaded.world);
@@ -401,7 +923,20 @@ impl Simulation for BootSim {
                         seed: loaded.seed,
                         frontier: loaded.frontier,
                         view: None,
+                        layout: loaded.layout,
+                        net: None,
                     }));
+                    if let SessionMode::Walkable(play) = &mut self.mode {
+                        if let Some(flow) = join_flow {
+                            flow.net.world_ready(radius);
+                            let mut net = NetSession::new(flow.net, None, false);
+                            net.queued = flow.queued;
+                            play.net = Some(net);
+                            play.pause.net_role = PauseNetRole::Guest;
+                        } else if host_on_load && let Err(msg) = play.start_host() {
+                            play.machinery.notice = Some((msg, 6.0));
+                        }
+                    }
                 }
             }
             SessionMode::Walkable(play) => {
@@ -495,6 +1030,13 @@ impl Simulation for BootSim {
                         .unwrap_or_default(),
                 );
                 play.time += step.dt;
+                if play
+                    .net
+                    .as_ref()
+                    .is_none_or(|n| n.handle.role() == NetRole::Host)
+                {
+                    crate::saves::record_play(step.dt);
+                }
                 let menus = scope(Probe::Menus);
                 // The welcome modal takes all input until OK.
                 let modal = play.story.modal && !play.pause.open;
@@ -645,12 +1187,20 @@ impl Simulation for BootSim {
                         match play.pause.tick(step, &mut settings, self.allow_mouse_lock) {
                             PauseOutcome::MainMenu => leave_to_menu = true,
                             PauseOutcome::Quit => step.app.request_exit(),
+                            PauseOutcome::InviteRequested => play.request_invite(),
                             PauseOutcome::None => {}
                         }
                     }
                 }
                 drop(menus);
-                if !play.pause.open {
+                if let Some(message) = play.net_tick(step.dt) {
+                    leave_to_menu = true;
+                    leave_error = Some(message);
+                }
+                // A multiplayer session keeps the world running under the
+                // pause menu; only single player freezes.
+                let paused = play.pause.open;
+                if !paused || play.net.is_some() {
                     // Game time runs with the world (not under the pause
                     // menu). It only moves the calendar and the sun; no
                     // speed below depends on it.
@@ -682,6 +1232,7 @@ impl Simulation for BootSim {
                         crate::crop_growth::save(&play.fields);
                         crate::weather::save(&play.weather);
                         play.story.save(&play.machinery);
+                        crate::saves::flush_meta();
                     }
                     if let Ok(size) = self.surface_size.lock() {
                         play.shop.surface = *size;
@@ -714,10 +1265,16 @@ impl Simulation for BootSim {
                         }
                     }
                     let mut input = player_input_from_step(step, &binds, controller_sensitivity);
-                    if modal || play.map_view.open || play.shop.open.is_some() || play.dev.open {
+                    if modal
+                        || paused
+                        || play.map_view.open
+                        || play.shop.open.is_some()
+                        || play.dev.open
+                    {
                         input = voxel_player::PlayerInput::default();
                     }
                     let interact = !modal
+                        && !paused
                         && !play.map_view.open
                         && play.shop.open.is_none()
                         && !play.dev.open
@@ -738,7 +1295,7 @@ impl Simulation for BootSim {
                     if scripted {
                         // The tour drives the machinery itself this tick.
                     } else if play.machinery.driven_state().is_some() {
-                        let controls = (!modal && !play.map_view.open && !play.dev.open)
+                        let controls = (!modal && !paused && !play.map_view.open && !play.dev.open)
                             .then_some((step, &binds, sensitivity));
                         play.prompt =
                             play.machinery
@@ -1013,49 +1570,54 @@ impl Simulation for BootSim {
             }
         }
         if leave_to_menu {
-            log::info!("Pause → Main Menu (same EventLoop)");
-            let settings = Arc::clone(&self.settings);
-            self.mode = SessionMode::Menu(Box::new(MenuSim::new(
-                true,
-                Arc::clone(&self.play_intent),
-                Arc::clone(&self.surface_size),
-                settings,
-                MenuShot::Main,
-            )));
-            step.app.set_cursor_captured(false);
+            log::info!("Leaving play → Main Menu (same EventLoop)");
+            self.back_to_menu(step, leave_error.take(), true);
         }
         match select_result {
-            Some(SelectResult::Confirm(id)) => {
-                // The chosen farmer is persisted before the world loads
-                // (CHARACTERS.md P4); the meta records it for Continue.
-                crate::profile::save_character_id(id);
-                self.enter_walkable(MenuAction::NewGame);
-            }
+            Some(SelectResult::Confirm(id)) => match self.select_ctx {
+                SelectCtx::NewGame { host } => {
+                    // The chosen farmer is persisted before the world loads
+                    // (CHARACTERS.md P4); the meta records it for Continue.
+                    crate::profile::save_character_id(id);
+                    if let Err(e) = self.enter_walkable(MenuAction::NewGame { host }) {
+                        self.back_to_menu(step, Some(e.message()), false);
+                    }
+                }
+                SelectCtx::Join => {
+                    let info = self.join.as_ref().and_then(|j| j.info.clone());
+                    if let Some(info) = info {
+                        crate::profile::set_mp_skin(info.seed, id);
+                        if let Some(j) = &self.join {
+                            j.net.set_skin(id);
+                        }
+                        self.start_join_loading(&info);
+                    } else {
+                        self.back_to_menu(step, None, false);
+                    }
+                }
+            },
             Some(SelectResult::Cancel) => {
                 log::info!("Character select → Main Menu (same EventLoop)");
-                let settings = Arc::clone(&self.settings);
-                self.mode = SessionMode::Menu(Box::new(MenuSim::new(
-                    true,
-                    Arc::clone(&self.play_intent),
-                    Arc::clone(&self.surface_size),
-                    settings,
-                    MenuShot::Main,
-                )));
-                step.app.set_cursor_captured(false);
+                self.back_to_menu(step, None, false);
             }
             None => {}
         }
         if let Some(action) = enter_play {
-            if action == MenuAction::NewGame {
+            if let MenuAction::Join { addr } = action {
+                self.begin_join(addr);
+            } else if action.is_new_world() {
                 // New worlds pick a character first (CHARACTERS.md P4).
+                self.select_ctx = SelectCtx::NewGame {
+                    host: action.hosts(),
+                };
                 let preselect = crate::profile::character_id();
                 self.mode = SessionMode::CharacterSelect(Box::new(CharacterSelectSim::new(
                     preselect,
                     Arc::clone(&self.surface_size),
                 )));
                 step.app.set_cursor_captured(false);
-            } else {
-                self.enter_walkable(action);
+            } else if let Err(e) = self.enter_walkable(action) {
+                self.back_to_menu(step, Some(e.message()), false);
             }
         }
     }
@@ -1173,6 +1735,7 @@ impl Simulation for BootSim {
                     residue_tiles: play.fields.residue_tiles(),
                     residue_gen: play.fields.residue_generation(),
                     residue_visible: play.residue_visible && play.fields.residue_visible(),
+                    remote: play.remote_draw(),
                     work_particles: play
                         .particles
                         .draws()
@@ -1288,6 +1851,8 @@ impl Renderer<SessionSnapshot> for BootRenderer {
             let (npc_feet, npc_yaw, npc_pose) = play.npc;
             self.walkable
                 .set_npc(frame.target.device, 2, npc_feet, npc_yaw, npc_pose);
+            self.walkable
+                .set_remote_players(frame.target.device, &play.remote);
             gauge(
                 Gauge::Vehicles,
                 (1 + play.extra_tractors.len() + implements.len()) as u64,
@@ -1479,9 +2044,7 @@ impl Renderer<SessionSnapshot> for BootRenderer {
                     &mut self.ui,
                     frame.target.width,
                     frame.target.height,
-                    play.pause.selected,
-                    play.pause.hover,
-                    play.pause.pressed,
+                    &play.pause,
                     settings_snap.as_ref(),
                 );
             }
@@ -1507,6 +2070,7 @@ pub fn run_boot(
     allow_mouse_lock: bool,
     direct_play: bool,
 ) -> ExitCode {
+    crate::saves::migrate_legacy();
     let skip_splash = config.frame_limit.is_some() || config.time_limit.is_some() || pause_shot;
     let play_intent = Arc::new(Mutex::new(None));
     let surface_size = Arc::new(Mutex::new((config.width.max(1), config.height.max(1))));
@@ -1549,10 +2113,11 @@ pub fn run_boot(
             .map(|s| crate::loading::WorldStart::from_settings(&s))
             .unwrap_or_default();
         SessionMode::Loading(Box::new(Loading::start(
-            MenuAction::NewGame,
+            MenuAction::NewGame { host: false },
             upload_tx.clone(),
             Arc::clone(&gpu_resident),
             world,
+            None,
         )))
     } else {
         SessionMode::Menu(Box::new(MenuSim::new(
@@ -1585,6 +2150,9 @@ pub fn run_boot(
             surface_size,
             shop_capture_requested: false,
             dev_capture_requested: false,
+            join: None,
+            select_ctx: SelectCtx::NewGame { host: false },
+            host_on_load: false,
         },
         move |surface: &SurfaceInfo<'_>| {
             log::info!(
@@ -1720,9 +2288,64 @@ mod tests {
 
     #[test]
     fn play_intent_enters_walkable_without_second_run_contract() {
-        assert!(MenuAction::Continue.enters_play());
-        assert!(MenuAction::NewGame.enters_play());
+        assert!(MenuAction::Continue { host: false }.enters_play());
+        assert!(MenuAction::NewGame { host: false }.enters_play());
         assert!(!MenuAction::Quit.enters_play());
+    }
+
+    #[test]
+    fn menu_actions_map_to_slot_plans() {
+        assert_eq!(
+            slot_plan(MenuAction::NewGame { host: true }),
+            SlotPlan::Create
+        );
+        assert_eq!(
+            slot_plan(MenuAction::Continue { host: false }),
+            SlotPlan::Recent
+        );
+        assert_eq!(
+            slot_plan(MenuAction::LoadSlot {
+                slot: 3,
+                host: true
+            }),
+            SlotPlan::Slot(3)
+        );
+        let addr = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 1);
+        assert_eq!(slot_plan(MenuAction::Join { addr }), SlotPlan::None);
+    }
+
+    #[test]
+    fn invite_state_follows_the_lookup() {
+        let lan = || None;
+        assert_eq!(
+            invite_from_lookup(LookupState::Pending, 43933, lan),
+            InviteState::Looking
+        );
+        assert!(matches!(
+            invite_from_lookup(LookupState::Failed("x".into()), 43933, lan),
+            InviteState::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn host_closing_reads_as_the_host_ended_the_game() {
+        assert_eq!(
+            session_end_message(&JoinError::Closed),
+            "The host ended the game."
+        );
+    }
+
+    #[test]
+    fn remote_poses_ease_and_snap_on_teleport() {
+        let near = smooth_toward([0.0; 3], [10.0, 0.0, 0.0], 1.0 / 60.0);
+        assert!(near[0] > 0.0 && near[0] < 10.0);
+        assert_eq!(
+            smooth_toward([0.0; 3], [100.0, 0.0, 0.0], 0.016),
+            [100.0, 0.0, 0.0]
+        );
+        // Yaw takes the short way round.
+        let y = smooth_yaw(3.0, -3.0, 1.0);
+        assert!(y > 3.0, "{y}");
     }
 
     #[test]
@@ -1795,6 +2418,7 @@ mod tests {
             residue_gen: 0,
             residue_visible: true,
             work_particles: Vec::new(),
+            remote: Vec::new(),
         }));
         assert_eq!(snap.march_camera(), CameraSnapshot::TEST_OVER_SLAB);
     }

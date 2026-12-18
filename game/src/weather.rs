@@ -125,7 +125,7 @@ pub fn read_saved() -> Option<Weather> {
 /// ground); Continue loads `weather.json`. Launch overrides apply last.
 pub fn load_for(action: MenuAction, clock: &GameClock) -> Weather {
     let mut weather = match action {
-        MenuAction::Continue => read_saved(),
+        a if a.loads_save() => read_saved(),
         _ => None,
     }
     .unwrap_or_else(|| Weather::new(new_seed(), clock));

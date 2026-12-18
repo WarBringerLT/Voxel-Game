@@ -174,6 +174,16 @@ pub struct MarchOverlayRenderer {
         voxel_character::CharacterRig,
     )>,
     pending_npc: Option<CharacterPending>,
+    /// Other players' models, built once per catalog id.
+    remote_models: std::collections::HashMap<
+        u8,
+        (
+            voxel_character::CharacterMeshes,
+            voxel_character::CharacterRig,
+        ),
+    >,
+    /// Other players to draw this frame: (catalog id, body).
+    pending_remote: Vec<(u8, CharacterPending)>,
     /// Combine harvester parts and meshes.
     harvester: (voxel_vehicle::Articulated, Vec<voxel_vehicle::MeshId>),
     /// Parts and meshes per row of `voxel_vehicle::HEADERS`.
@@ -270,6 +280,8 @@ impl MarchOverlayRenderer {
             pending_character: None,
             npc_model: None,
             pending_npc: None,
+            remote_models: std::collections::HashMap::new(),
+            pending_remote: Vec::new(),
             harvester: (harvester_parts, harvester_ids),
             headers,
             overlay: PerfOverlay::new(surface.device, surface.queue, surface.format),
@@ -506,6 +518,40 @@ impl MarchOverlayRenderer {
         });
     }
 
+    /// Other players drawn by the next [`Renderer::render`] call:
+    /// `(character id, feet, yaw, pose)`. Models are built once per id.
+    pub fn set_remote_players(
+        &mut self,
+        device: &wgpu::Device,
+        players: &[(u8, [f32; 3], f32, voxel_character::CharacterPose)],
+    ) {
+        self.pending_remote.clear();
+        for &(id, feet, yaw, pose) in players {
+            let def = voxel_character::CharacterCatalog::def(id)
+                .or_else(|| voxel_character::CharacterCatalog::def(1));
+            let Some(def) = def else { continue };
+            if !self.remote_models.contains_key(&def.id) {
+                let parts = voxel_character::build_parts(def);
+                self.remote_models.insert(
+                    def.id,
+                    (
+                        self.character.add_parts(device, &parts),
+                        voxel_character::CharacterRig::from_def(def),
+                    ),
+                );
+            }
+            self.pending_remote.push((
+                def.id,
+                CharacterPending {
+                    feet,
+                    yaw,
+                    pose,
+                    hide_head: false,
+                },
+            ));
+        }
+    }
+
     /// Vehicles drawn by the next [`Renderer::render`] call.
     pub fn set_vehicles(&mut self, vehicles: Vec<voxel_vehicle::VehicleInstance>) {
         self.pending_vehicles = vehicles;
@@ -663,7 +709,11 @@ where
             .pending_npc
             .take()
             .zip(self.npc_model.as_ref().map(|(m, r)| (m, r)));
-        for (pc, (meshes, rig)) in player.into_iter().chain(npc) {
+        let remote: Vec<_> = std::mem::take(&mut self.pending_remote)
+            .into_iter()
+            .filter_map(|(id, pc)| Some((pc, self.remote_models.get(&id).map(|(m, r)| (m, r))?)))
+            .collect();
+        for (pc, (meshes, rig)) in player.into_iter().chain(npc).chain(remote) {
             let world = body_world_matrix(pc.feet, pc.yaw, pc.hide_head);
             bodies.extend(voxel_character::character_instances(
                 meshes,

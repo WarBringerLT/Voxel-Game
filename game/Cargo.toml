@@ -41,5 +41,7 @@ glam = "0.30"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 fontdue = "0.9"
+# Clipboard for invite codes (text only; no image support needed).
+arboard = { version = "3", default-features = false }
 jpeg-decoder = "0.3"
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }

@@ -28,6 +28,8 @@ pub enum Opcode {
     Hello = 0x0001,
     HelloAck = 0x0002,
     HelloReject = 0x0003,
+    /// Host → guest: the session is over (reason u8).
+    SessionEnd = 0x0051,
     /// World sync (open world), see PACKET_DESIGN "World sync (open world)".
     WorldInfo = 0x0060,
     WorldReady = 0x0061,
@@ -35,6 +37,13 @@ pub enum Opcode {
     MapImageChunk = 0x0063,
     WorldStatusRequest = 0x0064,
     WorldStatus = 0x0065,
+    ClientVersion = 0x0070,
+    VersionVerdict = 0x0071,
+    PlayerJoined = 0x0080,
+    PlayerLeft = 0x0081,
+    SkinChange = 0x0082,
+    PoseUpdate = 0x0083,
+    PoseBatch = 0x0084,
 }
 
 impl Opcode {
@@ -43,12 +52,20 @@ impl Opcode {
             0x0001 => Some(Self::Hello),
             0x0002 => Some(Self::HelloAck),
             0x0003 => Some(Self::HelloReject),
+            0x0051 => Some(Self::SessionEnd),
             0x0060 => Some(Self::WorldInfo),
             0x0061 => Some(Self::WorldReady),
             0x0062 => Some(Self::MapImageRequest),
             0x0063 => Some(Self::MapImageChunk),
             0x0064 => Some(Self::WorldStatusRequest),
             0x0065 => Some(Self::WorldStatus),
+            0x0070 => Some(Self::ClientVersion),
+            0x0071 => Some(Self::VersionVerdict),
+            0x0080 => Some(Self::PlayerJoined),
+            0x0081 => Some(Self::PlayerLeft),
+            0x0082 => Some(Self::SkinChange),
+            0x0083 => Some(Self::PoseUpdate),
+            0x0084 => Some(Self::PoseBatch),
             _ => None,
         }
     }

@@ -67,3 +67,7 @@ Detail: [SECURITY.md](SECURITY.md), [PACKET_DESIGN.md](PACKET_DESIGN.md).
 ## Related
 
 [PROTOCOL.md](PROTOCOL.md) · [PACKET_DESIGN.md](PACKET_DESIGN.md) · [SECURITY.md](SECURITY.md) · [UX.md](UX.md) · [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAVES.md)
+
+## Embedded host (in-game)
+
+Besides the dedicated Python relay, a running game can be the host (`game/src/net/host.rs`): an accept thread, one reader and one writer thread per guest (`std::sync::mpsc` to the sim thread), a 20 Hz pose ticker. The host sim is authoritative; guests run their own sim from the same seed and apply `WorldStatus` diffs. Guests use `game/src/net/client.rs`. Threads never block the sim: it drains `NetEvent`s once per tick and pushes poses/skins through `NetHandle`.

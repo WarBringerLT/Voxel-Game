@@ -156,6 +156,62 @@ pub fn decode_hello_reject(frame: &Frame) -> Result<RejectReason, MalformedReply
     Ok(RejectReason::from_u16(code))
 }
 
+/// Server side: validate a connection's first frame as `Hello` and return the username.
+/// Mirrors `server/vxmp_server/protocol.py::decode_hello`; the error is the reason to put in
+/// the `HelloReject`.
+pub fn decode_hello(frame: &Frame) -> Result<String, RejectReason> {
+    if frame.opcode != Opcode::Hello as u16 {
+        return Err(RejectReason::UnexpectedOpcode);
+    }
+    if frame.flags != 0 || frame.session_id != 0 || frame.seq != 0 {
+        return Err(RejectReason::Malformed);
+    }
+    let payload = &frame.payload;
+    let Some(&len) = payload.first() else {
+        return Err(RejectReason::Malformed);
+    };
+    let end = 1 + len as usize;
+    if payload.len() < end {
+        return Err(RejectReason::Malformed);
+    }
+    if payload.len() > end && !newer_minor(frame.proto_minor) {
+        return Err(RejectReason::Malformed);
+    }
+    let raw = &payload[1..end];
+    match std::str::from_utf8(raw) {
+        Ok(name) if crate::username::is_valid_username(name) => Ok(name.to_owned()),
+        _ => Err(RejectReason::BadUsername),
+    }
+}
+
+/// Server side: `HelloAck` (first server frame, seq 1).
+pub fn encode_hello_ack(peer_id: u8, session_id: u64) -> Vec<u8> {
+    encode_frame(
+        Opcode::HelloAck as u16,
+        &[peer_id],
+        0,
+        session_id,
+        1,
+        PROTO_MAJOR,
+        PROTO_MINOR,
+    )
+    .expect("tiny frame")
+}
+
+/// Server side: `HelloReject` (session 0, seq 0).
+pub fn encode_hello_reject(reason: RejectReason) -> Vec<u8> {
+    encode_frame(
+        Opcode::HelloReject as u16,
+        &reason.as_u16().to_le_bytes(),
+        0,
+        0,
+        0,
+        PROTO_MAJOR,
+        PROTO_MINOR,
+    )
+    .expect("tiny frame")
+}
+
 /// Spec: equal major, higher minor may append fields; same/older minor may not.
 fn newer_minor(peer_minor: u16) -> bool {
     peer_minor > PROTO_MINOR
@@ -200,6 +256,47 @@ mod tests {
             .unwrap(),
             RejectReason::BadUsername
         );
+    }
+
+    #[test]
+    fn server_encoders_match_vectors() {
+        let hex = |b: Vec<u8>| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(
+            hex(encode_hello_ack(1, 0x1122_3344_5566_7788)),
+            "56584d5001000000110000000200000088776655443322110100000001"
+        );
+        assert_eq!(
+            hex(encode_hello_reject(RejectReason::BadUsername)),
+            "56584d500100000012000000030000000000000000000000000000000300"
+        );
+    }
+
+    #[test]
+    fn decode_hello_roundtrip_and_rejects() {
+        let name = Username::new("Farmer01").unwrap();
+        assert_eq!(
+            parse_bytes(&encode_hello(&name)).map(|f| decode_hello(&f)),
+            Some(Ok("Farmer01".into()))
+        );
+        let bad = encode_hello_bytes(b"ab", 1, 0).unwrap();
+        assert_eq!(
+            decode_hello(&parse_bytes(&bad).unwrap()),
+            Err(RejectReason::BadUsername)
+        );
+        let mut f = parse_bytes(&encode_hello(&name)).unwrap();
+        f.payload.push(0);
+        assert_eq!(decode_hello(&f), Err(RejectReason::Malformed));
+        f.payload.clear();
+        assert_eq!(decode_hello(&f), Err(RejectReason::Malformed));
+        f.payload = vec![9, b'a'];
+        assert_eq!(decode_hello(&f), Err(RejectReason::Malformed));
+        f.opcode = 2;
+        assert_eq!(decode_hello(&f), Err(RejectReason::UnexpectedOpcode));
+    }
+
+    fn parse_bytes(b: &[u8]) -> Option<Frame> {
+        let prefix = decode_prefix(&b[..12]).ok()?;
+        decode_frame(prefix, &b[12..]).ok()
     }
 
     #[test]
