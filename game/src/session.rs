@@ -294,8 +294,26 @@ enum SelectCtx {
 struct JoinFlow {
     net: NetHandle,
     addr: SocketAddrV4,
+    /// Joined with an invite code: the address is never shown.
+    invite: bool,
     info: Option<voxel_net::WorldInfo>,
     queued: Vec<NetEvent>,
+}
+
+/// Player-facing text for a failed join. A refused connection gets the
+/// port-forwarding hint; invite joins never reveal the address.
+fn join_failure_message(error: &crate::net::JoinError, invite: bool) -> String {
+    match error {
+        crate::net::JoinError::Refused if invite => format!(
+            "If you're guaranteed that this is a correct code the host needs to port forward port {} as connection was refused!",
+            voxel_net::DEFAULT_PORT
+        ),
+        crate::net::JoinError::Refused => format!(
+            "The connection was refused. Check the IP and port, and that the host has port {} forwarded.",
+            voxel_net::DEFAULT_PORT
+        ),
+        other => other.message(),
+    }
 }
 
 /// Which save slot a menu action touches.
@@ -684,20 +702,25 @@ impl BootSim {
     }
 
     /// Menu → Connecting…: starts the join in the background.
-    fn begin_join(&mut self, addr: SocketAddrV4) {
+    fn begin_join(&mut self, addr: SocketAddrV4, invite: bool) {
         if self.join.is_some() {
             return;
         }
-        log::info!("joining {addr}");
+        if invite {
+            log::info!("joining a game by invite code");
+        } else {
+            log::info!("joining {addr}");
+        }
         let net = NetHandle::join(addr, crate::profile::nickname(), 1);
         self.join = Some(JoinFlow {
             net,
             addr,
+            invite,
             info: None,
             queued: Vec::new(),
         });
         if let SessionMode::Menu(menu) = &mut self.mode {
-            menu.set_connecting(Some(format!("Connecting to {addr}…")));
+            menu.set_connecting(Some("Attempting to establish connection...".into()));
         }
     }
 
@@ -721,7 +744,7 @@ impl BootSim {
         for event in flow.net.poll() {
             match event {
                 NetEvent::Failed(e) => {
-                    failed = Some(e.message());
+                    failed = Some(join_failure_message(&e, flow.invite));
                     break;
                 }
                 NetEvent::WorldInfo(i) if flow.info.is_none() => info = Some(i),
@@ -743,7 +766,7 @@ impl BootSim {
             return;
         };
         flow.info = Some(info.clone());
-        crate::profile::remember_server(flow.addr);
+        crate::profile::remember_server(flow.addr, flow.invite);
         match crate::profile::mp_skin(info.seed) {
             Some(id) => {
                 flow.net.set_skin(id);
@@ -762,7 +785,7 @@ impl BootSim {
 
     /// Loads the host's world (its seed and clock) into the guest folder.
     fn start_join_loading(&mut self, info: &voxel_net::WorldInfo) {
-        let Some(addr) = self.join.as_ref().map(|j| j.addr) else {
+        let Some((addr, invite)) = self.join.as_ref().map(|j| (j.addr, j.invite)) else {
             return;
         };
         crate::saves::activate_guest();
@@ -774,7 +797,7 @@ impl BootSim {
             .map(|s| crate::loading::WorldStart::from_settings(&s))
             .unwrap_or_default();
         self.mode = SessionMode::Loading(Box::new(Loading::start(
-            MenuAction::Join { addr },
+            MenuAction::Join { addr, invite },
             self.upload_tx.clone(),
             Arc::clone(&self.gpu_resident),
             world,
@@ -1603,8 +1626,8 @@ impl Simulation for BootSim {
             None => {}
         }
         if let Some(action) = enter_play {
-            if let MenuAction::Join { addr } = action {
-                self.begin_join(addr);
+            if let MenuAction::Join { addr, invite } = action {
+                self.begin_join(addr, invite);
             } else if action.is_new_world() {
                 // New worlds pick a character first (CHARACTERS.md P4).
                 self.select_ctx = SelectCtx::NewGame {
@@ -2311,7 +2334,13 @@ mod tests {
             SlotPlan::Slot(3)
         );
         let addr = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 1);
-        assert_eq!(slot_plan(MenuAction::Join { addr }), SlotPlan::None);
+        assert_eq!(
+            slot_plan(MenuAction::Join {
+                addr,
+                invite: false
+            }),
+            SlotPlan::None
+        );
     }
 
     #[test]

@@ -224,22 +224,57 @@ pub fn set_mp_skin(seed: u64, character: u8) {
     });
 }
 
+/// A recently joined server. `invite` is true when it was joined with an
+/// invite code: the menu then shows the code, never the address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecentServer {
+    pub addr: SocketAddrV4,
+    pub invite: bool,
+}
+
+impl RecentServer {
+    /// What the menu shows: the invite code, or `ip:port` for typed IPs.
+    pub fn label(&self) -> String {
+        if self.invite {
+            voxel_net::encode_invite(self.addr)
+        } else {
+            self.addr.to_string()
+        }
+    }
+}
+
+/// Stored as `ip:port` (typed IP) or `ip:port#invite` (invite code).
+fn parse_recent(text: &str) -> Option<RecentServer> {
+    let (addr, invite) = match text.strip_suffix("#invite") {
+        Some(a) => (a, true),
+        None => (text, false),
+    };
+    Some(RecentServer {
+        addr: addr.parse().ok()?,
+        invite,
+    })
+}
+
 /// Recently joined servers, newest first (at most 6).
-#[allow(dead_code)]
-pub fn recent_servers() -> Vec<SocketAddrV4> {
+pub fn recent_servers() -> Vec<RecentServer> {
     load_profile()
         .recent_servers
         .iter()
-        .filter_map(|s| s.parse().ok())
+        .filter_map(|s| parse_recent(s))
         .collect()
 }
 
-/// Puts `addr` at the front of the recent list (deduplicated, max 6).
-#[allow(dead_code)]
-pub fn remember_server(addr: SocketAddrV4) {
-    let text = addr.to_string();
+/// Puts `addr` at the front of the recent list (deduplicated by address,
+/// max 6).
+pub fn remember_server(addr: SocketAddrV4, invite: bool) {
+    let text = if invite {
+        format!("{addr}#invite")
+    } else {
+        addr.to_string()
+    };
     update_profile(|p| {
-        p.recent_servers.retain(|s| *s != text);
+        p.recent_servers
+            .retain(|s| parse_recent(s).is_none_or(|r| r.addr != addr));
         p.recent_servers.insert(0, text);
         p.recent_servers.truncate(6);
     });
@@ -386,13 +421,20 @@ mod tests {
             assert_eq!(nickname(), "Farmer99");
             assert_eq!(character_id(), 1);
             for i in 0..8u8 {
-                remember_server(SocketAddrV4::new([10, 0, 0, i].into(), 43933));
+                remember_server(SocketAddrV4::new([10, 0, 0, i].into(), 43933), false);
             }
-            remember_server(SocketAddrV4::new([10, 0, 0, 5].into(), 43933));
+            let five = SocketAddrV4::new([10, 0, 0, 5].into(), 43933);
+            remember_server(five, true);
             let list = recent_servers();
             assert_eq!(list.len(), 6);
-            assert_eq!(list[0].ip().octets()[3], 5);
-            assert_eq!(list.iter().filter(|a| a.ip().octets()[3] == 5).count(), 1);
+            assert_eq!(list[0].addr.ip().octets()[3], 5);
+            assert!(list[0].invite);
+            assert_eq!(list[0].label(), voxel_net::encode_invite(five));
+            assert!(!list[0].label().contains("10.0.0.5"));
+            assert_eq!(
+                list.iter().filter(|r| r.addr.ip().octets()[3] == 5).count(),
+                1
+            );
         });
     }
 
