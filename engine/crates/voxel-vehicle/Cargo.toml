@@ -13,6 +13,7 @@ log = "0.4"
 voxel-bricks = { path = "../voxel-bricks" }
 voxel-field = { path = "../voxel-field" }
 voxel-march = { path = "../voxel-march" }
+voxel-model = { path = "../voxel-model" }
 voxel-player = { path = "../voxel-player" }
 voxel_engine = { path = "../.." }
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }

@@ -57,7 +57,7 @@ const TREE_STEP: i32 = 190;
 /// Extra cubes of layout cached round a chunk for plant scatter and flowers.
 const CACHE_PAD: i32 = 48;
 
-fn mix(seed: u64, a: i32, b: i32, salt: u32) -> f32 {
+pub(super) fn mix(seed: u64, a: i32, b: i32, salt: u32) -> f32 {
     let s = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(13);
     hash01(a, b, s as i32, salt)
 }
@@ -125,10 +125,11 @@ impl StationSite {
 /// per save and share it between the chunk workers.
 #[derive(Debug, Clone)]
 pub struct FrontierLayout {
-    seed: u64,
+    pub(super) seed: u64,
     stations: Vec<StationSite>,
-    fields: Vec<FrontierField>,
+    pub(super) fields: Vec<FrontierField>,
     by_key: HashMap<u32, usize>,
+    pub(super) props: super::props::PropField,
 }
 
 /// Ring road half extents (centreline) and the farm half extents.
@@ -217,14 +218,14 @@ fn ns_curve_distance(x: i32, z: i32, f: fn(f32) -> f32, band: (f32, f32), north_
 
 /// Road and track distances at a column.
 #[derive(Debug, Clone, Copy)]
-struct Roads {
+pub(super) struct Roads {
     /// To the nearest asphalt centreline.
-    asphalt: f32,
+    pub(super) asphalt: f32,
     /// Asphalt is a grid line running along this axis (for centre dashes):
     /// `true` = along X.
-    asphalt_along_x: bool,
+    pub(super) asphalt_along_x: bool,
     /// To the nearest dirt-track centreline.
-    track: f32,
+    pub(super) track: f32,
 }
 
 impl FrontierLayout {
@@ -236,9 +237,11 @@ impl FrontierLayout {
             stations: Vec::new(),
             fields: Vec::new(),
             by_key: HashMap::new(),
+            props: super::props::PropField::default(),
         };
         layout.place_stations();
         layout.number_fields(first_number);
+        layout.props = super::props::place_props(&layout);
         layout
     }
 
@@ -269,14 +272,17 @@ impl FrontierLayout {
 
     /// Map icons of the open world (petrol stations).
     pub fn pois(&self) -> Vec<Poi> {
-        self.stations
+        let mut pois: Vec<_> = self
+            .stations
             .iter()
             .map(|s| Poi {
                 kind: PoiKind::PetrolStation,
                 pos: s.centre(),
                 name: format!("Petrol station {}", s.number),
             })
-            .collect()
+            .collect();
+        pois.extend(super::props::pois(&self.props));
+        pois
     }
 
     /// Refuel spots of every station (cubes, on the forecourt).
@@ -301,12 +307,12 @@ impl FrontierLayout {
 
     // --- grid ---------------------------------------------------------------
 
-    fn line_pos(&self, axis: u32, i: i32) -> i32 {
+    pub(super) fn line_pos(&self, axis: u32, i: i32) -> i32 {
         let j = (mix(self.seed, i, axis as i32, 0xA11E) * 2.0 - 1.0) * LINE_JITTER as f32;
         i * LINE_SPACING + j as i32
     }
 
-    fn line_asphalt(&self, axis: u32, i: i32) -> bool {
+    pub(super) fn line_asphalt(&self, axis: u32, i: i32) -> bool {
         mix(self.seed, i, axis as i32, 0xA5F1) < ASPHALT_SHARE
     }
 
@@ -586,7 +592,7 @@ impl FrontierLayout {
     // --- per column ---------------------------------------------------------
 
     /// Distances to the nearest asphalt and dirt-track centrelines.
-    fn roads_raw(&self, x: i32, z: i32, _grid_only: bool) -> Roads {
+    pub(super) fn roads_raw(&self, x: i32, z: i32, _grid_only: bool) -> Roads {
         let mut asphalt = ring_sd(x as f32, z as f32).abs();
         let mut along_x = false;
         // Bands: the range each farm road's centreline curve spans.
@@ -649,6 +655,12 @@ impl FrontierLayout {
     }
 
     fn terrain(&self, x: i32, z: i32, roads: &Roads) -> i32 {
+        self.props
+            .terrain(x, z, self.terrain_base(x, z, roads))
+            .round() as i32
+    }
+
+    pub(super) fn terrain_base(&self, x: i32, z: i32, roads: &Roads) -> f32 {
         let near_road = roads.asphalt.min(255.0);
         let keep = smoothstep(118.0, 300.0, near_road);
         let h = 24.0 + swell(x, z) * keep;
@@ -662,7 +674,7 @@ impl FrontierLayout {
                 y = s.y as f32 * (1.0 - u) + y * u;
             }
         }
-        y.round() as i32
+        y
     }
 
     /// Surface and ground top of one column outside the farm.
@@ -901,6 +913,7 @@ pub fn build_frontier_chunk(
             build_petrol_station(&mut world, &p, s.x0, s.y, s.z0, s.side);
         }
     }
+    super::props::build_props(&mut world, &layout.props, &rects);
     let _ = world.drain_dirty();
     world
         .iter_bricks()
@@ -942,7 +955,11 @@ fn plant_frontier_trees(world: &mut BrickMap, f: &LayoutCache<'_>, p: &Palette, 
                 continue;
             }
             let roads = f.layout.roads_raw(x, z, false);
-            if roads.asphalt < 200.0 || roads.track < 110.0 || f.layout.station_near(x, z, 150.0) {
+            if roads.asphalt < 200.0
+                || roads.track < 110.0
+                || f.layout.station_near(x, z, 150.0)
+                || f.layout.props.near(x, z, TREE_REACH)
+            {
                 continue;
             }
             if !region::touches(

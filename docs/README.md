@@ -14,7 +14,7 @@
 | [ux/](ux/) | Menus, map UI, saves, settings, in-game changelog |
 | [ux/CONTROLLER.md](ux/CONTROLLER.md) · [ux/STEERING_WHEEL.md](ux/STEERING_WHEEL.md) | Controller and wheel status |
 | [gameplay/](gameplay/) | Story/progression, A★ loop, plots, shops/upgrades, [machine condition](gameplay/MACHINE_CONDITION.md) |
-| [content/](content/) | Blocks / palette |
+| [content/](content/) | [Blocks / palette](content/BLOCKS.md) · [structures and frontier props](content/STRUCTURES.md) |
 | [art/](art/) | Art direction + reference stills |
 | [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto) |
 | [research/](research/) | Cited technique summaries |

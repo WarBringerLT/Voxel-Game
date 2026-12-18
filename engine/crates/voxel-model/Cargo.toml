@@ -1,0 +1,9 @@
+[package]
+name = "voxel-model"
+description = "Shared dense voxel models and material palettes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

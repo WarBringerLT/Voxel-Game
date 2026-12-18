@@ -1,0 +1,17 @@
+[package]
+name = "voxel-props"
+description = "Voxel structures and props (windmills, houses, fences, tools): authored as VoxelModels, baked into the brick world by the map generator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+png = "0.18"
+voxel-blocks = { path = "../voxel-blocks" }
+voxel-bricks = { path = "../voxel-bricks" }
+voxel-model = { path = "../voxel-model" }
+
+[[bin]]
+name = "props-preview"
+path = "src/bin/props_preview.rs"

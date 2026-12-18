@@ -68,6 +68,12 @@ pub enum PoiKind {
     GrainDepot,
     /// Crop intake: sell grass, hay and root crops.
     CropDepot,
+    /// Settlement or agricultural landmark.
+    Landmark,
+    /// Water tower.
+    WaterTower,
+    /// Frontier hamlet.
+    Hamlet,
 }
 
 impl PoiKind {
@@ -81,10 +87,13 @@ impl PoiKind {
             Self::Garage => "Garage",
             Self::GrainDepot => "Grain silo",
             Self::CropDepot => "Crop intake",
+            Self::Landmark => "Landmark",
+            Self::WaterTower => "Water tower",
+            Self::Hamlet => "Hamlet",
         }
     }
 
-    pub const ALL: [PoiKind; 8] = [
+    pub const ALL: [PoiKind; 11] = [
         Self::Home,
         Self::PetrolStation,
         Self::SeedShop,
@@ -93,6 +102,9 @@ impl PoiKind {
         Self::Garage,
         Self::GrainDepot,
         Self::CropDepot,
+        Self::Landmark,
+        Self::WaterTower,
+        Self::Hamlet,
     ];
 }
 
