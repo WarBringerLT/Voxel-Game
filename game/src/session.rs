@@ -621,7 +621,10 @@ impl WalkablePlay {
                 NetEvent::Failed(e) if role == NetRole::Guest => {
                     ended = Some(session_end_message(&e));
                 }
-                NetEvent::Failed(_) | NetEvent::Connected { .. } | NetEvent::WorldInfo(_) => {}
+                NetEvent::Failed(_)
+                | NetEvent::Connected { .. }
+                | NetEvent::WorldInfo(_)
+                | NetEvent::Msg { .. } => {}
             }
         }
         for p in net.peers.values_mut() {

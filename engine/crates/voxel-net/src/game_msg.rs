@@ -359,3 +359,52 @@ mod tests {
         assert!(decode_session_end(&[]).is_err());
     }
 }
+
+// --- Vehicle sync (contract: AI/FARMS_MP_PLAN.md; OWNER W2) -----------------
+// Field shapes are the contract; W2 may add fields and owns the quantised
+// wire layout (documented in docs/multiplayer/PACKET_DESIGN.md).
+
+/// One driven train: the vehicle the driver sits in and what it tows/carries.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrainState {
+    pub vehicle: u32,
+    /// Feet/body position in cubes.
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    /// m/s, signed.
+    pub speed: f32,
+    /// -1..1.
+    pub steer: f32,
+    /// bit0 engine on, bit1 lights, bit2 beacon, bit3 working.
+    pub flags: u8,
+    pub parts: Vec<TrainPart>,
+}
+
+/// An implement / header / trailer moving with a train.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrainPart {
+    pub vehicle: u32,
+    pub pos: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    /// bit0 lowered, bit1 powered, bit2 unloading.
+    pub flags: u8,
+    /// 0..1 fold / lift.
+    pub fold: f32,
+    /// Fill 0..1 (hopper, tank, trailer).
+    pub fill: f32,
+}
+
+/// One tick of field work, replayed by every other client through the same
+/// `voxel_field` call the driver made (`kind` selects which).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FieldOp {
+    pub kind: u8,
+    pub arg: u8,
+    pub prev: [f32; 4],
+    pub cur: [f32; 4],
+    pub yaw: f32,
+}

@@ -112,6 +112,53 @@ pub enum NetEvent {
     },
     /// Latest poses of other players (never includes our own).
     Poses(Vec<(PeerId, Pose)>),
+    /// A gameplay message (`from` = sender; guests see relayed driver
+    /// messages with the driver's id, host messages with id 0).
+    Msg {
+        from: PeerId,
+        msg: GameMsg,
+    },
+}
+
+/// Gameplay messages beyond poses (`AI/FARMS_MP_PLAN.md`, "Messages").
+/// Opaque `body` fields are encoded by the owning module (postcard).
+/// Routing on the host: requests (G→H) are delivered to the host's sim
+/// only; `Train`, `FieldOps` and `Seat` from a guest are delivered to the
+/// host's sim and relayed to every other guest with the sender's id.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GameMsg {
+    /// G→H: `economy::EconCommand`.
+    EconRequest { id: u16, body: Vec<u8> },
+    /// H→G: reply to `EconRequest`.
+    EconReply { id: u16, ok: bool, text: String },
+    /// H→G: `economy::EconomyState` snapshot.
+    EconState { body: Vec<u8> },
+    /// G→H: a `voxel_quest::QuestEvent` the guest caused.
+    QuestEvent { body: Vec<u8> },
+    /// H→G: the shared `voxel_quest::QuestLog`.
+    QuestState { body: Vec<u8> },
+    /// H→G: `voxel_time::GameClock` (every ~2 s and on change).
+    Clock { body: Vec<u8> },
+    /// H→G: `voxel_weather::Weather` (every ~5 s and on change).
+    Weather { body: Vec<u8> },
+    /// G→H: a developer-menu action (`dev_menu::DevAction` subset).
+    DevCommand { body: Vec<u8> },
+    /// H→G: answer to `DevCommand` (refused when not allowed).
+    DevReply { ok: bool, text: String },
+    /// H→G: every vehicle (ids, kinds, owners, poses, loads).
+    VehicleRoster { body: Vec<u8> },
+    /// G→H: wants to drive `vehicle`.
+    Occupy { vehicle: u32 },
+    /// G→H: left `vehicle`.
+    Vacate { vehicle: u32 },
+    /// H→G: who sits where `(vehicle, peer)`.
+    Occupancy { seats: Vec<(u32, PeerId)> },
+    /// Driver → host → others, 20 Hz while driving.
+    Train(voxel_net::game_msg::TrainState),
+    /// Driver → host → others: field work done this tick.
+    FieldOps(Vec<voxel_net::game_msg::FieldOp>),
+    /// H→G: a short toast.
+    Notice { text: String },
 }
 
 /// Settings for the embedded host.
@@ -233,6 +280,26 @@ impl NetHandle {
         if let Inner::Host(h) = &self.inner {
             h.update_world_info(info);
         }
+    }
+
+    /// Guest: to the host. Host: to every guest.
+    pub fn send(&self, msg: GameMsg) {
+        todo!("W2 {msg:?}")
+    }
+
+    /// Host: to one guest (no-op on a guest).
+    pub fn send_to(&self, peer: PeerId, msg: GameMsg) {
+        todo!("W2 {peer} {msg:?}")
+    }
+
+    /// Our own peer id (host 0).
+    pub fn my_id(&self) -> PeerId {
+        todo!("W2")
+    }
+
+    /// Display names by peer id (host included), as joined.
+    pub fn names(&self) -> Vec<(PeerId, String)> {
+        todo!("W2")
     }
 
     /// Players connected besides us.
