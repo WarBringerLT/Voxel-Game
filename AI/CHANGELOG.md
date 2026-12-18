@@ -837,6 +837,42 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `theme::LIME` + `theme::rounded_border` helpers.
 - Branch: `feat/changelog-panel-upgrade`
 
+## 2026-12-17 - Voxel props library scaffold (voxel-props)
+
+- New crate `engine/crates/voxel-props`: authors structures as `VoxelModel` (voxel-vehicle), bakes them into `BrickMap` via `stamp.rs` (collision/LOD/shadows/streaming for free), and renders six-view PNG contact sheets with a software rasteriser (`preview.rs` + `props-preview` bin, no GPU).
+- `blocks.rs` mirrors the 62 rows of `assets/blocks.toml` (material index = enum index + 1, test enforces table match); `palette.rs` installs one material per block; `checks.rs` provides grounded / symmetric / palette assertions; `AUTHORING.md` is the contributor guide (scale: 1 cell = 1 inch, feet x12).
+- Reference structure `outhouse.rs` at real inch scale (48x48 footprint, 84-in walls, 114-in ridge) using the farmstead roof pattern (gable triangle below the slab, slab on top).
+- Preview rasteriser bug fixed: the triangle inside-test branched on the sign of the edge area, rejecting every negative-winding triangle (back/west views rendered blank); barycentric weights divided by area already normalise winding, so the test is now a plain `w >= 0` check. Regression test `every_view_paints_something`.
+- 35 structure names registered (stubs); five parallel authoring agents fill them in stage 1. Map-generator integration (stage 3) will bump `GENERATOR_VERSION` 31 -> 32.
+- Branch: `feat/voxel-props`
+
+## 2026-12-17 - Voxel props Stage 3 dependency-cycle check
+
+- Before integration, identified that `voxel-walkable-map → voxel-props → voxel-vehicle → voxel-field → voxel-walkable-map` is a Cargo dependency cycle. An initial integration spike was removed after `cargo check` confirmed the cycle; no generator output changes were retained.
+- Stage 3 must separate map-side seeded placement/terrain pads from model construction and stamping, likely placing the latter in `game` where both the map and `voxel-props` are available. `GENERATOR_VERSION` remains 32 until a non-cyclic implementation lands.
+
+## 2026-12-17 - Voxel props Stage 3 map-generator integration
+
+- Resolved the dependency cycle by extracting `VoxelModel`, `Material`, `Mat`, and `Surface` to `engine/crates/voxel-model`; `voxel-vehicle` re-exports the shared types, and `voxel-props` now depends on the leaf crate.
+- `voxel-walkable-map` now owns seeded frontier prop placement, indexed terrain pads, per-cell clipped stamping, tree suppression, core-farm additions, and landmark/water-tower/hamlet POIs; map UI renders the new POI kinds. Generator version advanced 32→33.
+- Added `stamp_rotated_with`, `docs/content/STRUCTURES.md`, spatial-pad, seeded-layout/POI, and a real clipped frontier-building chunk test. Map unit tests pass (29); map integration tests pass (19, one ignored); `cargo check` and workspace clippy/fmt pass.
+- Final `cargo fmt --all -- --check`, workspace clippy, `git diff --check`, map tests, and Python suites pass (46 voxelize; 45 server, 1 skipped). Full workspace tests pass except the documented `voxel-vehicle::sim::tests::drives_up_a_hill_instead_of_hitting_it`.
+- RTX 3060 `--test-map --play-shots` and a five-frame walkable smoke completed; reviewed the farm-spawn capture and moved haystacks away from the tutorial/spawn sightline. Frontier settlement/landmark visual review remains.
+
+## 2026-12-18 - Owner feedback deferred for voxel structures PR
+
+- Owner asked to open the current structures work as-is for approval, then return to visual/layout problems after their other update is rolled out.
+- Follow-up requirements are recorded in `PROGRESS.md`: operable building doors; clear crop-free footprints beneath buildings/silos; windmills placed contextually by barns within their plot, with a better integrated and functional rotor; properties docked near plot corners to preserve fields; no random trees in fields; redesign or remove the poor-looking bush/shrub.
+- Owner supplied a screenshot illustrating the current awkward farmyard layout and crop overlap. Do not silently fold these deferred redesigns into this PR.
+
+## 2026-12-17 - Voxel props: all 35 models authored, visual review, gates green
+
+- Stage 1 complete: every registered structure is a real model (brewery, windmill_big/small, water_tower, silo, field_shed, tool_shed, chicken_coop, haystack, round_bales, scarecrow, trough, cart, 5 houses, market_stall, lamp_post, 4 fences, hedge, stone_wall, gate, 7 tools, log_pile, barn, well, outhouse). 78/78 crate tests pass (grounded / symmetric / palette / bounds per model).
+- Authoring lessons recorded in AUTHORING.md + PROGRESS.md: `line()` is never mirror-symmetric (use stepped box chains); `set()`/`fill()` silently clip to the declared `framed()` box; stripe/box layouts must respect the x in [-1,0] mirror plane.
+- Stage 2: all 35 six-view contact sheets rendered (`props-preview --cell 200`) and visually verified; gates green — `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings` (manual_range_contains rewritten as `Range::contains`), `cargo test --workspace` (only the documented pre-existing `voxel-vehicle` hill test fails), both python unittest suites (46 + 45).
+- Not yet integrated: stage 3 placement (core farm + frontier) and GENERATOR_VERSION 31 -> 32 still pending.
+- Branch: `feat/voxel-props`
+
 ## 2026-12-17 — Menus, save slots, multiplayer session (build 133)
 
 - Save slots under `saves/slot_NN/` with meta (created, last played, play time); guest folder for joiners. Load Save panel with delete confirm; Load Save/Continue greyed with no saves; vanished slots report "This world could not be found in the save folder!".

@@ -76,6 +76,10 @@ pub enum PoiKind {
     FrontierSilo,
     /// Water tower of the open world.
     WaterTower,
+    /// Stamped frontier landmark (large windmill).
+    Landmark,
+    /// Stamped frontier hamlet (brewery and cottages).
+    Hamlet,
 }
 
 impl PoiKind {
@@ -93,10 +97,12 @@ impl PoiKind {
             Self::Windpump => "Windpump",
             Self::FrontierSilo => "Grain silo",
             Self::WaterTower => "Water tower",
+            Self::Landmark => "Landmark",
+            Self::Hamlet => "Hamlet",
         }
     }
 
-    pub const ALL: [PoiKind; 12] = [
+    pub const ALL: [PoiKind; 14] = [
         Self::Home,
         Self::PetrolStation,
         Self::SeedShop,
@@ -109,6 +115,8 @@ impl PoiKind {
         Self::Windpump,
         Self::FrontierSilo,
         Self::WaterTower,
+        Self::Landmark,
+        Self::Hamlet,
     ];
 }
 

@@ -2241,6 +2241,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-model"
+version = "0.1.0"
+
+[[package]]
 name = "voxel-net"
 version = "0.1.0"
 dependencies = [
@@ -2288,6 +2292,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "voxel-props"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "voxel-blocks",
+ "voxel-bricks",
+ "voxel-model",
+]
+
+[[package]]
 name = "voxel-quest"
 version = "0.1.0"
 dependencies = [
@@ -2330,6 +2344,7 @@ dependencies = [
  "voxel-bricks",
  "voxel-field",
  "voxel-march",
+ "voxel-model",
  "voxel-player",
  "voxel-walkable-map",
  "voxel_engine",
@@ -2343,6 +2358,8 @@ dependencies = [
  "lz4_flex",
  "voxel-blocks",
  "voxel-bricks",
+ "voxel-model",
+ "voxel-props",
  "voxel-upload",
 ]
 

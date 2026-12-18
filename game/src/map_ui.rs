@@ -1066,6 +1066,8 @@ fn poi_style(kind: PoiKind) -> (Glyph, theme::Color) {
         PoiKind::Windpump => (Glyph::Windpump, theme::rgb(96, 116, 140, 1.0)),
         PoiKind::FrontierSilo => (Glyph::Silo, theme::rgb(230, 190, 80, 1.0)),
         PoiKind::WaterTower => (Glyph::Tower, theme::rgb(56, 148, 168, 1.0)),
+        PoiKind::Landmark => (Glyph::Windpump, theme::rgb(184, 142, 72, 1.0)),
+        PoiKind::Hamlet => (Glyph::House, theme::rgb(188, 112, 64, 1.0)),
     }
 }
 
