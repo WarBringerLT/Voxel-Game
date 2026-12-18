@@ -864,6 +864,7 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - Owner asked to open the current structures work as-is for approval, then return to visual/layout problems after their other update is rolled out.
 - Follow-up requirements are recorded in `PROGRESS.md`: operable building doors; clear crop-free footprints beneath buildings/silos; windmills placed contextually by barns within their plot, with a better integrated and functional rotor; properties docked near plot corners to preserve fields; no random trees in fields; redesign or remove the poor-looking bush/shrub.
 - Owner supplied a screenshot illustrating the current awkward farmyard layout and crop overlap. Do not silently fold these deferred redesigns into this PR.
+- Opened PR #133: https://github.com/WarBringerLT/Voxel-Game/pull/133. It remains open for owner approval.
 
 ## 2026-12-17 - Voxel props: all 35 models authored, visual review, gates green
 

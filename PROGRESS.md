@@ -67,5 +67,5 @@ Voxel structures/props library (`engine/crates/voxel-props`): author ~35 structu
 - Screenshot supplied with owner feedback shows the current awkward farmyard/crop-overlap presentation. Owner explicitly wants this PR opened as-is for now; defer fixes until after their other update is rolled out.
 
 ## Next
-1. Open the current structures work as a PR without attempting this follow-up redesign.
+1. Await owner review on PR #133; do not merge without approval.
 2. After the owner's other update, address the feedback list above; also capture and inspect a frontier settlement/landmark chunk.
