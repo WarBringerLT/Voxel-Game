@@ -6,7 +6,6 @@
 //! Contract: `AI/FARMS_MP_PLAN.md`. Public items fixed; add as needed.
 //! Wire layouts: `docs/multiplayer/PACKET_DESIGN.md` ("Farm and vehicle
 //! sync"); behaviour notes: `docs/multiplayer/VEHICLE_SYNC.md`.
-#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 
@@ -225,6 +224,7 @@ impl NetBook {
             .then(|| "Another player is driving this".to_string())
     }
 
+    #[allow(dead_code)] // used by tests / screenshots
     /// Field work is recorded once somebody asks for the ops.
     pub(crate) fn recording(&self) -> bool {
         self.recording
@@ -1159,25 +1159,35 @@ pub fn replay_field_ops(fields: &mut voxel_field::FieldMap, ops: &[FieldOp]) {
 }
 
 /// Host: replays a guest's ops, refusing every op that touches a cell the
-/// guest's farm may not work. Returns how many ops were refused.
+/// guest's farm may not work. Returns the accepted ops (what the host may
+/// pass on to the other guests).
+pub fn replay_field_ops_accepted(
+    fields: &mut voxel_field::FieldMap,
+    ops: &[FieldOp],
+    rights: &WorkRights,
+) -> Vec<FieldOp> {
+    let mut accepted = Vec::with_capacity(ops.len());
+    for op in ops {
+        if !op_sane(op) {
+            continue;
+        }
+        let (prev, cur) = (unflat(op.prev), unflat(op.cur));
+        let n = (bar_len(cur) / 6.0).ceil().clamp(1.0, 16.0) as usize;
+        if denied(fields, rights, &samples(prev, cur, n)).is_none() && replay_one(fields, op) {
+            accepted.push(op.clone());
+        }
+    }
+    accepted
+}
+
+#[allow(dead_code)] // used by tests
+/// Like [`replay_field_ops_accepted`], returning how many ops were refused.
 pub fn replay_field_ops_checked(
     fields: &mut voxel_field::FieldMap,
     ops: &[FieldOp],
     rights: &WorkRights,
 ) -> usize {
-    let mut refused = 0;
-    for op in ops {
-        if !op_sane(op) {
-            refused += 1;
-            continue;
-        }
-        let (prev, cur) = (unflat(op.prev), unflat(op.cur));
-        let n = (bar_len(cur) / 6.0).ceil().clamp(1.0, 16.0) as usize;
-        if denied(fields, rights, &samples(prev, cur, n)).is_some() || !replay_one(fields, op) {
-            refused += 1;
-        }
-    }
-    refused
+    ops.len() - replay_field_ops_accepted(fields, ops, rights).len()
 }
 
 /// Installs (or clears) the work-rights check used by every tool.

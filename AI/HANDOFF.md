@@ -2,6 +2,8 @@
 
 ## Current
 
+- **Branch `feat/farms-mp-sync` (2026-12-18, build 135):** farms/companies (`voxel-farms`), per-farm economy (`game/src/economy.rs`), vehicle + field-work sync (`vehicle_net.rs`), MP dispatch (`session/world_net.rs`), Farms panel, name tags, player markers, land card, guest F8 permission, quest/clock/weather sync. Plan: [FARMS_MP_PLAN.md](FARMS_MP_PLAN.md). Not play-tested.
+
 - **Branch `feat/menus-saves-multiplayer` (2026-12-17, build 133):** main menu redesign, save slots (`game/src/saves.rs`, `saves/slot_NN/`, legacy files migrate to slot 1), Load Save panel (`menu_saves.rs`), Multiplayer host/join menus (`menu_mp.rs`), pause "Invite a player" (`invite_ui.rs`), invite codes (`voxel_net::invite`), public IP lookup (`net/public_ip.rs`), embedded host + join client (`game/src/net/`, gameplay opcodes 0x0070–0x0084 in `voxel_net::game_msg`). Plan and contracts: [MENUS_MP_PLAN.md](MENUS_MP_PLAN.md). Not play-tested; two-PC join untested. Python relay does not know the new opcodes yet. Known follow-ups: vehicle/field live sync (`DeltaLive`), shared wallet, encryption.
 
 - **Branch `fix/tractor-hud-fuel-lpkm` (2026-12-16):** tractor HUD Fuel row shows live `(X L/km)` like the harvester (was km/L in #129) — `VehicleState::litres_per_km()` in `voxel-vehicle/src/sim.rs`, suffix in `game/src/machinery.rs::status_stack`.

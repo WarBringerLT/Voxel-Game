@@ -1742,7 +1742,6 @@ fn land_action(info: &LandInfo) -> Option<(LandAction, bool, &'static str)> {
 impl MapView {
     /// Mouse for the land card (call after `handle_input`). Returns the
     /// action when its enabled button is clicked.
-    #[allow(dead_code)] // wired by the session (wave 2)
     pub fn land_tick(
         &mut self,
         input: &voxel_engine::input::InputState,

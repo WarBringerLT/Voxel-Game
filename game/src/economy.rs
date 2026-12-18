@@ -12,7 +12,6 @@
 //! references, never prices), except fuel/repair spends computed locally.
 //!
 //! OWNER: worker W1. Contract: `AI/FARMS_MP_PLAN.md`. Public items fixed.
-#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -134,6 +133,7 @@ pub fn grant_key(g: Grant) -> String {
     }
 }
 
+#[allow(dead_code)] // used by tests / screenshots
 /// Inverse of [`grant_key`].
 pub fn grant_from_key(key: &str) -> Option<Grant> {
     let (kind, rest) = key.split_once(':').map_or((key, ""), |(a, b)| (a, b));
@@ -190,6 +190,8 @@ fn produce_name(p: Produce) -> &'static str {
     }
 }
 
+/// Refusal for a second harvester / header model.
+pub const UNAVAILABLE_TEXT: &str = "Only one of these can exist in this world for now.";
 const NO_FARM_TEXT: &str = "Join or create a farm first.";
 
 pub struct Economy {
@@ -207,6 +209,9 @@ pub struct Economy {
     /// Current game day (lease starts and rent).
     today: u64,
     billed_day: Option<u64>,
+    /// Item keys of things that exist only once in the world (harvester,
+    /// header models) and already exist: nobody new may buy or lease them.
+    unavailable: Vec<String>,
 }
 
 impl Economy {
@@ -247,6 +252,7 @@ impl Economy {
             dirty: false,
             today: 0,
             billed_day: None,
+            unavailable: Vec::new(),
         }
     }
 
@@ -314,6 +320,7 @@ impl Economy {
         &self.me
     }
 
+    #[allow(dead_code)] // used by tests / screenshots
     pub fn state(&self) -> &EconomyState {
         &self.state
     }
@@ -401,6 +408,7 @@ impl Economy {
         self.results.drain(..extra);
     }
 
+    #[allow(dead_code)] // used by tests / screenshots
     /// Finished requests (UI shows the text).
     pub fn take_results(&mut self) -> Vec<(RequestId, EconResult)> {
         std::mem::take(&mut self.results)
@@ -469,7 +477,56 @@ impl Economy {
         }
     }
 
+    /// Host: F8 "add money" for `who` (a guest the host allowed to use the
+    /// developer menu); the money goes to that player's farm.
+    pub fn dev_add_money_for(&mut self, who: &str, pence: i64) -> EconResult {
+        if self.authority != Authority::Local {
+            return Err("Only the host can do that.".into());
+        }
+        self.exec(
+            who,
+            true,
+            &EconCommand::Farm(Command::DevAddMoney { pence }),
+        )
+    }
+
+    /// Sets the one-per-world items that already exist (the session reads
+    /// them from the machinery every tick).
+    pub fn set_unavailable(&mut self, keys: Vec<String>) {
+        self.unavailable = keys;
+    }
+
+    /// The unavailable keys my farm doesn't already own or lease (what the
+    /// shop greys out).
+    pub fn unavailable_for_me(&self) -> Vec<String> {
+        let farm = self.my_farm();
+        self.unavailable
+            .iter()
+            .filter(|k| farm.is_none_or(|f| !self.has_item(f, k)))
+            .cloned()
+            .collect()
+    }
+
+    fn has_item(&self, farm: FarmId, key: &str) -> bool {
+        let Some(grant) = grant_from_key(key) else {
+            return false;
+        };
+        self.state.assets.get(&farm).is_some_and(|a| {
+            a.inventory.owns_grant(grant)
+                || shop::equipment_for(grant).is_some_and(|e| a.leases.is_leased(e))
+        })
+    }
+
+    /// Refuses a one-per-world item that exists and isn't my farm's.
+    fn check_available(&self, farm: FarmId, key: &str) -> Result<(), String> {
+        if self.unavailable.iter().any(|k| k == key) && !self.has_item(farm, key) {
+            return Err(UNAVAILABLE_TEXT.into());
+        }
+        Ok(())
+    }
+
     /// Pending requests (UI "Working…").
+    #[allow(dead_code)] // used by tests / screenshots
     pub fn pending(&self) -> usize {
         self.waiting.len()
     }
@@ -649,6 +706,7 @@ impl Economy {
         let (farm, rank) = self.rank_in(who)?;
         let item = Self::shop_item(tab, index)?;
         let key = grant_key(item.grant);
+        self.check_available(farm, &key)?;
         let price = item.price_pence;
         let today = self.today;
         let equipment = shop::equipment_for(item.grant);
@@ -728,6 +786,7 @@ impl Economy {
         let item = Self::shop_item(tab, index)?;
         let equipment = shop::equipment_for(item.grant).ok_or("That cannot be leased")?;
         let key = grant_key(item.grant);
+        self.check_available(farm, &key)?;
         let money = self.money_of(farm);
         let today = self.today;
         let assets = self.assets_mut(farm);
@@ -1405,6 +1464,35 @@ mod tests {
             assert!(snap.len() < 4_000, "{} bytes", snap.len());
             let state = wire::decode::<EconomyState>(&snap).unwrap();
             assert_eq!(state.registry.rev(), eco.registry().rev());
+        });
+    }
+
+    #[test]
+    fn one_per_world_items_are_refused_before_money_moves() {
+        profile::with_temp_saves(|| {
+            let mut eco = host();
+            remote(
+                &mut eco,
+                "Ann",
+                EconCommand::Farm(C::CreateFarm {
+                    name: "Ann Farm".into(),
+                }),
+            )
+            .unwrap();
+            eco.dev_add_money_for("Ann", 500_000_000).unwrap();
+            eco.set_unavailable(vec!["harvester".into()]);
+            let (tab, index) = find(Grant::Harvester);
+            let money = |e: &Economy| e.registry().farm_of("Ann").unwrap().money_pence;
+            let before = money(&eco);
+            let r = remote(&mut eco, "Ann", buy(tab, index));
+            assert_eq!(r, Err(UNAVAILABLE_TEXT.to_string()));
+            let r = remote(&mut eco, "Ann", EconCommand::ShopLease { tab, index });
+            assert_eq!(r, Err(UNAVAILABLE_TEXT.to_string()));
+            assert_eq!(money(&eco), before, "no money moved");
+            // Once the world has none, the same purchase goes through.
+            eco.set_unavailable(Vec::new());
+            assert!(remote(&mut eco, "Ann", buy(tab, index)).is_ok());
+            assert!(money(&eco) < before);
         });
     }
 }

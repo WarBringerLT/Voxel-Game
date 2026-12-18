@@ -1,27 +1,25 @@
 # PROGRESS
 
 ## Goal
-Main menu redesign, save slots + Load Save panel, Multiplayer host/join menus, pause "Invite a player" with invite codes, and an in-game multiplayer session (embedded host + join client). Branch `feat/menus-saves-multiplayer`, build 133.
+Branch `feat/farms-mp-sync`: farms/economy + full multiplayer sync. Wave 2 (W4 integration) wired everything in `session.rs`. Plan: `AI/FARMS_MP_PLAN.md`.
 
 ## Decisions
-- Full requirement list, architecture and file ownership: `AI/MENUS_MP_PLAN.md`.
-- Embedded host in the game (TCP 43933), VXMP frames, new opcodes 0x0070–0x0084; Python relay unchanged.
-- Invite code = keyed Feistel over IPv4+port + check value, base-36, `XXXXX-XXXXX`.
-- Per-world files live in `saves/slot_NN/`; joiners use `saves/guest/`.
+- Glue lives in `game/src/world_net.rs` (child module of `session`, like `dev_menu`): pure fns + `MsgSink`/`dispatch` per role + `impl WalkablePlay` (world_tick, world_inbound, apply_guest_dev).
+- Farms panel key K is hard-coded (not a rebindable BindAction).
+- Host Vacate message reused H→G as "your seat was refused/ended".
+- Guest F8: Local actions run locally, Remote ones go as DevCommand (ApplyTimeOf/ApplyDateOf carry the draft); host applies at the guest's pose (`dev_actor`).
 
 ## Key code
-- `game/src/saves.rs`, `profile.rs` — slots, meta, migration, formatters.
-- `game/src/menu.rs`, `menu_saves.rs`, `menu_mp.rs`, `invite_ui.rs`, `text_field.rs`, `clipboard.rs`, `pause.rs` — UI.
-- `game/src/net/{mod,host,client,wire,public_ip}.rs`, `voxel-net/src/{game_msg,invite,io}.rs` — network.
-- `game/src/session.rs`, `loading.rs` (`JoinPlan`), `overlay.rs` (`set_remote_players`) — integration.
+- `world_net.rs`: SeatTable, build_farms_view, build_land_info, rights_from, blocked_vehicles, dev_route/host_accepts_dev, name_tags/player_markers, clock/weather codecs.
+- `session.rs`: net_tick (events → world_inbound), world_tick call in the play block, Farms panel block, land_tick, render of tags/markers/farms.
+- `dev_menu.rs`: DevAction::ApplyTimeOf/ApplyDateOf, dev_actor in viewer/place_ahead; `economy.rs`: dev_add_money_for.
 
 ## Done
-- fmt, workspace clippy `-D warnings` clean; workspace tests green except pre-existing `voxel-vehicle` `drives_up_a_hill_instead_of_hitting_it`; server + voxelize Python tests pass.
-- Menu screenshots checked under lavapipe (`/home/claude/shots/`).
+- fmt, clippy -D warnings clean; `cargo test -p voxel_game` (320), voxel-farms, voxel-net green; 20 world_net unit tests.
 
 ## Failed
-- Capturing the pause screen in real play under xvfb stalls in loading (lavapipe speed); invite shot renders over the menu scene instead.
+- Nothing known. No two-machine play test done.
 
 ## Next
-- Owner play-test: new game/continue/load/delete, host + join on two PCs, invite code with port forwarding.
-- Follow-ups: vehicles/field live sync, shared wallet, encryption, Python relay support for new opcodes.
+- Owner play-test host+guest; screenshots; changelog/bundle (coordinator).
+- Gaps: second harvester/header for another farm is not placed (money spent); relayed guest FieldOps are not host-checked for other guests; open-world fields have no area so can't be bought.

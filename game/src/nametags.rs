@@ -2,7 +2,6 @@
 //! rounded plate, always facing the camera, distance-limited).
 //!
 //! OWNER: worker W3. Contract: `AI/FARMS_MP_PLAN.md` ("Name tags").
-#![allow(dead_code)]
 
 use voxel_march::CameraSnapshot;
 

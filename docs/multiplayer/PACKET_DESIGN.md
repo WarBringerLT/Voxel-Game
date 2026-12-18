@@ -397,7 +397,7 @@ Little endian, same VXMP frame. `blob` = `len u32` + bytes (host → guest ≤ 4
 | 0x009E | `FieldOps` | G→H · H→G | same prefix rule; `count u16` (≤ 512) + ops |
 | 0x009F | `Notice` | H→G | text |
 
-Routing: requests, `Occupy`, `Vacate` reach the host sim only. `Train` / `FieldOps` from a guest reach the host sim and are relayed unchanged to every other guest with the sender's id prepended; the host's own `send` reaches all guests (sender 0), `send_to` one guest.
+Routing: requests, `Occupy`, `Vacate` reach the host sim only. `Train` from a guest reaches the host sim and is relayed unchanged to every other guest with the sender's id prepended; `FieldOps` from a guest reach the host sim only, which replays the ops its rights check accepted and sends just those to every other guest (sender's id prepended, never back to the sender); the host's own `send` reaches all guests (sender 0), `send_to` one guest.
 
 `Train` (27 B + 25 B per part, ≤ 8 parts): `vehicle u32`, `x,y,z i32`, `yaw,pitch,roll u16`, `speed i16` (1/128 m/s), `steer i8` (×127), `flags u8`, `parts u8`. Flags: bit0 engine, bit1 lights, bit2 beacon, bit3 working, bit4 auger out, bit5 dumping, bit6 header down, bit7 header on (bits 4–7 combine). Part: `vehicle u32`, `x,y,z i32`, `yaw,pitch,roll u16`, `flags u8` (bit0 lowered, bit1 powered, bit2 unloading), `fold u8`, `fill u8` (×255).
 

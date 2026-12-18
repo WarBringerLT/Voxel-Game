@@ -177,6 +177,18 @@ pub enum DevAction {
     Weather(u32),
     /// Host checkbox: let other players use this menu (off by default).
     AllowGuestDev(bool),
+    /// Wire form of "Apply" for a guest: jump to this time of day (the
+    /// draft lives in the guest's own menu).
+    ApplyTimeOf {
+        hour: u8,
+        minute: u8,
+    },
+    /// Wire form of "Apply" for a guest: jump to this date.
+    ApplyDateOf {
+        year: i32,
+        month: u8,
+        day: u8,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -417,6 +429,18 @@ pub fn apply_time_action(
             draft.step_date(years, months, days);
             format!("Set date: {} (Apply to jump)", draft.date_label())
         }
+        DevAction::ApplyTimeOf { hour, minute } => match clock.set_time_of_day(hour, minute) {
+            Ok(()) => {
+                format!("Time set to {hour:02}:{minute:02} (calendar jump, not counted as played)")
+            }
+            Err(e) => format!("Could not set time: {e}"),
+        },
+        DevAction::ApplyDateOf { year, month, day } => match clock.set_date(year, month, day) {
+            Ok(()) => format!(
+                "Date set to {year:04}-{month:02}-{day:02} (calendar jump, not counted as played)"
+            ),
+            Err(e) => format!("Could not set date: {e}"),
+        },
         DevAction::ApplyDate => match clock.set_date(draft.year, draft.month, draft.day) {
             Ok(()) => format!(
                 "Date set to {} (calendar jump, not counted as played)",
@@ -736,7 +760,6 @@ pub fn resting_y(
 
 /// Who is using the menu (decides what the buttons may do).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(dead_code)] // wired by the session (wave 2)
 pub enum DevAccess {
     /// Single player: everything works.
     #[default]
@@ -1416,6 +1439,11 @@ pub fn encode_action(action: &DevAction) -> Option<Vec<u8>> {
             b.tag(33).and_u32(*id);
         }
         AllowGuestDev(on) => b.extend([34, u8::from(*on)]),
+        ApplyTimeOf { hour, minute } => b.extend([35, *hour, *minute]),
+        ApplyDateOf { year, month, day } => {
+            b.tag(36).and_i32(*year);
+            b.extend([*month, *day]);
+        }
     }
     Some(b)
 }
@@ -1517,6 +1545,16 @@ pub fn decode_action(bytes: &[u8]) -> Option<DevAction> {
         32 => ClearResidue,
         33 => Weather(u32_(&mut r)?),
         34 => AllowGuestDev(take::<1>(&mut r)?[0] != 0),
+        35 => {
+            let [hour, minute] = take::<2>(&mut r)?;
+            (hour < 24 && minute < 60).then_some(())?;
+            ApplyTimeOf { hour, minute }
+        }
+        36 => {
+            let year = i32_(&mut r)?;
+            let [month, day] = take::<2>(&mut r)?;
+            ApplyDateOf { year, month, day }
+        }
         _ => return None,
     };
     r.is_empty().then_some(action)
@@ -1568,6 +1606,10 @@ fn play_targets(play: &WalkablePlay) -> Vec<TeleportTarget> {
 
 /// Feet and heading of whoever the player is (on foot, or the tractor).
 fn viewer(play: &WalkablePlay) -> ([f32; 3], f32) {
+    // Host applying an allowed guest's action: spawn near that guest.
+    if let Some(actor) = play.dev_actor {
+        return actor;
+    }
     if let Some(s) = play.machinery.driven_state() {
         (s.pos, s.yaw)
     } else {
@@ -1578,7 +1620,7 @@ fn viewer(play: &WalkablePlay) -> ([f32; 3], f32) {
 /// A safe spot on the ground in front of the player for a machine.
 fn place_ahead(play: &WalkablePlay) -> Result<([f32; 3], f32), String> {
     let (feet, yaw) = viewer(play);
-    let distance = if play.machinery.driven_state().is_some() {
+    let distance = if play.dev_actor.is_none() && play.machinery.driven_state().is_some() {
         SPAWN_AHEAD_DRIVING_M
     } else {
         SPAWN_AHEAD_M
@@ -1978,7 +2020,7 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
             (None, _) => "No such header".to_string(),
         },
         DevAction::RecoverTractor => {
-            let placed = if play.machinery.tractor.occupied {
+            let placed = if play.dev_actor.is_none() && play.machinery.tractor.occupied {
                 let s = &play.machinery.tractor.state;
                 place_at(play, [s.pos[0], s.pos[2]], s.yaw, s.pos[1])
             } else {
@@ -2027,12 +2069,29 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
             teleport(play, "the target", x, z, env)
         }
         DevAction::AddMoney(pence) => {
-            play.money_pence = crate::profile::add_money(pence);
-            format!(
-                "Added {} · wallet {}",
-                format_money(pence),
-                format_money(play.money_pence)
-            )
+            // Money belongs to the farm (host's own, or the guest's whose
+            // action this is).
+            let result = match play.dev_actor_name.clone() {
+                Some(who) => play.economy.dev_add_money_for(&who, pence),
+                None => {
+                    let id = play.economy.request(crate::economy::EconCommand::Farm(
+                        voxel_farms::Command::DevAddMoney { pence },
+                    ));
+                    play.economy
+                        .take_result(id)
+                        .unwrap_or_else(|| Err("Not applied.".into()))
+                }
+            };
+            play.money_pence = play.economy.balance_pence();
+            match (result, play.dev_actor_name.is_some()) {
+                (Ok(_), true) => format!("Added {} to your farm", format_money(pence)),
+                (Ok(_), false) => format!(
+                    "Added {} · farm money {}",
+                    format_money(pence),
+                    format_money(play.money_pence)
+                ),
+                (Err(e), _) => e,
+            }
         }
         DevAction::ToggleOverlay => {
             let on = !env.overlay.load(Ordering::Relaxed);
@@ -2077,7 +2136,7 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
             format!("Residue radius {}", play.residue_radius)
         }
         DevAction::PaintResidue => {
-            let feet = play.player.feet_position();
+            let feet = viewer(play).0;
             let byte = voxel_field::pack_residue(
                 voxel_field::ResidueKind::from_u8(play.residue_kind),
                 play.residue_amount,
@@ -2091,7 +2150,7 @@ pub(super) fn apply(play: &mut WalkablePlay, action: DevAction, env: &DevEnv<'_>
             format!("Painted residue on {n} columns")
         }
         DevAction::ClearResidue => {
-            let feet = play.player.feet_position();
+            let feet = viewer(play).0;
             let n = play.fields.paint_residue_radius(
                 feet[0].floor() as i32,
                 feet[2].floor() as i32,

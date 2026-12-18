@@ -490,6 +490,8 @@ pub struct ShopUi {
     pub leases: LeaseLedger,
     /// My rank (`None`: no farm yet).
     pub rank: Option<Rank>,
+    /// Item keys my farm can't get because the world already has one.
+    pub unavailable: Vec<String>,
     pub surface: (u32, u32),
     waiting: Option<Waiting>,
 }
@@ -507,6 +509,7 @@ impl Default for ShopUi {
             inventory: Inventory::default(),
             leases: LeaseLedger::default(),
             rank: None,
+            unavailable: Vec::new(),
             surface: (1920, 1080),
             waiting: None,
         }
@@ -568,6 +571,7 @@ impl ShopUi {
     /// Copies my farm's inventory, leases and rank for drawing and choices.
     pub fn sync(&mut self, economy: &Economy) {
         self.rank = economy.my_rank();
+        self.unavailable = economy.unavailable_for_me();
         match economy.my_assets() {
             Some(a) => {
                 self.inventory.clone_from(&a.inventory);
@@ -578,6 +582,11 @@ impl ShopUi {
                 self.leases = LeaseLedger::default();
             }
         }
+    }
+
+    /// The world already has the only one of this item (not mine).
+    pub fn is_unavailable(&self, grant: Grant) -> bool {
+        self.unavailable.contains(&crate::economy::grant_key(grant))
     }
 
     fn can_buy(&self) -> bool {
@@ -615,6 +624,10 @@ impl ShopUi {
             return;
         }
         let item = kind.items()[index];
+        if self.is_unavailable(item.grant) {
+            self.status = crate::economy::UNAVAILABLE_TEXT.into();
+            return;
+        }
         let price = format_money(item.price_pence);
         let consumable = matches!(item.grant, Grant::Seed(_) | Grant::Fertilizer);
         let Some((equipment, owned)) = self.leasable(item.grant) else {
@@ -1015,7 +1028,21 @@ pub fn draw_shop(ui: &mut UiDraw, screen: (u32, u32), shop: &ShopUi, money_pence
         );
         theme::icon(ui, item_icon(item.grant), [x + 48.0, cy], 24.0);
         let name_x = x + 66.0;
-        theme::text_left(ui, state.active(), 17.0, name_x, cy, item.name, state.ink());
+        let taken = shop.is_unavailable(item.grant);
+        let ink = if taken { theme::MUTED } else { state.ink() };
+        theme::text_left(ui, state.active(), 17.0, name_x, cy, item.name, ink);
+        if taken {
+            let after = name_x + ui.text_width(true, 17.0, item.name) + 12.0;
+            theme::text_left(
+                ui,
+                false,
+                13.0,
+                after,
+                cy,
+                "Only one in the world",
+                theme::MUTED,
+            );
+        }
         let price = format_money(item.price_pence);
         let pw = ui.text_width(false, 16.0, &price);
         let price_color = if money_pence >= item.price_pence {

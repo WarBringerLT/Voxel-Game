@@ -10,8 +10,6 @@
 //! function ([`FarmsUi::build`]) produces every rectangle; drawing and
 //! hit-testing both walk its result, so what you see is what you click.
 
-#![allow(dead_code)]
-
 use voxel_engine::app::StepContext;
 use voxel_engine::input::{InputState, KeyCode, MouseButton};
 use voxel_farms::{Command, FARM_NAME_MAX, FARM_NAME_MIN, FarmId, NEW_FARM_START_PENCE, Rank};
@@ -625,6 +623,7 @@ impl FarmsUi {
         self.open
     }
 
+    #[allow(dead_code)] // used by tests / screenshots
     pub fn tab(&self) -> Tab {
         self.tab
     }
@@ -663,14 +662,17 @@ impl FarmsUi {
         self.create.focused = true;
     }
 
+    #[allow(dead_code)] // used by tests / screenshots
     pub fn confirm_open(&self) -> bool {
         self.confirm.is_some()
     }
 
+    #[allow(dead_code)] // used by tests / screenshots
     pub fn renaming(&self) -> bool {
         self.renaming
     }
 
+    #[allow(dead_code)] // used by tests / screenshots
     pub fn create_text(&self) -> &str {
         self.create.text()
     }
@@ -2512,6 +2514,7 @@ pub fn demo_leader() -> FarmsView {
     }
 }
 
+#[allow(dead_code)] // used by tests / screenshots
 /// Demo: the same farm seen by a Member.
 pub fn demo_member() -> FarmsView {
     let mut v = demo_leader();

@@ -66,4 +66,5 @@ Rules: never edit another worker's files; no `git`; no `cargo fmt --all` (use `r
 
 ## Status
 
-- [ ] W1 · [ ] W2 · [ ] W3 · [ ] W4 · [ ] coordinator: full checks, shots, changelog, bundle
+- [x] W1 · [x] W2 · [x] W3 · [x] W4 · [x] fmt, workspace clippy, workspace tests (except pre-existing voxel-vehicle hill test), Python tests, boot smoke, build 135. Not play-tested; two-machine sync untested.
+- Limits: one harvester and one header per model per world; parked-vehicle roster refresh every 10 s; K for Farms is hard-coded.

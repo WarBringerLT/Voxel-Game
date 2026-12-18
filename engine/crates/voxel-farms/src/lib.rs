@@ -8,7 +8,6 @@
 //!
 //! Pure logic, no I/O. OWNER: worker W1. Contract: `AI/FARMS_MP_PLAN.md`. The public items below
 //! are fixed; add more as needed.
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 

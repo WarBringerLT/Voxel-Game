@@ -227,10 +227,22 @@ impl HostNet {
     /// Queues `msg` for every joined guest (`to = None`) or one. `Train` /
     /// `FieldOps` carry the host's id 0 as the sender.
     pub fn send_msg(&self, to: Option<PeerId>, msg: &GameMsg) {
-        let outs = encode_game(msg, Some(0));
+        self.send_relay(to, 0, None, msg);
+    }
+
+    /// Like `send_msg`, but tagged with `sender` (a relayed guest message)
+    /// and skipping guest `except`.
+    pub fn send_relay(
+        &self,
+        to: Option<PeerId>,
+        sender: PeerId,
+        except: Option<PeerId>,
+        msg: &GameMsg,
+    ) {
+        let outs = encode_game(msg, Some(sender));
         let st = self.shared.lock();
         for (id, g) in &st.guests {
-            if g.joined && to.is_none_or(|t| t == *id) {
+            if g.joined && to.is_none_or(|t| t == *id) && except != Some(*id) {
                 for o in &outs {
                     let _ = g.out.send(o.clone());
                 }
@@ -585,7 +597,8 @@ fn run_connection(stream: &mut TcpStream, shared: &Arc<Shared>) -> Option<PeerId
 }
 
 /// One gameplay frame from guest `id`: delivered to the host sim, and
-/// `Train` / `FieldOps` relayed to the other guests with the sender id.
+/// `Train` relayed to the other guests with the sender id (`FieldOps` are
+/// relayed by the sim, after it checked them).
 /// `Err` drops the guest (corrupt data).
 fn handle_game(
     shared: &Arc<Shared>,
@@ -600,7 +613,7 @@ fn handle_game(
     let Some((_, msg)) = decode_game(op, &body, Dir::ToHost)? else {
         return Ok(());
     };
-    if matches!(msg, GameMsg::Train(_) | GameMsg::FieldOps(_)) && frame.flags == 0 {
+    if matches!(msg, GameMsg::Train(_)) && frame.flags == 0 {
         let mut relayed = Vec::with_capacity(1 + body.len());
         relayed.push(id);
         relayed.extend_from_slice(&body);

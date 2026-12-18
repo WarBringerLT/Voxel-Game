@@ -383,14 +383,12 @@ impl Story {
     }
 
     /// The quest log, encoded for guests (host side).
-    #[allow(dead_code)] // wired by the session (multiplayer)
     pub fn quest_snapshot(&self) -> Vec<u8> {
         wire::encode(&self.log)
     }
 
     /// Guest: replaces the quest log with the host's. The welcome modal
     /// shows only while the shared log still waits for it.
-    #[allow(dead_code)] // wired by the session (multiplayer)
     pub fn apply_quest_snapshot(&mut self, body: &[u8]) {
         let Some(log) = wire::decode::<QuestLog>(body) else {
             return;
@@ -409,7 +407,6 @@ impl Story {
     }
 
     /// Guest: events for the host, encoded.
-    #[allow(dead_code)] // wired by the session (multiplayer)
     pub fn take_guest_events(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.guest_out)
             .iter()
@@ -418,7 +415,6 @@ impl Story {
     }
 
     /// Host: applies a guest's event to the shared log (any player counts).
-    #[allow(dead_code)] // wired by the session (multiplayer)
     pub fn apply_remote_event(&mut self, body: &[u8]) {
         if self.guest {
             return;

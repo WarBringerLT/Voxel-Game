@@ -123,8 +123,11 @@ pub enum NetEvent {
 /// Gameplay messages beyond poses (`AI/FARMS_MP_PLAN.md`, "Messages").
 /// Opaque `body` fields are encoded by the owning module (postcard).
 /// Routing on the host: requests (G→H) are delivered to the host's sim
-/// only; `Train` and `FieldOps` from a guest are delivered to the host's
-/// sim and relayed to every other guest with the sender's id. `Occupy` /
+/// only; `Train` from a guest is delivered to the host's sim and relayed
+/// to every other guest with the sender's id. `FieldOps` from a guest are
+/// delivered to the host's sim only: it checks each op against that
+/// guest's rights, replays the accepted ones and sends only those on with
+/// `NetHandle::relay` (to every guest but the sender). `Occupy` /
 /// `Vacate` go to the host sim only (the host answers with `Occupancy`).
 /// Host `send` reaches every guest (`Train` / `FieldOps` as sender 0).
 /// Wire: `voxel_net::game_msg`, `docs/multiplayer/PACKET_DESIGN.md`.
@@ -152,7 +155,8 @@ pub enum GameMsg {
     VehicleRoster { body: Vec<u8> },
     /// G→H: wants to drive `vehicle`.
     Occupy { vehicle: u32 },
-    /// G→H: left `vehicle`.
+    /// G→H: left `vehicle`. H→G (reverse use): the host refused or ended
+    /// the guest's seat on `vehicle`; a guest still driving it gets out.
     Vacate { vehicle: u32 },
     /// H→G: who sits where `(vehicle, peer)`.
     Occupancy { seats: Vec<(u32, PeerId)> },
@@ -290,6 +294,14 @@ impl NetHandle {
         match &self.inner {
             Inner::Host(h) => h.send_msg(None, &msg),
             Inner::Guest(g) => g.send_msg(&msg),
+        }
+    }
+
+    /// Host: relays a guest's message to every guest but `except`, tagged
+    /// with `sender` (the sim relays the `FieldOps` it accepted).
+    pub fn relay(&self, sender: PeerId, except: PeerId, msg: GameMsg) {
+        if let Inner::Host(h) = &self.inner {
+            h.send_relay(None, sender, Some(except), &msg);
         }
     }
 

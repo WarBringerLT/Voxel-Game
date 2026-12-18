@@ -542,7 +542,7 @@ fn guest_requests_reach_only_the_host() {
 }
 
 #[test]
-fn train_and_field_ops_are_relayed_with_the_sender() {
+fn train_is_relayed_and_field_ops_wait_for_the_host_sim() {
     let (h, a, b, a_id, _) = two_guests();
     let ops = vec![voxel_net::game_msg::FieldOp {
         kind: 1,
@@ -560,9 +560,12 @@ fn train_and_field_ops_are_relayed_with_the_sender() {
     assert_eq!((t.vehicle, t.parts.len(), t.parts[0].vehicle), (3, 1, 12));
     let (from, m) = msg_of(&h, |m| matches!(m, GameMsg::FieldOps(_)));
     assert_eq!((from, m), (a_id, GameMsg::FieldOps(ops.clone())));
-    // The other guest gets both, tagged with the driver's id; the driver none.
+    // The other guest gets the train, tagged with the driver's id; field
+    // ops only when the host sim relays what it accepted; the driver none.
     let (from, _) = msg_of(&b, |m| matches!(m, GameMsg::Train(_)));
     assert_eq!(from, a_id);
+    assert!(no_msg(&b), "the net layer does not relay field ops itself");
+    h.relay(a_id, a_id, GameMsg::FieldOps(ops.clone()));
     let (from, m) = msg_of(&b, |m| matches!(m, GameMsg::FieldOps(_)));
     assert_eq!((from, m), (a_id, GameMsg::FieldOps(ops)));
     assert!(no_msg(&a));
