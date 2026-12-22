@@ -23,6 +23,11 @@
 use std::collections::HashMap;
 
 use super::petrol::{PetrolStation, RoadSide, build_petrol_station};
+use super::village::{
+    FACE_EAST, FACE_NORTH, FACE_SOUTH, FACE_WEST, LandmarkKind, LandmarkSite, VILLAGE_D,
+    VILLAGE_GAP, VillageSite, build_boulder, build_hay_bale, build_landmark, build_village,
+    landmark_site, rects_overlap, village_site,
+};
 use super::*;
 use crate::cache::OverviewImage;
 use crate::overview::PlotInfo;
@@ -42,6 +47,17 @@ const RING_CORNER: f32 = 900.0;
 pub const STATION_MIN_SPACING: f32 = 20_000.0;
 /// At most this many stations in the world.
 const MAX_STATIONS: usize = 14;
+/// Two villages are never closer than this (cubes, ≈ 300 m).
+const VILLAGE_MIN_SPACING: f32 = 12_000.0;
+/// At most this many villages in the world.
+const MAX_VILLAGES: usize = 8;
+/// Two landmarks are never closer than this (cubes, ≈ 400 m).
+const LANDMARK_MIN_SPACING: f32 = 16_000.0;
+/// At most this many landmarks of each kind.
+const MAX_LANDMARKS_PER_KIND: usize = 3;
+/// Scattered decorations (boulders, hay bales): one candidate per this many
+/// cubes on each axis.
+const DECOR_STEP: i32 = 900;
 /// Largest field (m²): 1 ha.
 pub const MAX_FIELD_M2: f32 = 10_000.0;
 /// Layout keys of frontier fields have this bit set (farm keys never do).
@@ -57,7 +73,7 @@ const TREE_STEP: i32 = 190;
 /// Extra cubes of layout cached round a chunk for plant scatter and flowers.
 const CACHE_PAD: i32 = 48;
 
-fn mix(seed: u64, a: i32, b: i32, salt: u32) -> f32 {
+pub(crate) fn mix(seed: u64, a: i32, b: i32, salt: u32) -> f32 {
     let s = (seed as u32) ^ ((seed >> 32) as u32).rotate_left(13);
     hash01(a, b, s as i32, salt)
 }
@@ -127,6 +143,8 @@ impl StationSite {
 pub struct FrontierLayout {
     seed: u64,
     stations: Vec<StationSite>,
+    villages: Vec<VillageSite>,
+    landmarks: Vec<LandmarkSite>,
     fields: Vec<FrontierField>,
     by_key: HashMap<u32, usize>,
 }
@@ -234,10 +252,14 @@ impl FrontierLayout {
         let mut layout = Self {
             seed,
             stations: Vec::new(),
+            villages: Vec::new(),
+            landmarks: Vec::new(),
             fields: Vec::new(),
             by_key: HashMap::new(),
         };
         layout.place_stations();
+        layout.place_villages();
+        layout.place_landmarks();
         layout.number_fields(first_number);
         layout
     }
@@ -248,6 +270,14 @@ impl FrontierLayout {
 
     pub fn stations(&self) -> &[StationSite] {
         &self.stations
+    }
+
+    pub fn villages(&self) -> &[VillageSite] {
+        &self.villages
+    }
+
+    pub fn landmarks(&self) -> &[LandmarkSite] {
+        &self.landmarks
     }
 
     pub fn fields(&self) -> &[FrontierField] {
@@ -267,16 +297,32 @@ impl FrontierLayout {
         }
     }
 
-    /// Map icons of the open world (petrol stations).
+    /// Map icons of the open world (petrol stations, villages, landmarks).
     pub fn pois(&self) -> Vec<Poi> {
-        self.stations
+        let mut out: Vec<Poi> = self
+            .stations
             .iter()
             .map(|s| Poi {
                 kind: PoiKind::PetrolStation,
                 pos: s.centre(),
                 name: format!("Petrol station {}", s.number),
             })
-            .collect()
+            .collect();
+        out.extend(self.villages.iter().map(|v| Poi {
+            kind: PoiKind::Village,
+            pos: v.centre(),
+            name: v.name.clone(),
+        }));
+        out.extend(self.landmarks.iter().map(|l| Poi {
+            kind: match l.kind {
+                LandmarkKind::Windpump => PoiKind::Windpump,
+                LandmarkKind::Silo => PoiKind::FrontierSilo,
+                LandmarkKind::WaterTower => PoiKind::WaterTower,
+            },
+            pos: l.centre(),
+            name: format!("{} {}", l.kind.label(), l.number),
+        }));
+        out
     }
 
     /// Refuel spots of every station (cubes, on the forecourt).
@@ -434,6 +480,8 @@ impl FrontierLayout {
                         if ring_sd(cx as f32, cz as f32) < 0.0
                             || !crate::world::in_world(cx, cz)
                             || self.station_near(cx, cz, 0.0)
+                            || self.villages.iter().any(|v| v.blocks(rect))
+                            || self.landmarks.iter().any(|l| rects_overlap(l.pad, rect))
                         {
                             continue;
                         }
@@ -583,6 +631,186 @@ impl FrontierLayout {
         self.stations = placed;
     }
 
+    // --- villages and landmarks ---------------------------------------------
+
+    /// True when every sample of `rect` stays clear of the world edge, the
+    /// farm, the ring interior, other carriageways and station pads. The
+    /// village's own drive is not sampled: it deliberately reaches its road.
+    fn site_rect_fits(&self, rect: [i32; 4]) -> bool {
+        let edge = 2500;
+        let [x0, z0, x1, z1] = rect;
+        if x0 < WORLD_BOUNDS_MIN[0] + edge
+            || z0 < WORLD_BOUNDS_MIN[2] + edge
+            || x1 > WORLD_BOUNDS_MAX[0] - edge
+            || z1 > WORLD_BOUNDS_MAX[2] - edge
+        {
+            return false;
+        }
+        let road_edge = (ROAD_HALF + VERGE) as f32;
+        for k in 0..=4 {
+            for l in 0..=4 {
+                let x = x0 + (x1 - x0) * k / 4;
+                let z = z0 + (z1 - z0) * l / 4;
+                if in_core(x, z) || ring_sd(x as f32, z as f32) < road_edge + 10.0 {
+                    return false;
+                }
+                if self.roads_raw(x, z, false).asphalt < road_edge + 10.0 {
+                    return false;
+                }
+                if self.stations.iter().any(|s| s.pad_outside(x, z) < 600.0) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Villages beside asphalt grid lines: one candidate per cell side, on
+    /// the cell's interior side of the line, gate facing the road — sorted
+    /// by the layout hash and spaced like stations.
+    fn place_villages(&mut self) {
+        // Yard edge sits `VILLAGE_GAP` from the road centreline, so the
+        // village centre is that much further out.
+        let off = VILLAGE_GAP + VILLAGE_D / 2;
+        let mut candidates: Vec<(f32, i32, i32, u8)> = Vec::new();
+        for iz in self.cell_range(1) {
+            for ix in self.cell_range(0) {
+                let (x0, x1) = (self.line_pos(0, ix), self.line_pos(0, ix + 1));
+                let (z0, z1) = (self.line_pos(1, iz), self.line_pos(1, iz + 1));
+                let (cx, cz) = ((x0 + x1) / 2, (z0 + z1) / 2);
+                let mut push = |x, z, side, salt| {
+                    candidates.push((mix(self.seed, x, z, salt), x, z, side));
+                };
+                if self.line_asphalt(0, ix) {
+                    push(x0 + off, cz, FACE_WEST, 0x51B1);
+                }
+                if self.line_asphalt(0, ix + 1) {
+                    push(x1 - off, cz, FACE_EAST, 0x51B2);
+                }
+                if self.line_asphalt(1, iz) {
+                    push(cx, z0 + off, FACE_SOUTH, 0x51B3);
+                }
+                if self.line_asphalt(1, iz + 1) {
+                    push(cx, z1 - off, FACE_NORTH, 0x51B4);
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut placed: Vec<VillageSite> = Vec::new();
+        for (_, cx, cz, side) in candidates {
+            if placed.len() >= MAX_VILLAGES {
+                break;
+            }
+            let c = [cx as f32, cz as f32];
+            let spaced = placed.iter().all(|p| {
+                let q = p.centre();
+                (q[0] - c[0]).hypot(q[1] - c[1]) >= VILLAGE_MIN_SPACING
+            });
+            if !spaced {
+                continue;
+            }
+            let v = village_site(0, self.seed, cx, cz, side);
+            if self.site_rect_fits(v.yard) {
+                placed.push(v);
+            }
+        }
+        for (i, v) in placed.iter_mut().enumerate() {
+            v.number = i as u16 + 1;
+        }
+        self.villages = placed;
+    }
+
+    /// True when the landmark's pad stays clear of villages as well.
+    fn landmark_fits(&self, l: &LandmarkSite) -> bool {
+        if !self.site_rect_fits(l.pad) {
+            return false;
+        }
+        let [x0, z0, x1, z1] = l.pad;
+        for k in 0..=4 {
+            for l2 in 0..=4 {
+                let x = x0 + (x1 - x0) * k / 4;
+                let z = z0 + (z1 - z0) * l2 / 4;
+                if self.villages.iter().any(|v| v.site_outside(x, z) < 260.0) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Landmarks near villages (diagonal to each yard) plus scattered
+    /// candidates beside asphalt lines; the kind cycles windpump, silo,
+    /// water tower with the sorted candidate order.
+    fn place_landmarks(&mut self) {
+        let kinds = [
+            LandmarkKind::Windpump,
+            LandmarkKind::Silo,
+            LandmarkKind::WaterTower,
+        ];
+        let off = VILLAGE_GAP + VILLAGE_D / 2;
+        let mut candidates: Vec<(f32, i32, i32)> = Vec::new();
+        for v in &self.villages {
+            let [cx, cz] = v.centre();
+            let (cx, cz) = (cx as i32, cz as i32);
+            for (i, (ox, oz)) in [(2200, 2200), (-2200, 2200), (2200, -2200), (-2200, -2200)]
+                .into_iter()
+                .enumerate()
+            {
+                candidates.push((mix(self.seed, cx, cz, 0x51C1 + i as u32), cx + ox, cz + oz));
+            }
+        }
+        for iz in self.cell_range(1) {
+            for ix in self.cell_range(0) {
+                let (x0, x1) = (self.line_pos(0, ix), self.line_pos(0, ix + 1));
+                let (z0, z1) = (self.line_pos(1, iz), self.line_pos(1, iz + 1));
+                let (cx, cz) = ((x0 + x1) / 2, (z0 + z1) / 2);
+                let mut push = |x, z, salt| {
+                    candidates.push((mix(self.seed, x, z, salt), x, z));
+                };
+                if self.line_asphalt(0, ix) {
+                    push(x0 + off, cz, 0x51D1);
+                }
+                if self.line_asphalt(0, ix + 1) {
+                    push(x1 - off, cz, 0x51D2);
+                }
+                if self.line_asphalt(1, iz) {
+                    push(cx, z0 + off, 0x51D3);
+                }
+                if self.line_asphalt(1, iz + 1) {
+                    push(cx, z1 - off, 0x51D4);
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut placed: Vec<LandmarkSite> = Vec::new();
+        let mut per_kind = [0u16; 3];
+        for (i, (_, x, z)) in candidates.into_iter().enumerate() {
+            let ki = i % kinds.len();
+            if per_kind[ki] >= MAX_LANDMARKS_PER_KIND as u16 {
+                continue;
+            }
+            let l = landmark_site(kinds[ki], per_kind[ki] + 1, x, z);
+            let c = l.centre();
+            let spaced = placed.iter().all(|p| {
+                let q = p.centre();
+                (q[0] - c[0]).hypot(q[1] - c[1]) >= LANDMARK_MIN_SPACING
+            });
+            if spaced && self.landmark_fits(&l) {
+                per_kind[ki] += 1;
+                placed.push(l);
+            }
+        }
+        self.landmarks = placed;
+    }
+
+    /// True when `(x, z)` is within `margin` of a station, village or
+    /// landmark (decoration scatter keeps clear of all of them).
+    fn site_near(&self, x: i32, z: i32, margin: f32) -> bool {
+        self.station_near(x, z, margin)
+            || self.villages.iter().any(|v| v.site_outside(x, z) <= margin)
+            || self.landmarks.iter().any(|l| l.outside(x, z) <= margin)
+    }
+
     // --- per column ---------------------------------------------------------
 
     /// Distances to the nearest asphalt and dirt-track centrelines.
@@ -662,6 +890,20 @@ impl FrontierLayout {
                 y = s.y as f32 * (1.0 - u) + y * u;
             }
         }
+        for v in &self.villages {
+            let d = v.site_outside(x, z);
+            if d < 280.0 {
+                let u = smoothstep(0.0, 280.0, d);
+                y = v.y as f32 * (1.0 - u) + y * u;
+            }
+        }
+        for l in &self.landmarks {
+            let d = l.outside(x, z);
+            if d < 280.0 {
+                let u = smoothstep(0.0, 280.0, d);
+                y = l.y as f32 * (1.0 - u) + y * u;
+            }
+        }
         y.round() as i32
     }
 
@@ -690,6 +932,16 @@ impl FrontierLayout {
         }
         for s in &self.stations {
             if s.pad_outside(x, z) == 0.0 {
+                return Surface::Hub;
+            }
+        }
+        for v in &self.villages {
+            if v.site_outside(x, z) == 0.0 {
+                return Surface::Yard;
+            }
+        }
+        for l in &self.landmarks {
+            if l.outside(x, z) == 0.0 {
                 return Surface::Hub;
             }
         }
@@ -901,6 +1153,22 @@ pub fn build_frontier_chunk(
             build_petrol_station(&mut world, &p, s.x0, s.y, s.z0, s.side);
         }
     }
+    for v in &layout.villages {
+        if region::touches(
+            v.yard[0] - 300,
+            v.yard[1] - 300,
+            v.yard[2] + 300,
+            v.yard[3] + 300,
+        ) {
+            build_village(&mut world, &p, v);
+        }
+    }
+    for l in &layout.landmarks {
+        if region::touches(l.pad[0], l.pad[1], l.pad[2], l.pad[3]) {
+            build_landmark(&mut world, &p, l);
+        }
+    }
+    scatter_decor(&mut world, &cache, &p, layout, x0, z0);
     let _ = world.drain_dirty();
     world
         .iter_bricks()
@@ -942,7 +1210,7 @@ fn plant_frontier_trees(world: &mut BrickMap, f: &LayoutCache<'_>, p: &Palette, 
                 continue;
             }
             let roads = f.layout.roads_raw(x, z, false);
-            if roads.asphalt < 200.0 || roads.track < 110.0 || f.layout.station_near(x, z, 150.0) {
+            if roads.asphalt < 200.0 || roads.track < 110.0 || f.layout.site_near(x, z, 150.0) {
                 continue;
             }
             if !region::touches(
@@ -966,6 +1234,66 @@ fn plant_frontier_trees(world: &mut BrickMap, f: &LayoutCache<'_>, p: &Palette, 
             let scale = 0.85 + mix(seed, gx, gz, 0x7EE5) * 0.45;
             let base = f.ground_top(x, z) + 1;
             plant_tree(world, p, kind, x, base, z, scale);
+        }
+    }
+}
+
+/// Scattered boulders and hay bales: one candidate per [`DECOR_STEP`] cell —
+/// boulders in woodland and on field margins, hay bales in the hay meadows.
+/// Candidates near roads, stations, villages and landmarks are skipped, and
+/// the grid is global, so every chunk agrees on every decoration.
+fn scatter_decor(
+    world: &mut BrickMap,
+    f: &LayoutCache<'_>,
+    p: &Palette,
+    layout: &FrontierLayout,
+    x0: i32,
+    z0: i32,
+) {
+    let seed = layout.seed;
+    let reach = 128;
+    let g0x = (x0 - reach).div_euclid(DECOR_STEP);
+    let g1x = (x0 + FRONTIER_CHUNK + reach).div_euclid(DECOR_STEP);
+    let g0z = (z0 - reach).div_euclid(DECOR_STEP);
+    let g1z = (z0 + FRONTIER_CHUNK + reach).div_euclid(DECOR_STEP);
+    for gz in g0z..=g1z {
+        for gx in g0x..=g1x {
+            let jx = (0.15 + 0.7 * mix(seed, gx, gz, 0xDEC1)) * DECOR_STEP as f32;
+            let jz = (0.15 + 0.7 * mix(seed, gx, gz, 0xDEC2)) * DECOR_STEP as f32;
+            let x = gx * DECOR_STEP + jx as i32;
+            let z = gz * DECOR_STEP + jz as i32;
+            if in_core(x, z) || !crate::world::in_world(x, z) {
+                continue;
+            }
+            if mix(seed, gx, gz, 0xDEC3) >= 0.045 {
+                continue;
+            }
+            let surface = f.surface(x, z);
+            let bale = matches!(
+                surface,
+                Surface::Plot {
+                    crop: CropKind::HayGrass,
+                    ..
+                }
+            );
+            if !bale && !matches!(surface, Surface::Wood | Surface::Margin) {
+                continue;
+            }
+            let roads = layout.roads_raw(x, z, false);
+            if roads.asphalt < 260.0 || roads.track < 140.0 || layout.site_near(x, z, 400.0) {
+                continue;
+            }
+            if !region::touches(x - reach, z - reach, x + reach, z + reach) {
+                continue;
+            }
+            let y = f.ground_top(x, z) + 1;
+            if bale {
+                build_hay_bale(world, p, x, z, y);
+            } else {
+                let salt =
+                    (gx as u32).wrapping_mul(0x9E37_79B9) ^ (gz as u32).wrapping_mul(0x85EB_CA6B);
+                build_boulder(world, p, x, z, y, salt);
+            }
         }
     }
 }
@@ -1422,9 +1750,132 @@ mod tests {
         let a = FrontierLayout::new(9, 1);
         let b = FrontierLayout::new(9, 1);
         assert_eq!(a.stations(), b.stations());
+        assert_eq!(a.villages(), b.villages());
+        assert_eq!(a.landmarks(), b.landmarks());
         assert_eq!(a.fields(), b.fields());
         for &(x, z) in &[(9000, 0), (-20_000, 15_000), (40_000, -30_000)] {
             assert_eq!(a.surface(x, z), b.surface(x, z));
+        }
+    }
+
+    #[test]
+    fn villages_are_spread_out_and_numbered() {
+        let layout = FrontierLayout::new(42, 100);
+        let v = layout.villages();
+        assert!(!v.is_empty(), "no villages placed");
+        assert!(v.len() <= MAX_VILLAGES);
+        for (i, a) in v.iter().enumerate() {
+            assert_eq!(a.number, i as u16 + 1);
+            for b in &v[i + 1..] {
+                let (p, q) = (a.centre(), b.centre());
+                assert!((p[0] - q[0]).hypot(p[1] - q[1]) >= VILLAGE_MIN_SPACING);
+            }
+        }
+    }
+
+    #[test]
+    fn village_yards_render_as_yard_and_landmark_pads_as_hub() {
+        let layout = FrontierLayout::new(42, 100);
+        for v in layout.villages() {
+            let [x, z] = v.centre();
+            assert_eq!(layout.surface(x as i32, z as i32), Surface::Yard);
+        }
+        for l in layout.landmarks() {
+            let [x, z] = l.centre();
+            assert_eq!(layout.surface(x as i32, z as i32), Surface::Hub);
+        }
+    }
+
+    #[test]
+    fn landmarks_respect_caps_spacing_and_numbering() {
+        let layout = FrontierLayout::new(42, 100);
+        let l = layout.landmarks();
+        assert!(!l.is_empty(), "no landmarks placed");
+        let mut per_kind = [0usize; 3];
+        for site in l {
+            let ki = match site.kind {
+                LandmarkKind::Windpump => 0,
+                LandmarkKind::Silo => 1,
+                LandmarkKind::WaterTower => 2,
+            };
+            per_kind[ki] += 1;
+            assert!(per_kind[ki] <= MAX_LANDMARKS_PER_KIND);
+            // Numbers run 1-based within each kind, in placement order.
+            assert_eq!(site.number, per_kind[ki] as u16);
+        }
+        for (i, a) in l.iter().enumerate() {
+            for b in &l[i + 1..] {
+                let (p, q) = (a.centre(), b.centre());
+                assert!((p[0] - q[0]).hypot(p[1] - q[1]) >= LANDMARK_MIN_SPACING);
+            }
+        }
+    }
+
+    #[test]
+    fn village_and_landmark_chunks_build() {
+        // Geometry smoke test: every chunk a village or landmark touches must
+        // build (clip-aware fills across chunk borders, fences, gates, drives).
+        let layout = FrontierLayout::new(42, 100);
+        let mut built = 0usize;
+        let mut check = |x0: i32, z0: i32, x1: i32, z1: i32| {
+            for cz in z0.div_euclid(FRONTIER_CHUNK)..=(z1 - 1).div_euclid(FRONTIER_CHUNK) {
+                for cx in x0.div_euclid(FRONTIER_CHUNK)..=(x1 - 1).div_euclid(FRONTIER_CHUNK) {
+                    if frontier_chunk_rects(cx, cz).is_empty() {
+                        continue;
+                    }
+                    let bricks = build_frontier_chunk(&layout, cx, cz);
+                    assert!(!bricks.is_empty(), "chunk ({cx},{cz}) came back empty");
+                    built += 1;
+                }
+            }
+        };
+        if let Some(v) = layout.villages().first() {
+            // The yard plus a margin for the fence, gate and buildings; the
+            // drive to the road is ground, built per column in every chunk.
+            check(
+                v.yard[0] - 150,
+                v.yard[1] - 150,
+                v.yard[2] + 150,
+                v.yard[3] + 150,
+            );
+        }
+        if let Some(l) = layout.landmarks().first() {
+            check(l.pad[0] - 64, l.pad[1] - 64, l.pad[2] + 64, l.pad[3] + 64);
+        }
+        assert!(built > 0);
+    }
+
+    #[test]
+    fn village_gates_reach_their_road() {
+        // The drive ends at the asphalt edge: a point on the road centreline
+        // just past the gate is asphalt, and the yard edge is one setback
+        // from it.
+        let layout = FrontierLayout::new(42, 100);
+        let road_edge = (ROAD_HALF + VERGE) as f32;
+        for v in layout.villages() {
+            let [x0, z0, x1, z1] = v.yard;
+            let (cx, cz) = ((x0 + x1) / 2, (z0 + z1) / 2);
+            // Each drive runs to a road: sample its far end.
+            assert!(!v.drives.is_empty(), "village {} has no drive", v.number);
+            for d in &v.drives {
+                let mid = [(d[0] + d[2]) / 2, (d[1] + d[3]) / 2];
+                // The drive's outer end sits on the road shoulder.
+                let (ex, ez) = if d[2] - d[0] > d[3] - d[1] {
+                    // Along x: the end further from the yard centre.
+                    let end = if mid[0] > cx { d[2] } else { d[0] };
+                    (end, mid[1])
+                } else {
+                    let end = if mid[1] > cz { d[3] } else { d[1] };
+                    (mid[0], end)
+                };
+                let roads = layout.roads_raw(ex, ez, false);
+                assert!(
+                    roads.asphalt <= road_edge + 40.0,
+                    "village {} drive end is {} from asphalt",
+                    v.number,
+                    roads.asphalt
+                );
+            }
         }
     }
 

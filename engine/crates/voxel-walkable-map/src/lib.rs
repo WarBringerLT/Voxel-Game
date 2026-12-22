@@ -51,6 +51,9 @@ pub use generate::frontier::{
     frontier_chunk_rects,
 };
 pub use generate::petrol::{PetrolStation, RoadSide};
+pub use generate::village::{
+    LandmarkKind, LandmarkSite, VillageBuilding, VillageBuildingKind, VillageSite,
+};
 pub use generate::{
     BuildStage, Landmarks, PLAYFIELD_SIZE_METERS, PORCH_STEP, ShopStand, SpawnPose, WalkableMap,
     WalkableMapMeta, build_walkable_map, build_walkable_map_region,

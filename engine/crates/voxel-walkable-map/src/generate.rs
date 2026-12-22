@@ -21,6 +21,7 @@ use voxel_bricks::{
 mod farmstead;
 pub(crate) mod frontier;
 pub(crate) mod petrol;
+pub(crate) mod village;
 
 use crate::crops::{
     CropBlocks, CropKind, GrowthStage, PlantRecipe, PlotCrop, TALL_REACH, assign_plot,

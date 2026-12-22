@@ -1062,6 +1062,10 @@ fn poi_style(kind: PoiKind) -> (Glyph, theme::Color) {
         PoiKind::Garage => (Glyph::Wrench, theme::rgb(60, 124, 208, 1.0)),
         PoiKind::GrainDepot => (Glyph::Silo, theme::rgb(206, 156, 40, 1.0)),
         PoiKind::CropDepot => (Glyph::Sheaf, theme::rgb(150, 104, 56, 1.0)),
+        PoiKind::Village => (Glyph::Barn, theme::rgb(172, 84, 44, 1.0)),
+        PoiKind::Windpump => (Glyph::Windpump, theme::rgb(96, 116, 140, 1.0)),
+        PoiKind::FrontierSilo => (Glyph::Silo, theme::rgb(230, 190, 80, 1.0)),
+        PoiKind::WaterTower => (Glyph::Tower, theme::rgb(56, 148, 168, 1.0)),
     }
 }
 
