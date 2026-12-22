@@ -8,8 +8,8 @@
 //! Limbs are two-segment chains (upper arm + forearm, thigh + shin) so knees
 //! and elbows can bend — the joint articulation is what separates a walk
 //! from a rigid Minecraft-style swing. The child segment's matrix is
-//! composed with its parent's, so a bent knee carries the shin (and the
-//! foot roll about the ankle) along with it. Everything is procedural and
+//! composed with its parent's, so a bent knee carries the shin and foot
+//! along with it. Everything is procedural and
 //! per-client: the same pose data drives local, remote and NPC bodies with
 //! zero network cost.
 
@@ -112,8 +112,7 @@ impl CharacterPose {
     /// The gait is a two-segment chain per limb. The thighs swing about the
     /// hips in opposite phases; the knees bend only through the swing phase
     /// (a rectified −cos that peaks at mid-swing, growing super-linearly
-    /// with amplitude so a sprint kicks the heels up); the feet roll about
-    /// the ankles at toe-off (+) and heel-strike (−); the shoulders pump the
+    /// with amplitude so a sprint kicks the heels up); the shoulders pump the
     /// arms anti-phase to the legs with a small lag, and the elbows add a
     /// half-wave bend that peaks as the hand swings forward. The torso
     /// counter-yaws against the hips and the head cancels most of that and
@@ -166,24 +165,22 @@ impl CharacterPose {
 
         // Legs: the thigh swings about the hip, the knee bends through the
         // swing phase only (rectified −cos for the right leg, +cos for the
-        // left — each peaks at its own mid-swing), and the foot rolls about
-        // the ankle. Legs ignore torso pitch and yaw.
+        // left — each peaks at its own mid-swing). The foot is part of the
+        // shin mesh, so it cannot roll independently without moving the knee.
+        // Legs ignore torso pitch and yaw.
         let knee_gain = swing * (0.6 + 0.9 * swing);
         let knee_r = knee_gain * (-c).max(0.0);
         let knee_l = knee_gain * c.max(0.0);
-        let roll = 0.35 * swing * s;
         let thigh_r =
             Mat4::from_translation(rig.hip_r + Vec3::Y * bob) * Mat4::from_rotation_x(swing * s);
         let thigh_l =
             Mat4::from_translation(rig.hip_l + Vec3::Y * bob) * Mat4::from_rotation_x(-swing * s);
         let shin_r = thigh_r
             * Mat4::from_translation(rig.knee_r - rig.hip_r)
-            * Mat4::from_rotation_x(knee_r)
-            * foot_roll(knee_r, rig.ankle_r, rig.knee_r, roll);
+            * Mat4::from_rotation_x(knee_r);
         let shin_l = thigh_l
             * Mat4::from_translation(rig.knee_l - rig.hip_l)
-            * Mat4::from_rotation_x(knee_l)
-            * foot_roll(knee_l, rig.ankle_l, rig.knee_l, -roll);
+            * Mat4::from_rotation_x(knee_l);
 
         // Mesh vertices are authored at `RES` cells per inch (see `RES`);
         // bake the unit scale into every matrix so character space stays in
@@ -197,14 +194,6 @@ impl CharacterPose {
         }
         mats
     }
-}
-
-/// Foot roll about the ankle: the ankle is carried by the knee bend, so the
-/// pivot point is the rotated ankle offset from the knee. Positive `roll`
-/// lifts the heel and drops the toe (toe-off); negative is heel-strike.
-fn foot_roll(knee_bend: f32, ankle: Vec3, knee: Vec3, roll: f32) -> Mat4 {
-    let p = Mat4::from_rotation_x(knee_bend).transform_point3(ankle - knee);
-    Mat4::from_translation(p) * Mat4::from_rotation_x(roll) * Mat4::from_translation(-p)
 }
 
 #[cfg(test)]
@@ -417,32 +406,40 @@ mod tests {
     }
 
     #[test]
-    fn foot_rolls_about_the_ankle() {
+    fn knees_remain_connected_during_walk_and_run() {
         let rig = rig();
-        // The roll pivots exactly on the ankle: with no knee bend the pivot
-        // is the raw ankle offset from the knee, and the point itself never
-        // moves.
-        let ankle_off = rig.ankle_r - rig.knee_r;
-        let roll = foot_roll(0.0, rig.ankle_r, rig.knee_r, 0.3);
-        assert!((roll.transform_point3(ankle_off) - ankle_off).length() < 1e-4);
-        // Positive roll is toe-off: the toe (forward of the ankle) drops and
-        // the heel lifts, measured in knee-local space.
-        let toe = ankle_off + Vec3::new(0.0, -1.2, 3.0);
-        let heel = ankle_off + Vec3::new(0.0, -1.3, -2.5);
-        let toe_r = roll.transform_point3(toe);
-        let heel_r = roll.transform_point3(heel);
-        assert!(toe_r.y < toe.y - 0.2, "toe should drop at toe-off");
-        assert!(heel_r.y > heel.y + 0.2, "heel should lift at toe-off");
-        // Negative roll is heel-strike: the toe rises instead.
-        let strike = foot_roll(0.0, rig.ankle_r, rig.knee_r, -0.3);
-        assert!(strike.transform_point3(toe).y > toe.y + 0.2);
-        assert!(strike.transform_point3(heel).y < heel.y - 0.2);
-        // With a knee bend the pivot is the *rotated* ankle offset, so the
-        // roll still hinges inside the boot while the knee carries the foot.
-        let bend = 0.5;
-        let p = Mat4::from_rotation_x(bend).transform_point3(ankle_off);
-        let rolled = foot_roll(bend, rig.ankle_r, rig.knee_r, 0.3);
-        assert!((rolled.transform_point3(p) - p).length() < 1e-4);
+        for swing in [0.5, 1.0, 1.2] {
+            for phase in 0..64 {
+                let mats = CharacterPose {
+                    swing_amplitude: swing,
+                    walk_phase: phase as f32 * std::f32::consts::TAU / 64.0,
+                    ..Default::default()
+                }
+                .part_matrices(&rig);
+                for (thigh, shin, hip, knee) in [
+                    (
+                        PartKind::LegLThigh,
+                        PartKind::LegLShin,
+                        rig.hip_l,
+                        rig.knee_l,
+                    ),
+                    (
+                        PartKind::LegRThigh,
+                        PartKind::LegRShin,
+                        rig.hip_r,
+                        rig.knee_r,
+                    ),
+                ] {
+                    let thigh_knee =
+                        mats[thigh].transform_point3((knee - hip) * crate::character::RES);
+                    let shin_knee = mats[shin].transform_point3(Vec3::ZERO);
+                    assert!(
+                        (thigh_knee - shin_knee).length() < 1e-4,
+                        "disconnected knee at phase {phase}, swing {swing}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
