@@ -73,9 +73,9 @@ Two-segment limbs are what make it read as a walk instead of a rigid
 Minecraft swing:
 
 - **Legs:** thighs swing about the hip; shins add a knee bend only in the
-  swing phase (gain grows with amplitude, peaks as the leg passes);
-  feet roll about the ankle at toe-off / heel-strike. The roll pivot
-  tracks the knee bend so the foot always hinges inside the boot.
+  swing phase (gain grows with amplitude, peaks as the leg passes).
+  Feet are part of the shin mesh and follow its rotation; independent
+  ankle roll requires a separate foot part.
 - **Arm:** upper arms swing out of phase with the legs (phase − 0.25 rad);
   forearms add an elbow bend as the hands pass forward.
 - **Body:** hips bob at twice the stride frequency (lowest when the legs

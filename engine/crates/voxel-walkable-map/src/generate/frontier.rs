@@ -141,12 +141,13 @@ impl StationSite {
 /// per save and share it between the chunk workers.
 #[derive(Debug, Clone)]
 pub struct FrontierLayout {
-    seed: u64,
+    pub(super) seed: u64,
     stations: Vec<StationSite>,
     villages: Vec<VillageSite>,
     landmarks: Vec<LandmarkSite>,
-    fields: Vec<FrontierField>,
+    pub(super) fields: Vec<FrontierField>,
     by_key: HashMap<u32, usize>,
+    pub(super) props: super::props::PropField,
 }
 
 /// Ring road half extents (centreline) and the farm half extents.
@@ -235,14 +236,14 @@ fn ns_curve_distance(x: i32, z: i32, f: fn(f32) -> f32, band: (f32, f32), north_
 
 /// Road and track distances at a column.
 #[derive(Debug, Clone, Copy)]
-struct Roads {
+pub(super) struct Roads {
     /// To the nearest asphalt centreline.
-    asphalt: f32,
+    pub(super) asphalt: f32,
     /// Asphalt is a grid line running along this axis (for centre dashes):
     /// `true` = along X.
-    asphalt_along_x: bool,
+    pub(super) asphalt_along_x: bool,
     /// To the nearest dirt-track centreline.
-    track: f32,
+    pub(super) track: f32,
 }
 
 impl FrontierLayout {
@@ -256,11 +257,13 @@ impl FrontierLayout {
             landmarks: Vec::new(),
             fields: Vec::new(),
             by_key: HashMap::new(),
+            props: super::props::PropField::default(),
         };
         layout.place_stations();
         layout.place_villages();
         layout.place_landmarks();
         layout.number_fields(first_number);
+        layout.props = super::props::place_props(&layout);
         layout
     }
 
@@ -322,6 +325,7 @@ impl FrontierLayout {
             pos: l.centre(),
             name: format!("{} {}", l.kind.label(), l.number),
         }));
+        out.extend(super::props::pois(&self.props));
         out
     }
 
@@ -347,12 +351,12 @@ impl FrontierLayout {
 
     // --- grid ---------------------------------------------------------------
 
-    fn line_pos(&self, axis: u32, i: i32) -> i32 {
+    pub(super) fn line_pos(&self, axis: u32, i: i32) -> i32 {
         let j = (mix(self.seed, i, axis as i32, 0xA11E) * 2.0 - 1.0) * LINE_JITTER as f32;
         i * LINE_SPACING + j as i32
     }
 
-    fn line_asphalt(&self, axis: u32, i: i32) -> bool {
+    pub(super) fn line_asphalt(&self, axis: u32, i: i32) -> bool {
         mix(self.seed, i, axis as i32, 0xA5F1) < ASPHALT_SHARE
     }
 
@@ -814,7 +818,7 @@ impl FrontierLayout {
     // --- per column ---------------------------------------------------------
 
     /// Distances to the nearest asphalt and dirt-track centrelines.
-    fn roads_raw(&self, x: i32, z: i32, _grid_only: bool) -> Roads {
+    pub(super) fn roads_raw(&self, x: i32, z: i32, _grid_only: bool) -> Roads {
         let mut asphalt = ring_sd(x as f32, z as f32).abs();
         let mut along_x = false;
         // Bands: the range each farm road's centreline curve spans.
@@ -877,6 +881,12 @@ impl FrontierLayout {
     }
 
     fn terrain(&self, x: i32, z: i32, roads: &Roads) -> i32 {
+        self.props
+            .terrain(x, z, self.terrain_base(x, z, roads))
+            .round() as i32
+    }
+
+    pub(super) fn terrain_base(&self, x: i32, z: i32, roads: &Roads) -> f32 {
         let near_road = roads.asphalt.min(255.0);
         let keep = smoothstep(118.0, 300.0, near_road);
         let h = 24.0 + swell(x, z) * keep;
@@ -904,7 +914,7 @@ impl FrontierLayout {
                 y = l.y as f32 * (1.0 - u) + y * u;
             }
         }
-        y.round() as i32
+        y
     }
 
     /// Surface and ground top of one column outside the farm.
@@ -1169,6 +1179,9 @@ pub fn build_frontier_chunk(
         }
     }
     scatter_decor(&mut world, &cache, &p, layout, x0, z0);
+    // Props stamp last so their pads and structures are never buried under
+    // scattered decor (trees already keep clear via `props.near` below).
+    super::props::build_props(&mut world, &layout.props, &rects);
     let _ = world.drain_dirty();
     world
         .iter_bricks()
@@ -1210,7 +1223,11 @@ fn plant_frontier_trees(world: &mut BrickMap, f: &LayoutCache<'_>, p: &Palette, 
                 continue;
             }
             let roads = f.layout.roads_raw(x, z, false);
-            if roads.asphalt < 200.0 || roads.track < 110.0 || f.layout.site_near(x, z, 150.0) {
+            if roads.asphalt < 200.0
+                || roads.track < 110.0
+                || f.layout.site_near(x, z, 150.0)
+                || f.layout.props.near(x, z, TREE_REACH)
+            {
                 continue;
             }
             if !region::touches(

@@ -837,6 +837,43 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `theme::LIME` + `theme::rounded_border` helpers.
 - Branch: `feat/changelog-panel-upgrade`
 
+## 2026-12-17 - Voxel props library scaffold (voxel-props)
+
+- New crate `engine/crates/voxel-props`: authors structures as `VoxelModel` (voxel-vehicle), bakes them into `BrickMap` via `stamp.rs` (collision/LOD/shadows/streaming for free), and renders six-view PNG contact sheets with a software rasteriser (`preview.rs` + `props-preview` bin, no GPU).
+- `blocks.rs` mirrors the 62 rows of `assets/blocks.toml` (material index = enum index + 1, test enforces table match); `palette.rs` installs one material per block; `checks.rs` provides grounded / symmetric / palette assertions; `AUTHORING.md` is the contributor guide (scale: 1 cell = 1 inch, feet x12).
+- Reference structure `outhouse.rs` at real inch scale (48x48 footprint, 84-in walls, 114-in ridge) using the farmstead roof pattern (gable triangle below the slab, slab on top).
+- Preview rasteriser bug fixed: the triangle inside-test branched on the sign of the edge area, rejecting every negative-winding triangle (back/west views rendered blank); barycentric weights divided by area already normalise winding, so the test is now a plain `w >= 0` check. Regression test `every_view_paints_something`.
+- 35 structure names registered (stubs); five parallel authoring agents fill them in stage 1. Map-generator integration (stage 3) will bump `GENERATOR_VERSION` 31 -> 32.
+- Branch: `feat/voxel-props`
+
+## 2026-12-17 - Voxel props Stage 3 dependency-cycle check
+
+- Before integration, identified that `voxel-walkable-map → voxel-props → voxel-vehicle → voxel-field → voxel-walkable-map` is a Cargo dependency cycle. An initial integration spike was removed after `cargo check` confirmed the cycle; no generator output changes were retained.
+- Stage 3 must separate map-side seeded placement/terrain pads from model construction and stamping, likely placing the latter in `game` where both the map and `voxel-props` are available. `GENERATOR_VERSION` remains 32 until a non-cyclic implementation lands.
+
+## 2026-12-17 - Voxel props Stage 3 map-generator integration
+
+- Resolved the dependency cycle by extracting `VoxelModel`, `Material`, `Mat`, and `Surface` to `engine/crates/voxel-model`; `voxel-vehicle` re-exports the shared types, and `voxel-props` now depends on the leaf crate.
+- `voxel-walkable-map` now owns seeded frontier prop placement, indexed terrain pads, per-cell clipped stamping, tree suppression, core-farm additions, and landmark/water-tower/hamlet POIs; map UI renders the new POI kinds. Generator version advanced 32→33.
+- Added `stamp_rotated_with`, `docs/content/STRUCTURES.md`, spatial-pad, seeded-layout/POI, and a real clipped frontier-building chunk test. Map unit tests pass (29); map integration tests pass (19, one ignored); `cargo check` and workspace clippy/fmt pass.
+- Final `cargo fmt --all -- --check`, workspace clippy, `git diff --check`, map tests, and Python suites pass (46 voxelize; 45 server, 1 skipped). Full workspace tests pass except the documented `voxel-vehicle::sim::tests::drives_up_a_hill_instead_of_hitting_it`.
+- RTX 3060 `--test-map --play-shots` and a five-frame walkable smoke completed; reviewed the farm-spawn capture and moved haystacks away from the tutorial/spawn sightline. Frontier settlement/landmark visual review remains.
+
+## 2026-12-18 - Owner feedback deferred for voxel structures PR
+
+- Owner asked to open the current structures work as-is for approval, then return to visual/layout problems after their other update is rolled out.
+- Follow-up requirements are recorded in `PROGRESS.md`: operable building doors; clear crop-free footprints beneath buildings/silos; windmills placed contextually by barns within their plot, with a better integrated and functional rotor; properties docked near plot corners to preserve fields; no random trees in fields; redesign or remove the poor-looking bush/shrub.
+- Owner supplied a screenshot illustrating the current awkward farmyard layout and crop overlap. Do not silently fold these deferred redesigns into this PR.
+- Opened PR #133: https://github.com/WarBringerLT/Voxel-Game/pull/133. It remains open for owner approval.
+
+## 2026-12-17 - Voxel props: all 35 models authored, visual review, gates green
+
+- Stage 1 complete: every registered structure is a real model (brewery, windmill_big/small, water_tower, silo, field_shed, tool_shed, chicken_coop, haystack, round_bales, scarecrow, trough, cart, 5 houses, market_stall, lamp_post, 4 fences, hedge, stone_wall, gate, 7 tools, log_pile, barn, well, outhouse). 78/78 crate tests pass (grounded / symmetric / palette / bounds per model).
+- Authoring lessons recorded in AUTHORING.md + PROGRESS.md: `line()` is never mirror-symmetric (use stepped box chains); `set()`/`fill()` silently clip to the declared `framed()` box; stripe/box layouts must respect the x in [-1,0] mirror plane.
+- Stage 2: all 35 six-view contact sheets rendered (`props-preview --cell 200`) and visually verified; gates green — `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings` (manual_range_contains rewritten as `Range::contains`), `cargo test --workspace` (only the documented pre-existing `voxel-vehicle` hill test fails), both python unittest suites (46 + 45).
+- Not yet integrated: stage 3 placement (core farm + frontier) and GENERATOR_VERSION 31 -> 32 still pending.
+- Branch: `feat/voxel-props`
+
 ## 2026-12-17 — Menus, save slots, multiplayer session (build 133)
 
 - Save slots under `saves/slot_NN/` with meta (created, last played, play time); guest folder for joiners. Load Save panel with delete confirm; Load Save/Continue greyed with no saves; vanished slots report "This world could not be found in the save folder!".
@@ -916,3 +953,35 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `net::tests::many_field_ops_are_split_and_arrive_whole` failed once on Rust (Linux) CI — its first-ever execution (the hill test had blocked the `voxel_game` suite on every CI run since Dec 17). The 4 s `wait` budget was exhausted while the guest-writer / host-reader / test threads were starved on a throttled runner; the job rerun passed with **no code change**, and the data path is deterministic (1300 ops → 3 plain `Out::msg` frames, ~52 KB, linear encode/decode — no chunking, no quadratic work).
 - Fix (`game/src/net/tests.rs`): the shared `wait`/`until` budget `T` goes 4 s → 30 s with a comment explaining the CI starvation. Loopback round trips need milliseconds; a real deadlock still fails, just slower. The `< 2 s` `drop(h)` assertion is untouched (default `Drop`, no thread joins — not a starvation risk).
 - Gates: fmt ✓, clippy ✓, `cargo test --workspace` ✓ (net::tests 51/51), voxelize 46 ✓, server 45 ✓ (1 skipped). Committed on PR #136.
+<<<<<<< HEAD
+=======
+<<<<<<< HEAD
+=======
+>>>>>>> 4637744
+
+## 2026-12-22 - PR #133 (voxel props) rebased onto post-#136 main; GENERATOR_VERSION 34
+
+- `feat/voxel-props` rebased onto `72cb358` (main after #136) with `--force-with-lease`; history kept as the original two commits plus the version bump. Conflicts resolved: `generate.rs` (`mod props;` beside `mod village;`), `frontier.rs` (#136's village/landmark rework as base + #133's props wiring: `props: PropField`, `place_props` in `new()`, `pois()` extension, `terrain_base` f32 split so props can sample terrain, `props.near` tree suppression, `build_props` stamped last), `world.rs` (PoiKind union — #136's 12 variants kept, `Landmark`/`Hamlet` appended for wire-index stability; `WaterTower` shared, #136's wins), `map_ui.rs` (#136's styles kept; `Landmark` → `Glyph::Windpump`, `Hamlet` → `Glyph::House`), plus docs/memory files.
+- **GENERATOR_VERSION 33 → 34** (`cache.rs`): both PRs had bumped 32 → 33 with different content and git auto-merged the identical edit; the cache fingerprint hashes the version only, so the second merge had to bump or players would keep stale caches.
+- Phantom test cleared: `voxel-props::tests::unknown_name_panics_with_the_registry` **never failed on CI** — run 50191747911's only failures (both platforms) were the pre-existing hill test, fixed on main by #136 (`cf7e9af`). The panic text in the CI log is captured stderr from the *passing* `catch_unwind` test (the harness prints captured output for any test that prints). No code change needed.
+- Deferred owner-feedback follow-ups stay out of this branch (doors, crop-free footprints, windmill placement/rotor, bush redesign) - recorded in the 2026-12-18 entry above.
+
+## 2026-12-22 - Walk-cycle joint caps v3: researched cap joint, knees read as knees (uncommitted, on main)
+
+- Owner review of the `voxel-preview --walk` strips: on swing-phase frames the bent trailing leg showed a sharp Z-notch at the knee with the thigh's flat cap exposed - the classic two-segment joint gap (shin rotates about the knee, a wedge opens at the back, blocky silhouette amplifies it).
+- Attempt 1 - an oversized **joint ball** on the child segment - rejected: it read as a ball joint, not a real knee. Attempt 2 - a **radius-matched joint cap** (sphere at the hinge with the limb's own radius there, carried by both segments) - also rejected: "knee bursts out then caves in to the calf". Root cause was the silhouette, not the cap mechanism: the cap was *narrower* than the thigh flaring above it, on a shin that tapers to a point.
+- Final fix (`engine/crates/voxel-character/src/humanoid.rs`), copied from voxel-rigging practice for cap joints ("a small cube or stepped sphere centred on the pivot, **slightly wider than both limbs**"; the R15 worked example caps joints one cell wider than the limb): a sphere centred exactly on the hinge, carried by *both* segments (pivot-centred = rotation-invariant, so the joint region is always the same sphere - no wedge gap, no exposed cut), with radius = the limb's own radius at the hinge **+ 0.25"** so it is slightly wider than both limbs it joins. `leg_radius` taper flattened (0.88 + 0.16·t^0.9, was 0.74 + 0.30) so the lower leg stays thick and the cap reads as a knee bulge, not a bead on a pipe. Gait bend angles (30° walk / 49° run) stay under the ~90-110° rigid-voxel rotation limit. All four limb frames reach the cap extremes; materials unchanged (knee TROUSERS, elbow SKIN).
+- Tests: `joint_caps_are_shared_by_both_segments` (cap solid in BOTH meshes of every joint) plus new `joint_caps_are_slightly_wider_than_both_limbs` pinning the researched rule (cap wider than the widest limb within ±1" of the hinge, margin under half a cell so it never reads as a ball). Crate 27/27; fmt, clippy `-D warnings`, `cargo test --workspace`, voxelize, server all green.
+- `voxel-preview --phase N` added: renders a single stride phase as one full-size panel for knee close-ups. Walk strips re-rendered (`renders/preview/hank_walk_side_big.png` etc.) plus `_diag_knee2/3.png` close-ups: knees read as a gentle thigh→calf joint bulge. The vertical banding on torsos/arms is the pre-existing plaid texture, already signed off - not a regression. Awaiting owner sign-off; not committed.
+
+## 2026-12-22 - Correct shin pivot during gait (uncommitted)
+
+- Owner rejected the v3 knee appearance. Removed ankle roll from the combined
+  shin/foot transform: it rotated the whole shin around the ankle and displaced
+  the knee. Added a regression test checking both knee anchors over 64 phases
+  and three gait amplitudes. Feet now rotate with the shin; independent ankle
+  articulation would need a separate part.
+<<<<<<< HEAD
+=======
+>>>>>>> 61c8a95 (Fix shin/foot pivot during walk: foot roll no longer displaces the knee)
+>>>>>>> 4637744

@@ -10,6 +10,8 @@ publish.workspace = true
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
 voxel-blocks = { path = "../voxel-blocks" }
 voxel-bricks = { path = "../voxel-bricks" }
+voxel-model = { path = "../voxel-model" }
+voxel-props = { path = "../voxel-props" }
 
 [dev-dependencies]
 voxel-bricks = { path = "../voxel-bricks" }
