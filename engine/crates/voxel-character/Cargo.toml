@@ -13,3 +13,6 @@ voxel-march = { path = "../voxel-march" }
 voxel-vehicle = { path = "../voxel-vehicle" }
 voxel_engine = { path = "../.." }
 wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+[dev-dependencies]
+png = "0.18"

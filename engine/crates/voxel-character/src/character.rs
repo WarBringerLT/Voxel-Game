@@ -1,7 +1,10 @@
 //! Character data types: one [`CharacterDef`] per selectable farmer.
 //!
 //! Character space: `x` right, `y` up, `z` forward, pivot at the feet.
-//! One cube = one inch; a player is ≈ 67 voxels tall (1.7 m, WP-P00).
+//! One world cube = one inch; a player is ≈ 67 voxels tall (1.7 m, WP-P00).
+//! Bodies are sculpted on a sub-voxel grid of [`RES`] cells per inch (world
+//! size unchanged — the scale is baked into the part matrices); see
+//! [`crate::humanoid`].
 
 use voxel_vehicle::VoxelModel;
 
@@ -67,20 +70,29 @@ impl BodyParams {
             build: 0.5,
             leg_length: 30.0,
             arm_length: 26.0,
-            head_size: 10.0,
+            head_size: 11.0,
         }
     }
 
     /// Torso depth in voxels (cross-section is ≈ shoulder_width × this).
     pub fn torso_depth(&self) -> f32 {
-        6.0 + 2.0 * self.build.clamp(0.0, 1.0)
+        7.0 + 2.5 * self.build.clamp(0.0, 1.0)
     }
 
     /// Limb thickness in voxels (arms and legs share it).
     pub fn limb_thickness(&self) -> f32 {
-        3.0 + 2.0 * self.build.clamp(0.0, 1.0)
+        4.0 + 2.5 * self.build.clamp(0.0, 1.0)
     }
 }
+
+/// Sub-voxel resolution: model cells per world voxel (inch).
+///
+/// Bodies are sculpted on this finer grid (1 cell = `1 / RES` inch) so limbs
+/// read as tubes and heads as rounded volumes instead of rectangular blocks.
+/// [`crate::CharacterPose::part_matrices`] bakes `scale(1 / RES)` into every
+/// part matrix, so the world-space size is unchanged: a farmer is still ≈ 67
+/// world voxels (1.7 m) tall whatever `RES` is.
+pub const RES: f32 = 2.0;
 
 /// sRGB colours for one character (opaque surfaces only).
 #[derive(Debug, Clone, Copy, PartialEq)]

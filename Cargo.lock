@@ -2148,6 +2148,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "png",
  "voxel-march",
  "voxel-vehicle",
  "voxel_engine",
@@ -2267,6 +2268,16 @@ dependencies = [
  "voxel-blocks",
  "voxel-bricks",
  "voxel-walkable-map",
+]
+
+[[package]]
+name = "voxel-preview"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "png",
+ "voxel-character",
+ "voxel-vehicle",
 ]
 
 [[package]]

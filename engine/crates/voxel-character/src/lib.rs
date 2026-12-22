@@ -10,7 +10,7 @@
 //! let rig = CharacterRig::from_def(&def);
 //! let parts = build_parts(&def);
 //! let mats = CharacterPose::default().part_matrices(&rig);
-//! assert_eq!(mats.len(), 6);
+//! assert_eq!(mats.len(), 10);
 //! ```
 
 #![forbid(unsafe_code)]
@@ -24,7 +24,7 @@ mod preview;
 mod rig;
 
 pub use character::{
-    AccessoryDef, BodyParams, CharacterDef, CharacterPalette, HairStyle, Sex, Socket,
+    AccessoryDef, BodyParams, CharacterDef, CharacterPalette, HairStyle, RES, Sex, Socket,
 };
 pub use characters::CharacterCatalog;
 pub use draw::{

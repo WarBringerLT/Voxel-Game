@@ -14,8 +14,11 @@ use crate::pose::{PART_COUNT, PartKind};
 use crate::rig::CharacterRig;
 
 const SHADER: &str = include_str!("shaders/character.wgsl");
-/// Instances drawn per frame (one uniform slot each).
-pub const MAX_CHARACTER_INSTANCES: usize = 64;
+/// Instances drawn per frame (one uniform slot each). The character-select
+/// preview draws 8 characters × 10 parts = 80; 96 leaves headroom for MP.
+/// The instance buffer is 256 B per slot, so the uniform cap (256 slots) is
+/// nowhere near reached.
+pub const MAX_CHARACTER_INSTANCES: usize = 96;
 const INSTANCE_STRIDE: u64 = 256;
 
 #[repr(C)]
@@ -61,22 +64,37 @@ pub struct CharacterInstance {
     pub model: [[f32; 4]; 4],
 }
 
-/// The six uploaded part meshes of one character, in [`PartKind`] order.
+/// The ten uploaded part meshes of one character, in [`PartKind`] order.
 #[derive(Debug, Clone, Copy)]
 pub struct CharacterMeshes {
     pub head: CharacterMeshId,
     pub torso: CharacterMeshId,
-    pub arm_l: CharacterMeshId,
-    pub arm_r: CharacterMeshId,
-    pub leg_l: CharacterMeshId,
-    pub leg_r: CharacterMeshId,
+    pub arm_l_upper: CharacterMeshId,
+    pub arm_l_fore: CharacterMeshId,
+    pub arm_r_upper: CharacterMeshId,
+    pub arm_r_fore: CharacterMeshId,
+    pub leg_l_thigh: CharacterMeshId,
+    pub leg_l_shin: CharacterMeshId,
+    pub leg_r_thigh: CharacterMeshId,
+    pub leg_r_shin: CharacterMeshId,
 }
 
 impl CharacterMeshes {
-    /// Ids in [`PartKind`] order: head, torso, arm_l, arm_r, leg_l, leg_r.
+    /// Ids in [`PartKind`] order: head, torso, arm_l_upper, arm_l_fore,
+    /// arm_r_upper, arm_r_fore, leg_l_thigh, leg_l_shin, leg_r_thigh,
+    /// leg_r_shin.
     pub fn parts(&self) -> [CharacterMeshId; PART_COUNT] {
         [
-            self.head, self.torso, self.arm_l, self.arm_r, self.leg_l, self.leg_r,
+            self.head,
+            self.torso,
+            self.arm_l_upper,
+            self.arm_l_fore,
+            self.arm_r_upper,
+            self.arm_r_fore,
+            self.leg_l_thigh,
+            self.leg_l_shin,
+            self.leg_r_thigh,
+            self.leg_r_shin,
         ]
     }
 }
@@ -244,7 +262,7 @@ impl CharacterDrawer {
         CharacterMeshId(self.meshes.len() - 1)
     }
 
-    /// Uploads all six parts of one body; ids follow [`PartKind`] order.
+    /// Uploads all ten parts of one body; ids follow [`PartKind`] order.
     pub fn add_parts(&mut self, device: &wgpu::Device, parts: &CharacterParts) -> CharacterMeshes {
         let ids = parts
             .parts()
@@ -252,10 +270,14 @@ impl CharacterDrawer {
         CharacterMeshes {
             head: ids[PartKind::Head.index()],
             torso: ids[PartKind::Torso.index()],
-            arm_l: ids[PartKind::ArmL.index()],
-            arm_r: ids[PartKind::ArmR.index()],
-            leg_l: ids[PartKind::LegL.index()],
-            leg_r: ids[PartKind::LegR.index()],
+            arm_l_upper: ids[PartKind::ArmLUpper.index()],
+            arm_l_fore: ids[PartKind::ArmLFore.index()],
+            arm_r_upper: ids[PartKind::ArmRUpper.index()],
+            arm_r_fore: ids[PartKind::ArmRFore.index()],
+            leg_l_thigh: ids[PartKind::LegLThigh.index()],
+            leg_l_shin: ids[PartKind::LegLShin.index()],
+            leg_r_thigh: ids[PartKind::LegRThigh.index()],
+            leg_r_shin: ids[PartKind::LegRShin.index()],
         }
     }
 

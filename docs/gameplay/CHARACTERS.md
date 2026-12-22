@@ -9,9 +9,13 @@ to add characters; accessory-ready (hats, shoes).
 
 - Locked art direction applies ([../art/ART_DIRECTION.md](../art/ART_DIRECTION.md)):
   golden-hour lighting, saturated pastoral palette, inch-scale voxels.
-- 1 cube = 1 inch. Player ≈ 67 voxels tall (1.7 m, WP-P00 capsule); dense 3D
-  bodies (torso cross-section ≈ 12×8 voxels) — deeper than Minecraft skins,
-  "a bit more realistic" per owner.
+- 1 world cube = 1 inch. Player ≈ 67 voxels tall (1.7 m, WP-P00 capsule);
+  dense 3D bodies (torso cross-section ≈ 12×8 voxels) — deeper than
+  Minecraft skins, "a bit more realistic" per owner.
+- Bodies are sculpted on a sub-voxel grid of `RES = 2` cells per inch
+  (`character::RES`), so limbs read as tubes and heads as rounded volumes;
+  world size is unchanged — `CharacterPose::part_matrices` bakes
+  `scale(1 / RES)` into every part matrix, never at draw time.
 - Farmer theme: work shirts, overalls/trousers, boots; straw hat is the first
   accessory candidate (baked into head models until the accessory system
   ships).
@@ -33,8 +37,10 @@ New crate `engine/crates/voxel-character`:
 ## Model + rig contract
 
 Parts (each a `VoxelModel` authored in character space — x right, y up,
-z forward, pivot at the feet): head, torso, arm_l, arm_r, leg_l, leg_r.
-Hands and boots are part of the arm/leg models.
+z forward): head, torso, and per side an upper arm + forearm and a thigh
++ shin — ten parts in `PartKind` order. Hands are part of the forearm
+model, boots part of the shin; every mesh pivot sits on its rig hinge
+(shoulder, elbow, hip, knee, ankle).
 
 `CharacterDef` — one data entry per character:
 
@@ -48,9 +54,38 @@ Hands and boots are part of the arm/leg models.
 | `hair` | `HairStyle` variant baked into the head model |
 | `accessories` | `Vec<AccessoryDef>` — empty for now (see sockets) |
 
-`humanoid.rs` builds bodies parametrically from the voxel-vehicle authoring
-helpers (`box`/`fill`/`mirror_x_left_to_right`). **Adding a character = one
-catalog entry, no new code.**
+`humanoid.rs` builds bodies parametrically as implicit surfaces —
+superellipsoid heads/torsos and tapered capsules for limbs — voxelized on
+the `RES`-per-inch grid (limbs are sculpted on their rig anchors, so mesh
+pivots land exactly on the joints). **Adding a character = one catalog
+entry, no new code.**
+
+## Animation (walk cycle)
+
+`CharacterPose::part_matrices` turns one pose (phase, amplitudes, speed,
+lean, idle sway) into the ten part matrices. The pose is pure data,
+evaluated per client, so local, remote and NPC bodies share one code path
+with zero network cost. The game advances `walk_phase` from speed and
+time (`game/src/character.rs`: cadence ≈ 1.6 strides/s walking, ≈ 2.5
+sprinting; amplitude eases with speed).
+
+Two-segment limbs are what make it read as a walk instead of a rigid
+Minecraft swing:
+
+- **Legs:** thighs swing about the hip; shins add a knee bend only in the
+  swing phase (gain grows with amplitude, peaks as the leg passes);
+  feet roll about the ankle at toe-off / heel-strike. The roll pivot
+  tracks the knee bend so the foot always hinges inside the boot.
+- **Arm:** upper arms swing out of phase with the legs (phase − 0.25 rad);
+  forearms add an elbow bend as the hands pass forward.
+- **Body:** hips bob at twice the stride frequency (lowest when the legs
+  are spread); the torso pitches forward with speed and counter-yaws
+  against the legs; the head cancels most of the lean and yaw so the
+  gaze stays level.
+- **Idle:** subtle breathing sway on the torso while standing.
+
+Review renders: `cargo run -p voxel-preview -- <name> --walk` emits an
+8-phase strip at one fixed camera fit (`renders/preview/*_walk.png`).
 
 ## First-person body
 
@@ -100,8 +135,9 @@ and ships an empty list; the straw hat validates the system first.
 
 ### P1 — model + rig + mesh (crate)
 - [x] `CharacterDef` + `BodyParams` + `CharacterPalette` + `Sex` types.
-- [x] `humanoid.rs`: parametric body builder (head/torso/arms/legs from
-      box/fill/mirror helpers); pivot at feet; per-part authoring frame.
+- [x] `humanoid.rs`: parametric body builder (implicit-surface sculpt:
+      superellipsoid head/torso, tapered capsule limbs); pivot at feet;
+      per-part authoring frame.
 - [x] `CharacterRig`: part list + hinge/anchor points (neck, shoulders,
       hips) in character space.
 - [x] `CharacterPose`: walk phase, swing amplitude, speed, pitch lean, idle
@@ -113,7 +149,7 @@ and ships an empty list; the straw hat validates the system first.
       `SceneLighting`).
 - [x] Unit tests: pose math (symmetric swing, zero at idle), mesh build
       (vertices > 0, normals), rig anchors inside part bounds.
-- [ ] `cargo fmt` / `clippy -D warnings` / `test` green for the crate.
+- [x] `cargo fmt` / `clippy -D warnings` / `test` green for the crate.
 
 ### P2 — 8 character designs
 - [x] Palette contract: 4 male + 4 female skin/hair/clothing sets (diverse
@@ -193,8 +229,10 @@ and ships an empty list; the straw hat validates the system first.
 
 ## Perf notes (RTX 3060 6 GB)
 
-- One character ≈ 6 parts × a few hundred visible voxels; meshes built once
-  at start-up (same pattern as the tractor catalog). Per frame: ~6–12
-  instances in one instanced pass — negligible next to the 2.6 M-brick
-  marcher. No shadows for the player body initially (vehicle ground shadow
-  can be reused later).
+- One character = 10 part instances; sculpted at `RES = 2` cells per inch
+  a body holds ~39 k filled voxels, and `build_mesh`'s coplanar-run
+  merging brings that down to ~23 k triangles (meshes built once at
+  start-up, same pattern as the tractor catalog). Per frame: the local
+  body plus any remote/NPC bodies in one instanced pass (drawer cap 96
+  instances) — negligible next to the 2.6 M-brick marcher. No shadows for
+  the player body initially (vehicle ground shadow can be reused later).

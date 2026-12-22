@@ -18,7 +18,7 @@ const COLUMNS: usize = 4;
 
 /// One uploaded catalog character: its part meshes and rig.
 pub struct Entry {
-    /// The six part meshes, in [`crate::PartKind`] order.
+    /// The ten part meshes, in [`crate::PartKind`] order.
     pub meshes: CharacterMeshes,
     /// The rig the meshes are posed on.
     pub rig: CharacterRig,

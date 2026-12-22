@@ -1,0 +1,13 @@
+[package]
+name = "voxel-preview"
+description = "Offline PNG preview tool: renders voxel models (characters, and later vehicles/props) to images without launching the game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam = "0.30"
+png = "0.18"
+voxel-character = { path = "../../../engine/crates/voxel-character" }
+voxel-vehicle = { path = "../../../engine/crates/voxel-vehicle" }
