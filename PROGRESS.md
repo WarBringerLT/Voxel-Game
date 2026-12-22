@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Goal
-PR #136 (branch `feat/hq-bodies-frontier-renderer-audit`, opened 2026-12-22) carries three completed work streams: (1) frontier map diversification — villages, landmarks, boulders, hay bales; (2) renderer audit fixes in `voxel-march`; (3) the walk/run animation + HQ bodies from 2026-12-21 — plus the fix for the pre-existing red hill-climb vehicle test that failed Windows CI on this PR. All gates green; awaiting owner review → merge.
+PR #136 (branch `feat/hq-bodies-frontier-renderer-audit`, opened 2026-12-22) carries three completed work streams: (1) frontier map diversification — villages, landmarks, boulders, hay bales; (2) renderer audit fixes in `voxel-march`; (3) the walk/run animation + HQ bodies from 2026-12-21 — plus the fix for the pre-existing red hill-climb vehicle test that failed Windows CI on this PR and a net-loopback test timeout hardening for loaded CI runners. All gates green; CI green on rerun; awaiting owner review → merge.
 
 ## Decisions
 - Frontier content is a pure function of seed + `GENERATOR_VERSION` (32 → 33 in `cache.rs`); `PoiKind` variants appended at the end (u8 wire index safe).
@@ -23,7 +23,8 @@ PR #136 (branch `feat/hq-bodies-frontier-renderer-audit`, opened 2026-12-22) car
 ## Done
 - Frontier: 8 new frontier tests green; map crate 31 lib + 19 integration + 1 doctest green.
 - Renderer: voxel-march 53 lib tests green (incl. 6 shadow tests: tower shadow, crop exemption, own-column skip, reach break, technique gates, open ground).
-- Hill test fixed: `drives_up_a_hill_instead_of_hitting_it` green (tractor climbs with 0 bumps, reaches the plateau); all three hill tests pass.
+- Hill test fixed: `drives_up_a_hill_instead_of_hitting_it` green (tractor climbs with 0 bumps, reaches the plateau); all three hill tests pass. Confirmed on Windows + Linux CI.
+- Net loopback flake fixed: `many_field_ops_are_split_and_arrive_whole` timed out on its first-ever CI run (4 s budget starved on a throttled Linux runner; rerun passed untouched). `wait`/`until` budget `T` 4 s → 30 s (`game/src/net/tests.rs`).
 - All five gates pass with **zero** failures: fmt ✓, clippy `--workspace --all-targets -D warnings` ✓, `cargo test --workspace` ✓, voxelize 46 ✓, server 45 ✓ (1 skipped).
 - AI/CHANGELOG.md + AI/HANDOFF.md updated (2026-12-22 entries; generator version line 31 → 33).
 
