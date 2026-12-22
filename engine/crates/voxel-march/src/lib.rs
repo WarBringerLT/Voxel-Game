@@ -52,7 +52,7 @@ pub use renderer::{
     FarLod, HQ_SHADOW_STEP, MARCH_DEPTH_FORMAT, MARCH_DEPTH_NEAR, MarchHudCounters, MarchRenderer,
     SceneLighting, SceneWeather,
 };
-pub use shadow::{CascadeSplits, ShadowQuality, ShadowTechnique, heightfield_cascade_lit};
+pub use shadow::{ShadowQuality, ShadowTechnique, heightfield_cascade_lit};
 pub use skip::{
     BrickLocalAabb, ColumnSkip, ColumnSkipGrid, GridWordRange, PROXY_MAX_OVERHANG, PROXY_SAFE_BIAS,
     SkipFlags,

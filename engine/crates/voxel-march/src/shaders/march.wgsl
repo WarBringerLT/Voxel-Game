@@ -2488,6 +2488,17 @@ fn march_color(in: VertexOut) -> vec4<f32> {
         let t0 = max(min(t_beam, max_t - BEAM_TAIL), 0.0);
         traced = trace_world_from(origin, dir, frame.max_steps, max_t, 1, 0.0, t0);
     }
+    // Depth before any early return: every fragment writes `march_depth`
+    // (sky pixels keep the 0.0 init), so the step readout below cannot leak
+    // stale depth into `out.depth` for `debug_mode == 3`.
+    let in_woods = woods.t >= 0.0 && (traced.hit.w < 0.0 || woods.t < traced.t);
+    if (in_woods) {
+        let view_z = max(woods.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
+        march_depth = clamp(DEPTH_NEAR / view_z, 0.0, 1.0);
+    } else if (traced.hit.w >= 0.0) {
+        let view_z = max(traced.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
+        march_depth = clamp(DEPTH_NEAR / view_z, 0.0, 1.0);
+    }
     if (frame.debug_mode == 3u) {
         // Step readout for tests / benchmarks: world steps in r (low byte)
         // and g (high byte), backdrop-forest steps in b. Never encoded.
@@ -2497,14 +2508,6 @@ fn march_color(in: VertexOut) -> vec4<f32> {
             f32(min(woods.steps, 255u)) / 255.0,
             1.0,
         );
-    }
-    let in_woods = woods.t >= 0.0 && (traced.hit.w < 0.0 || woods.t < traced.t);
-    if (in_woods) {
-        let view_z = max(woods.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
-        march_depth = clamp(DEPTH_NEAR / view_z, 0.0, 1.0);
-    } else if (traced.hit.w >= 0.0) {
-        let view_z = max(traced.t * dot(dir, frame.cam_forward.xyz), DEPTH_NEAR);
-        march_depth = clamp(DEPTH_NEAR / view_z, 0.0, 1.0);
     }
     var color: vec3<f32>;
     if (frame.debug_mode == 1u) {

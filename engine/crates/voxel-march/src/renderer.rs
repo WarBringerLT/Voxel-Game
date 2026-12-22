@@ -252,9 +252,7 @@ pub struct MarchHudCounters {
 pub struct MarchRenderer {
     pipeline: wgpu::RenderPipeline,
     /// The march with jittered rays and its own-colour target (TAAU).
-    taa_pipeline: Option<wgpu::RenderPipeline>,
-    march_shader: wgpu::ShaderModule,
-    march_layout: wgpu::PipelineLayout,
+    taa_pipeline: wgpu::RenderPipeline,
     taa: crate::taa::TaaPass,
     taa_enabled: bool,
     bind_group: wgpu::BindGroup,
@@ -458,14 +456,15 @@ impl MarchRenderer {
         });
 
         let pipeline = march_pipeline(device, &shader, &pipeline_layout, surface.format, false);
+        // Both pipelines compile here, not on the first TAA frame: a lazily
+        // built TAA pipeline stalls that frame on shader compilation.
+        let taa_pipeline = march_pipeline(device, &shader, &pipeline_layout, surface.format, true);
 
         let precip = crate::precip::PrecipPass::new(device, surface.format, &column_buf);
 
         Self {
             pipeline,
-            taa_pipeline: None,
-            march_shader: shader,
-            march_layout: pipeline_layout,
+            taa_pipeline,
             taa: crate::taa::TaaPass::new(device),
             taa_enabled: false,
             bind_group,
@@ -1168,15 +1167,6 @@ impl MarchRenderer {
         let taa = self.taa_enabled;
         let mut jitter = [0.0f32; 4];
         if taa {
-            if self.taa_pipeline.is_none() {
-                self.taa_pipeline = Some(march_pipeline(
-                    target.device,
-                    &self.march_shader,
-                    &self.march_layout,
-                    self.format,
-                    true,
-                ));
-            }
             let j = self.taa.next_jitter(self.render_scale);
             // Render pixels (y down) → NDC (y up).
             jitter[0] = 2.0 * j[0] / size.0 as f32;
@@ -1321,18 +1311,17 @@ impl MarchRenderer {
             self.beam.dispatch(target.encoder);
         }
 
+        // No clear on the colour targets: the pass draws a fullscreen
+        // triangle and every fragment writes a colour (sky included), so a
+        // clear would be pure bandwidth. Depth still clears — cheap, and it
+        // keeps pixels a later pass might skip defined.
         let attachment = |view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.45,
-                        g: 0.62,
-                        b: 0.92,
-                        a: 1.0,
-                    }),
+                    load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 },
             })
@@ -1340,9 +1329,10 @@ impl MarchRenderer {
         let main = self.scene.as_ref().map_or(target.view, |s| &s.view);
         let own = self.taa.copy_view().filter(|_| taa);
         let attachments = [attachment(main), own.and_then(attachment)];
-        let pipeline = match (&self.taa_pipeline, own) {
-            (Some(p), Some(_)) => p,
-            _ => &self.pipeline,
+        let pipeline = if own.is_some() {
+            &self.taa_pipeline
+        } else {
+            &self.pipeline
         };
         let mut pass = target
             .encoder
@@ -1515,8 +1505,10 @@ struct ResidueWindow {
     words: Vec<i32>,
     /// Word spans to upload, unordered (coalesced on take).
     spans: Vec<(usize, usize)>,
-    /// Field tiles last synced (16 × 16 cube columns each).
-    tiles: Vec<((i32, i32), [u8; 256])>,
+    /// Field tiles last synced (16 × 16 cube columns each). The retained
+    /// snapshot doubles as the diff map for the next [`Self::sync`], so a
+    /// sync clones the incoming tiles exactly once.
+    tiles: std::collections::HashMap<(i32, i32), [u8; 256]>,
     generation: Option<u64>,
 }
 
@@ -1530,7 +1522,7 @@ impl ResidueWindow {
             cols,
             words: Vec::new(),
             spans: Vec::new(),
-            tiles: Vec::new(),
+            tiles: std::collections::HashMap::new(),
             generation: None,
         }
     }
@@ -1652,10 +1644,14 @@ impl ResidueWindow {
         if self.generation == Some(generation) {
             return;
         }
-        let mut old: std::collections::HashMap<(i32, i32), [u8; 256]> =
-            self.tiles.iter().copied().collect();
-        for &(key, bytes) in tiles {
-            match old.remove(&key) {
+        // One clone per snapshot: the incoming tiles become the retained
+        // diff map; only changed or new tiles reach the byte writers.
+        let incoming: std::collections::HashMap<(i32, i32), [u8; 256]> =
+            tiles.iter().copied().collect();
+        for (&key, &bytes) in &incoming {
+            let prev = self.tiles.get(&key).copied();
+            match prev {
+                None => self.write_tile(key, &bytes, None),
                 Some(prev) if prev == bytes => {}
                 Some(prev) => {
                     for i in 0..256 {
@@ -1666,10 +1662,15 @@ impl ResidueWindow {
                         }
                     }
                 }
-                None => self.write_tile(key, &bytes, None),
             }
         }
-        for (key, prev) in old {
+        let stale: Vec<((i32, i32), [u8; 256])> = self
+            .tiles
+            .iter()
+            .filter(|(key, _)| !incoming.contains_key(*key))
+            .map(|(key, bytes)| (*key, *bytes))
+            .collect();
+        for (key, prev) in stale {
             for (i, &byte) in prev.iter().enumerate() {
                 if byte != 0 {
                     self.set_byte(
@@ -1680,7 +1681,7 @@ impl ResidueWindow {
                 }
             }
         }
-        self.tiles = tiles.to_vec();
+        self.tiles = incoming;
         self.generation = Some(generation);
     }
 
