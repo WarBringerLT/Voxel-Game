@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Goal
-Two uncommitted tasks on `main`, both code-complete and gated: (1) frontier map diversification — villages, landmarks, boulders, hay bales outside the designed farm; (2) renderer audit fixes in `voxel-march`. Prior walk/run animation work also uncommitted, awaiting owner visual review. Next: owner review → commit + PR.
+PR #136 (branch `feat/hq-bodies-frontier-renderer-audit`, opened 2026-12-22) carries three completed work streams: (1) frontier map diversification — villages, landmarks, boulders, hay bales; (2) renderer audit fixes in `voxel-march`; (3) the walk/run animation + HQ bodies from 2026-12-21. All gated; awaiting owner review → merge.
 
 ## Decisions
 - Frontier content is a pure function of seed + `GENERATOR_VERSION` (32 → 33 in `cache.rs`); `PoiKind` variants appended at the end (u8 wire index safe).
@@ -29,5 +29,5 @@ Two uncommitted tasks on `main`, both code-complete and gated: (1) frontier map 
 - (nothing new)
 
 ## Next
-1. Owner review: frontier villages/landmarks in-game + renderer fixes (esp. shadow look — CPU reference is test-only, GPU behaviour unchanged); walk/run animation visual review.
-2. Owner go-ahead → commit (likely two commits or one; untracked `renders/`, `releases/`, `*.bundle`, `*.patch` stay out) + PR.
+1. Owner review of PR #136: frontier villages/landmarks in-game (new `GENERATOR_VERSION` regenerates the farm cache once) + renderer fixes (esp. shadow look — the CPU reference is test-only, GPU behaviour unchanged); walk/run animation visual review.
+2. On approval → merge. Untracked `renders/`, `releases/`, `*.bundle`, `*.patch` stay out of git.
