@@ -953,6 +953,11 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `net::tests::many_field_ops_are_split_and_arrive_whole` failed once on Rust (Linux) CI — its first-ever execution (the hill test had blocked the `voxel_game` suite on every CI run since Dec 17). The 4 s `wait` budget was exhausted while the guest-writer / host-reader / test threads were starved on a throttled runner; the job rerun passed with **no code change**, and the data path is deterministic (1300 ops → 3 plain `Out::msg` frames, ~52 KB, linear encode/decode — no chunking, no quadratic work).
 - Fix (`game/src/net/tests.rs`): the shared `wait`/`until` budget `T` goes 4 s → 30 s with a comment explaining the CI starvation. Loopback round trips need milliseconds; a real deadlock still fails, just slower. The `< 2 s` `drop(h)` assertion is untouched (default `Drop`, no thread joins — not a starvation risk).
 - Gates: fmt ✓, clippy ✓, `cargo test --workspace` ✓ (net::tests 51/51), voxelize 46 ✓, server 45 ✓ (1 skipped). Committed on PR #136.
+<<<<<<< HEAD
+=======
+<<<<<<< HEAD
+=======
+>>>>>>> 4637744
 
 ## 2026-12-22 - PR #133 (voxel props) rebased onto post-#136 main; GENERATOR_VERSION 34
 
@@ -976,3 +981,7 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
   the knee. Added a regression test checking both knee anchors over 64 phases
   and three gait amplitudes. Feet now rotate with the shin; independent ankle
   articulation would need a separate part.
+<<<<<<< HEAD
+=======
+>>>>>>> 61c8a95 (Fix shin/foot pivot during walk: foot roll no longer displaces the knee)
+>>>>>>> 4637744
