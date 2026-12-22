@@ -916,3 +916,29 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
 - `net::tests::many_field_ops_are_split_and_arrive_whole` failed once on Rust (Linux) CI — its first-ever execution (the hill test had blocked the `voxel_game` suite on every CI run since Dec 17). The 4 s `wait` budget was exhausted while the guest-writer / host-reader / test threads were starved on a throttled runner; the job rerun passed with **no code change**, and the data path is deterministic (1300 ops → 3 plain `Out::msg` frames, ~52 KB, linear encode/decode — no chunking, no quadratic work).
 - Fix (`game/src/net/tests.rs`): the shared `wait`/`until` budget `T` goes 4 s → 30 s with a comment explaining the CI starvation. Loopback round trips need milliseconds; a real deadlock still fails, just slower. The `< 2 s` `drop(h)` assertion is untouched (default `Drop`, no thread joins — not a starvation risk).
 - Gates: fmt ✓, clippy ✓, `cargo test --workspace` ✓ (net::tests 51/51), voxelize 46 ✓, server 45 ✓ (1 skipped). Committed on PR #136.
+<<<<<<< HEAD
+=======
+
+## 2026-12-22 - PR #133 (voxel props) rebased onto post-#136 main; GENERATOR_VERSION 34
+
+- `feat/voxel-props` rebased onto `72cb358` (main after #136) with `--force-with-lease`; history kept as the original two commits plus the version bump. Conflicts resolved: `generate.rs` (`mod props;` beside `mod village;`), `frontier.rs` (#136's village/landmark rework as base + #133's props wiring: `props: PropField`, `place_props` in `new()`, `pois()` extension, `terrain_base` f32 split so props can sample terrain, `props.near` tree suppression, `build_props` stamped last), `world.rs` (PoiKind union — #136's 12 variants kept, `Landmark`/`Hamlet` appended for wire-index stability; `WaterTower` shared, #136's wins), `map_ui.rs` (#136's styles kept; `Landmark` → `Glyph::Windpump`, `Hamlet` → `Glyph::House`), plus docs/memory files.
+- **GENERATOR_VERSION 33 → 34** (`cache.rs`): both PRs had bumped 32 → 33 with different content and git auto-merged the identical edit; the cache fingerprint hashes the version only, so the second merge had to bump or players would keep stale caches.
+- Phantom test cleared: `voxel-props::tests::unknown_name_panics_with_the_registry` **never failed on CI** — run 50191747911's only failures (both platforms) were the pre-existing hill test, fixed on main by #136 (`cf7e9af`). The panic text in the CI log is captured stderr from the *passing* `catch_unwind` test (the harness prints captured output for any test that prints). No code change needed.
+- Deferred owner-feedback follow-ups stay out of this branch (doors, crop-free footprints, windmill placement/rotor, bush redesign) - recorded in the 2026-12-18 entry above.
+
+## 2026-12-22 - Walk-cycle joint caps v3: researched cap joint, knees read as knees (uncommitted, on main)
+
+- Owner review of the `voxel-preview --walk` strips: on swing-phase frames the bent trailing leg showed a sharp Z-notch at the knee with the thigh's flat cap exposed - the classic two-segment joint gap (shin rotates about the knee, a wedge opens at the back, blocky silhouette amplifies it).
+- Attempt 1 - an oversized **joint ball** on the child segment - rejected: it read as a ball joint, not a real knee. Attempt 2 - a **radius-matched joint cap** (sphere at the hinge with the limb's own radius there, carried by both segments) - also rejected: "knee bursts out then caves in to the calf". Root cause was the silhouette, not the cap mechanism: the cap was *narrower* than the thigh flaring above it, on a shin that tapers to a point.
+- Final fix (`engine/crates/voxel-character/src/humanoid.rs`), copied from voxel-rigging practice for cap joints ("a small cube or stepped sphere centred on the pivot, **slightly wider than both limbs**"; the R15 worked example caps joints one cell wider than the limb): a sphere centred exactly on the hinge, carried by *both* segments (pivot-centred = rotation-invariant, so the joint region is always the same sphere - no wedge gap, no exposed cut), with radius = the limb's own radius at the hinge **+ 0.25"** so it is slightly wider than both limbs it joins. `leg_radius` taper flattened (0.88 + 0.16·t^0.9, was 0.74 + 0.30) so the lower leg stays thick and the cap reads as a knee bulge, not a bead on a pipe. Gait bend angles (30° walk / 49° run) stay under the ~90-110° rigid-voxel rotation limit. All four limb frames reach the cap extremes; materials unchanged (knee TROUSERS, elbow SKIN).
+- Tests: `joint_caps_are_shared_by_both_segments` (cap solid in BOTH meshes of every joint) plus new `joint_caps_are_slightly_wider_than_both_limbs` pinning the researched rule (cap wider than the widest limb within ±1" of the hinge, margin under half a cell so it never reads as a ball). Crate 27/27; fmt, clippy `-D warnings`, `cargo test --workspace`, voxelize, server all green.
+- `voxel-preview --phase N` added: renders a single stride phase as one full-size panel for knee close-ups. Walk strips re-rendered (`renders/preview/hank_walk_side_big.png` etc.) plus `_diag_knee2/3.png` close-ups: knees read as a gentle thigh→calf joint bulge. The vertical banding on torsos/arms is the pre-existing plaid texture, already signed off - not a regression. Awaiting owner sign-off; not committed.
+
+## 2026-12-22 - Correct shin pivot during gait (uncommitted)
+
+- Owner rejected the v3 knee appearance. Removed ankle roll from the combined
+  shin/foot transform: it rotated the whole shin around the ankle and displaced
+  the knee. Added a regression test checking both knee anchors over 64 phases
+  and three gait amplitudes. Feet now rotate with the shin; independent ankle
+  articulation would need a separate part.
+>>>>>>> 61c8a95 (Fix shin/foot pivot during walk: foot roll no longer displaces the knee)
