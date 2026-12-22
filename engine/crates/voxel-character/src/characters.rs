@@ -19,7 +19,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.5,
             leg_length: 30.0,
             arm_length: 26.0,
-            head_size: 10.0,
+            head_size: 11.0,
         },
         CharacterPalette {
             skin: [232, 180, 134],
@@ -43,7 +43,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.75,
             leg_length: 31.0,
             arm_length: 27.0,
-            head_size: 10.0,
+            head_size: 11.0,
         },
         CharacterPalette {
             skin: [126, 84, 54],
@@ -67,7 +67,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.3,
             leg_length: 31.0,
             arm_length: 27.0,
-            head_size: 10.0,
+            head_size: 11.0,
         },
         CharacterPalette {
             skin: [240, 202, 170],
@@ -91,7 +91,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.55,
             leg_length: 29.0,
             arm_length: 26.0,
-            head_size: 10.0,
+            head_size: 11.0,
         },
         CharacterPalette {
             skin: [198, 150, 102],
@@ -115,7 +115,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.45,
             leg_length: 29.0,
             arm_length: 25.0,
-            head_size: 9.0,
+            head_size: 10.0,
         },
         CharacterPalette {
             skin: [242, 198, 162],
@@ -139,7 +139,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.5,
             leg_length: 28.0,
             arm_length: 25.0,
-            head_size: 9.0,
+            head_size: 10.0,
         },
         CharacterPalette {
             skin: [112, 74, 48],
@@ -163,7 +163,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.55,
             leg_length: 30.0,
             arm_length: 26.0,
-            head_size: 9.0,
+            head_size: 10.0,
         },
         CharacterPalette {
             skin: [216, 160, 112],
@@ -187,7 +187,7 @@ static ALL: [CharacterDef; 8] = [
             build: 0.4,
             leg_length: 29.0,
             arm_length: 25.0,
-            head_size: 9.0,
+            head_size: 10.0,
         },
         CharacterPalette {
             skin: [186, 132, 86],
@@ -295,16 +295,18 @@ mod tests {
                 let mesh = build_mesh(model);
                 assert!(mesh.opaque_indices > 0, "{} part {i} no faces", d.name);
             }
-            // Feet on the ground: the leg mesh's lowest vertex is at y ≈ 0
-            // (leg meshes are hinge-relative, so shift by the hip height).
-            let mesh = build_mesh(&parts.leg_r);
+            // Feet on the ground: the shin mesh's lowest vertex is at y ≈ 0
+            // (shin meshes are hinge-relative at the knee and authored at
+            // RES cells per inch, so shift by the knee height — half the leg
+            // length — in cells).
+            let mesh = build_mesh(&parts.leg_r_shin);
             let lowest = mesh
                 .vertices
                 .iter()
                 .map(|v| v.pos[1])
                 .fold(f32::MAX, f32::min);
             assert!(
-                (lowest + d.body.leg_length).abs() < 1.5,
+                (lowest + (d.body.leg_length / 2.0) * crate::character::RES).abs() < 1.0,
                 "{} lowest {}",
                 d.name,
                 lowest

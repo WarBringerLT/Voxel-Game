@@ -625,6 +625,9 @@ pub enum Glyph {
     Wrench,
     Silo,
     Sheaf,
+    Barn,
+    Windpump,
+    Tower,
 }
 
 /// Draws `which` inside a `size` square centred on `c` in `fg`; cut-outs use
@@ -704,6 +707,30 @@ pub fn glyph(ui: &mut UiDraw, which: Glyph, c: [f32; 2], size: f32, fg: Color, b
             disc(ui, 0.0, -9.5, 2.4, fg);
             disc(ui, 6.0, -7.5, 2.4, fg);
             stroke(ui, [-4.0, 3.0], [4.0, 3.0], 1.8, bg);
+        }
+        Glyph::Barn => {
+            tri(ui, [-9.5, -1.0], [0.0, -9.0], [9.5, -1.0], fg);
+            block(ui, -8.0, -1.0, 16.0, 11.0, 0.8, fg);
+            block(ui, -3.0, 3.0, 6.0, 7.0, 0.8, bg);
+            block(ui, -1.6, -5.5, 3.2, 3.2, 0.6, bg);
+        }
+        Glyph::Windpump => {
+            stroke(ui, [-6.0, 10.0], [-1.0, -2.0], 1.8, fg);
+            stroke(ui, [6.0, 10.0], [1.0, -2.0], 1.8, fg);
+            stroke(ui, [-4.0, 5.0], [4.0, 5.0], 1.3, fg);
+            stroke(ui, [0.0, -6.0], [0.0, -11.5], 1.6, fg);
+            stroke(ui, [0.0, -6.0], [0.0, -0.5], 1.6, fg);
+            stroke(ui, [0.0, -6.0], [-5.5, -6.0], 1.6, fg);
+            stroke(ui, [0.0, -6.0], [5.5, -6.0], 1.6, fg);
+            disc(ui, 0.0, -6.0, 2.0, fg);
+        }
+        Glyph::Tower => {
+            block(ui, -6.0, -8.0, 12.0, 8.0, 1.5, fg);
+            tri(ui, [-6.5, -8.0], [0.0, -12.0], [6.5, -8.0], fg);
+            block(ui, -6.0, -4.6, 12.0, 1.0, 0.0, bg);
+            stroke(ui, [-5.0, 0.0], [-6.5, 10.0], 1.8, fg);
+            stroke(ui, [5.0, 0.0], [6.5, 10.0], 1.8, fg);
+            stroke(ui, [-5.8, 5.0], [5.8, 5.0], 1.3, fg);
         }
     }
 }

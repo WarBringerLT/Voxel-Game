@@ -1081,8 +1081,22 @@ impl VehicleState {
             )) {
                 return;
             }
+            // The bank window is anchored to the ground the wheels stand
+            // on (`follow_ground`'s reference), not to the contact frame's
+            // own plane: pitching the hull nose-up dips its rear corner
+            // into the ground behind, and that ground is terrain, not a
+            // wall. Before the first contact, fall back to the frame plane.
+            let mut plane_y = self
+                .wheel_y
+                .iter()
+                .copied()
+                .filter(|y| *y != UNKNOWN_Y)
+                .fold(f32::MAX, f32::min);
+            if plane_y == f32::MAX {
+                plane_y = at(0.0)[1];
+            }
             let t = TerrainTest {
-                plane_y: at(0.0)[1],
+                plane_y,
                 climb,
                 reach,
             };

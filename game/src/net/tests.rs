@@ -6,7 +6,13 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-const T: Duration = Duration::from_secs(4);
+/// Per-wait budget for [`wait`] / [`until`]. Loopback round trips need
+/// milliseconds, but on a throttled CI runner the guest-writer, host-reader
+/// and test threads can be starved for seconds while the suite runs in
+/// parallel — the first CI execution of `many_field_ops_are_split_and_arrive_whole`
+/// exhausted 4 s that way and passed untouched on rerun. Generous headroom
+/// keeps the suite green; a real deadlock still fails, just slower.
+const T: Duration = Duration::from_secs(30);
 
 fn info() -> WorldInfo {
     WorldInfo {

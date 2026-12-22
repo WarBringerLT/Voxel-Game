@@ -1,23 +1,28 @@
-//! Parametric voxel body builder (see `docs/gameplay/CHARACTERS.md`).
+//! Parametric organic voxel body builder (see `docs/gameplay/CHARACTERS.md`).
 //!
-//! One [`CharacterDef`] in, six [`VoxelModel`]s out: head, torso, arm_l,
-//! arm_r, leg_l, leg_r. Every part is authored in character space (x right,
-//! y up, z forward, origin at the feet) with its pivot at the part's
-//! rotation hinge, so mesh vertices are hinge-relative and
-//! [`crate::CharacterPose::part_matrices`] maps them straight onto the body.
+//! One [`CharacterDef`] in, ten [`VoxelModel`]s out: head, torso, and per
+//! side an upper arm, forearm, thigh and shin. Limbs are two-segment
+//! chains so the walk cycle can bend knees and elbows
+//! ([`crate::CharacterPose::part_matrices`]). Bodies are sculpted as
+//! implicit surfaces — superellipsoid heads and torsos, tapered capsules
+//! for limbs — evaluated on a sub-voxel grid of [`RES`] cells per inch, so
+//! limbs read as tubes and heads as rounded volumes instead of rectangular
+//! blocks. World size is unchanged: `part_matrices` bakes `scale(1 / RES)`
+//! into every part matrix, so a farmer is still ≈ 67 world voxels (1.7 m)
+//! tall whatever `RES` is.
 //!
-//! Proportions come from [`BodyParams`]; the average 67-voxel farmer is
-//! laid out as: torso 12 wide × 7 deep × 27 tall (y 30..56), head 9 × 10 × 9
-//! (y 57..66), arms 4 × 4 columns hanging from the shoulders (y 29..54),
-//! legs 4 × 4 columns from the hips to the ground (y 0..29).
+//! Every part is authored in character space (x right, y up, z forward,
+//! origin at the feet) with its pivot at the part's rotation hinge, so mesh
+//! vertices are hinge-relative and part matrices map them straight onto the
+//! body.
 
 use voxel_vehicle::{Mat, Material, VoxelModel};
 
-use crate::character::{BodyParams, CharacterDef, CharacterPalette, HairStyle};
+use crate::character::{BodyParams, CharacterDef, CharacterPalette, HairStyle, RES};
 use crate::pose::PART_COUNT;
 
 /// Material indices shared by every part (each part registers the same
-/// palette, so indices line up across the six models).
+/// palette, so indices line up across the ten models).
 const SKIN: Mat = 1;
 const HAIR: Mat = 2;
 const SHIRT: Mat = 3;
@@ -27,31 +32,46 @@ const BOOTS: Mat = 6;
 const BELT: Mat = 7;
 const EYE: Mat = 8;
 
-/// Dark brown eyes read on every skin tone.
+/// Dark brown eyes (and the mouth line) read on every skin tone.
 const EYE_COLOR: [u8; 3] = [42, 30, 24];
 
-/// The six parts of one body, each with its pivot at the rotation hinge.
+/// Superellipse exponent of the torso cross-section (2 = ellipse, higher =
+/// rounder box).
+const TORSO_N: f32 = 2.6;
+/// Superellipsoid exponent of the skull (rounder than the torso).
+const HEAD_N: f32 = 2.7;
+
+/// The ten parts of one body, each with its pivot at the rotation hinge.
 #[derive(Debug, Clone)]
 pub struct CharacterParts {
     pub head: VoxelModel,
     pub torso: VoxelModel,
-    pub arm_l: VoxelModel,
-    pub arm_r: VoxelModel,
-    pub leg_l: VoxelModel,
-    pub leg_r: VoxelModel,
+    pub arm_l_upper: VoxelModel,
+    pub arm_l_fore: VoxelModel,
+    pub arm_r_upper: VoxelModel,
+    pub arm_r_fore: VoxelModel,
+    pub leg_l_thigh: VoxelModel,
+    pub leg_l_shin: VoxelModel,
+    pub leg_r_thigh: VoxelModel,
+    pub leg_r_shin: VoxelModel,
 }
 
 impl CharacterParts {
-    /// Parts in [`crate::PartKind`] order: head, torso, arm_l, arm_r,
-    /// leg_l, leg_r.
+    /// Parts in [`crate::PartKind`] order: head, torso, arm_l_upper,
+    /// arm_l_fore, arm_r_upper, arm_r_fore, leg_l_thigh, leg_l_shin,
+    /// leg_r_thigh, leg_r_shin.
     pub fn parts(&self) -> [&VoxelModel; PART_COUNT] {
         [
             &self.head,
             &self.torso,
-            &self.arm_l,
-            &self.arm_r,
-            &self.leg_l,
-            &self.leg_r,
+            &self.arm_l_upper,
+            &self.arm_l_fore,
+            &self.arm_r_upper,
+            &self.arm_r_fore,
+            &self.leg_l_thigh,
+            &self.leg_l_shin,
+            &self.leg_r_thigh,
+            &self.leg_r_shin,
         ]
     }
 }
@@ -80,249 +100,554 @@ fn add_palette(m: &mut VoxelModel, p: &CharacterPalette) {
     }
 }
 
+/// Smooth 0..1 ramp (`u` clamped).
+fn smooth01(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Superellipse rounding factor `(1 − |v|^n)^(1/n)`, clamped at 0. Gives the
+/// surface offset of a superellipse at normalised coordinate `v`.
+fn se_round(n: f32, v: f32) -> f32 {
+    (1.0 - v.abs().powf(n)).max(0.0).powf(1.0 / n)
+}
+
 /// Integer layout derived from [`BodyParams`]; all values are character-space
-/// cell coordinates (inclusive unless noted).
+/// inches (one world voxel). Hinges match [`crate::CharacterRig`].
 struct Layout {
-    hip_y: i32,
-    neck_y: i32,
-    shoulder_y: i32,
-    /// Torso cross-section, inclusive.
-    tx0: i32,
-    tx1: i32,
-    tz0: i32,
-    tz1: i32,
-    /// Head block, inclusive.
-    hx0: i32,
-    hx1: i32,
-    hy0: i32,
-    hy1: i32,
-    hz0: i32,
-    hz1: i32,
-    /// Eye row.
-    eye_y: i32,
-    /// Limb thickness (cells).
-    t: i32,
-    /// Arm column x range (inclusive) and y range, right side.
-    ax0: i32,
-    ax1: i32,
-    ay0: i32,
-    ay1: i32,
-    /// Limb z range (inclusive), shared by arms and legs.
-    lz0: i32,
-    lz1: i32,
-    /// Leg column x range (inclusive), right side.
-    lx0: i32,
-    lx1: i32,
-    /// Hinges (character space): shoulder and hip, right side.
-    shoulder_x: f32,
+    hip_y: f32,
+    neck_y: f32,
+    shoulder_y: f32,
+    /// Torso half-widths: hips and shoulders.
+    hip_half: f32,
+    shoulder_half: f32,
+    /// Torso half-depth (chest).
+    depth_half: f32,
+    /// Limb radius scale (`limb_thickness / 2`).
+    limb_r: f32,
+    /// Arm column centre x (right side) and y range.
+    arm_x: f32,
+    arm_top: f32,
+    arm_wrist: f32,
+    /// Elbow hinge height (mid-point of the arm column, matches the rig).
+    elbow_y: f32,
+    /// Leg column centre x (right side).
     leg_x: f32,
+    /// Knee hinge height (mid-point of the leg column, matches the rig).
+    knee_y: f32,
+    /// Head superellipsoid centre and radii (skull, before jaw taper).
+    head_cy: f32,
+    head_rx: f32,
+    head_ry: f32,
+    head_rz: f32,
 }
 
 fn layout(body: &BodyParams) -> Layout {
-    let hip_y = body.leg_length.round() as i32;
-    let torso_h = (body.height - body.head_size - body.leg_length)
-        .max(8.0)
-        .round() as i32;
+    let hip_y = body.leg_length;
+    let torso_h = (body.height - body.head_size - body.leg_length).max(8.0);
     let neck_y = hip_y + torso_h;
-    let shoulder_y = neck_y - 2;
-    let sw = body.shoulder_width.round() as i32;
-    let d = body.torso_depth().round() as i32;
-    let hs = body.head_size.round() as i32;
-    let t = body.limb_thickness().round() as i32;
-    let tx0 = -(sw / 2);
-    let tx1 = tx0 + sw - 1;
-    let tz0 = -(d / 2);
-    let tz1 = tz0 + d - 1;
-    let hw = hs - 1;
-    let hx0 = -(hw / 2);
-    let hx1 = hx0 + hw - 1;
-    let hz0 = -(hw / 2);
-    let hz1 = hz0 + hw - 1;
-    let arm_len = body.arm_length.round() as i32;
-    // Leg column: centred on the hip joint (rig-consistent), rounded to cells.
-    let leg_x = body.hip_width / 2.0 - body.limb_thickness() / 2.0;
-    let lx0 = (leg_x - t as f32 / 2.0).round() as i32;
+    let shoulder_y = neck_y - 2.0;
+    let arm_wrist = shoulder_y - body.arm_length;
+    let hs = body.head_size;
     Layout {
         hip_y,
         neck_y,
         shoulder_y,
-        tx0,
-        tx1,
-        tz0,
-        tz1,
-        hx0,
-        hx1,
-        hy0: neck_y,
-        hy1: neck_y + hs - 1,
-        hz0,
-        hz1,
-        eye_y: neck_y + ((hs as f32) * 0.4).round() as i32,
-        t,
-        ax0: tx1 + 1,
-        ax1: tx1 + t,
-        ay0: shoulder_y - arm_len,
-        ay1: shoulder_y - 1,
-        lz0: -(t / 2),
-        lz1: -(t / 2) + t - 1,
-        lx0,
-        lx1: lx0 + t - 1,
-        shoulder_x: body.shoulder_width / 2.0 + 0.5,
-        leg_x,
+        hip_half: body.hip_width / 2.0,
+        shoulder_half: body.shoulder_width / 2.0,
+        depth_half: body.torso_depth() / 2.0,
+        limb_r: body.limb_thickness() / 2.0,
+        // Limbs are built on their rig anchors (shoulder ±shoulder_width/2
+        // + 0.5, hip ±hip_width/2 − limb_thickness/2, see `CharacterRig`):
+        // the mesh pivot equals the anchor, so part matrices place the limb
+        // exactly where it was sculpted instead of shifting it.
+        arm_x: body.shoulder_width / 2.0 + 0.5,
+        arm_top: shoulder_y + 0.7,
+        arm_wrist,
+        elbow_y: shoulder_y - body.arm_length / 2.0,
+        leg_x: body.hip_width / 2.0 - body.limb_thickness() / 2.0,
+        knee_y: hip_y / 2.0,
+        // Skull: centre a quarter inch below the head's midpoint, radii
+        // scaled off `head_size` so the top lands on the body height.
+        head_cy: neck_y + hs / 2.0 - 0.25,
+        head_rx: hs * 0.395,
+        head_ry: hs * 0.523,
+        head_rz: hs * 0.427,
     }
 }
 
-/// Builds the six parts of one character.
+/// Fills cells whose centre satisfies `inside` within a box. Same as
+/// [`VoxelModel::fill_where`], but the predicate works in character-space
+/// **inches**: the cell centres are divided by [`RES`] before the test.
+fn paint_in(
+    m: &mut VoxelModel,
+    min: [i32; 3],
+    max: [i32; 3],
+    mat: Mat,
+    inside: impl Fn(f32, f32, f32) -> bool,
+) {
+    m.fill_where(min, max, mat, |x, y, z| inside(x / RES, y / RES, z / RES));
+}
+
+/// Authoring frame (cells, half-open) covering an inch-space box with `pad`
+/// inches of margin.
+fn frame_cells(lo_in: [f32; 3], hi_in: [f32; 3], pad: f32) -> ([i32; 3], [i32; 3]) {
+    let min = [
+        ((lo_in[0] - pad) * RES).floor() as i32,
+        ((lo_in[1] - pad) * RES).floor() as i32,
+        ((lo_in[2] - pad) * RES).floor() as i32,
+    ];
+    let max = [
+        ((hi_in[0] + pad) * RES).ceil() as i32,
+        ((hi_in[1] + pad) * RES).ceil() as i32,
+        ((hi_in[2] + pad) * RES).ceil() as i32,
+    ];
+    (min, max)
+}
+
+fn torso_frame(l: &Layout) -> ([i32; 3], [i32; 3]) {
+    frame_cells(
+        [-l.shoulder_half - 1.0, l.hip_y - 1.5, -l.depth_half - 1.0],
+        [l.shoulder_half + 1.0, l.neck_y + 1.2, l.depth_half + 1.0],
+        0.5,
+    )
+}
+
+fn head_frame(l: &Layout) -> ([i32; 3], [i32; 3]) {
+    frame_cells(
+        [-l.head_rx - 1.8, l.shoulder_y - 2.7, -l.head_rz - 3.0],
+        [
+            l.head_rx + 1.8,
+            l.head_cy + l.head_ry + 1.0,
+            l.head_rz + 1.8,
+        ],
+        0.5,
+    )
+}
+
+/// Upper-arm frame: shoulder dome down to just past the elbow hinge. The
+/// segment overlaps the joint by an inch so a bent elbow shows no gap.
+fn arm_upper_frame(l: &Layout, side: f32) -> ([i32; 3], [i32; 3]) {
+    let cx = side * l.arm_x;
+    let r = l.limb_r * 1.15;
+    frame_cells(
+        [cx - r - 1.0, l.elbow_y - 1.0, -r - 1.0],
+        [cx + r + 1.0, l.arm_top + 0.6, r + 1.0],
+        0.5,
+    )
+}
+
+/// Forearm frame: just past the elbow hinge down to the hand (plus margin).
+fn arm_fore_frame(l: &Layout, side: f32) -> ([i32; 3], [i32; 3]) {
+    let cx = side * l.arm_x;
+    let r = l.limb_r * 1.15;
+    frame_cells(
+        [cx - r - 1.0, l.arm_wrist - 3.2, -r - 1.0],
+        [cx + r + 1.0, l.elbow_y + 1.0, r + 1.0],
+        0.5,
+    )
+}
+
+/// Thigh frame: hip down to just past the knee hinge (joint overlap).
+fn thigh_frame(l: &Layout, side: f32) -> ([i32; 3], [i32; 3]) {
+    let cx = side * l.leg_x;
+    let r = l.limb_r + 0.4;
+    frame_cells(
+        [cx - r - 0.5, l.knee_y - 1.0, -r - 0.5],
+        [cx + r + 0.5, l.hip_y + 1.0, r + 0.5],
+        0.0,
+    )
+}
+
+/// Shin frame: just past the knee hinge down to the ground, wide enough for
+/// the boot's forward reach.
+fn shin_frame(l: &Layout, side: f32) -> ([i32; 3], [i32; 3]) {
+    let cx = side * l.leg_x;
+    let r = l.limb_r + 0.4;
+    let boot_reach = l.limb_r + 3.4;
+    // Feet rest exactly on the ground: the frame never reaches below y = 0.
+    frame_cells(
+        [cx - r - 0.5, 0.0, -r - 0.5],
+        [cx + r + 0.5, l.knee_y + 1.0, boot_reach],
+        0.0,
+    )
+}
+
+/// Builds the ten parts of one character.
 pub fn build_parts(def: &CharacterDef) -> CharacterParts {
     let p = &def.palette;
     let l = layout(&def.body);
     let torso = build_torso(p, &l);
     let head = build_head(p, &l, def.hair);
-    let arm_r = build_arm(p, &l, 1);
-    let arm_l = build_arm(p, &l, -1);
-    let leg_r = build_leg(p, &l, 1);
-    let leg_l = build_leg(p, &l, -1);
     CharacterParts {
         head,
         torso,
-        arm_l,
-        arm_r,
-        leg_l,
-        leg_r,
+        arm_l_upper: build_arm_upper(p, &l, -1.0),
+        arm_l_fore: build_arm_fore(p, &l, -1.0),
+        arm_r_upper: build_arm_upper(p, &l, 1.0),
+        arm_r_fore: build_arm_fore(p, &l, 1.0),
+        leg_l_thigh: build_thigh(p, &l, -1.0),
+        leg_l_shin: build_shin(p, &l, -1.0),
+        leg_r_thigh: build_thigh(p, &l, 1.0),
+        leg_r_shin: build_shin(p, &l, 1.0),
     }
 }
 
-/// Torso: shirt (optionally plaid), belt, denim bib and overall straps.
+// ---------------------------------------------------------------------------
+// Torso
+// ---------------------------------------------------------------------------
+
+/// Torso half-widths (x) and half-depth (z) at height `y`: hips → shoulders
+/// taper with a gentle waist dip, capped by a rounded shoulder dome.
+fn torso_ab(l: &Layout, y: f32) -> (f32, f32) {
+    let t = ((y - l.hip_y) / (l.neck_y - l.hip_y)).clamp(0.0, 1.1);
+    let a = l.hip_half + (l.shoulder_half - l.hip_half) * t.powf(1.25);
+    let waist = 1.0 - 0.08 * (-(((t - 0.38) / 0.22).powi(2))).exp();
+    let b = l.depth_half * waist;
+    // Shoulder dome: full width at the hinge line, collapsing towards the
+    // neck so the shoulders slope instead of ending in a flat cut.
+    let dome_y = l.shoulder_y + 0.4;
+    let cap = if y > dome_y {
+        (1.0 - ((y - dome_y) / 1.5).powi(2)).max(0.0).sqrt()
+    } else {
+        1.0
+    };
+    (a * cap, b * cap)
+}
+
+fn torso_inside(l: &Layout, x: f32, y: f32, z: f32) -> bool {
+    // Below the hips the pelvis closes off; the legs take over from there.
+    if y < l.hip_y - 1.2 {
+        return false;
+    }
+    let (a, b) = torso_ab(l, y);
+    if a <= 0.0 || b <= 0.0 {
+        return false;
+    }
+    (x / a).abs().powf(TORSO_N) + (z / b).abs().powf(TORSO_N) <= 1.0
+}
+
+/// Surface depth (z) of the torso at `(x, y)` — used to paint the bib and
+/// straps onto the outer shell instead of through the whole body.
+fn torso_z_surf(l: &Layout, x: f32, y: f32) -> f32 {
+    let (a, b) = torso_ab(l, y);
+    b * se_round(TORSO_N, x / a.max(1e-3))
+}
+
+/// Torso: shirt (optionally plaid), belt, denim bib and overall straps, and
+/// a skin neck column rising above the shoulder dome.
 fn build_torso(p: &CharacterPalette, l: &Layout) -> VoxelModel {
-    let mut m = VoxelModel::framed(
-        [l.tx0, l.hip_y, l.tz0],
-        [l.tx1 + 1, l.neck_y, l.tz1 + 1],
-        [0.0, l.hip_y as f32, 0.0],
-    );
+    let (min, max) = torso_frame(l);
+    let mut m = VoxelModel::framed(min, max, [0.0, l.hip_y * RES, 0.0]);
     add_palette(&mut m, p);
-    m.fill(
-        [l.tx0, l.hip_y, l.tz0],
-        [l.tx1 - l.tx0 + 1, l.neck_y - l.hip_y, l.tz1 - l.tz0 + 1],
-        SHIRT,
-    );
+    paint_in(&mut m, min, max, SHIRT, |x, y, z| torso_inside(l, x, y, z));
     if p.plaid {
-        // Darker weave on every 4th column and row.
-        for y in l.hip_y..l.neck_y {
-            for x in l.tx0..=l.tx1 {
-                if x.rem_euclid(4) == 0 || y.rem_euclid(4) == 0 {
-                    for z in l.tz0..=l.tz1 {
-                        m.set(x, y, z, SHIRT_DARK);
-                    }
-                }
-            }
-        }
+        // Darker weave on every 4th column and row (4-inch stripes).
+        let stripe = |v: f32| ((v * RES).floor() as i32).rem_euclid(8) == 0;
+        paint_in(&mut m, min, max, SHIRT_DARK, |x, y, z| {
+            torso_inside(l, x, y, z) && (stripe(x) || stripe(y))
+        });
     }
     // Belt at the hips.
-    m.block([l.tx0, l.hip_y, l.tz0], [l.tx1, l.hip_y + 1, l.tz1], BELT);
-    // Denim bib on the chest and straps over the shoulders (front + back).
-    let bib_w = ((l.tx1 - l.tx0 + 1) as f32 * 0.5).round() as i32;
-    let bx0 = -(bib_w / 2);
-    let bx1 = bx0 + bib_w - 1;
-    let by0 = l.hip_y + 6;
-    let by1 = l.neck_y - 7;
-    m.block([bx0, by0, l.tz1], [bx1, by1, l.tz1], TROUSERS);
-    for x in [bx0, bx0 + 1, bx1 - 1, bx1] {
-        m.block([x, by1, l.tz1], [x, l.neck_y - 1, l.tz1], TROUSERS);
-        m.block([x, by1, l.tz0], [x, l.neck_y - 1, l.tz0], TROUSERS);
-    }
+    paint_in(&mut m, min, max, BELT, |x, y, z| {
+        torso_inside(l, x, y, z) && y >= l.hip_y - 0.6 && y <= l.hip_y + 1.4
+    });
+    // Neck: a skin column rising through the shirt dome so the head reads as
+    // connected to the body from every side.
+    paint_in(&mut m, min, max, SKIN, |x, y, z| {
+        x * x + z * z <= 2.1 * 2.1 && y >= l.neck_y - 2.6 && y <= l.neck_y + 1.0
+    });
+    // Denim bib on the chest and straps over the shoulders (front + back),
+    // painted onto the outer shell so the shirt shows at the sides.
+    let shell = |x: f32, y: f32, z: f32| {
+        let s = torso_z_surf(l, x, y);
+        (z >= 0.0 && z >= s - 1.25) || (z < 0.0 && z <= -(s - 1.25))
+    };
+    let bib = |x: f32, y: f32| x.abs() <= 3.3 && y >= l.hip_y + 5.0 && y <= l.neck_y - 6.5;
+    let strap = |x: f32, y: f32| {
+        x.abs() >= 1.7 && x.abs() <= 3.6 && y >= l.hip_y + 5.0 && y <= l.neck_y - 0.4
+    };
+    paint_in(&mut m, min, max, TROUSERS, |x, y, z| {
+        torso_inside(l, x, y, z) && (bib(x, y) || strap(x, y)) && z >= 0.0 && shell(x, y, z)
+    });
+    paint_in(&mut m, min, max, TROUSERS, |x, y, z| {
+        torso_inside(l, x, y, z) && strap(x, y) && y >= l.hip_y + 9.0 && z < 0.0 && shell(x, y, z)
+    });
     m
 }
 
-/// Short hair: cap over the crown, back and sides down to eye level. Shared
-/// by [`HairStyle::Short`] and (as its base) [`HairStyle::Bun`].
-fn short_cap(m: &mut VoxelModel, l: &Layout) {
-    m.block([l.hx0, l.hy1 - 1, l.hz0], [l.hx1, l.hy1, l.hz1], HAIR);
-    m.block([l.hx0, l.eye_y, l.hz0], [l.hx1, l.hy1, l.hz0], HAIR);
-    m.block([l.hx0, l.eye_y, l.hz0], [l.hx0, l.hy1, l.hz1], HAIR);
-    m.block([l.hx1, l.eye_y, l.hz0], [l.hx1, l.hy1, l.hz1], HAIR);
+// ---------------------------------------------------------------------------
+// Head
+// ---------------------------------------------------------------------------
+
+/// Jaw taper: narrow at the chin, full width at the cheekbones.
+fn jaw_taper(l: &Layout, y: f32) -> f32 {
+    let chin = l.head_cy - l.head_ry;
+    0.64 + 0.36 * smooth01((y - chin - 0.3) / 3.6)
 }
 
-/// Head: skin block, eyes, and the hair style baked in.
+/// Skull superellipsoid, optionally puffed by `puff` inches (the hair shell).
+fn head_skull(l: &Layout, x: f32, y: f32, z: f32, puff: f32) -> bool {
+    let j = jaw_taper(l, y);
+    let rx = (l.head_rx + puff) * j;
+    let rz = (l.head_rz + puff) * j;
+    let ry = l.head_ry + puff;
+    (x / rx).abs().powf(HEAD_N)
+        + ((y - l.head_cy) / ry).abs().powf(HEAD_N)
+        + (z / rz).abs().powf(HEAD_N)
+        <= 1.0
+}
+
+/// Surface depth (z) of the skull at `(x, y)` — used to stamp the eyes,
+/// mouth and nose onto the face.
+fn head_z_surf(l: &Layout, x: f32, y: f32) -> f32 {
+    let j = jaw_taper(l, y);
+    let ry = l.head_ry;
+    let v = ((y - l.head_cy) / ry).abs().powf(HEAD_N);
+    let rz = l.head_rz * j;
+    rz * (1.0 - v).max(0.0).powf(1.0 / HEAD_N) * se_round(HEAD_N, x / (l.head_rx * j).max(1e-3))
+}
+
+/// Ear sphere centre (x is the absolute value; the caller mirrors it).
+fn ear_x(l: &Layout) -> f32 {
+    l.head_rx * jaw_taper(l, l.head_cy - 0.5) + 0.45
+}
+
+fn head_inside(l: &Layout, x: f32, y: f32, z: f32) -> bool {
+    if head_skull(l, x, y, z, 0.0) {
+        return true;
+    }
+    // Ears: small spheres just outside the skull at eye level.
+    let ex = ear_x(l);
+    for s in [-ex, ex] {
+        let dx = x - s;
+        let dy = y - (l.head_cy - 0.5);
+        let dz = z + 0.2;
+        if dx * dx + dy * dy + dz * dz <= 0.95 * 0.95 {
+            return true;
+        }
+    }
+    // Nose: a small bump on the face.
+    let ny = l.head_cy - 1.5;
+    let nz = head_z_surf(l, 0.0, ny) - 0.1;
+    let dx = x;
+    let dy = y - ny;
+    let dz = z - nz;
+    dx * dx + dy * dy + dz * dz <= 0.85 * 0.85
+}
+
+/// Hair region for [`HairStyle::Short`]: the top of the head above the
+/// forehead hairline, the back down to the nape, and the sides down to just
+/// above the ears.
+fn short_hair(l: &Layout, x: f32, y: f32, z: f32) -> bool {
+    y >= l.head_cy + 1.1
+        || (z <= -1.5 && y >= l.head_cy - 1.3)
+        || (x.abs() >= 3.3 && y >= l.head_cy - 0.9)
+}
+
+/// Bun knot: a sphere behind the skull.
+fn bun_knot(l: &Layout, x: f32, y: f32, z: f32) -> bool {
+    let dx = x;
+    let dy = y - (l.head_cy + 0.7);
+    let dz = z + (l.head_rz + 1.05);
+    dx * dx + dy * dy + dz * dz <= 1.5 * 1.5
+}
+
+/// Long hair fall: a curtain from the nape to just past the shoulders at
+/// the back, plus side strands in front of the ears. Its own volume — it is
+/// not gated on the skull, which ends at the chin.
+fn long_fall(l: &Layout, x: f32, y: f32, z: f32) -> bool {
+    if y < l.shoulder_y - 1.7 || y > l.head_cy + 0.5 {
+        return false;
+    }
+    if z <= -0.8 && z >= -(l.head_rz + 1.3) {
+        let taper = 1.0 - 0.25 * smooth01((l.head_cy - 0.5 - y) / 4.5);
+        if x.abs() <= 4.6 * taper {
+            return true;
+        }
+    }
+    // Side strands falling in front of the ears.
+    y >= l.shoulder_y - 1.2 && (3.5..=4.6).contains(&x.abs()) && (-2.5..=1.0).contains(&z)
+}
+
+/// Head: skull with jaw taper, ears, nose, stamped eyes and mouth, and the
+/// hair style baked in as a slightly puffed shell.
 fn build_head(p: &CharacterPalette, l: &Layout, hair: HairStyle) -> VoxelModel {
-    let mut m = VoxelModel::framed(
-        [l.hx0, l.neck_y - 2, l.hz0 - 1],
-        [l.hx1 + 1, l.neck_y + (l.hy1 - l.hy0) + 2, l.hz1 + 1],
-        [0.0, l.neck_y as f32, 0.0],
-    );
+    let (min, max) = head_frame(l);
+    let mut m = VoxelModel::framed(min, max, [0.0, l.neck_y * RES, 0.0]);
     add_palette(&mut m, p);
-    m.block([l.hx0, l.hy0, l.hz0], [l.hx1, l.hy1, l.hz1], SKIN);
-    // Eyes on the face (front).
-    for x in [-2, 2] {
-        m.set(x, l.eye_y, l.hz1, EYE);
-    }
-    match hair {
-        HairStyle::Short => short_cap(&mut m, l),
-        HairStyle::CapCut => {
-            m.block([l.hx0, l.hy1, l.hz0], [l.hx1, l.hy1, l.hz1], HAIR);
-        }
-        HairStyle::Bun => {
-            // Short cap plus a knot at the back of the head.
-            short_cap(&mut m, l);
-            m.block(
-                [-1, l.eye_y - 1, l.hz0 - 1],
-                [1, l.eye_y + 2, l.hz0 - 1],
-                HAIR,
-            );
-        }
-        HairStyle::Long => {
-            // Cap plus back and sides falling to the shoulders.
-            let shoulder_y = l.neck_y - 2;
-            m.block([l.hx0, l.hy1, l.hz0], [l.hx1, l.hy1, l.hz1], HAIR);
-            m.block([l.hx0, shoulder_y, l.hz0], [l.hx1, l.hy1, l.hz0], HAIR);
-            m.block([l.hx0, shoulder_y, l.hz0], [l.hx0, l.hy1, l.hz1], HAIR);
-            m.block([l.hx1, shoulder_y, l.hz0], [l.hx1, l.hy1, l.hz1], HAIR);
-        }
-    }
+    paint_in(&mut m, min, max, SKIN, |x, y, z| head_inside(l, x, y, z));
+    // Eyes: a dark band stamped onto the front of the face.
+    paint_in(&mut m, min, max, EYE, |x, y, z| {
+        head_inside(l, x, y, z)
+            && y >= l.head_cy - 0.85
+            && y <= l.head_cy + 0.05
+            && x.abs() >= 1.15
+            && x.abs() <= 2.35
+            && z > 0.0
+            && z >= head_z_surf(l, x, y) - 0.95
+    });
+    // Mouth: a thin line below the nose.
+    paint_in(&mut m, min, max, EYE, |x, y, z| {
+        head_inside(l, x, y, z)
+            && y >= l.head_cy - 3.3
+            && y <= l.head_cy - 2.8
+            && x.abs() <= 1.15
+            && z > 0.0
+            && z >= head_z_surf(l, x, y) - 0.75
+    });
+    // Hair: painted onto the puffed skull shell, clipped to the style's
+    // region; ears and nose stay bare skin. Long hair adds its own falling
+    // volume below the skull.
+    paint_in(&mut m, min, max, HAIR, |x, y, z| {
+        let on_shell =
+            head_skull(l, x, y, z, 0.32) || (hair == HairStyle::Bun && bun_knot(l, x, y, z));
+        let capped = match hair {
+            HairStyle::Short => on_shell && short_hair(l, x, y, z),
+            HairStyle::CapCut => on_shell && y >= l.head_cy + 2.9,
+            HairStyle::Bun => on_shell && (short_hair(l, x, y, z) || bun_knot(l, x, y, z)),
+            HairStyle::Long => (on_shell && short_hair(l, x, y, z)) || long_fall(l, x, y, z),
+        };
+        capped && !ear_inside(l, x, y, z) && !nose_inside(l, x, y, z)
+    });
     m
 }
 
-/// One arm: shirt sleeve on top, skin below; hinged at the shoulder.
+fn ear_inside(l: &Layout, x: f32, y: f32, z: f32) -> bool {
+    let ex = ear_x(l);
+    for s in [-ex, ex] {
+        let dx = x - s;
+        let dy = y - (l.head_cy - 0.5);
+        let dz = z + 0.2;
+        if dx * dx + dy * dy + dz * dz <= 0.95 * 0.95 {
+            return true;
+        }
+    }
+    false
+}
+
+fn nose_inside(l: &Layout, x: f32, y: f32, z: f32) -> bool {
+    let ny = l.head_cy - 1.5;
+    let nz = head_z_surf(l, 0.0, ny) - 0.1;
+    let dx = x;
+    let dy = y - ny;
+    let dz = z - nz;
+    dx * dx + dy * dy + dz * dz <= 0.85 * 0.85
+}
+
+// ---------------------------------------------------------------------------
+// Arms
+// ---------------------------------------------------------------------------
+
+/// Arm interior at `(x, y, z)` for the column centred on `cx`: a tapered
+/// capsule from wrist to shoulder plus a rounded hand.
+fn arm_inside(l: &Layout, cx: f32, x: f32, y: f32, z: f32) -> bool {
+    let t = ((y - l.arm_wrist) / (l.arm_top - l.arm_wrist)).clamp(0.0, 1.0);
+    let r = l.limb_r * (0.72 + 0.36 * t.powf(0.85));
+    // Round the shoulder cap so the arm's top is a dome, not a flat cut.
+    let cap_h = 1.2;
+    let cap = if y > l.arm_top - cap_h {
+        (1.0 - ((y - (l.arm_top - cap_h)) / cap_h).powi(2))
+            .max(0.0)
+            .sqrt()
+    } else {
+        1.0
+    };
+    let dx = x - cx;
+    if dx * dx + z * z <= (r * cap).powi(2) && y >= l.arm_wrist - 1.5 && y <= l.arm_top {
+        return true;
+    }
+    // Hand: a rounded fist slightly forward of the wrist.
+    let hr = l.limb_r * 0.82;
+    let hy = y - (l.arm_wrist - 0.7);
+    let hz = z - 0.4;
+    dx * dx + hy * hy + hz * hz <= hr * hr
+}
+
+/// Upper arm: shirt sleeve on top, skin below; hinged at the shoulder. The
+/// lower end overlaps the elbow hinge so a bent elbow shows no gap.
 /// `side` is +1 (right) or −1 (left).
-fn build_arm(p: &CharacterPalette, l: &Layout, side: i32) -> VoxelModel {
-    let (x0, x1) = if side > 0 {
-        (l.ax0, l.ax1)
-    } else {
-        (-l.ax1 - 1, -l.ax0 - 1)
-    };
-    let hinge_x = side as f32 * l.shoulder_x;
-    let mut m = VoxelModel::framed(
-        [x0, l.ay0, l.lz0],
-        [x1 + 1, l.ay1 + 1, l.lz1 + 1],
-        [hinge_x, l.shoulder_y as f32, 0.0],
-    );
+fn build_arm_upper(p: &CharacterPalette, l: &Layout, side: f32) -> VoxelModel {
+    let cx = side * l.arm_x;
+    let (min, max) = arm_upper_frame(l, side);
+    // Pivot == rig shoulder anchor (shoulder_width/2 + 0.5, neck_y − 2).
+    let mut m = VoxelModel::framed(min, max, [cx * RES, l.shoulder_y * RES, 0.0]);
     add_palette(&mut m, p);
-    // Sleeve covers the top ~35% of the arm; the rest is bare skin (hand).
-    let sleeve = ((l.shoulder_y - l.ay0) as f32 * 0.35).round() as i32;
-    m.fill([x0, l.ay1 + 1 - sleeve, l.lz0], [l.t, sleeve, l.t], SHIRT);
-    m.fill(
-        [x0, l.ay0, l.lz0],
-        [l.t, l.ay1 + 1 - sleeve - l.ay0, l.t],
-        SKIN,
-    );
+    paint_in(&mut m, min, max, SKIN, |x, y, z| arm_inside(l, cx, x, y, z));
+    // Sleeve covers the top ~38% of the arm — entirely on this segment.
+    let sleeve_y = l.arm_wrist + 0.62 * (l.arm_top - l.arm_wrist);
+    paint_in(&mut m, min, max, SHIRT, |x, y, z| {
+        arm_inside(l, cx, x, y, z) && y >= sleeve_y
+    });
     m
 }
 
-/// One leg: boot at the bottom, trouser above; hinged at the hip.
-fn build_leg(p: &CharacterPalette, l: &Layout, side: i32) -> VoxelModel {
-    let (x0, x1) = if side > 0 {
-        (l.lx0, l.lx1)
-    } else {
-        (-l.lx1 - 1, -l.lx0 - 1)
-    };
-    let hinge_x = side as f32 * l.leg_x;
-    let mut m = VoxelModel::framed(
-        [x0, 0, l.lz0],
-        [x1 + 1, l.hip_y, l.lz1 + 1],
-        [hinge_x, l.hip_y as f32, 0.0],
-    );
+/// Forearm: bare skin plus the hand fist; hinged at the elbow. The top end
+/// overlaps the elbow hinge so a bent elbow shows no gap.
+fn build_arm_fore(p: &CharacterPalette, l: &Layout, side: f32) -> VoxelModel {
+    let cx = side * l.arm_x;
+    let (min, max) = arm_fore_frame(l, side);
+    // Pivot == rig elbow anchor.
+    let mut m = VoxelModel::framed(min, max, [cx * RES, l.elbow_y * RES, 0.0]);
     add_palette(&mut m, p);
-    let boot_h = 6.min(l.hip_y / 4);
-    m.fill([x0, 0, l.lz0], [l.t, boot_h, l.t], BOOTS);
-    m.fill([x0, boot_h, l.lz0], [l.t, l.hip_y - boot_h, l.t], TROUSERS);
+    paint_in(&mut m, min, max, SKIN, |x, y, z| arm_inside(l, cx, x, y, z));
+    m
+}
+
+// ---------------------------------------------------------------------------
+// Legs
+// ---------------------------------------------------------------------------
+
+/// Leg interior at `(x, y, z)` for the column centred on `cx`: a tapered
+/// capsule from ankle to hip.
+fn leg_inside(l: &Layout, cx: f32, x: f32, y: f32, z: f32) -> bool {
+    let t = ((y - 1.0) / (l.hip_y - 1.0)).clamp(0.0, 1.0);
+    let r = l.limb_r * (0.74 + 0.30 * t.powf(0.9));
+    let dx = x - cx;
+    dx * dx + z * z <= r * r && y >= 0.0 && y <= l.hip_y + 0.8
+}
+
+/// Boot: a rounded foot reaching forward, its sole flat on the ground.
+fn boot_inside(l: &Layout, cx: f32, x: f32, y: f32, z: f32) -> bool {
+    let rx = l.limb_r + 0.35;
+    let ry = 2.15;
+    let rz = l.limb_r + 2.0;
+    let dx = (x - cx) / rx;
+    let dy = (y - 2.2) / ry;
+    let dz = (z - 1.1) / rz;
+    dx * dx + dy * dy + dz * dz <= 1.0
+}
+
+/// Thigh: trouser leg from the hip down to just past the knee hinge; the
+/// overlap keeps the knee seam-free when it bends.
+fn build_thigh(p: &CharacterPalette, l: &Layout, side: f32) -> VoxelModel {
+    let cx = side * l.leg_x;
+    let (min, max) = thigh_frame(l, side);
+    // Pivot == rig hip anchor.
+    let mut m = VoxelModel::framed(min, max, [cx * RES, l.hip_y * RES, 0.0]);
+    add_palette(&mut m, p);
+    paint_in(&mut m, min, max, TROUSERS, |x, y, z| {
+        leg_inside(l, cx, x, y, z)
+    });
+    m
+}
+
+/// Shin: trouser below the knee hinge, boot at the bottom; hinged at the
+/// knee. The boot ellipsoid is centred on [`crate::CharacterRig::ANKLE_Y`],
+/// so the pose's foot roll pivots inside the boot.
+fn build_shin(p: &CharacterPalette, l: &Layout, side: f32) -> VoxelModel {
+    let cx = side * l.leg_x;
+    let (min, max) = shin_frame(l, side);
+    // Pivot == rig knee anchor.
+    let mut m = VoxelModel::framed(min, max, [cx * RES, l.knee_y * RES, 0.0]);
+    add_palette(&mut m, p);
+    paint_in(&mut m, min, max, TROUSERS, |x, y, z| {
+        leg_inside(l, cx, x, y, z)
+    });
+    // Boot: rounded foot plus a short shaft over the ankle.
+    paint_in(&mut m, min, max, BOOTS, |x, y, z| {
+        (leg_inside(l, cx, x, y, z) && y <= 4.2) || boot_inside(l, cx, x, y, z)
+    });
     m
 }
 
@@ -338,21 +663,59 @@ mod tests {
             .clone()
     }
 
+    /// A non-plaid default definition (deterministic material sampling).
+    fn plain_def() -> CharacterDef {
+        let mut d = def();
+        d.palette.plaid = false;
+        d
+    }
+
     #[test]
     fn average_body_matches_the_contract() {
         let body = BodyParams::average();
         let l = layout(&body);
-        // 67 voxels tall: hip 30, neck 57, head top 66 (+1 cell = 67).
-        assert_eq!(l.hip_y, 30);
-        assert_eq!(l.neck_y, 57);
-        assert_eq!(l.hy1 + 1, 67);
-        // Torso cross-section ≈ 12 × 7 (CHARACTERS.md says ≈ 12×8).
-        assert_eq!(l.tx1 - l.tx0 + 1, 12);
-        assert_eq!(l.tz1 - l.tz0 + 1, 7);
-        // Limbs are 4×4 columns.
-        assert_eq!(l.t, 4);
-        assert_eq!(l.ax1 - l.ax0 + 1, 4);
-        assert_eq!(l.lx1 - l.lx0 + 1, 4);
+        // 67 inches tall: hip 30, neck 56; the skull top lands on 67.
+        assert!((l.hip_y - 30.0).abs() < 1e-3);
+        assert!((l.neck_y - 56.0).abs() < 1e-3);
+        assert!((l.head_cy + l.head_ry - 67.0).abs() < 0.3);
+        // Torso cross-section ≈ 12 wide × 8.25 deep at the shoulders.
+        assert!((l.shoulder_half * 2.0 - 12.0).abs() < 1e-3);
+        assert!((l.depth_half * 2.0 - 8.25).abs() < 1e-3);
+        // Limb radius ≈ thickness / 2 (5.25 → 2.625).
+        assert!((l.limb_r - 2.625).abs() < 1e-3);
+        // Two-segment limbs: the elbow and knee are the column mid-points
+        // (arm 54 → 28, leg 30 → 0), matching `CharacterRig`.
+        assert!((l.elbow_y - 41.0).abs() < 1e-3);
+        assert!((l.knee_y - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn neck_connects_torso_to_head() {
+        let def = plain_def();
+        let l = layout(&def.body);
+        let parts = build_parts(&def);
+        // The neck is a skin column rising above the shirt dome: cells just
+        // above the neck line near the torso axis must be skin.
+        let y0 = (l.neck_y * RES) as i32;
+        let y1 = ((l.neck_y + 0.6) * RES) as i32;
+        for y in y0..y1 {
+            for x in -3..4 {
+                for z in -3..4 {
+                    let (xi, zi) = (x as f32 / RES, z as f32 / RES);
+                    if xi * xi + zi * zi <= 1.8 {
+                        assert_eq!(parts.torso.at(x, y, z), SKIN, "neck cell ({x}, {y}, {z})");
+                    }
+                }
+            }
+        }
+        // Shoulders stay shirt at the hinge line.
+        let sx = ((l.shoulder_half - 1.0) * RES) as i32;
+        let sy = ((l.shoulder_y - 0.5) * RES) as i32;
+        assert_eq!(parts.torso.at(sx, sy, 0), SHIRT);
+        // The head starts above the shirt dome and overlaps the neck, so
+        // there is no gap between torso and head.
+        let (lo, _) = parts.head.frame_bounds().expect("filled");
+        assert!(lo[1] as f32 / RES < l.neck_y + 1.2);
     }
 
     #[test]
@@ -363,38 +726,80 @@ mod tests {
         for model in parts.parts() {
             assert!(model.filled_count() > 0, "empty part");
         }
-        // `pivot` is stored grid-local (hinge − frame min), so applying a
-        // part matrix maps hinge-relative mesh coords straight onto the body.
-        assert_eq!(parts.torso.pivot, [(-l.tx0) as f32, 0.0, (-l.tz0) as f32]);
-        assert_eq!(parts.head.pivot, [(-l.hx0) as f32, 2.0, (1 - l.hz0) as f32]);
+        // `pivot` is stored grid-local (hinge − frame min, in cells), so
+        // applying a part matrix maps hinge-relative mesh coords straight
+        // onto the body.
+        let (tmin, _) = torso_frame(&l);
         assert_eq!(
-            parts.arm_r.pivot,
+            parts.torso.pivot,
             [
-                l.shoulder_x - l.ax0 as f32,
-                (l.shoulder_y - l.ay0) as f32,
-                (-l.lz0) as f32
+                0.0 - tmin[0] as f32,
+                l.hip_y * RES - tmin[1] as f32,
+                0.0 - tmin[2] as f32
             ]
         );
+        let (hmin, _) = head_frame(&l);
         assert_eq!(
-            parts.arm_l.pivot,
+            parts.head.pivot,
             [
-                (l.ax1 + 1) as f32 - l.shoulder_x,
-                (l.shoulder_y - l.ay0) as f32,
-                (-l.lz0) as f32
+                0.0 - hmin[0] as f32,
+                l.neck_y * RES - hmin[1] as f32,
+                0.0 - hmin[2] as f32
             ]
         );
-        assert_eq!(
-            parts.leg_r.pivot,
-            [l.leg_x - l.lx0 as f32, l.hip_y as f32, (-l.lz0) as f32]
-        );
-        assert_eq!(
-            parts.leg_l.pivot,
-            [
-                (l.lx1 + 1) as f32 - l.leg_x,
-                l.hip_y as f32,
-                (-l.lz0) as f32
-            ]
-        );
+        for (side, arm_u, arm_f, thigh, shin) in [
+            (
+                1.0,
+                &parts.arm_r_upper,
+                &parts.arm_r_fore,
+                &parts.leg_r_thigh,
+                &parts.leg_r_shin,
+            ),
+            (
+                -1.0,
+                &parts.arm_l_upper,
+                &parts.arm_l_fore,
+                &parts.leg_l_thigh,
+                &parts.leg_l_shin,
+            ),
+        ] {
+            let (amin, _) = arm_upper_frame(&l, side);
+            assert_eq!(
+                arm_u.pivot,
+                [
+                    side * l.arm_x * RES - amin[0] as f32,
+                    l.shoulder_y * RES - amin[1] as f32,
+                    0.0 - amin[2] as f32
+                ]
+            );
+            let (fmin, _) = arm_fore_frame(&l, side);
+            assert_eq!(
+                arm_f.pivot,
+                [
+                    side * l.arm_x * RES - fmin[0] as f32,
+                    l.elbow_y * RES - fmin[1] as f32,
+                    0.0 - fmin[2] as f32
+                ]
+            );
+            let (tmin, _) = thigh_frame(&l, side);
+            assert_eq!(
+                thigh.pivot,
+                [
+                    side * l.leg_x * RES - tmin[0] as f32,
+                    l.hip_y * RES - tmin[1] as f32,
+                    0.0 - tmin[2] as f32
+                ]
+            );
+            let (smin, _) = shin_frame(&l, side);
+            assert_eq!(
+                shin.pivot,
+                [
+                    side * l.leg_x * RES - smin[0] as f32,
+                    l.knee_y * RES - smin[1] as f32,
+                    0.0 - smin[2] as f32
+                ]
+            );
+        }
     }
 
     #[test]
@@ -402,30 +807,60 @@ mod tests {
         let def = def();
         let parts = build_parts(&def);
         let rig = CharacterRig::from_def(&def);
+        let l = layout(&def.body);
+        // Limbs are sculpted on their rig anchors, so the mesh pivot (built
+        // from the layout) lands exactly on the joint — part matrices never
+        // shift a limb away from where it was built.
+        assert!((l.arm_x - rig.shoulder_r.x).abs() < 1e-3);
+        assert!((l.shoulder_y - rig.shoulder_r.y).abs() < 1e-3);
+        assert!((l.elbow_y - rig.elbow_r.y).abs() < 1e-3);
+        assert!((l.leg_x - rig.hip_r.x).abs() < 1e-3);
+        assert!((l.hip_y - rig.hip_r.y).abs() < 1e-3);
+        assert!((l.knee_y - rig.knee_r.y).abs() < 1e-3);
         // Each anchor is inside (or on the edge of) its part's frame bounds.
+        // Frame bounds are cells; anchors are inches.
         let inside = |m: &VoxelModel, p: [f32; 3]| {
             let (lo, hi) = m.frame_bounds().expect("filled");
-            (0..3).all(|i| p[i] >= lo[i] as f32 - 1.0 && p[i] <= hi[i] as f32 + 1.0)
+            (0..3).all(|i| p[i] >= lo[i] as f32 / RES - 1.0 && p[i] <= hi[i] as f32 / RES + 1.0)
         };
         assert!(inside(
-            &parts.arm_r,
+            &parts.arm_r_upper,
             [rig.shoulder_r.x, rig.shoulder_r.y, 0.0]
         ));
         assert!(inside(
-            &parts.arm_l,
+            &parts.arm_r_fore,
+            [rig.elbow_r.x, rig.elbow_r.y, 0.0]
+        ));
+        assert!(inside(
+            &parts.arm_l_upper,
             [rig.shoulder_l.x, rig.shoulder_l.y, 0.0]
         ));
-        assert!(inside(&parts.leg_r, [rig.hip_r.x, rig.hip_r.y, 0.0]));
-        assert!(inside(&parts.leg_l, [rig.hip_l.x, rig.hip_l.y, 0.0]));
+        assert!(inside(
+            &parts.arm_l_fore,
+            [rig.elbow_l.x, rig.elbow_l.y, 0.0]
+        ));
+        assert!(inside(&parts.leg_r_thigh, [rig.hip_r.x, rig.hip_r.y, 0.0]));
+        assert!(inside(&parts.leg_r_shin, [rig.knee_r.x, rig.knee_r.y, 0.0]));
+        assert!(inside(&parts.leg_l_thigh, [rig.hip_l.x, rig.hip_l.y, 0.0]));
+        assert!(inside(&parts.leg_l_shin, [rig.knee_l.x, rig.knee_l.y, 0.0]));
+        // The foot-roll pivot sits inside the boot on the shin.
+        assert!(inside(
+            &parts.leg_r_shin,
+            [rig.ankle_r.x, rig.ankle_r.y, 0.0]
+        ));
+        assert!(inside(
+            &parts.leg_l_shin,
+            [rig.ankle_l.x, rig.ankle_l.y, 0.0]
+        ));
         assert!(inside(&parts.torso, [rig.hip.x, rig.hip.y, 0.0]));
         assert!(inside(&parts.head, [rig.neck.x, rig.neck.y, 0.0]));
     }
 
     #[test]
     fn hair_styles_change_the_head() {
-        // Hair is painted flush onto the scalp, so styles differ in which
+        // Hair is painted onto the skull shell, so styles differ in which
         // cells carry the HAIR material, not in total cell count.
-        let base = def();
+        let base = plain_def();
         let hair_cells = |hair| {
             let mut d = base.clone();
             d.hair = hair;
@@ -477,6 +912,21 @@ mod tests {
         assert_eq!(
             a.torso.filled_count(),
             build_parts(&def()).torso.filled_count()
+        );
+    }
+
+    #[test]
+    fn meshes_are_sub_voxel_resolved() {
+        // Bodies are sculpted at RES cells per inch, so a part spans far
+        // more cells than the old one-cell-per-inch blocks (67-inch farmer:
+        // the torso alone is ~56 cells tall).
+        let def = def();
+        let l = layout(&def.body);
+        let (lo, hi) = build_parts(&def).torso.frame_bounds().expect("filled");
+        let height_cells = hi[1] - lo[1];
+        assert!(
+            height_cells as f32 > (l.neck_y - l.hip_y) * RES * 0.8,
+            "torso should be sub-voxel resolved"
         );
     }
 }

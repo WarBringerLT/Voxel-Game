@@ -82,7 +82,7 @@ impl ShadowTechnique {
     }
 }
 
-/// Shadow quality — scales cascade tap count / stride (SETTINGS Medium default).
+/// Shadow quality — scales the shadow tap budgets (SETTINGS Medium default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u32)]
 pub enum ShadowQuality {
@@ -108,62 +108,38 @@ impl ShadowQuality {
         }
     }
 
-    /// Max heightfield taps along the sun for the near cascade.
-    pub fn near_taps(self) -> u32 {
+    /// Heightfield taps along the sun, mirroring the GPU `hf_taps` mapping in
+    /// `sun_visibility` (march.wgsl).
+    pub fn heightfield_taps(self) -> u32 {
         match self {
             Self::Off => 0,
-            Self::Low => 12,
-            Self::Medium => 24,
-            Self::High => 40,
+            Self::Low => 16,
+            Self::Medium => 28,
+            Self::High => 36,
         }
     }
 }
 
-/// Cascade ring distances (cube units from the eye) and XZ step strides.
-/// Near = fine (≈1 cube), mid = brick column, far = 2× brick mip.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CascadeSplits {
-    pub near_end: f32,
-    pub mid_end: f32,
-    pub near_stride: f32,
-    pub mid_stride: f32,
-    pub far_stride: f32,
-}
+/// Cube side of a brick column (`shaders/march.wgsl` `BRICK_SIZE`).
+const BRICK_SIZE: f32 = voxel_bricks::BRICK_SIZE as f32;
 
-impl Default for CascadeSplits {
-    fn default() -> Self {
-        Self {
-            near_end: 64.0,
-            mid_end: 192.0,
-            near_stride: 1.0,
-            mid_stride: 8.0,
-            far_stride: 16.0,
-        }
-    }
-}
-
-impl CascadeSplits {
-    pub fn stride_for_distance(self, dist: f32) -> f32 {
-        if dist < self.near_end {
-            self.near_stride
-        } else if dist < self.mid_end {
-            self.mid_stride
-        } else {
-            self.far_stride
-        }
-    }
-}
-
-/// CPU reference: heightfield cascade occlusion along `sun` from `pos`.
-/// Returns lit factor in `0..=1` (`1` = fully lit). Mirrors GPU `cascade_lit`.
+/// CPU reference: the GPU `heightfield_lit` (march.wgsl) exactly — the far
+/// cascade's column heightfield taps. Same 0.5 sun bias, `BRICK_SIZE` stride
+/// growing ×1.18 per tap, receiver's own column skipped, short cover (grass /
+/// wheat, tops under 48 cubes above the receiver) ignored, `0.0` when
+/// occluded. `reach` is the shadow distance the GPU traces to; the technique
+/// / quality gates mirror `sun_visibility`.
+///
+/// Not a mirror of the full `sun_visibility`: the near-cascade DDA, the HQ
+/// ground band and the crop-lift origin live only on the GPU, as does the
+/// receiver-distance gate (beyond the shadow distance the GPU is lit).
 pub fn heightfield_cascade_lit(
     grid: &ColumnSkipGrid,
     pos: [f32; 3],
     sun: [f32; 3],
-    eye: [f32; 3],
     technique: ShadowTechnique,
     quality: ShadowQuality,
-    splits: CascadeSplits,
+    reach: f32,
 ) -> f32 {
     match technique {
         ShadowTechnique::Off | ShadowTechnique::RayTaps => 1.0,
@@ -176,31 +152,39 @@ pub fn heightfield_cascade_lit(
                 return 1.0;
             }
             let sun_n = [sun[0] / sun_len, sun[1] / sun_len, sun[2] / sun_len];
-            let dx = pos[0] - eye[0];
-            let dy = pos[1] - eye[1];
-            let dz = pos[2] - eye[2];
-            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            let stride = splits.stride_for_distance(dist);
-            let taps = quality.near_taps().max(1);
-            // Bias off the surface toward the sun.
+            // Step off the surface toward the sun.
             let mut p = [
-                pos[0] + sun_n[0] * 0.35,
-                pos[1] + sun_n[1] * 0.35,
-                pos[2] + sun_n[2] * 0.35,
+                pos[0] + sun_n[0] * 0.5,
+                pos[1] + sun_n[1] * 0.5,
+                pos[2] + sun_n[2] * 0.5,
             ];
-            for _ in 0..taps {
+            let start_bx = (pos[0] / BRICK_SIZE).floor() as i32;
+            let start_bz = (pos[2] / BRICK_SIZE).floor() as i32;
+            let mut stride = BRICK_SIZE;
+            let mut travelled = 0.0;
+            for _ in 0..quality.heightfield_taps() {
                 p[0] += sun_n[0] * stride;
                 p[1] += sun_n[1] * stride;
                 p[2] += sun_n[2] * stride;
-                if p[1] > 4096.0 {
+                travelled += stride;
+                stride *= 1.18;
+                if p[1] > 4096.0 || travelled > reach {
                     break;
                 }
-                let bx = (p[0] / 8.0).floor() as i32;
-                let bz = (p[2] / 8.0).floor() as i32;
+                let bx = (p[0] / BRICK_SIZE).floor() as i32;
+                let bz = (p[2] / BRICK_SIZE).floor() as i32;
+                // The receiver's own brick column is the surface we left,
+                // not an occluder.
+                if bx == start_bx && bz == start_bz {
+                    continue;
+                }
                 let col = grid.column(bx, bz);
-                // Column max height: samples above grass/solid skip (no stalk crawl).
-                if !col.is_empty() && (col.max_solid_y as f32) + 0.05 > p[1] {
-                    return 0.32;
+                if !col.is_empty() && (col.max_solid_y as f32) + 1.0 > p[1] {
+                    // Short cover (grass, wheat) is not a cascade occluder.
+                    if (col.max_solid_y as f32) + 1.0 - pos[1] < 48.0 {
+                        continue;
+                    }
+                    return 0.0;
                 }
             }
             1.0
@@ -214,7 +198,17 @@ mod tests {
     use crate::skip::ColumnSkipGrid;
     use voxel_bricks::{BrickMask, BrickPos};
 
-    fn pillar_grid() -> ColumnSkipGrid {
+    fn ground() -> BrickMask {
+        let mut ground = BrickMask::EMPTY;
+        for x in 0..8 {
+            for z in 0..8 {
+                ground.set(x + 8 * z, true);
+            }
+        }
+        ground
+    }
+
+    fn full_brick() -> BrickMask {
         let mut mask = BrickMask::EMPTY;
         for x in 0..8 {
             for z in 0..8 {
@@ -223,19 +217,35 @@ mod tests {
                 }
             }
         }
-        // Ground slab at y=0 brick + tall pillar at (1,0,1).
-        let mut ground = BrickMask::EMPTY;
-        for x in 0..8 {
-            for z in 0..8 {
-                ground.set(x + 8 * z, true);
-            }
-        }
+        mask
+    }
+
+    /// Ground slab + an 8-cube pillar at brick column (1, 1): short cover the
+    /// GPU crop exemption ignores.
+    fn pillar_grid() -> ColumnSkipGrid {
+        let ground = ground();
+        let pillar = full_brick();
         ColumnSkipGrid::from_bricks([
             (BrickPos::new(0, 0, 0), &ground),
             (BrickPos::new(1, 0, 0), &ground),
             (BrickPos::new(0, 0, 1), &ground),
-            (BrickPos::new(1, 0, 1), &mask),
+            (BrickPos::new(1, 0, 1), &pillar),
         ])
+    }
+
+    /// Ground slab + an 8·`stacks`-cube tower at brick column (2, 0): tall
+    /// enough (top ≥ 48 cubes up) to cast a cascade shadow.
+    fn tower_grid(stacks: i32) -> ColumnSkipGrid {
+        let ground = ground();
+        let full = full_brick();
+        let mut bricks = vec![
+            (BrickPos::new(0, 0, 0), &ground),
+            (BrickPos::new(1, 0, 0), &ground),
+        ];
+        for y in 0..stacks {
+            bricks.push((BrickPos::new(2, y, 0), &full));
+        }
+        ColumnSkipGrid::from_bricks(bricks)
     }
 
     #[test]
@@ -267,66 +277,98 @@ mod tests {
     }
 
     #[test]
-    fn cascades_darken_point_in_pillar_shadow() {
-        let grid = pillar_grid();
-        // Sun from +X / +Y: point west of the pillar on the ground should be dark.
-        let sun = [0.55f32, 0.7, 0.0];
-        let eye = [4.0, 20.0, 4.0];
+    fn cascades_darken_point_in_tower_shadow() {
+        let grid = tower_grid(8);
+        // Open ground with the sun pointing away from the tower stays lit.
         let lit_open = heightfield_cascade_lit(
             &grid,
             [4.0, 1.1, 4.0],
-            sun,
-            eye,
+            [-0.55f32, 0.7, 0.0],
             ShadowTechnique::Cascades,
             ShadowQuality::Medium,
-            CascadeSplits::default(),
+            192.0,
         );
-        let lit_shadow = heightfield_cascade_lit(
-            &grid,
-            [4.0, 1.1, 12.0], // toward -sun.x from pillar at brick (1,*,1) ≈ world x 8..16, z 8..16
-            [-0.55, 0.7, 0.0],
-            eye,
-            ShadowTechnique::Cascades,
-            ShadowQuality::Medium,
-            CascadeSplits::default(),
-        );
-        // Open ground with sun up-ish stays lit.
         assert!(lit_open > 0.9, "open ground lit={lit_open}");
-        // Point that looks into the pillar along the sun should be shadowed.
-        // Place receiver on +X side of pillar with sun coming from -X (so pillar occludes).
-        let receiver = [20.0, 1.1, 12.0];
-        let sun_from_neg_x = [-0.75f32, 0.55, 0.0];
+        // Receiver looks along the sun into the 64-cube tower (x 16..24):
+        // its top is far above the 48-cube crop exemption, so it occludes.
         let shadowed = heightfield_cascade_lit(
             &grid,
-            receiver,
-            sun_from_neg_x,
-            eye,
+            [4.0, 1.1, 4.0],
+            [1.0f32, 0.35, 0.0],
+            ShadowTechnique::Cascades,
+            ShadowQuality::Medium,
+            192.0,
+        );
+        assert_eq!(shadowed, 0.0, "tower should occlude, lit={shadowed}");
+    }
+
+    #[test]
+    fn short_cover_is_not_an_occluder() {
+        let grid = pillar_grid();
+        // Same line of sight into the pillar (top 8 cubes), but short cover
+        // is below the 48-cube exemption: the receiver stays lit.
+        let lit = heightfield_cascade_lit(
+            &grid,
+            [20.0, 1.1, 12.0],
+            [-0.75f32, 0.55, 0.0],
             ShadowTechnique::Cascades,
             ShadowQuality::High,
-            CascadeSplits::default(),
+            192.0,
         );
-        assert!(
-            shadowed < 0.5,
-            "expected cascade shadow behind pillar, lit={shadowed} (open={lit_open}, alt={lit_shadow})"
+        assert_eq!(lit, 1.0, "crop-height pillar must not occlude");
+    }
+
+    #[test]
+    fn own_column_is_not_an_occluder() {
+        let grid = tower_grid(8);
+        // Receiver inside the tower's own column with the sun straight up:
+        // every tap samples that column, which the GPU skips as the surface
+        // we left, so the receiver stays lit.
+        let lit = heightfield_cascade_lit(
+            &grid,
+            [20.0, 10.0, 4.0],
+            [0.0f32, 1.0, 0.0],
+            ShadowTechnique::Cascades,
+            ShadowQuality::Medium,
+            4096.0,
         );
+        assert_eq!(lit, 1.0, "own column must be skipped");
+    }
+
+    #[test]
+    fn reach_stops_the_march() {
+        let grid = tower_grid(8);
+        let sun = [1.0f32, 0.0, 0.0];
+        // Horizontal sun: the tower sits two strides out. A short reach
+        // breaks before it; the GPU shadow distance decides occlusion.
+        let short = heightfield_cascade_lit(
+            &grid,
+            [4.0, 1.1, 4.0],
+            sun,
+            ShadowTechnique::Cascades,
+            ShadowQuality::Medium,
+            12.0,
+        );
+        assert_eq!(short, 1.0, "march must break before the tower");
+        let long = heightfield_cascade_lit(
+            &grid,
+            [4.0, 1.1, 4.0],
+            sun,
+            ShadowTechnique::Cascades,
+            ShadowQuality::Medium,
+            192.0,
+        );
+        assert_eq!(long, 0.0, "tower within reach must occlude");
     }
 
     #[test]
     fn stubs_and_off_do_not_occlude() {
-        let grid = pillar_grid();
-        let receiver = [20.0, 1.1, 12.0];
-        let sun = [-0.75f32, 0.55, 0.0];
-        let eye = [4.0, 20.0, 4.0];
+        let grid = tower_grid(8);
+        let receiver = [4.0, 1.1, 4.0];
+        let sun = [1.0f32, 0.35, 0.0];
         for tech in [ShadowTechnique::Off, ShadowTechnique::RayTaps] {
-            let lit = heightfield_cascade_lit(
-                &grid,
-                receiver,
-                sun,
-                eye,
-                tech,
-                ShadowQuality::High,
-                CascadeSplits::default(),
-            );
+            let lit =
+                heightfield_cascade_lit(&grid, receiver, sun, tech, ShadowQuality::High, 192.0);
             assert_eq!(lit, 1.0, "{tech:?}");
         }
     }
