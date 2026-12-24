@@ -26,9 +26,10 @@ pub const PAD_ACTIONS: [(&str, PadButton); 12] = [
 
 /// Video tab rows past the shadow block (menu order; see
 /// `menu::video_labels`).
-pub const VIDEO_RENDER_SCALE: usize = 11;
-pub const VIDEO_UPSCALING: usize = 12;
-pub const VIDEO_VIEW_DISTANCE: usize = 13;
+pub const VIDEO_RENDER_SCALE: usize = 10;
+pub const VIDEO_UPSCALING: usize = 11;
+pub const VIDEO_VIEW_DISTANCE: usize = 12;
+pub const VIDEO_PRESETS: usize = 13;
 pub const VIDEO_WORLD_CACHE: usize = 14;
 pub const VIDEO_COMPASS: usize = 15;
 
@@ -38,8 +39,11 @@ pub fn video_hint(row: usize) -> Option<&'static str> {
         VIDEO_RENDER_SCALE | VIDEO_UPSCALING => {
             Some("With Temporal, 65–75% render scale looks near-native and is much faster.")
         }
-        VIDEO_VIEW_DISTANCE => {
-            Some("Farther land uses more VRAM, RAM and CPU. Auto: by GPU memory. Live.")
+        VIDEO_VIEW_DISTANCE => Some(
+            "Scales the clip, GPU budget and land together; the clip never runs past the streamed land. Live.",
+        ),
+        VIDEO_PRESETS => {
+            Some("Click to cycle distance presets: jumps the slider and the budget together. Live.")
         }
         VIDEO_WORLD_CACHE => {
             Some("RAM for land already built: driving back never rebuilds it. Live.")
@@ -848,30 +852,32 @@ fn slider_spec(category: SettingsCategory, row: usize) -> Option<SliderSpec> {
                 max: 2.00,
                 step: 0.05,
             }),
-            4 => Some(SliderSpec {
-                min: 0.50,
-                max: 2.00,
-                step: 0.05,
-            }),
             VIDEO_RENDER_SCALE => Some(SliderSpec {
                 min: 0.50,
                 max: 1.50,
                 step: 0.05,
             }),
-            5 => Some(SliderSpec {
+            4 => Some(SliderSpec {
                 min: 0.0,
                 max: 6.0,
                 step: 1.0,
             }),
-            6 => Some(SliderSpec {
+            5 => Some(SliderSpec {
                 min: 0.50,
                 max: 2.00,
                 step: 0.05,
             }),
-            7 => Some(SliderSpec {
+            6 => Some(SliderSpec {
                 min: 0.0,
                 max: 16.0,
                 step: 1.0,
+            }),
+            // The "View distance" slider: one scale for clip + budget +
+            // radii (plan P1.2); the presets row cycles on top of it.
+            VIDEO_VIEW_DISTANCE => Some(SliderSpec {
+                min: 0.50,
+                max: 2.00,
+                step: 0.05,
             }),
             _ => None,
         },
@@ -959,15 +965,15 @@ fn slider_raw(category: SettingsCategory, row: usize, settings: &GameSettings) -
     match category {
         SettingsCategory::Video => match row {
             2 => settings.fov,
-            3 => settings.render_distance,
-            4 => settings.lod_distance,
+            3 => settings.lod_distance,
             VIDEO_RENDER_SCALE => settings.render_scale,
-            5 => FPS_STEPS
+            4 => FPS_STEPS
                 .iter()
                 .position(|v| *v == settings.max_fps)
                 .unwrap_or(0) as f32,
-            6 => settings.shadow_distance,
-            7 => settings.hq_close_shadow as f32,
+            5 => settings.shadow_distance,
+            6 => settings.hq_close_shadow as f32,
+            VIDEO_VIEW_DISTANCE => settings.view_distance_scale,
             _ => 0.0,
         },
         SettingsCategory::Effects => {
@@ -1041,15 +1047,15 @@ fn apply_slider(settings: &mut GameSettings, category: SettingsCategory, row: us
     match category {
         SettingsCategory::Video => match row {
             2 => settings.fov = snapped,
-            3 => settings.render_distance = snapped,
-            4 => settings.lod_distance = snapped,
+            3 => settings.lod_distance = snapped,
             VIDEO_RENDER_SCALE => settings.render_scale = snapped,
-            5 => {
+            4 => {
                 let i = snapped.round().clamp(0.0, 6.0) as usize;
                 settings.max_fps = FPS_STEPS[i];
             }
-            6 => settings.shadow_distance = snapped,
-            7 => settings.hq_close_shadow = snapped.round().clamp(0.0, 16.0) as u32,
+            5 => settings.shadow_distance = snapped,
+            6 => settings.hq_close_shadow = snapped.round().clamp(0.0, 16.0) as u32,
+            VIDEO_VIEW_DISTANCE => settings.view_distance_scale = snapped,
             _ => {}
         },
         SettingsCategory::Effects => {
@@ -1111,8 +1117,8 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
         SettingsCategory::Video => match row {
             0 => settings.vsync = !settings.vsync,
             1 => settings.fullscreen = !settings.fullscreen,
-            8 => settings.shadow_technique = settings.shadow_technique().next().as_str().into(),
-            9 => {
+            7 => settings.shadow_technique = settings.shadow_technique().next().as_str().into(),
+            8 => {
                 let next = match settings.shadow_quality() {
                     voxel_march::ShadowQuality::Off => voxel_march::ShadowQuality::Low,
                     voxel_march::ShadowQuality::Low => voxel_march::ShadowQuality::Medium,
@@ -1121,9 +1127,14 @@ fn nudge(settings: &mut GameSettings, category: SettingsCategory, row: usize, di
                 };
                 settings.shadow_quality = crate::settings::shadow_quality_key(next).into();
             }
-            10 => settings.show_overlay = !settings.show_overlay,
+            9 => settings.show_overlay = !settings.show_overlay,
             VIDEO_UPSCALING => settings.upscaling = settings.upscaling.toggled(),
-            VIDEO_VIEW_DISTANCE => settings.view_distance = settings.view_distance.step(dir),
+            // Presets are the quick path: cycling one jumps the slider and
+            // the budget together (scale resets to 1.0, plan P1.2).
+            VIDEO_PRESETS => {
+                settings.view_distance = settings.view_distance.step(dir);
+                settings.view_distance_scale = 1.0;
+            }
             VIDEO_WORLD_CACHE => settings.step_world_cache(dir),
             VIDEO_COMPASS => settings.show_compass = !settings.show_compass,
             _ => {}

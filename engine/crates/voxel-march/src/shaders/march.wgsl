@@ -93,6 +93,12 @@ struct FrameUniforms {
     /// xy = sub-pixel jitter of primary rays (NDC; temporal upscaling),
     /// zw reserved.
     jitter: vec4<f32>,
+    /// Coarse macro word grid (T2.4): x = grid side (macro blocks per
+    /// edge), y / z reserved, w = 1 once a real batch has configured the
+    /// grid (0 while the provisional all-empty buffer is bound). Slot
+    /// validity is pinned by the CPU-side frontier invariant, so the
+    /// shader reads unconditionally when w = 1.
+    macro_grid: vec4<f32>,
 }
 
 /// Cloud layer height in cubes; must match `voxel_march::CLOUD_HEIGHT`.
@@ -101,6 +107,29 @@ const CLOUD_HEIGHT: f32 = 3200.0;
 /// Must match `voxel_march::PROXY_SAFE_BIAS`: heightfield-safe columns store
 /// `min_solid_y - PROXY_SAFE_BIAS` as their min word.
 const PROXY_SAFE_BIAS: i32 = 268435456;
+
+/// Coarse macro word for "no solid in this block" (must match
+/// `voxel_stream::macros`: `i32::MIN`).
+const MACRO_EMPTY: i32 = -2147483648;
+/// Cubes per macro block edge (must match `voxel_stream::MACRO_BLOCK_CUBES`).
+const MACRO_BLOCK_CUBES: f32 = 64.0;
+/// Palette id for the coarse-gated far fill (T2.4): a stand-in shown when a
+/// proxy hit has no fine summary and no resident brick below, but the coarse
+/// macro word proves the block solid. Must be ≥ 1 (id 0 is air), so the fill
+/// is a deterministic non-void colour; the built-in palette maps it to dirt.
+const FAR_COARSE_ID: u32 = 1u;
+
+/// T3.1: step budget for the coarse band (ring ≥ 1) of primary rays: outer
+/// march iterations counted from the first `lod_scale >= 2` iteration. `0`
+/// disables the budget (shadow rays and every trace that must reach `max_t`);
+/// the near band keeps the full `MAX_STEPS`. A ray that exhausts its budget
+/// falls through to `trace_miss` (sky) — the per-frame start dither in
+/// `march_color` decorrelates the truncation noise and TAAU accumulates it.
+const FAR_STEP_BUDGET: u32 = 128u;
+/// T3.2: macro-cell cap for the sky-path proof. A diagonal ray at the largest
+/// preset reaches ~181 cells (8192/64·√2); the cap keeps the loop bounded and
+/// failing it is conservative (the ray marches as before).
+const MACRO_PROOF_MAX_CELLS: u32 = 256u;
 
 struct BrickHeader {
     pos: vec4<i32>,
@@ -150,6 +179,9 @@ fn trace_miss(steps: u32, t: f32) -> TraceOut {
 @group(0) @binding(20) var<storage, read> brick_cells15: array<u32>;
 @group(0) @binding(4) var<storage, read> block_colors: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> column_skips: array<i32>;
+/// Coarse macro word grid (T2.4): one i32 per 64×64-cube block = the
+/// block's max solid world Y, `MACRO_EMPTY` where nothing stands.
+@group(0) @binding(24) var<storage, read> macro_words: array<i32>;
 /// Beam pre-pass result: per screen tile, the distance every primary ray of
 /// the tile may skip (see `cs_beam`). Read by `fs_main` only.
 @group(1) @binding(0) var beam_tex: texture_2d<f32>;
@@ -536,6 +568,28 @@ fn column_at(bx: i32, bz: i32) -> vec2<i32> {
     let pz = wrap_index(bz, frame.height_size_z);
     let idx = (pz * frame.height_size_x + px) * 2u;
     return vec2<i32>(column_skips[idx], column_skips[idx + 1u]);
+}
+
+/// Coarse macro word (T2.4) of the 64×64-cube block containing world XZ.
+/// Toroidal window: slot = (kx mod side)·side + (kz mod side), matching
+/// `voxel_stream::macros::slot_of`. The CPU pins (frontier invariant) that
+/// query and resident blocks never alias, so the read is unconditional;
+/// `frame.macro_grid.w` gates the whole tier off (provisional / no channel).
+fn macro_word_at(pos_xz: vec2<f32>) -> i32 {
+    let side = i32(frame.macro_grid.x);
+    if (frame.macro_grid.w < 0.5 || side <= 0) {
+        return MACRO_EMPTY;
+    }
+    let n = u32(side);
+    let kx = i32(floor(pos_xz.x / MACRO_BLOCK_CUBES));
+    let kz = i32(floor(pos_xz.y / MACRO_BLOCK_CUBES));
+    let slot = u32(wrap_index(kx, n)) * n + u32(wrap_index(kz, n));
+    // Defensive: an out-of-range storage read returns 0 (a valid low word),
+    // never the empty sentinel, so clamp to a conservative miss.
+    if (slot >= n * n) {
+        return MACRO_EMPTY;
+    }
+    return macro_words[slot];
 }
 
 fn aabb_empty(hdr: BrickHeader) -> bool {
@@ -964,20 +1018,84 @@ fn brick_box_hit(origin: vec3<f32>, dir: vec3<f32>, hdr: BrickHeader, t: f32, st
     return TraceOut(vec4<f32>(face.xyz, 1.0), steps, face.w, vec4<i32>(hdr.pos.xyz, 8));
 }
 
+/// T3.2 sky/miss shortcut: proves nothing lies on the ray from `t` to `max_t`
+/// using only the coarse macro words — every 64-cube cell the ray crosses is
+/// non-empty AND the ray stays strictly above the cell's max solid world Y
+/// ("a ray above the word misses", `voxel_stream::macros`). Empty words are
+/// never trusted (streaming lag / eviction gaps can hide solids), and a ray
+/// that dips to or below a word fails, so the proof is conservative in both
+/// directions; any failure means the ray marches to `max_t` as before.
+/// Sound because the words derive from the same resident `BrickMap` data the
+/// march reads (player edits propagate via `MacroWindow::sync_dirty`), the
+/// toroidal grid cannot alias within reach (frontier invariant
+/// `macro_grid_aliasing_invariant_holds`), and residue/canopy slabs lie
+/// inside their column's solid range (beam invariant, see `cs_beam` header).
+fn macro_path_proven(origin: vec3<f32>, dir: vec3<f32>, t: f32, max_t: f32) -> bool {
+    if (frame.macro_grid.w < 0.5) {
+        return false;
+    }
+    var t_cur = t;
+    var cells = 0u;
+    while (t_cur < max_t && cells < MACRO_PROOF_MAX_CELLS) {
+        cells += 1u;
+        let p = origin + dir * t_cur;
+        let word = macro_word_at(p.xz);
+        if (word == MACRO_EMPTY) {
+            return false;
+        }
+        // Exit `t` of this cell's XZ column: the far face on each travelling
+        // axis, capped by `max_t`; a ray parallel to XZ never exits (stays at
+        // `max_t`, so the Y check below spans the whole remaining ray).
+        var t_exit = max_t;
+        if (abs(dir.x) > 1e-8) {
+            let kx = floor(p.x / MACRO_BLOCK_CUBES);
+            let edge = select(kx * MACRO_BLOCK_CUBES, (kx + 1.0) * MACRO_BLOCK_CUBES, dir.x > 0.0);
+            t_exit = min(t_exit, (edge - origin.x) / dir.x);
+        }
+        if (abs(dir.z) > 1e-8) {
+            let kz = floor(p.z / MACRO_BLOCK_CUBES);
+            let edge = select(kz * MACRO_BLOCK_CUBES, (kz + 1.0) * MACRO_BLOCK_CUBES, dir.z > 0.0);
+            t_exit = min(t_exit, (edge - origin.z) / dir.z);
+        }
+        if (t_exit <= t_cur + 1e-3) {
+            // Degenerate zero-length stay (the ray sits exactly on the cell's
+            // exit face): the word was just checked; step past the face so
+            // the next cell gets checked instead of looping here.
+            t_cur = t_exit + 1e-3;
+            continue;
+        }
+        // Y is linear in t: the cell's worst-case ray height is the lower
+        // endpoint. Strictly above the word ⇒ no solid of this cell can lie
+        // on the ray (the word is the block's max solid Y over all Y).
+        let y_exit = origin.y + dir.y * t_exit;
+        if (min(p.y, y_exit) <= f32(word)) {
+            return false;
+        }
+        t_cur = t_exit;
+    }
+    // Cells exhausted with the proof still alive: conservative fail (the
+    // remaining cells are unverified). Reaching `max_t` proves the whole path.
+    return t_cur >= max_t;
+}
+
 /// `lod_init` is the starting LOD ring scale and `lod_t0` is added to `t` for
 /// ring selection (1 and 0 for primary rays; secondary rays start on the ring
 /// of the surface they leave so coarse cubes never self-shadow).
 fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lod_init: i32, lod_t0: f32) -> TraceOut {
-    return trace_world_from(origin, dir, max_steps, max_t, lod_init, lod_t0, 0.0);
+    // `far_budget = 0`: shadow rays keep the full budget (unchanged).
+    return trace_world_from(origin, dir, max_steps, max_t, lod_init, lod_t0, 0.0, 0u);
 }
 
 /// [`trace_world`] that starts at `t_start` along the ray instead of the
 /// origin. The caller guarantees nothing solid lies on the ray before it
 /// (the beam pre-pass, `cs_beam`); every other rule is unchanged.
-fn trace_world_from(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lod_init: i32, lod_t0: f32, t_start: f32) -> TraceOut {
+fn trace_world_from(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f32, lod_init: i32, lod_t0: f32, t_start: f32, far_budget: u32) -> TraceOut {
     var steps = 0u;
     var t = t_start;
     var lod_scale = lod_init;
+    // T3.1: outer iteration at which the coarse band (ring ≥ 1) was first
+    // entered; `-1` until then. The band budget counts from here.
+    var coarse_s: i32 = -1;
     // The proxy never draws the column a ray starts in (shadow rays leave
     // fine surfaces that sit under their own column's top).
     let origin_col = vec2<i32>(i32(floor(origin.x / BRICK_SIZE)), i32(floor(origin.z / BRICK_SIZE)));
@@ -1001,6 +1119,22 @@ fn trace_world_from(origin: vec3<f32>, dir: vec3<f32>, max_steps: u32, max_t: f3
         }
         steps = steps + 1u;
         lod_scale = select_lod(lod_scale, t + lod_t0);
+        // T3.1: the coarse band gets its own step budget (`far_budget`),
+        // counted from the first coarse iteration; `0` = unlimited, so the
+        // near band keeps the full `MAX_STEPS`. On band entry the T3.2 macro
+        // proof may end the ray early (proven sky ⇒ `trace_miss`, shaded as
+        // direction-based sky + fog below).
+        if (far_budget > 0u) {
+            if (coarse_s < 0 && lod_scale >= 2) {
+                coarse_s = i32(s);
+                if (macro_path_proven(origin, dir, t, max_t)) {
+                    return trace_miss(steps, t);
+                }
+            }
+            if (coarse_s >= 0 && s >= u32(coarse_s) + far_budget) {
+                break;
+            }
+        }
         // Climbing above the tallest resident column: nothing left to hit.
         if (dir.y > 0.0 && origin.y + dir.y * t > f32(frame.world_max_y) + 1.0) {
             return trace_miss(steps, t);
@@ -1666,9 +1800,32 @@ fn far_albedo(tr: TraceOut, origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         side_w = hdr.aabb_max.w;
     }
     if (top_w == 0u) {
-        // No summary (brick not resident yet): fall back to the cube below.
+        // No summary (brick not resident yet). First the fine cube one step
+        // below the surface (the old probe). If that is air / not resident,
+        // the coarse macro word decides: inside the streamed disc the word
+        // proves the block solid, so take the resident brick below (crop-gap
+        // pattern) for a real local colour, else a flat non-air fill — never
+        // the air colour, which reads as a black hole. Beyond the disc the
+        // word is empty and the old air probe stands: absent detail, not
+        // fake (plan §2.3, "only where a coarse summary exists").
         let fine = fine_block(vec3<i32>(floor(pos - n * 0.5)));
-        top_w = fine | (fine << 8u) | (255u << 16u) | (255u << 24u);
+        if (fine != 0u) {
+            top_w = fine | (fine << 8u) | (255u << 16u) | (255u << 24u);
+        } else {
+            var fill = 0u;
+            let below = brick_slot(bp - vec3<i32>(0, 1, 0));
+            if (below >= 0) {
+                fill = brick_header(below).aabb_min.w;
+            }
+            if (fill != 0u) {
+                top_w = fill | (255u << 24u);
+            } else if (macro_word_at(pos.xz) != MACRO_EMPTY) {
+                top_w =
+                    FAR_COARSE_ID | (FAR_COARSE_ID << 8u) | (255u << 16u) | (255u << 24u);
+            } else {
+                top_w = (255u << 16u) | (255u << 24u);
+            }
+        }
     }
     let top_c = summary_mix(top_w);
     let relief = f32(side_w >> 24u) / 255.0;
@@ -2486,7 +2643,15 @@ fn march_color(in: VertexOut) -> vec4<f32> {
         traced = trace_miss(0u, max_t);
     } else {
         let t0 = max(min(t_beam, max_t - BEAM_TAIL), 0.0);
-        traced = trace_world_from(origin, dir, frame.max_steps, max_t, 1, 0.0, t0);
+        // T3.1: dither the start inside the beam-proven air ([0, t_beam] is
+        // air for the whole tile cone), so each frame samples the coarse band
+        // at a different phase and budget truncations decorrelate for TAAU.
+        // Zero when the beam is off or the tile unresolved (`t_beam == 0`) —
+        // there is no proven-air interval to dither inside, and starting past
+        // unproven air could tunnel through near solids.
+        let h = hash21(in.clip.xy + frame.jitter.xy * 1024.0);
+        let t0_d = clamp(t0 + (2.0 * h - 1.0) * BRICK_SIZE, 0.0, max(t_beam, 0.0));
+        traced = trace_world_from(origin, dir, frame.max_steps, max_t, 1, 0.0, t0_d, FAR_STEP_BUDGET);
     }
     // Depth before any early return: every fragment writes `march_depth`
     // (sky pixels keep the 0.0 init), so the step readout below cannot leak

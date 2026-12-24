@@ -18,6 +18,8 @@ voxel-perf-hud = { path = "../engine/crates/voxel-perf-hud" }
 # WP-E06 smoke path (`--march-smoke`); I01 wires the full C06 build.
 voxel-march = { path = "../engine/crates/voxel-march" }
 voxel-bricks = { path = "../engine/crates/voxel-bricks" }
+# T2.1/T2.2: macro heightfield summaries (RAM tier) for the far render tiers.
+voxel-stream = { path = "../engine/crates/voxel-stream" }
 voxel-blocks = { path = "../engine/crates/voxel-blocks" }
 voxel-player = { path = "../engine/crates/voxel-player" }
 voxel-walkable-map = { path = "../engine/crates/voxel-walkable-map" }

@@ -124,12 +124,13 @@ Options:
   --far-lod-distance <X>  Scale where far LODs start (0.5–2.0, default 1)
   --lod-tint           Tint pixels by LOD (blue 2×, green 4×, orange boxes,
                        magenta field proxy)
-  --render-distance <X>   Far clip scale (0.5–2.0; 1 = 208 m)
+  --render-distance <X>   View distance scale (0.5–2.0; scales the clip,
+                       GPU budget and land together; 1 = preset as labelled)
   --lod-distance <X>   LOD ring scale (0.5–2.0)
   --render-scale <X>   Trace at X × window resolution (0.5–1.0)
   --no-overlay         Hide the F3 perf panel
   --upscaling <MODE>   temporal (TAAU, default) | spatial (FXAA)
-  --view-distance <V>  auto | near | normal | far | very-far | extreme
+  --view-distance <V>  auto | near | normal | mid | far | very-far | extreme
   --world-cache <GB|auto>  RAM for generated open-world land: auto (25% of
                        RAM, 1–16 GB) or 1 | 2 | 4 | 8 | 16
   --camera <dx,dy,dz,yaw,pitch>
@@ -349,7 +350,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--lod-tint" => cli.overrides.lod_debug_tint = Some(true),
             "--render-distance" => {
                 let v = args.next().ok_or("--render-distance needs a value")?;
-                cli.overrides.render_distance = Some(crate::settings::parse_ranged(
+                cli.overrides.view_distance_scale = Some(crate::settings::parse_ranged(
                     "--render-distance",
                     &v,
                     0.5,
@@ -387,7 +388,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 cli.overrides.view_distance =
                     Some(crate::settings::ViewDistance::parse(&v).ok_or_else(|| {
                         format!(
-                            "--view-distance expected auto|near|normal|far|very-far|extreme, got {v:?}"
+                            "--view-distance expected auto|near|normal|mid|far|very-far|extreme, got {v:?}"
                         )
                     })?);
             }

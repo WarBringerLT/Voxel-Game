@@ -46,7 +46,7 @@ Defaults bias **golden-hour pastoral** look ([../art/ART_DIRECTION.md](../art/AR
 |---|---|---|
 | Resolution | 1920×1080 | |
 | Render scale | 100% | |
-| Render distance | Medium (LOD rings fit 3060) | Haze owns far hills |
+| View distance | Normal preset · 100 % scale (LOD rings fit 3060) | Haze owns far hills |
 | Fog quality | **High** (warm gold/cream tint `#D6C78F`) | Volumetric haze |
 | Fog colour bias | Golden-hour warm | Not cool grey |
 | **Shadow technique** | **Cascades** | Long readable shadows |
@@ -69,7 +69,8 @@ Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM consc
 | Fullscreen | dropdown | Window |
 | VSync | toggle | Present |
 | Render scale | slider 50–100% | Internal pixels |
-| Render distance | slider/dropdown | LOD + stream radii |
+| View distance | slider 50–200 %, step 5 % | `view_distance_scale`: budget ∝ scale², radii/grid/clip ∝ scale (`resolve_view_distance`) |
+| Distance presets | cycle button | Near → Mid → Normal → Far → VeryFar → Extreme; jumps the scale to 100 % and sets budget + radii together |
 | Shadow Distance | slider 50–200% | Cascade reach; default keeps shadows readable farther than the old medium cap |
 | HQ close shadow render distance | slider 0–16, step 1, default 1 | Fine silhouette range near the player; 0 turns the close band off |
 | LOD bias | slider | Ring enter shift |
@@ -83,7 +84,9 @@ Working-set / VRAM targets: PERFORMANCE.md (10–24 GB RAM game; 6 GB VRAM consc
 | Far LOD Distance | slider 50–200 %, default 100 % | Scales both far LOD starts (pixel-footprint based) |
 | LOD Debug Tint | toggle, default Off | Blue 2×, green 4×, orange boxes, magenta proxy |
 
-Render distance (Video) goes up to 200 % (16384 cubes ≈ 416 m).
+View distance (Video) goes up to 200 % (Extreme at 200 % traces 16384 cubes ≈ 416 m). Presets set the streaming budget (plateaus at the fine-atlas cap — the far presets keep wider radii for the Phase 2 coarse tier); the scale multiplies it, and the trace clip is tied to the streamed land radius (`clip = min(8192·scale, load_radius·1.05)` cubes) so the clip never runs past the streamed window. At the plateau presets (Far / VeryFar / Extreme) the effective resident window is additionally capped at the eviction high water — 85 % of the 4,194,304-brick atlas, ≈ 3.57 M bricks — so the loading screen always completes; before this cap (2026-12-24 fix) Extreme could request more bricks than eviction could keep resident, and the load hung.
+
+**Auto view distance** (hardware detection, `settings::auto_view_distance`): by VRAM — ≥ 15 GiB → Extreme, ≥ 11 GiB → VeryFar, ≥ 7.5 GiB → Far, below that or unknown → Normal; capped by system RAM — < 15 GB → Normal, < 31 GB → Far, < 47 GB → VeryFar, else Extreme. The effective preset is the **lower rank** of the two, and never below Normal. The reference laptop (RTX 3060 6 GiB / 32 GB RAM) detects Normal.
 | Fog quality | Low/Med/High | Warm haze density / noise |
 | Fog tint | advanced / preset | Golden `#D6C78F` default vs neutral |
 | **Shadow technique** | Cascades / Ray taps / Off | PERFORMANCE shadow section |
@@ -91,7 +94,7 @@ Render distance (Video) goes up to 200 % (16384 cubes ≈ 416 m).
 | Sunbeams | Off/Low/Med/High | Godray budget through haze |
 | Time of day | slider/preset | Golden-hour default |
 | Clouds quality | Off/Low/Med/High | Sky budget |
-| Max ray steps | advanced | Hard cap |
+| Max ray steps | advanced | Hard cap; the far band beyond the LOD rings is internally capped at 128 further steps and macro-proven sky rays end early (2026-12-24) |
 | Debris quality | dropdown | Crowd / GPU plan density |
 
 ### Audio / Gameplay / Controls / Accessibility / System
@@ -113,6 +116,11 @@ and limitations.
 ## Persistence
 
 `settings.json` + `profile.json` (username) in OS config dir — not inside save slots.
+
+**Migration:** saves written before the render-distance overhaul carry a
+`render_distance` slider value; it loads as the new `view_distance_scale`
+via a serde alias (one-way, no data loss). The old "Render distance" row is
+gone — the "View distance" slider and "Distance presets" row replace it.
 
 ## Related
 

@@ -12,6 +12,14 @@
 //! (cubes inside match the full map): `;`-separated entries, each
 //! `landmarks` (farmyard, garage, silo, main road) or `x,z,half` (a square of
 //! half-size `half` cubes), e.g. `CAPTURE_REGION='landmarks;2000,800,600'`.
+//!
+//! `CAPTURE_MACRO=1` wires the coarse macro-word tier (T2.4) over the whole
+//! map, so the far fallback reaches the coarse fill instead of the air
+//! word; unset keeps the pre-coarse look. The pair is the ring-boundary
+//! A/B evidence for the fallback removal. `CAPTURE_STEPS=1` writes the
+//! step-count readout, `CAPTURE_JITTER=x,y;x,y` captures one still per
+//! forced jitter phase (raw output, no TAA), `CAPTURE_VIEWS=a,b` filters
+//! view names, `CAPTURE_TAG` suffixes the output names.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -23,8 +31,9 @@ use voxel_blocks::BlockTable;
 use voxel_engine::app::{RenderTarget, SurfaceInfo};
 use voxel_engine::gpu::{GpuConfig, GpuContext};
 use voxel_march::{
-    CameraSnapshot, MarchRenderer, SceneWeather, ShadowTechnique, UPLOAD_CHUNK_BRICKS, VisualFx,
-    batch_brick_positions, batch_residency_delta, nearest_brick_positions, upload_channel,
+    CameraSnapshot, MacroWordBatch, MarchRenderer, SceneWeather, ShadowTechnique,
+    UPLOAD_CHUNK_BRICKS, VisualFx, batch_brick_positions, batch_residency_delta, macro_channel,
+    nearest_brick_positions, upload_channel,
 };
 use voxel_walkable_map::{
     MapRegion, WalkableMap, apply_garage_door, build_walkable_map, build_walkable_map_region,
@@ -56,6 +65,46 @@ fn build_map() -> WalkableMap {
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// Coarse macro-word batch covering the whole map (T2.4 A/B evidence):
+/// one `i32` per 64×64-cube block = its max solid world Y, `i32::MIN`
+/// where empty, in toroidal slots `(kx mod side)·side + (kz mod side)` —
+/// the same reduction as the game's `MacroWindow` (from
+/// `BrickMap::brick_column_tops`). Side 256 spans the full map key range
+/// (±94 × ±63) without aliasing, and the grid is world-fixed, so every
+/// capture view shares it.
+fn full_map_macro_batch(map: &WalkableMap) -> MacroWordBatch {
+    const SIDE: u32 = 256;
+    const MACRO_CUBES: i32 = 64;
+    const BRICKS_PER_BLOCK: i32 = 8;
+    let mut words = vec![i32::MIN; (SIDE * SIDE) as usize];
+    let k0 = voxel_walkable_map::MAP_BOUNDS_MIN[0].div_euclid(MACRO_CUBES);
+    let k1 = (voxel_walkable_map::MAP_BOUNDS_MAX[0] - 1).div_euclid(MACRO_CUBES);
+    let l0 = voxel_walkable_map::MAP_BOUNDS_MIN[2].div_euclid(MACRO_CUBES);
+    let l1 = (voxel_walkable_map::MAP_BOUNDS_MAX[2] - 1).div_euclid(MACRO_CUBES);
+    for kz in l0..=l1 {
+        for kx in k0..=k1 {
+            let mut max_y = i32::MIN;
+            for bz in kz * BRICKS_PER_BLOCK..kz * BRICKS_PER_BLOCK + BRICKS_PER_BLOCK {
+                for bx in kx * BRICKS_PER_BLOCK..kx * BRICKS_PER_BLOCK + BRICKS_PER_BLOCK {
+                    if let Some(tops) = map.world.brick_column_tops(bx, bz) {
+                        let col = tops.into_iter().flatten().max().unwrap_or(i32::MIN);
+                        max_y = max_y.max(col);
+                    }
+                }
+            }
+            let slot =
+                (kx.rem_euclid(SIDE as i32) * SIDE as i32 + kz.rem_euclid(SIDE as i32)) as usize;
+            words[slot] = max_y;
+        }
+    }
+    MacroWordBatch {
+        side: SIDE,
+        whole: true,
+        slots: Vec::new(),
+        words,
+    }
+}
 
 /// Named views over the walkable pad (cube units; yaw 0 = +Z, pitch up +).
 fn views() -> Vec<(&'static str, CameraSnapshot)> {
@@ -127,6 +176,8 @@ fn main() {
     let out_dir = PathBuf::from(args.first().map_or("captures", String::as_str));
     let width: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(960);
     let height: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(540);
+    // `CAPTURE_TAG=_j3`: suffix for the output names (jitter-phase sets).
+    let tag = std::env::var("CAPTURE_TAG").unwrap_or_default();
     std::fs::create_dir_all(&out_dir).expect("create out dir");
 
     let ctx = GpuContext::new(&GpuConfig::default()).expect("GPU context");
@@ -195,6 +246,46 @@ fn main() {
     if std::env::var("CAPTURE_HEATMAP").is_ok_and(|v| v == "1") {
         renderer.set_heatmap_enabled(true);
     }
+    // `CAPTURE_LOD=1`: LOD debug tint (pixels by LOD ring / proxy hit).
+    if std::env::var("CAPTURE_LOD").is_ok_and(|v| v == "1") {
+        renderer.set_lod_debug(true);
+    }
+    // `CAPTURE_STEPS=1`: step readout (debug_mode 3) — primary world steps
+    // encoded in r/g per pixel. T3 evidence: the coarse-band step budget and
+    // the macro sky proof shorten far rays; the histogram shows the cut.
+    if std::env::var("CAPTURE_STEPS").is_ok_and(|v| v == "1") {
+        renderer.set_step_readout(true);
+    }
+    // `CAPTURE_JITTER=x,y;x,y;...`: forced primary-ray jitter phases (NDC xy)
+    // for the stills — one capture per phase, raw march output (no TAA
+    // accumulation). T3.1 shimmer evidence: budget truncation decorrelates
+    // across phases. Empty/unset = single normal (zero-jitter) capture.
+    let jitter_phases: Vec<[f32; 2]> = std::env::var("CAPTURE_JITTER")
+        .map(|spec| {
+            spec.split(';')
+                .filter_map(|p| {
+                    let v: Vec<f32> = p.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                    (v.len() == 2).then_some([v[0], v[1]])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // `CAPTURE_MACRO=1`: the coarse macro-word tier (T2.4) over the whole
+    // map. The still path draws directly (no render-loop `poll_uploads`),
+    // so drain once explicitly here; the whole batch recreates + rebinds.
+    if std::env::var("CAPTURE_MACRO").is_ok_and(|v| v == "1") {
+        let (macro_tx, macro_rx) = macro_channel();
+        renderer.set_macro_channel(macro_rx);
+        let batch = full_map_macro_batch(&map);
+        let non_empty = batch.words.iter().filter(|w| **w != i32::MIN).count();
+        eprintln!(
+            "macro tier: side {} whole batch, {non_empty} non-empty words",
+            batch.side
+        );
+        macro_tx.send(batch).expect("send macro batch");
+        renderer.poll_uploads(device, queue);
+        eprintln!("macro tier: grid side now {}", renderer.macro_grid_side());
+    }
 
     // `CAPTURE_FX=1`: the game's default effects, so stills match play.
     if std::env::var("CAPTURE_FX").is_ok_and(|v| v == "1") {
@@ -247,6 +338,11 @@ fn main() {
             ),
         ));
     }
+    // `CAPTURE_VIEWS=a,b`: only these view names (all when unset).
+    if let Ok(spec) = std::env::var("CAPTURE_VIEWS") {
+        let keep: Vec<&str> = spec.split(',').map(str::trim).collect();
+        view_list.retain(|(name, _)| keep.contains(name));
+    }
     for (name, camera) in view_list {
         let door = match name {
             "garage-mid" => Some(0.5),
@@ -271,6 +367,7 @@ fn main() {
                     voxel_march::BrickUploadBatch {
                         updates,
                         upload_bytes: 0,
+                        hint: Default::default(),
                     },
                 );
             }
@@ -297,6 +394,7 @@ fn main() {
                     voxel_march::BrickUploadBatch {
                         updates: removals,
                         upload_bytes: 0,
+                        hint: Default::default(),
                     },
                 );
             }
@@ -351,12 +449,50 @@ fn main() {
                 t0.elapsed().as_secs_f64() * 1000.0 / f64::from(bench)
             );
         }
-        let started = Instant::now();
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("capture_encoder"),
-        });
-        renderer.draw(
-            &mut RenderTarget {
+        // T3.1 shimmer evidence: one capture per forced jitter phase (a
+        // single normal capture when no phases are set).
+        let phases: Vec<[f32; 2]> = if jitter_phases.is_empty() {
+            vec![[0.0; 2]]
+        } else {
+            jitter_phases.clone()
+        };
+        for (pi, phase) in phases.iter().enumerate() {
+            renderer.set_forced_jitter(*phase);
+            let suffix = if phases.len() > 1 {
+                format!("{tag}_j{pi}")
+            } else {
+                tag.clone()
+            };
+            let started = Instant::now();
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("capture_encoder"),
+            });
+            renderer.draw(
+                &mut RenderTarget {
+                    device,
+                    queue,
+                    encoder: &mut encoder,
+                    view: &view,
+                    format: FORMAT,
+                    width,
+                    height,
+                },
+                camera,
+                width as f32 / height as f32,
+            );
+            renderer.draw_precipitation(
+                &mut RenderTarget {
+                    device,
+                    queue,
+                    encoder: &mut encoder,
+                    view: &view,
+                    format: FORMAT,
+                    width,
+                    height,
+                },
+                camera,
+            );
+            renderer.present(&mut RenderTarget {
                 device,
                 queue,
                 encoder: &mut encoder,
@@ -364,35 +500,12 @@ fn main() {
                 format: FORMAT,
                 width,
                 height,
-            },
-            camera,
-            width as f32 / height as f32,
-        );
-        renderer.draw_precipitation(
-            &mut RenderTarget {
-                device,
-                queue,
-                encoder: &mut encoder,
-                view: &view,
-                format: FORMAT,
-                width,
-                height,
-            },
-            camera,
-        );
-        renderer.present(&mut RenderTarget {
-            device,
-            queue,
-            encoder: &mut encoder,
-            view: &view,
-            format: FORMAT,
-            width,
-            height,
-        });
-        queue.submit(Some(encoder.finish()));
-        let path = out_dir.join(format!("{name}.png"));
-        save_png(device, queue, &texture, width, height, &path);
-        eprintln!("{} in {:.2?}", path.display(), started.elapsed());
+            });
+            queue.submit(Some(encoder.finish()));
+            let path = out_dir.join(format!("{name}{suffix}.png"));
+            save_png(device, queue, &texture, width, height, &path);
+            eprintln!("{} in {:.2?}", path.display(), started.elapsed());
+        }
     }
 }
 

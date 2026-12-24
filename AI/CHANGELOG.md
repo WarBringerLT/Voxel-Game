@@ -981,7 +981,396 @@ Owner asks (after PR #66): stutter every few seconds while running; halve the ma
   the knee. Added a regression test checking both knee anchors over 64 phases
   and three gait amplitudes. Feet now rotate with the shin; independent ankle
   articulation would need a separate part.
-<<<<<<< HEAD
-=======
->>>>>>> 61c8a95 (Fix shin/foot pivot during walk: foot roll no longer displaces the knee)
->>>>>>> 4637744
+
+## 2026-12-22 — Render-distance / LOD residency plan (docs-only)
+
+- New research doc `docs/research/RENDER_DISTANCE_PLAN.md`: root-cause map
+  and 3-phase plan for the `MAX_RESIDENT_BRICKS full; dropped BrickPos`
+  spam, the LOD/render-distance limits, and the dual distance UI. Confirmed
+  in code: the Far/VeryFar/Extreme view presets request 4.5M/7M/10M bricks
+  but the resident atlas hard cap is 4,194,304 (`voxel-upload/src/resident.rs`),
+  `upsert_brick` warns + drops with no distance-ranked eviction, and the two
+  Video-tab options do different things (Render Distance slider = march far
+  clip only; View distance preset = GPU brick budget + skip grid).
+- Plan phases (v2): P1 reconcile the preset ladder (owner keeps
+  VeryFar/Extreme + wants more granularity) + water-mark distance-ranked
+  eviction + single unified distance control + rate-limited logging (small
+  PR, no shader changes); P2 RAM-resident macro-block summaries (8³,
+  decided) + coarse GPU visibility tier (owner's "far data in 64 GB system
+  RAM" idea; realises `FAR_LOD.md`'s open "clipmap streaming" item); P3
+  marcher step-budget by distance band + sky/miss-ray shortcut + FSR 2
+  upscaling (engine already has TAAU jitter+history, so FSR 2 via
+  `wgpu-ffx` is a realistic increment).
+- Research answers: CUDA/DXR/DLSS are not reachable from wgpu 31 Vulkan and
+  are excluded by the PERFORMANCE.md no-second-stack lock; Minecraft's 256
+  chunks = Distant Horizons-style LOD-at-distance + rasterization/caching,
+  not reachable by a per-pixel marcher without the coarse tier; Svet (wgpu
+  compute ray-march + 3-level clipmap to 1 km + FSR 2, 60 fps 1080p on a
+  6 GB card) validates the architecture class. Web findings merged from
+  `AI/research/render-lod-web-findings.md` (subagent) with a source list.
+- New §8 engine assessment (owner asked about switching to a polished
+  engine): recommendation is to stay custom — the pain is algorithmic
+  (eviction/tiering), not engine-inherent; no polished engine has a better
+  deformable-voxel story; borrow MIT components (`wgpu-ffx`,
+  `wgpu-profiler`, study Svet's architecture docs) instead of rewriting.
+- No code compiled or committed. Awaits owner approval of plan v2
+  (FSR timing + go for Phase 1). Also cleaned committed merge-conflict
+  markers out of `PROGRESS.md`, `AI/HANDOFF.md` and this file;
+  `PROGRESS.md` rewritten for this task.
+
+## 2026-12-23 — Render-distance build launched (builder subagent + orchestrator)
+
+- Owner approved plan v2 and replaced the planned two-agent split with a
+  single builder subagent (`laptop/qwen4-laptop`) managed by the main
+  session (orchestrator reviews at checkpoints, steers via follow-ups).
+- Wrote `AI/prompts/BUILDER_PROMPT.md` — self-contained builder contract:
+  verified facts map (atlas cap 4,194,304 / `resident.rs`, streamer
+  add-gating deadlock, preset-vs-cap mismatch, march.wgsl/taa/lod
+  anchors, wgpu 31 facts), locked design decisions (eviction water marks
+  85/60, unified distance control, 8³ macro blocks, two-tier residency,
+  sampling order fine→coarse→void), phase-by-phase build instructions
+  (P1–P3), checkpoint protocol CP0–CP5, pitfalls, gates, forbidden
+  actions. FSR explicitly deferred (owner decision).
+- Wrote `AI/PR_RENDER_DISTANCE_TASKS.md` — shared task list / resume
+  cache (T0–T4 + deferred T5.x, checkpoint gate table, append-only
+  checkpoint log). Both agents keep it current; it is the recovery point
+  if either context compresses.
+- Updated `PROGRESS.md` (goal/next) and `AI/HANDOFF.md` (current bullet +
+  next). No code changed; builder starts at CP0 (baseline gates).
+
+## 2026-12-23 - Render-distance overhaul: CP0 baseline (builder subagent)
+
+- Read the builder contract (AI/prompts/BUILDER_PROMPT.md), plan v2,
+  findings doc, PERFORMANCE/FAR_LOD/SETTINGS docs, task list; claimed T0.1
+  + T0.2 in AI/PR_RENDER_DISTANCE_TASKS.md.
+- Verified tree pristine (HEAD 155ee47, branch eat/voxel-props; only
+  memory-file edits + untracked planning docs; untracked root junk left
+  untouched).
+- Baseline gates all green: cargo fmt --all -- --check,
+  cargo clippy --workspace --all-targets -- -D warnings,
+  cargo test --workspace, python -m unittest discover -s tools/voxelize
+  (46 OK), python -m unittest from server/ (45 OK, 1 skipped).
+- No code changed. CP0 reported; awaiting orchestrator GO for Phase 1.
+
+## 2026-12-23 - Render-distance overhaul: Phase 1 COMPLETE (builder subagent)
+
+- T1.1-T1.3: water-mark eviction in `voxel-upload/src/resident.rs`
+  (EVICT_HIGH_WATER 0.85 / EVICT_LOW_WATER 0.60, epoch-stamped lazy
+  max-heap keyed on column distance stamped at insert, in-window
+  pinning, velocity prefetch, EVICT_BATCH 8192 / EVICT_INLINE 1024,
+  drop counter + 1/sec rate-limited warn); streamer starvation fixes in
+  `stream.rs` (drop-only early return and add-gate deleted; evict ->
+  removals -> adds per tick; focus/velocity hint stamped per batch);
+  regression test `tests/eviction_convergence.rs` - green on fixed code,
+  demonstrably red on old behavior.
+- T1.4: `FINE_BUDGET_CAP = MAX_RESIDENT_BRICKS - 65,536` (4,128,768);
+  ladder reconciled (Near 1.5 M, Normal 2.6 M, Mid 3.4 M new,
+  Far/VeryFar/Extreme = cap with radii unchanged - budget plateaus,
+  radii keep growing for the P2 coarse tier); `GPU_BRICK_WINDOW`
+  const-clamped; CLI `--view-distance mid`.
+- T1.5/T1.6: unified "View distance" - `resolve_view_distance(preset,
+  scale)`; `render_distance` -> `view_distance_scale` (0.5-2.0) with
+  serde alias (old saves migrate one-way); invariant
+  `clip = min(8192*d, load_radius*d*1.05)` cubes tested for all presets
+  x scales; UI row 3 "Render distance" removed, row 12 = scale slider,
+  row 13 = "Distance presets" cycle (resets scale to 100 %); renderer
+  `set_max_trace_cubes` (floor 256); CLI `--render-distance` kept as
+  the scale-override flag.
+- T1.7: five eviction unit tests in `resident.rs` (hysteresis band +
+  farthest-first ordering, velocity A/B, window-pin probe-empty, slot
+  recycle without double eviction); 23 voxel-upload lib tests green.
+- T1.8: docs - voxel-upload README (cap `1<<22` + eviction paragraph),
+  `docs/ux/SETTINGS.md` (rows + migration note), `FAR_LOD.md:21`
+  corrected, plan status lines marked.
+- T1.9: all gates green (fmt, clippy workspace, workspace tests,
+  voxelize 46 OK, server 45 OK + 1 skipped, `-p voxel-upload
+  -p voxel_game`). CP1 reported; awaiting orchestrator review. All
+  changes uncommitted.
+
+## 2026-12-23 — Render-distance overhaul: Phase 2a (CP2) — RAM macro tier
+
+- T2.1: new module `engine/crates/voxel-stream/src/macros.rs` —
+  `MacroBlock` = u16 heightfield (64 × 64 cube columns, world Y + 64
+  bias, `u16::MAX` sentinel) + `u64` occupancy = 8,200 B per 8 × 8
+  fine-brick block; `MacroWindow` = frontier-driven residency (mount /
+  evict spans, per-column overwrite sync, dirty sync, one-shot seed,
+  stats). 7 in-module round-trip tests vs `BrickMap` (insert, edits +
+  removals, span mount/evict, negative coords, byte accounting, height
+  encoding, dirty dedupe). New pub `BrickMap::brick_column_tops`
+  (delegates to the private HeightMap). ONE pipeline: summaries derive
+  from the same HeightMap (WP-E03) the fine tier uploads from; the
+  march shader's field proxy is already data-driven, `voxel-field` is a
+  dirt overlay — no parallel pipeline, no new world scan.
+- T2.2: frontier integration — macro spans mount at chunk completion
+  and evict when the chunk finishes dropping (residency mirrors chunk
+  residency exactly, air chunks included); `insert_step` syncs each
+  inserted brick column; `pregenerate` mounts + syncs; `enqueue_dirty`
+  now returns the drained `Vec<DirtyBrick>` (source-compatible,
+  non-`must_use`) and the session tick fans out to
+  `frontier.sync_dirty`; new `FrontierStream::seed_macros` bootstraps
+  land the frontier never inserts (the designed farm lies inside the
+  map rect where `frontier_chunk_rects` is empty) — called once in
+  `loading.rs` after pregenerate + drain. 2 integration tests:
+  `macro_window_mirrors_chunk_residency`,
+  `seeded_macros_cover_farm_land_across_chunk_churn`. `WalkablePlay`
+  drop logs macro stats.
+- RAM: disc = π · (drop_radius/64)² blocks × ~8.25 KB → Near ~117 MB,
+  Normal ~199 MB, Mid ~268 MB, Far ~342 MB, VeryFar ~531 MB, Extreme
+  ~767 MB ≈ 3 % of the 10–24 GB working-set band on top of stock
+  streaming — fits, no bound proposed (farm blocks are a disc subset).
+- CP1 gap fixed: `auto_view_distance` thresholds (VRAM ≥ 15 GiB →
+  Extreme, ≥ 11 → VeryFar, ≥ 7.5 → Far, else Normal; RAM cap < 15/31/47
+  GB; lower rank wins, never below Normal) documented in
+  `docs/ux/SETTINGS.md`; the stale doc comment in `settings.rs`
+  corrected to match the code.
+- Deviations for CP2 review: macro block spans the FULL world Y instead
+  of an 8³ box (u16-per-column heightfield is inherently full-height;
+  the key is 2D); one-shot farm seeding (new call site); `enqueue_dirty`
+  signature change. Staging note: window is a `HashMap` — the dense
+  toroidal grid for the GPU upload snapshot comes with T2.3.
+- Gates: fmt, clippy `-D warnings`, `cargo test --workspace` (0 failed),
+  voxelize 46 OK, server 45 OK + 1 skipped. All changes uncommitted.
+
+### 2026-12-23 (builder) — render-distance T2.3: GPU coarse tier core + wiring (Phase 2b)
+
+- `voxel-stream/src/macros.rs`: toroidal i32 word grid over the MacroWindow
+  (1 word per macro block = max solid world Y, `i32::MIN` = empty). Slot
+  `(kx mod N)·N + (kz mod N)` — re-centring is O(1); aliases last-write-wins,
+  counted in `MacroStats.aliases`, never fatal. `note_word`/`forget_word`
+  dirty only on real change; `take_macro_dirty()` → whole-grid snapshot on
+  first configure/side change, else sorted-dedup dirty slots. 5 grid tests
+  (23/23 crate).
+- `voxel-upload`: `macro_words.rs` (`MacroWordBatch`, `macro_channel()`,
+  round-trip test) and `limits.rs` (`MAX_MACRO_GRID_SIDE` = 1024 → buffer
+  ≤ 4 MiB, `macro_grid_buffer_bytes`). Deviation: `required_device_limits`
+  NOT inflated — 4 MiB ≪ existing 128 MiB storage / 256 MiB buffer floors;
+  pinned by test `coarse_macro_grid_fits_the_existing_floor`.
+- `voxel-march`: `MarchRenderer` gains `macro_buf`/`macro_side`/`macro_rx`,
+  `set_macro_channel` setter (provisional all-empty side-8 buffer created on
+  every path, so the 3 smoke `new()` paths stay unchanged), and
+  `drain_macro_uploads` folded into `poll_uploads` (per-batch scoped
+  `StagedWrites`; whole batch recreates buffer + single full write;
+  `macro_superseded_prefix` truncates a queue superseded by a later whole
+  snapshot, CPU-tested). No separate 1 MiB/poll split: coarse updates change
+  only on chunk mount/dirty, slots are a handful per tick.
+- `game`: `frontier.rs` `macro_grid_side(drop)` = round8(2·drop/64) + margin
+  16, clamp 1024 — pinned per preset (Near 152 / Normal 192 / Mid 224 / Far
+  248 / VeryFar 304 / Extreme 360 / Extreme@2.0 704, ≤ 1.89 MiB VRAM);
+  `set_radii` re-sides the grid; `session.rs` `macro_channel()` in `run_boot`,
+  sender on `BootSim`/`WalkablePlay`, pump right after `frontier.tick`, Drop
+  log now reports aliases + grid side; `overlay.rs` forwarder.
+- Gates: fmt, clippy `-D warnings`, `cargo test --workspace` (voxel_game 328
+  passed), voxelize 46 OK, server 45 OK + 1 skipped. All changes uncommitted.
+- Next: T2.4 shader in one task boundary (uniform append + binding 24 +
+  coarse sampling + `march.wgsl:1668-1672` fallback removal), then T2.5
+  evidence (ring-boundary captures, Extreme FPS probe, TAAU ghosting check)
+  → T2.6 gates → CP3 report.
+
+## 2026-12-24 - Render-distance overhaul: T2.4 shader + uniform parity (builder sub-agent)
+
+Phase 2b continues. T2.4 (highest-risk task) DONE in ONE task boundary;
+all changes uncommitted on `feat/voxel-props`.
+
+- **Uniform parity (steering #2):** `macro_grid: vec4<f32>` /
+  `[f32; 4]` appended after `jitter` in `FrameUniforms` (Rust) and
+  the wgsl struct; `UNIFORM_SIZE` 416 -> 432; the
+  `frame_uniforms_matches_wgsl_layout` size assert verifies. x =
+  `macro_side as f32`, y/z reserved, w = enable (1 once
+  `macro_side > MACRO_GRID_PROVISIONAL_SIDE` = 8; real sides >= 152).
+  Beam pass needs no edit (shares the uniform buffer via
+  `as_entire_binding`; `UNIFORM_SIZE` only a `min_binding_size`).
+- **Binding 24:** `storage_entry(24)` appended to the bind layout;
+  wgsl `@group(0) @binding(24) var<storage, read> macro_words:
+  array<i32>`; `make_bind_group` gains a `macro_words` buffer
+  param; both call sites pass it (new-device + residue rebind); the
+  whole-batch branch of `drain_macro_uploads` rebuilds
+  `self.bind_group` (same pattern as the column-resize rebind).
+  Precip/beam are NOT rebound - they reference `column_buf` only.
+  Ordering safe: `poll_uploads` runs `write_brick_buffers` (column
+  rebind) before `drain_macro_uploads`, so the macro rebind lands
+  last with current buffers. Partial batches write in place - no rebind.
+- **Shader (`march.wgsl`):** new consts `MACRO_EMPTY = -2147483648`
+  (= `i32::MIN`, matches `voxel_stream::macros`),
+  `MACRO_BLOCK_CUBES = 64.0`, `FAR_COARSE_ID = 1u`; helper
+  `macro_word_at(pos_xz)` - gated on `frame.macro_grid.w`, key
+  `floor(pos/64)` (exact match of CPU `div_euclid(floor(x/8), 8)`),
+  toroidal slot `wrap_index(kx,n)*n + wrap_index(kz,n)` (=
+  `slot_of`), plus a DEFENSIVE bounds guard: WGSL out-of-range
+  storage reads return 0 (a valid low word), never the empty sentinel,
+  so an OOB slot must clamp to a conservative miss.
+- **Fallback replacement** (the ~1669 wrong-detail fallback; LOOK
+  change per steering #3): old chain was fine-probe -> air word (air id
+  0 has no `base_color` in `assets/blocks.toml` -> `block_colors[0]`
+  is black -> the old fallback rendered a dark void hole). New chain
+  for `top_w == 0`: (1) fine probe one step below the surface (old
+  behaviour); (2) resident brick-below summary via the crop-gap pattern
+  (`brick_header(below).aabb_min.w` - real local colour); (3) macro
+  word != EMPTY (inside the streamed disc) -> flat `FAR_COARSE_ID`
+  fill (dirt in the built-in palette; ANY id >= 1 is a deterministic
+  non-air colour - BlockTable enforces id 0 = air); (4) else (beyond
+  the disc / pre-first-batch) the old air word stands - "absent detail,
+  not fake" (plan 2.3: coarse summaries only where they exist).
+  `select_lod` ring-3 hysteresis and TAAU jitter untouched (steering
+  #4). Flat-fill colour choice flagged for T2.5 screenshot validation.
+- **Soundness (validity check):** the shader reads slots
+  unconditionally, gated only by the enable flag. Aliasing a traceable
+  query onto a resident block needs `|k_q - k_r|inf >= side`; queries
+  lie within `clip/64` macro blocks of the camera, residents within
+  the forward reach `(drop + lead)/64`; the sum stays below the side
+  at EVERY preset x scale (Near 145.9 < 152 ... Extreme@2.0 624.3 <
+  704; `clip = min(8192*scale, load*1.05*scale)`, lead 40 m ~ 24.6
+  blocks). Pinned by new pure-CPU test
+  `frontier::tests::macro_grid_aliasing_invariant_holds` (all 7
+  presets x scales 0.5/1.0/1.5/2.0). A plain side/2 disk test was
+  REJECTED as unsound at Extreme forward reach. Plus `forget_word`
+  clears evicted slots to MIN -> conservative miss, no stale phantoms.
+- **Verification:** `cargo test -p voxel-march` all targets green -
+  the GPU render tests (`gpu_render_centre_pixel_not_sky`,
+  `world_pass` incl. TAAU convergence + beam prepass) create a real
+  wgpu device, so the WGSL compiled through naga AND renders with
+  binding 24; headless tests exercise the DISABLED path (provisional
+  all-empty buffer, w = 0) = backward-compatible old look;
+  `upload_bench --ignored` green (poll_uploads mean 24.35 ms - the
+  upload path with `drain_macro_uploads` folded in is unbroken);
+  `cargo test -p voxel_game macro_grid` 2/2 (sizing pin + new
+  invariant); `cargo fmt --all -- --check` clean.
+- Deviations/decisions for CP3 review: `FAR_COARSE_ID` = 1 (dirt) -
+  flat-fill colour pending T2.5 screenshots; device limits NOT
+  inflated (T2.3 deviation, stands); margin-16 grid sizing (T2.3,
+  stands); validity-by-invariant instead of a disk clamp.
+- Next: T2.5 verification - wire the macro channel into
+  `capture_walkable.rs` (`CAPTURE_MACRO` toggle = coarse-tier
+  on/off A/B on one build; words computed offline from `map.world`
+  via `brick_column_tops`), ring-boundary before/after captures,
+  Extreme FPS probe, TAAU ghosting check, PERFORMANCE.md budgets +
+  FAR_LOD.md:144-150 status -> T2.6 gates -> CP3 report.
+
+## 2026-12-24 - Render-distance overhaul: T2.5 verification + T2.6 gates (builder sub-agent)
+
+- T2.5 evidence: macro off/on A/B zero-diff - road view @2 M window
+  0/921,600 px; all 10 views @300 k window 0/9,216,000 px (deterministic
+  renderer; captures in `%TEMP%\opencode\rd_ab_*`, `rd_narrow_*`).
+- New `CAPTURE_LOD=1` harness toggle (renderer LOD-debug tint,
+  `debug_mode: 2`): census proves the far tier is ACTIVE at the 300 k
+  brick window (expanded 70.5 %, farmyard 59.8 %, aerial 47.6 %, road
+  18.0 % of px) - residency edge ~2.5 k cubes << map edge.
+- Temporary 3-colour tint probe in the `far_albedo` fallback +
+  deterministic-render oracle: 0 touched px at BOTH windows => the
+  `top_w == 0` fallback never fires in static scenes (far-tier hits
+  always carry summary words; the macro word is never sampled) => macro
+  tier = conservative safety net + P3 enabler (FAR_LOD.md:146), as
+  designed. Probe reverted, grep-verified clean.
+- Bitwise HEAD parity (`git show HEAD`): probe-success path and step-4
+  air word identical to HEAD; steps 2/3 (brick-below, macro dirt) paint
+  ONLY where HEAD painted the black void => never worse, no
+  seams/popping. "~1669" = line number, not a pixel count.
+- Drain bug caught + fixed: `macro_superseded_prefix` used `p + 1`,
+  silently discarding the whole coarse batch -> `rposition(whole)`;
+  regression test `gpu_macro_whole_batch_reaches_the_grid`; harness
+  confirms "grid side now 256" end-to-end.
+- Bench: macro ON 30.1 vs OFF 30.4 ms/frame (RTX 3060 Laptop GPU, road
+  view 1280x720 @2 M, 30 frames) => tier cost ~ 0. Owner owes the
+  manual Extreme/Mid test (fold into T4.2).
+- VRAM: grid = side^2 x 4 B => 90.25 KiB (Near) ... 506 KiB (Extreme)
+  ... 1.89 MiB (Extreme@2.0), all << 2.5 GiB atlas budget;
+  PERFORMANCE.md table updated; FAR_LOD.md status -> "partly done".
+- TAAU: drafted ghosting test dropped (vacuous: farm scene too small
+  for the far tier); analysis: `select_lod` hysteresis + jitter +
+  `CUT_DISTANCE` untouched; macro words only affect albedo inside the
+  latent fallback => no new ghosting surface.
+- Container decision: KEEP HashMap (8.2 KB payloads; Extreme ~727 MiB
+  ~ 3 % of the 10-24 GB band) + dense toroidal GPU word grid (4 B/slot).
+- T2.6: all 5 gates green (fmt, clippy, workspace tests, voxelize 46
+  OK, server 45 OK). CP3 report emitted; awaiting orchestrator GO for
+  Phase 3.
+
+## 2026-12-24 - Render-distance overhaul: Phase 3 COMPLETE + Extreme loading deadlock fix (builder sub-agent)
+
+- **T3.1 distance-band step budget (`march.wgsl` + `cpu_trace.rs`):**
+  far band now anchored at the coarse-entry distance `coarse_s` and
+  capped at `entry + FAR_STEP_BUDGET (128)` steps; `MAX_TRACE_STEPS =
+  512` stays near-band-only; per-frame start dither via `hash21(clip.xy
+  + jitter.xy * 1024)` so TAAU resolves it; `select_lod` hysteresis
+  untouched. CPU mirror `TraceOptions.far_step_budget` + test (no new
+  uniforms => no layout change). Measured sampling error (captures,
+  not analysis): 6/10 views pixel-identical; aerial 0.021 %, farmyard
+  0.120 %, road 0.285 %, standing 0.831 % - all confined to narrow
+  horizon bands (seam concentration ~29-32x) = budget cutting far-band
+  hits to sky; sky (top third) 0.0000 % diff. Step histogram: max 512-
+  519 -> coarse-entry+128 (aerial 512->130, expanded 519->138,
+  farmyard 518->142, road 306->194, standing 317->175).
+- **T3.2 sky/miss shortcut (`march.wgsl`):** `macro_path_proven` -
+  analytical DDA lookahead over macro cells (cap `MACRO_PROOF_MAX_CELLS
+  = 256`); if every in-clip cell the ray crosses has word !=
+  `MACRO_EMPTY`, the ray ends via `trace_miss` (fog/sky) instead of
+  marching to `max_trace`. Soundness gate: ONLY word != EMPTY may end a
+  ray early; EMPTY/OOB/tier-gate keep it marching. Before/after
+  captures: sky pixels pixel-identical, no popping/seams/banding.
+- **T3.3 perf probes (`--lod-shots`, 1080p Extreme x3 views):** before
+  (pre-Phase-3 + cap binary, 3-run noise baseline) 33.15 / 33.29 /
+  33.25 ms (eye_north / rise_25m / aerial_70m; noise +/-1.5 ms; one
+  47.48 ms churn outlier) vs after (Phase 3) 34.79 / 31.98 / 31.24 -
+  inside the noise band. Shimmer A/B (8 documented jitter phases both
+  sides): flips/big-delta flat, worst-case fireflies unchanged.
+- **Regression fix (Phase 1 scope, found during T3.3 probing): Extreme
+  loading deadlock.** Requested window 3,725,315 of 4,194,304 exceeded
+  eviction high water 3,565,158, so the `loading.rs:578`
+  `resident >= expected` gate was unsatisfiable - loading never
+  finished at Extreme. Fix (Option B, orchestrator-approved): clamp the
+  streamer's requested window at `EVICT_HIGH_WATER * capacity` in
+  `stream.rs::new()` + `set_limits()` (Phase 1 constants reused; gate
+  unchanged; pin test `window_budget_is_capped_at_eviction_high_water`
+  covers every preset x scale at both sites). Proven end-to-end:
+  Extreme 1080p probe completes (window 3,563,010 <= high water).
+  **CP1 verification gap recorded honestly:** the eviction-convergence
+  tests never covered the loading-gate interaction - logged in
+  PROGRESS.md Failed + SSOT; owner's CP5 manual Extreme run unblocked.
+  Zero-headroom finding (flagged, not changed): window == high water =>
+  drain/refill oscillation during play (135,410 drops + 100 ms sim
+  stall in one probe run); headroom margin is a Phase 1 design call.
+- All 5 CP4 gates green (fmt after one import-order fix in stream.rs;
+  clippy `-D warnings`; `cargo test --workspace` exit 0; voxelize 46
+  OK; server 45 OK). `headless_march` 5/5 against the byte-verified
+  Phase 3 release lib. Stale-build incident documented (cargo 1.100.1
+  layout + mtime-preserved restore => silent skip; post evidence redone
+  after verified rebuild). CP4 report emitted; Phase 4 awaits GO.
+
+## 2026-12-24 - Render-distance overhaul: Phase 4 FINAL (CP5) - docs reconciliation + owner verification package
+
+- CP4 VERIFIED by orchestrator (all 5 gates re-run + full shader/cap
+  review; deviations accepted; zero-headroom churn left as-is => CP5
+  watch item). Phase 4 executed on GO:
+- **T4.1 docs reconciled (honest numbers, no inflation):**
+  `RENDER_DISTANCE_PLAN.md` header => Phases 1-3 implemented (P3.3 FSR 2
+  deferred, owner decision); Phase 2/3 headings marked DONE with dates.
+  `PERFORMANCE.md` gains "Render-distance overhaul - measured results":
+  Phase 3 framed as a tail/cost-model change (probe deltas within the
+  +/-1.5 ms noise band, NOT an FPS win), step histogram max 512-519 =>
+  coarse-entry+128, color-diff <=0.831 % px horizon-band-localized with
+  sky 0.0000 %, shimmer A/B flat, macro tier ~=0 cost (30.1 vs 30.4 ms),
+  RAM <=~727 MiB / GPU word grid 90 KiB-1.89 MiB, T1.10 window cap +
+  zero-headroom churn watch item (concrete follow-up: window <= high
+  water x ~0.95 if the owner's manual Extreme run shows hitching).
+  `SETTINGS.md`: plateau-presets window-cap paragraph (Far/VeryFar/
+  Extreme effective window capped at 85 % of the atlas so loading always
+  completes) + far-band step note on the Max-ray-steps row. The T1.10
+  regression, the fix, and the CP1 verification gap are recorded in the
+  SSOT, PROGRESS.md Failed section, HANDOFF, and this changelog.
+- **T4.2 owner verification package:** `AI/OWNER_VERIFICATION_RENDER_-
+  DISTANCE.md` - self-contained for a non-developer: build/launch,
+  settings walkthrough (Distance presets cycle, View distance slider,
+  save migration), F3 rows to read, exact log greps (`GPU window:`
+  <= 3,565,158 at Extreme; `Loading done -> play` = the T1.10 headline
+  check; eviction/drop/sim-lag lines; `macro summaries:` aliases must
+  be 0), 5 fly-through scenes with expectations, 8-row pass/fail
+  summary, rollback note (uncommitted on `feat/voxel-props` @
+  `155ee47`; PR #133 untouched; root junk never committed), owner
+  decision list: (a) T5.4 ladder extension, (b) macro-first fallback
+  reorder (deferred CP3), (c) zero-headroom churn headroom margin,
+  (d) the owner's manual Extreme + Mid run.
+- **T4.3 gates:** all 5 green - fmt exit 0; clippy `-D warnings` exit
+  0; `cargo test --workspace` exit 0 (1,081 passed, 0 failed, 71 test
+  binaries); voxelize 46 OK; server 45 OK (1 skipped). Targeted
+  `cargo test -p voxel-upload -p voxel-march -p voxel_game` exit 0.
+  CP5 report emitted - final checkpoint; the owner package is its
+  deliverable. No commits, ever.

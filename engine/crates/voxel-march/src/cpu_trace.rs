@@ -46,6 +46,12 @@ pub struct TraceOptions {
     pub max_steps: u32,
     pub skips: SkipFlags,
     pub lod: LodConfig,
+    /// T3.1 mirror of the shader's coarse-band step budget: outer iterations
+    /// counted from the first `LodScale >= Coarse2` step, `0` = unlimited
+    /// (default; every existing trace keeps full-budget semantics). The GPU
+    /// primary rays pass `FAR_STEP_BUDGET` (128); shadow rays and the CPU
+    /// reference defaults stay at 0.
+    pub far_step_budget: u32,
 }
 
 impl Default for TraceOptions {
@@ -54,6 +60,7 @@ impl Default for TraceOptions {
             max_steps: MAX_TRACE_STEPS,
             skips: SkipFlags::ALL,
             lod: LodConfig::default(),
+            far_step_budget: 0,
         }
     }
 }
@@ -64,6 +71,7 @@ impl TraceOptions {
             max_steps: MAX_TRACE_STEPS,
             skips: SkipFlags::BASELINE,
             lod: LodConfig::OFF,
+            far_step_budget: 0,
         }
     }
 
@@ -199,9 +207,24 @@ where
         t_delta_brick(dir[2]),
     ];
 
-    for _ in 0..options.max_steps {
+    // T3.1: outer step at which the coarse band (ring ≥ 1) was first
+    // entered; `None` until then. The band budget counts from here.
+    let mut coarse_s: Option<u32> = None;
+
+    for s in 0..options.max_steps {
         stats.brick_steps += 1;
         lod_scale = lod::select_lod(lod_scale, t, options.lod);
+
+        if options.far_step_budget > 0 {
+            if coarse_s.is_none() && lod_scale.as_i32() >= 2 {
+                coarse_s = Some(s);
+            }
+            if let Some(cs) = coarse_s {
+                if s >= cs + options.far_step_budget {
+                    break;
+                }
+            }
+        }
 
         if options.skips.height {
             let t_exit_xz = t_max[0].min(t_max[2]);
@@ -800,11 +823,13 @@ mod tests {
             max_steps: MAX_TRACE_STEPS,
             skips: SkipFlags::BASELINE,
             lod: LodConfig::OFF,
+            far_step_budget: 0,
         };
         let lod_opts = TraceOptions {
             max_steps: MAX_TRACE_STEPS,
             skips: SkipFlags::BASELINE,
             lod,
+            far_step_budget: 0,
         };
 
         // Near map: solid face close so t ≪ enter → same voxel steps with/without LOD.
@@ -837,6 +862,70 @@ mod tests {
         eprintln!(
             "WP-E08 LOD voxel steps: fine {} → lod {} (enter={})",
             fine_only.stats.voxel_steps, with_lod.stats.voxel_steps, lod.ring1_enter
+        );
+    }
+
+    /// T3.1 mirror: the coarse-band budget truncates far rays a full
+    /// 512-step trace would reach, while near rays (which never enter the
+    /// coarse band) keep the full budget.
+    #[test]
+    fn far_step_budget_truncates_coarse_band_rays_only() {
+        let lod = LodConfig {
+            enabled: true,
+            ring1_enter: 32.0,
+            ring1_exit: 24.0,
+        }
+        .validated()
+        .unwrap();
+        let opts = |budget: u32| TraceOptions {
+            max_steps: MAX_TRACE_STEPS,
+            skips: SkipFlags::BASELINE,
+            lod,
+            far_step_budget: budget,
+        };
+
+        // Wide flat slab: a shallow far ray needs ~29 brick steps to land
+        // (ground top y=1, entered at t≈230 ⇒ x≈230, inside the slab).
+        let mut map = BrickMap::new();
+        map.fill(
+            VoxelBox::from_min_size(VoxelPos::new(-192, -8, -192), [512, 9, 384]),
+            2,
+        )
+        .unwrap();
+        let origin = [0.5, 12.5, 0.5];
+        let dir = [1.0, -0.05, 0.0];
+
+        let unlimited = trace_brick_map_stats(&map, origin, dir, opts(0));
+        assert!(unlimited.hit.is_some(), "unlimited ray must reach the slab");
+
+        // Coarse entry at t≥32 (step ≈4); 16 budgeted steps truncate near
+        // t≈160, well before the slab at t≈230.
+        let budgeted = trace_brick_map_stats(&map, origin, dir, opts(16));
+        assert!(
+            budgeted.hit.is_none(),
+            "16-step coarse budget must truncate before the slab"
+        );
+        assert!(
+            budgeted.stats.brick_steps < unlimited.stats.brick_steps,
+            "budget must cut work: budgeted={} unlimited={}",
+            budgeted.stats.brick_steps,
+            unlimited.stats.brick_steps
+        );
+        eprintln!(
+            "T3.1 CPU budget: unlimited {} steps (hit) → budgeted {} steps (miss)",
+            unlimited.stats.brick_steps, budgeted.stats.brick_steps
+        );
+
+        // Near ray (t≈4 ≪ ring1_enter): never enters the coarse band, so the
+        // budget must not change the outcome.
+        let mut near_map = BrickMap::new();
+        near_map.set(VoxelPos::new(3, 3, 0), 2);
+        let near_dir = [0.0, 0.0, 1.0];
+        let near_unlimited = trace_brick_map_stats(&near_map, [3.5, 3.5, -4.0], near_dir, opts(0));
+        let near_budgeted = trace_brick_map_stats(&near_map, [3.5, 3.5, -4.0], near_dir, opts(16));
+        assert!(
+            near_unlimited.hit.is_some() && near_budgeted.hit.is_some(),
+            "near-band rays keep the full budget"
         );
     }
 

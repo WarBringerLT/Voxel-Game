@@ -785,8 +785,12 @@ pub struct GameSettings {
     pub fullscreen: bool,
     /// Vertical FOV in degrees. Clamped to [`DEFAULT_FOV`]..=[`MAX_FOV`].
     pub fov: f32,
-    /// 0.50–2.00. Far clip only (how far you can see); `1.0` = 8192 cubes.
-    pub render_distance: f32,
+    /// View distance scale, 0.50–2.00: multiplies the preset's budget,
+    /// radii and clip together ([`resolve_distance`], plan P1.2). `1.0` =
+    /// the preset as labelled. Older saves stored this as `render_distance`
+    /// (far clip only); the serde alias migrates them.
+    #[serde(default = "default_one", alias = "render_distance")]
+    pub view_distance_scale: f32,
     /// 0.50–2.00. Detail ring radii (fine / 2× / 4× and far LOD), independent
     /// of render distance.
     pub lod_distance: f32,
@@ -897,6 +901,13 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// Fine-brick budget ceiling (plan P1.1): the atlas hard cap minus
+/// headroom for headers / skip-grid growth. No preset streams past this;
+/// above it, distance-ranked eviction keeps the nearest cap-worth of
+/// bricks resident instead of dropping, and the clip never runs past the
+/// streamed window (see `resolve_distance`).
+pub const FINE_BUDGET_CAP: usize = voxel_march::MAX_RESIDENT_BRICKS as usize - 65_536;
+
 /// "View distance" presets. Each sets the GPU brick budget, the streamer
 /// grid, the open-world load / drop radii and the GPU skip-grid size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -907,6 +918,8 @@ pub enum ViewDistance {
     Auto,
     Near,
     Normal,
+    /// Between Normal and Far: extra budget granularity (plan P1.1).
+    Mid,
     Far,
     VeryFar,
     Extreme,
@@ -946,10 +959,11 @@ impl ViewParams {
 }
 
 impl ViewDistance {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Auto,
         Self::Near,
         Self::Normal,
+        Self::Mid,
         Self::Far,
         Self::VeryFar,
         Self::Extreme,
@@ -960,6 +974,7 @@ impl ViewDistance {
             Self::Auto => "Auto",
             Self::Near => "Near",
             Self::Normal => "Normal",
+            Self::Mid => "Mid",
             Self::Far => "Far",
             Self::VeryFar => "Very far",
             Self::Extreme => "Extreme",
@@ -988,12 +1003,14 @@ impl ViewDistance {
         }
     }
 
-    /// Budgets and radii. Normal is the tuned original (2.6 M bricks ≈
-    /// 1.7 GB VRAM, land to ~110 m). The others scale the radii with the
-    /// square root of the brick budget, which keeps the same land-to-window
-    /// ratio: open-world land holds ~110 bricks/m² (`drive_harness`), so a
-    /// window reaches ~85 / 110 / 145 / 180 / 215 m. Reaching 300 m would
-    /// need ~25 M bricks (16 GB of VRAM).
+    /// Budgets and radii. Normal is the tuned original (2.6 M bricks,
+    /// land to ~109 m). Below [`FINE_BUDGET_CAP`] the land radius follows
+    /// the square root of the budget, keeping the land-to-window ratio
+    /// constant (open-world land holds ~110 bricks/m², `drive_harness`).
+    /// Above the cap the budget plateaus — the fine atlas cannot hold
+    /// more, so eviction keeps the nearest cap-worth resident and the
+    /// horizon degrades to the field proxy — while the land radii keep
+    /// growing: Phase 2's coarse tier is what renders them (plan P1.1).
     pub fn params(self) -> ViewParams {
         let (gpu_bricks, load_radius, drop_radius, grid_half) = match self.resolve() {
             Self::Near => (1_500_000, 3_300.0, 4_300.0, 1_000),
@@ -1003,9 +1020,10 @@ impl ViewDistance {
                 crate::frontier::DROP_RADIUS,
                 crate::frontier::STREAM_GRID_HALF,
             ),
-            Self::Far => (4_500_000, 5_650.0, 7_350.0, 1_710),
-            Self::VeryFar => (7_000_000, 7_050.0, 9_150.0, 2_130),
-            Self::Extreme => (10_000_000, 8_450.0, 11_000.0, 2_550),
+            Self::Mid => (3_400_000, 5_000.0, 6_500.0, 1_500),
+            Self::Far => (FINE_BUDGET_CAP, 5_650.0, 7_350.0, 1_710),
+            Self::VeryFar => (FINE_BUDGET_CAP, 7_050.0, 9_150.0, 2_130),
+            Self::Extreme => (FINE_BUDGET_CAP, 8_450.0, 11_000.0, 2_550),
         };
         ViewParams {
             gpu_bricks,
@@ -1016,16 +1034,72 @@ impl ViewDistance {
     }
 }
 
+/// View distance resolved for one frame: the preset's budgets and radii
+/// scaled by the continuous slider, with the march clip tied to the
+/// streamed land (plan P1.2). Pure function of the settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Resolved {
+    /// What the preset sets, scaled by the slider: budget (never above
+    /// [`FINE_BUDGET_CAP`]), grid half and load / drop radii.
+    pub params: ViewParams,
+    /// March far clip in cubes: `min(8192 × scale, land_radius × 1.05)`
+    /// (plan §2.2 invariant), so the ray never runs past the streamed land
+    /// into void. The renderer floors it at 256 cubes.
+    pub clip_cubes: f32,
+}
+
+impl Resolved {
+    /// Side of the GPU column skip grid (see [`ViewParams::view_columns`]).
+    pub fn view_columns(&self) -> u32 {
+        self.params.view_columns()
+    }
+
+    /// Build radius in metres (menu / logs).
+    pub fn load_m(&self) -> f32 {
+        self.params.load_m()
+    }
+}
+
+/// Combine the "View distance" preset with the continuous scale
+/// (0.50–2.00): one slider sets budget, radii and clip together (plan
+/// P1.2). The budget follows the square of the scale so the
+/// land-to-window ratio stays on the tuned ladder rule (radii ∝ √budget,
+/// `ViewDistance::params`); radii and clip follow it linearly. Cycling a
+/// preset resets the scale to 1.0, so preset and slider never fight.
+pub fn resolve_distance(settings: &GameSettings) -> Resolved {
+    resolve_view_distance(settings.view_distance, settings.view_distance_scale)
+}
+
+/// Pure core of [`resolve_distance`] (testable without a full settings
+/// file; also builds [`WorldStart`](crate::loading::WorldStart) defaults).
+pub fn resolve_view_distance(preset: ViewDistance, scale: f32) -> Resolved {
+    let base = preset.params();
+    let d = scale.clamp(0.50, 2.00);
+    let params = ViewParams {
+        gpu_bricks: ((base.gpu_bricks as f64 * f64::from(d) * f64::from(d)) as usize)
+            .min(FINE_BUDGET_CAP),
+        grid_half: (base.grid_half as f32 * d).round() as i32,
+        load_radius: base.load_radius * d,
+        drop_radius: base.drop_radius * d,
+    };
+    // Invariant: the clip never runs past the streamed land × 1.05 (the
+    // margin covers the brick half-width and the streamer's ring
+    // quantisation) — no hollow-world edge in either direction.
+    let clip_cubes = (8192.0 * d).min(params.load_radius * 1.05);
+    Resolved { params, clip_cubes }
+}
+
 /// Total VRAM (MiB) of NVIDIA GPU 0, read once through NVML.
 pub fn vram_total_mib() -> Option<f32> {
     static VRAM: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *VRAM.get_or_init(voxel_perf_hud::nvml_vram_total_mib)
 }
 
-/// Auto view distance: by graphics memory (≤ 6 GB Normal, 8 GB Far,
-/// 12 GB Very far, 16 GB+ Extreme; unknown → Normal), capped by the RAM
-/// the loaded land needs (< 16 GB → Normal, < 32 GB → Far, < 48 GB →
-/// Very far). Never below Normal.
+/// Auto view distance: by graphics memory (< 7.5 GiB Normal, ≥ 7.5 Far,
+/// ≥ 11 Very far, ≥ 15 Extreme; unknown → Normal), capped by the RAM the
+/// loaded land needs (< 15 GB → Normal, < 31 GB → Far, < 47 GB → Very
+/// far, else Extreme). The lower of the two ranks; never below Normal.
+/// Documented in `docs/ux/SETTINGS.md` ("Auto view distance").
 pub fn auto_view_distance(vram_mib: Option<f32>, ram: Option<u64>) -> ViewDistance {
     let gb = |mib: f32| mib / 1024.0;
     let by_vram = match vram_mib.map(gb) {
@@ -1094,7 +1168,7 @@ impl Default for GameSettings {
             vsync: true,
             fullscreen: false,
             fov: DEFAULT_FOV,
-            render_distance: 1.0,
+            view_distance_scale: 1.0,
             lod_distance: 1.0,
             max_fps: 0,
             shadow_technique: "cascades".into(),
@@ -1162,7 +1236,7 @@ impl GameSettings {
         self.wheel.steering.sensitivity = self.wheel.steering.sensitivity.clamp(0.2, 2.0);
         self.wheel.ffb.strength = self.wheel.ffb.strength.clamp(0.0, 1.0);
         self.fov = self.fov.clamp(DEFAULT_FOV, MAX_FOV);
-        self.render_distance = self.render_distance.clamp(0.50, 2.00);
+        self.view_distance_scale = self.view_distance_scale.clamp(0.50, 2.00);
         self.far_lod_distance = snap_step(self.far_lod_distance, 0.50, 2.00, 0.05);
         self.lod_distance = self.lod_distance.clamp(0.50, 2.00);
         self.render_scale = snap_step(self.render_scale, 0.50, 1.50, 0.05);
@@ -1333,7 +1407,7 @@ pub struct SettingsOverrides {
     pub field_proxy: Option<bool>,
     pub far_lod_distance: Option<f32>,
     pub lod_debug_tint: Option<bool>,
-    pub render_distance: Option<f32>,
+    pub view_distance_scale: Option<f32>,
     pub lod_distance: Option<f32>,
     pub render_scale: Option<f32>,
     pub show_overlay: Option<bool>,
@@ -1365,8 +1439,8 @@ impl SettingsOverrides {
         if let Some(v) = self.lod_debug_tint {
             s.lod_debug_tint = v;
         }
-        if let Some(v) = self.render_distance {
-            s.render_distance = v;
+        if let Some(v) = self.view_distance_scale {
+            s.view_distance_scale = v;
         }
         if let Some(v) = self.lod_distance {
             s.lod_distance = v;
@@ -1439,7 +1513,7 @@ mod tests {
         assert!(s.vsync);
         assert!(!s.fullscreen);
         assert_eq!(s.fov, 70.0);
-        assert_eq!(s.render_distance, 1.0);
+        assert_eq!(s.view_distance_scale, 1.0);
         assert_eq!(s.lod_distance, 1.0);
         assert_eq!(s.shadow_distance, 1.0);
         assert_eq!(s.hq_close_shadow, 1);
@@ -1577,15 +1651,29 @@ mod tests {
             let cols = p.view_columns();
             assert!(cols.is_power_of_two() && (2048..=8192).contains(&cols));
             assert!(cols as f32 * brick_m >= 2.0 * (window_m + 40.0), "{v:?}");
+            // No preset streams past the fine-atlas budget (plan P1.1).
+            assert!(p.gpu_bricks <= FINE_BUDGET_CAP, "{v:?}");
             if let Some(prev) = last {
-                assert!(p.gpu_bricks > prev.gpu_bricks && p.load_radius > prev.load_radius);
-                // Radius grows with the square root of the budget.
-                let want = (p.gpu_bricks as f32 / prev.gpu_bricks as f32).sqrt();
-                let got = p.load_radius / prev.load_radius;
-                assert!((got / want - 1.0).abs() < 0.05, "{v:?}: {got} vs {want}");
+                // The budget never shrinks and plateaus at the cap; the
+                // land radius keeps growing past it (Phase 2's coarse
+                // tier renders the excess). While the budget grows, the
+                // radius follows its square root (constant land-to-window
+                // ratio).
+                assert!(p.gpu_bricks >= prev.gpu_bricks, "{v:?}");
+                assert!(p.load_radius > prev.load_radius, "{v:?}");
+                if p.gpu_bricks > prev.gpu_bricks {
+                    let want = (p.gpu_bricks as f32 / prev.gpu_bricks as f32).sqrt();
+                    let got = p.load_radius / prev.load_radius;
+                    assert!((got / want - 1.0).abs() < 0.05, "{v:?}: {got} vs {want}");
+                }
             }
             last = Some(p);
         }
+        // The big presets sit at the cap: eviction keeps the nearest
+        // FINE_BUDGET_CAP bricks resident instead of dropping them.
+        assert_eq!(ViewDistance::Far.params().gpu_bricks, FINE_BUDGET_CAP);
+        assert_eq!(ViewDistance::VeryFar.params().gpu_bricks, FINE_BUDGET_CAP);
+        assert_eq!(ViewDistance::Extreme.params().gpu_bricks, FINE_BUDGET_CAP);
         let gib = |g: u64| Some(g * GIB);
         let mib = |g: f32| Some(g * 1024.0);
         // The owner's laptop: 6 GB VRAM, 64 GB RAM.
@@ -1610,8 +1698,10 @@ mod tests {
         // Stepping, parsing, labels, and unknown stored values.
         assert_eq!(ViewDistance::Extreme.step(1), ViewDistance::Auto);
         assert_eq!(ViewDistance::Auto.step(-1), ViewDistance::Extreme);
+        assert_eq!(ViewDistance::Normal.step(1), ViewDistance::Mid);
         assert_eq!(ViewDistance::parse("very-far"), Some(ViewDistance::VeryFar));
         assert_eq!(ViewDistance::parse("EXTREME"), Some(ViewDistance::Extreme));
+        assert_eq!(ViewDistance::parse("mid"), Some(ViewDistance::Mid));
         assert_eq!(ViewDistance::parse("huge"), None);
         let far = GameSettings {
             view_distance: ViewDistance::Far,
@@ -1709,13 +1799,13 @@ mod tests {
     fn clamp_caps_fov_at_plus_twenty_percent() {
         let mut s = GameSettings {
             fov: 120.0,
-            render_distance: 9.0,
+            view_distance_scale: 9.0,
             master_volume: 2.0,
             ..GameSettings::default()
         };
         s.clamp();
         assert_eq!(s.fov, MAX_FOV);
-        assert_eq!(s.render_distance, 2.00);
+        assert_eq!(s.view_distance_scale, 2.00);
         let mut shadow = GameSettings {
             shadow_distance: 9.0,
             hq_close_shadow: 40,
@@ -1725,6 +1815,69 @@ mod tests {
         assert_eq!(shadow.shadow_distance, 2.0);
         assert_eq!(shadow.hq_close_shadow, 16);
         assert_eq!(s.master_volume, 1.0);
+    }
+
+    #[test]
+    fn old_render_distance_saves_migrate_to_view_distance_scale() {
+        // Load-path check for the P1.2 rename: a pre-overhaul save named
+        // the slider `render_distance`; the serde alias must land it in
+        // the new scale field instead of dropping to defaults.
+        let s = GameSettings {
+            view_distance_scale: 1.5,
+            ..GameSettings::default()
+        };
+        let text = serde_json::to_string(&s).unwrap();
+        let old = text.replace("\"view_distance_scale\":1.5", "\"render_distance\":1.5");
+        assert!(
+            old.contains("\"render_distance\":1.5"),
+            "fixture must differ"
+        );
+        let back: GameSettings = serde_json::from_str(&old).unwrap();
+        assert_eq!(back.view_distance_scale, 1.5);
+    }
+
+    #[test]
+    fn resolve_distance_ties_the_clip_to_the_streamed_land() {
+        for preset in ViewDistance::ALL {
+            for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                let r = resolve_view_distance(preset, scale);
+                // Plan §2.2 invariant: the clip never runs past the
+                // streamed land (+5% covers the brick half-width and the
+                // streamer's ring quantisation) — no hollow-world edge.
+                let land = r.params.load_radius * 1.05;
+                assert!(
+                    r.clip_cubes <= land + 1e-3,
+                    "{preset:?} @ {scale}: clip {} > land {land}",
+                    r.clip_cubes
+                );
+                // The budget never exceeds the atlas cap at any scale.
+                assert!(
+                    r.params.gpu_bricks <= FINE_BUDGET_CAP,
+                    "{preset:?} @ {scale}: {}",
+                    r.params.gpu_bricks
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_distance_scales_budget_radii_and_clip_together() {
+        let base = ViewDistance::Mid.params();
+        let r = resolve_view_distance(ViewDistance::Mid, 2.0);
+        // Radii and grid scale linearly with the slider...
+        assert!((r.params.load_radius - base.load_radius * 2.0).abs() < 1e-3);
+        assert!((r.params.drop_radius - base.drop_radius * 2.0).abs() < 1e-3);
+        assert_eq!(r.params.grid_half, base.grid_half * 2);
+        // ...while the budget follows its square (the tuned ladder rule:
+        // radii ∝ √budget), capped at the atlas ceiling.
+        assert_eq!(
+            r.params.gpu_bricks,
+            (base.gpu_bricks * 4).min(FINE_BUDGET_CAP)
+        );
+        // Scale 1.0 leaves the preset untouched.
+        let one = resolve_view_distance(ViewDistance::Mid, 1.0);
+        assert_eq!(one.params, base);
+        assert!((one.clip_cubes - 8192.0f32.min(base.load_radius * 1.05)).abs() < 1e-3);
     }
 
     #[test]

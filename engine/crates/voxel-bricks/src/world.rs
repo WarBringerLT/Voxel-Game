@@ -969,6 +969,14 @@ impl BrickMap {
         }
     }
 
+    /// Stored tops of brick column `(bx, bz)` (`None` per cube column where
+    /// no solid stands; `None` overall when the column holds no solid).
+    /// One hash lookup for the whole brick column: feeds the macro
+    /// summaries (`voxel-stream::macros`) without a second world scan.
+    pub fn brick_column_tops(&self, bx: i32, bz: i32) -> Option<[Option<i32>; 64]> {
+        self.height.brick_column_tops(bx, bz)
+    }
+
     /// True when any cube column of brick column `(bx, bz)` holds a solid.
     pub fn column_has_solids(&self, bx: i32, bz: i32) -> bool {
         (0..64).any(|bit| {

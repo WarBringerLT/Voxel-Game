@@ -91,6 +91,7 @@ fn build(owned: OwnedBatch) -> BrickUploadBatch {
     let OwnedBatch {
         mut updates,
         bricks,
+        hint,
     } = owned;
     let mut upload_bytes = 0u64;
     let records = build_owned_parallel(bricks);
@@ -106,6 +107,7 @@ fn build(owned: OwnedBatch) -> BrickUploadBatch {
     BrickUploadBatch {
         updates,
         upload_bytes,
+        hint,
     }
 }
 
@@ -152,6 +154,7 @@ mod tests {
                 record: None,
             }],
             upload_bytes: 0,
+            hint: Default::default(),
         });
         let mut built = Vec::new();
         for _ in 0..direct.len() + 1 {

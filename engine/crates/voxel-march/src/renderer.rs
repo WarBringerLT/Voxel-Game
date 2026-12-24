@@ -15,8 +15,8 @@ use crate::shadow::{ShadowQuality, ShadowTechnique};
 use crate::skip::SkipFlags;
 use crate::staging::StagedWrites;
 use crate::upload::{
-    ATLAS_PART_BRICKS, BrickUploadBatch, CELL_WORDS_PER_BRICK, GpuBrickHeader, PAGE_TABLE_SIZE,
-    ResidentBricks,
+    ATLAS_PART_BRICKS, BrickUploadBatch, CELL_WORDS_PER_BRICK, GpuBrickHeader, MacroWordBatch,
+    PAGE_TABLE_SIZE, ResidentBricks, macro_grid_buffer_bytes,
 };
 
 const SHADER: &str = include_str!("shaders/march.wgsl");
@@ -30,7 +30,11 @@ const BRICK_CUBES: f32 = voxel_bricks::BRICK_SIZE as f32;
 /// Bricks the atlas buffers start with (grows by powers of two).
 const INITIAL_ATLAS_BRICKS: usize = 4096;
 /// Must match `FrameUniforms` in `march.wgsl` (std140-style align to 16).
-const UNIFORM_SIZE: u64 = 416;
+const UNIFORM_SIZE: u64 = 432;
+/// Side of the provisional coarse macro word grid (T2.3) until the first
+/// whole batch arrives from the sim: the smallest addressable grid, filled
+/// with `i32::MIN` (empty = conservative miss). Recreated on that batch.
+const MACRO_GRID_PROVISIONAL_SIDE: u32 = 8;
 /// Default cascade reach in cubes (~52 m). Farther than the old medium cap.
 pub const DEFAULT_SHADOW_DISTANCE: f32 = 2048.0;
 /// Cubes of fine silhouette shadow per HQ slider step. Default step is 1.
@@ -103,6 +107,11 @@ struct FrameUniforms {
     beam: [f32; 4],
     /// xy primary-ray jitter (NDC) for temporal upscaling, zw reserved.
     jitter: [f32; 4],
+    /// Coarse macro word grid (T2.4): x = grid side (macro blocks per edge),
+    /// y / z reserved, w = 1 once a real batch has configured the grid (0
+    /// while the provisional all-empty buffer is bound). Slot validity is
+    /// pinned by the CPU-side frontier invariant.
+    macro_grid: [f32; 4],
 }
 
 /// Pixel footprint (cubes per pixel) where whole bricks become one box.
@@ -274,6 +283,18 @@ pub struct MarchRenderer {
     page_len: usize,
     resident: ResidentBricks,
     upload_rx: Receiver<BrickUploadBatch>,
+    /// Coarse macro word grid (T2.3): one `i32` per macro block — the
+    /// block's max solid world Y, `i32::MIN` = empty. Toroidal slot
+    /// `(kx mod side) · side + (kz mod side)`. Provisional all-empty at
+    /// [`MACRO_GRID_PROVISIONAL_SIDE`]; recreated on the first whole batch
+    /// from [`Self::set_macro_channel`]. Not bound to the pipeline until
+    /// T2.4 (binding 24).
+    macro_buf: wgpu::Buffer,
+    /// Side of [`Self::macro_buf`]; slots = side².
+    macro_side: u32,
+    /// Sim → render coarse word channel (T2.3); `None` on paths that never
+    /// drive the macro grid (smoke tests), which keep the provisional grid.
+    macro_rx: Option<Receiver<MacroWordBatch>>,
     pub hud: MarchHudCounters,
     fov_y: f32,
     /// Primary-ray far clip in cube units. Default 8192 keeps the shipped look.
@@ -338,6 +359,9 @@ pub struct MarchRenderer {
     grid_resized: bool,
     /// Debug: write raw primary step counts instead of colour.
     step_readout: bool,
+    /// Evidence hook (still captures): force the primary-ray jitter (NDC xy)
+    /// without the TAA accumulation pass. `[0, 0]` keeps normal behaviour.
+    forced_jitter: [f32; 2],
 }
 
 /// Offscreen colour target for reduced-resolution marching.
@@ -389,6 +413,7 @@ impl MarchRenderer {
                 storage_entry(21),
                 storage_entry(22),
                 storage_entry(23),
+                storage_entry(24),
             ],
         });
 
@@ -436,6 +461,25 @@ impl MarchRenderer {
             column_capacity_words * 4,
         );
 
+        // Coarse macro word grid (T2.3): the provisional buffer exists on
+        // every path (T2.4 binds it unconditionally); the first whole batch
+        // from the sim recreates it at the real side. All-empty = every ray
+        // above a word is a conservative miss, safe before any data lands.
+        let macro_buf = storage_buffer(
+            device,
+            "voxel_march_macro_grid",
+            macro_grid_buffer_bytes(u64::from(MACRO_GRID_PROVISIONAL_SIDE)),
+        );
+        queue.write_buffer(
+            &macro_buf,
+            0,
+            bytemuck::cast_slice(&vec![
+                i32::MIN;
+                MACRO_GRID_PROVISIONAL_SIDE as usize
+                    * MACRO_GRID_PROVISIONAL_SIDE as usize
+            ]),
+        );
+
         let bind_group = make_bind_group(
             device,
             &bind_layout,
@@ -445,6 +489,7 @@ impl MarchRenderer {
             &cells_bufs,
             &colors_buf,
             &column_buf,
+            &macro_buf,
         );
 
         let beam =
@@ -482,6 +527,9 @@ impl MarchRenderer {
             page_len: PAGE_TABLE_SIZE,
             resident,
             upload_rx,
+            macro_buf,
+            macro_side: MACRO_GRID_PROVISIONAL_SIDE,
+            macro_rx: None,
             hud: MarchHudCounters {
                 shadow_technique: ShadowTechnique::Cascades.pack(),
                 ..MarchHudCounters::default()
@@ -530,6 +578,7 @@ impl MarchRenderer {
             },
             grid_resized: false,
             step_readout: false,
+            forced_jitter: [0.0; 2],
         }
     }
 
@@ -778,6 +827,14 @@ impl MarchRenderer {
         self.step_readout = enabled;
     }
 
+    /// Evidence hook (still captures): force the primary-ray jitter (NDC xy)
+    /// used by the march (pixel sampling + the T3.1 start dither), bypassing
+    /// the TAA accumulation pass so each capture shows one jitter phase raw.
+    #[doc(hidden)]
+    pub fn set_forced_jitter(&mut self, jitter: [f32; 2]) {
+        self.forced_jitter = jitter;
+    }
+
     pub fn set_lighting(&mut self, lighting: SceneLighting) {
         self.lighting = lighting;
     }
@@ -823,10 +880,13 @@ impl MarchRenderer {
         self.fov_y.to_degrees()
     }
 
-    /// Scales the primary-ray far clip. `1.0` keeps the current 8192 look;
-    /// up to 2.0 (16384 cubes ≈ 416 m) now that far LOD keeps it cheap.
-    pub fn set_render_distance_scale(&mut self, scale: f32) {
-        self.max_trace = (8192.0 * scale.clamp(0.5, 2.0)).max(256.0);
+    /// Sets the primary-ray far clip directly, in cube units. The game
+    /// derives it from the resolved view distance (plan P1.2:
+    /// `clip = min(8192 × scale, streamed_land_radius × 1.05)`), so the
+    /// march never runs past the streamed land into void. 8192 cubes
+    /// (≈ 208 m) keeps the shipped look at scale 1.0.
+    pub fn set_max_trace_cubes(&mut self, cubes: f32) {
+        self.max_trace = cubes.max(256.0);
     }
 
     /// Far LOD switches (brick boxes, field proxy, distance scale).
@@ -938,6 +998,81 @@ impl MarchRenderer {
         if changed || moved || resized || self.residue.has_dirty() {
             let _t = voxel_prof::scope(voxel_prof::Probe::UploadWrite);
             self.write_brick_buffers(device, queue);
+        }
+        // Coarse macro grid (T2.3): independent of the fine grid. Macro
+        // updates only change on chunk mount / eviction / edits, which the
+        // sim side already budgets, so the whole channel drains here.
+        self.drain_macro_uploads(device, queue);
+    }
+
+    /// Connects the sim-side coarse word channel (T2.3). Paths that never
+    /// call this keep the provisional all-empty grid (conservative miss).
+    pub fn set_macro_channel(&mut self, rx: Receiver<MacroWordBatch>) {
+        self.macro_rx = Some(rx);
+    }
+
+    /// Side of the coarse macro word grid currently on the GPU (T2.3).
+    pub fn macro_grid_side(&self) -> u32 {
+        self.macro_side
+    }
+
+    /// Applies pending coarse word batches (T2.3), folded into
+    /// [`Self::poll_uploads`]. A whole batch re-creates the buffer at its
+    /// side and supersedes everything queued before it (its snapshot
+    /// includes those changes); dirty batches for a side the renderer never
+    /// saw are stale and dropped. Batches are tiny (dirty slots are a
+    /// handful per tick), so each gets one scoped [`StagedWrites`] flush.
+    fn drain_macro_uploads(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(rx) = self.macro_rx.as_ref() else {
+            return;
+        };
+        let mut batches: Vec<MacroWordBatch> = Vec::new();
+        while let Ok(batch) = rx.try_recv() {
+            batches.push(batch);
+        }
+        if batches.is_empty() {
+            return;
+        }
+        let batches = &batches[macro_superseded_prefix(&batches)..];
+        for batch in batches {
+            if batch.whole {
+                self.macro_side = batch.side;
+                self.macro_buf = storage_buffer(
+                    device,
+                    "voxel_march_macro_grid",
+                    macro_grid_buffer_bytes(u64::from(batch.side)),
+                );
+                let mut staged = StagedWrites::new(device, queue, None);
+                staged.write(&self.macro_buf, 0, bytemuck::cast_slice(&batch.words));
+                staged.flush();
+                // The new buffer must be bound before the next draw (T2.4):
+                // same rebuild path as the column-resize rebind above. Only
+                // whole batches replace the buffer, so this stays rare.
+                self.bind_group = make_bind_group(
+                    device,
+                    &self.bind_layout,
+                    &self.uniforms,
+                    &self.page_table_buf,
+                    &self.headers_bufs,
+                    &self.cells_bufs,
+                    &self.colors_buf,
+                    &self.column_buf,
+                    &self.macro_buf,
+                );
+            } else if batch.side == self.macro_side {
+                // Dirty slots: one tiny staged write per slot. (Runs would
+                // need the in-between words, which the batch does not carry;
+                // the staging buffer merges the copies anyway.)
+                let mut staged = StagedWrites::new(device, queue, None);
+                for (&slot, &word) in batch.slots.iter().zip(batch.words.iter()) {
+                    staged.write(
+                        &self.macro_buf,
+                        u64::from(slot) * 4,
+                        bytemuck::cast_slice(std::slice::from_ref(&word)),
+                    );
+                }
+                staged.flush();
+            }
         }
     }
 
@@ -1151,6 +1286,7 @@ impl MarchRenderer {
                 &self.cells_bufs,
                 &self.colors_buf,
                 &self.column_buf,
+                &self.macro_buf,
             );
         }
     }
@@ -1186,6 +1322,11 @@ impl MarchRenderer {
                     jitter: j,
                 },
             );
+        }
+        if self.forced_jitter != [0.0; 2] {
+            // Evidence hook: one fixed jitter phase, raw march output (no TAA).
+            jitter[0] = self.forced_jitter[0];
+            jitter[1] = self.forced_jitter[1];
         }
         let forward = camera.forward();
         let right = camera.right();
@@ -1301,6 +1442,16 @@ impl MarchRenderer {
                 self.max_trace + 32.0,
             ],
             jitter,
+            macro_grid: [
+                self.macro_side as f32,
+                0.0,
+                0.0,
+                if self.macro_side > MACRO_GRID_PROVISIONAL_SIDE {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
         };
         target
             .queue
@@ -1784,6 +1935,7 @@ fn make_bind_group(
     cells: &[wgpu::Buffer; CELL_PARTS],
     colors: &wgpu::Buffer,
     columns: &wgpu::Buffer,
+    macro_words: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("voxel_march_bg"),
@@ -1884,6 +2036,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: columns.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 24,
+                resource: macro_words.as_entire_binding(),
             },
         ],
     })
@@ -2139,6 +2295,17 @@ fn stage_slot_range<'a>(
     }
 }
 
+/// Pure part of [`MarchRenderer::drain_macro_uploads`] (T2.3): the last
+/// whole batch is a full snapshot that supersedes every batch queued before
+/// it (the snapshot carries those changes), so the drain starts after it.
+/// Returns how many leading batches to drop. Unit-tested without a GPU.
+fn macro_superseded_prefix(batches: &[MacroWordBatch]) -> usize {
+    // Everything strictly before the LAST whole batch is superseded by its
+    // snapshot; the whole batch itself and anything newer must apply (it is
+    // the only thing that (re)configures the grid side).
+    batches.iter().rposition(|b| b.whole).unwrap_or(0)
+}
+
 /// Sorted, deduplicated slots → half-open runs, merging runs whose gap is at
 /// most `max_gap` clean slots.
 fn slot_runs(slots: &[u32], max_gap: u32) -> Vec<(usize, usize)> {
@@ -2166,5 +2333,40 @@ mod slot_run_tests {
             vec![(1, 4), (20, 22), (40, 41)]
         );
         assert_eq!(slot_runs(&[1, 3, 20, 21, 40], 30), vec![(1, 41)]);
+    }
+
+    /// The coarse-drain plan (T2.3): only the last whole batch truncates the
+    /// queue; dirty-only queues apply from the front.
+    #[test]
+    fn macro_drain_truncates_at_the_last_whole_batch() {
+        use super::{MacroWordBatch, macro_superseded_prefix};
+        let dirty = |side: u32| MacroWordBatch {
+            side,
+            whole: false,
+            slots: vec![1],
+            words: vec![5],
+        };
+        let whole = |side: u32| MacroWordBatch {
+            side,
+            whole: true,
+            slots: Vec::new(),
+            words: Vec::new(),
+        };
+        // Nothing superseded without a whole batch.
+        assert_eq!(macro_superseded_prefix(&[]), 0);
+        assert_eq!(macro_superseded_prefix(&[dirty(192), dirty(192)]), 0);
+        // One whole at p: everything before it drops; IT AND EVERYTHING
+        // AFTER it apply (the whole batch is what configures the side).
+        assert_eq!(macro_superseded_prefix(&[whole(224), dirty(224)]), 0);
+        assert_eq!(
+            macro_superseded_prefix(&[dirty(192), whole(224), dirty(224)]),
+            1
+        );
+        // Two side changes in one frame: only the last snapshot wins (the
+        // first whole and the middle dirty batch are superseded by it).
+        assert_eq!(
+            macro_superseded_prefix(&[whole(192), dirty(192), whole(224)]),
+            2
+        );
     }
 }

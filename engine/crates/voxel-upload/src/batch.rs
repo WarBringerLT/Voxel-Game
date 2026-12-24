@@ -172,12 +172,32 @@ pub fn brick_summary(mask: &BrickMask, cells: &[u8; BRICK_VOXELS]) -> [u32; 2] {
     ]
 }
 
+/// Eviction steering stamped on batches by the streamer (game thread) and
+/// consumed by the resident set (render thread). The render thread never
+/// sees the streamer directly, so the hint rides the batch pipeline; a
+/// default hint (zero focus, no window) evicts purely by distance.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EvictHint {
+    /// Streamer window focus (cubes, XZ).
+    pub focus: [f32; 2],
+    /// Camera velocity (cubes/s, XZ): eviction prefers victims opposite it,
+    /// so driving forward does not evict-then-immediately-refetch.
+    pub velocity: [f32; 2],
+    /// Squared window radius (cubes²): columns with distance² ≥ this are
+    /// outside the streamed window and evictable (pinning in-window bricks
+    /// avoids holes the streamer would not refill). `0.0`: no window info,
+    /// everything is evictable.
+    pub window_r2: f64,
+}
+
 /// Incremental upload batch drained from [`BrickMap`] dirty tracking.
 #[derive(Debug, Default, Clone)]
 pub struct BrickUploadBatch {
     pub updates: Vec<BrickGpuUpdate>,
     /// Bytes queued for HUD / perf (cell + mask payload, approximate).
     pub upload_bytes: u64,
+    /// Eviction steering for the render thread (see [`EvictHint`]).
+    pub hint: EvictHint,
 }
 
 impl BrickUploadBatch {
@@ -197,6 +217,8 @@ pub struct OwnedBatch {
     /// Removals (and any ready updates), sent before the added bricks.
     pub updates: Vec<BrickGpuUpdate>,
     pub bricks: Vec<(BrickPos, Brick)>,
+    /// Eviction steering, carried through [`crate::UploadBuilder`] (see [`EvictHint`]).
+    pub hint: EvictHint,
 }
 
 /// One create/update/remove.
@@ -263,6 +285,7 @@ pub fn batch_brick_positions(map: &BrickMap, positions: &[BrickPos]) -> BrickUpl
     BrickUploadBatch {
         updates,
         upload_bytes,
+        hint: EvictHint::default(),
     }
 }
 
@@ -313,6 +336,7 @@ pub fn batch_residency_delta(
     BrickUploadBatch {
         updates,
         upload_bytes,
+        hint: EvictHint::default(),
     }
 }
 
@@ -332,6 +356,7 @@ pub fn batch_all_bricks(map: &BrickMap) -> BrickUploadBatch {
     BrickUploadBatch {
         updates,
         upload_bytes,
+        hint: EvictHint::default(),
     }
 }
 
@@ -358,6 +383,7 @@ pub(crate) fn build_batch_from_dirty(dirty: &[DirtyBrick], map: &BrickMap) -> Br
     BrickUploadBatch {
         updates,
         upload_bytes,
+        hint: EvictHint::default(),
     }
 }
 

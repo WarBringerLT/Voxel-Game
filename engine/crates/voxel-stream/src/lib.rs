@@ -29,10 +29,15 @@
 
 mod config;
 mod distance;
+pub mod macros;
 mod tracker;
 
 pub use config::{ResidencyConfig, ResidencyConfigError};
 pub use distance::{chebyshev, chunks_in_radius};
+pub use macros::{
+    MACRO_BLOCK_BRICKS, MACRO_BLOCK_BYTES, MACRO_BLOCK_CUBES, MACRO_HEIGHT_EMPTY, MACRO_Y_BIAS,
+    MacroBlock, MacroBlockKey, MacroGridUpdate, MacroStats, MacroWindow,
+};
 pub use tracker::{Focus, MountedChunk, ResidencyEvent, ResidencyTracker, Ring};
 
 #[cfg(test)]

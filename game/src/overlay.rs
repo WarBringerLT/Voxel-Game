@@ -372,6 +372,13 @@ impl MarchOverlayRenderer {
         );
     }
 
+    /// Connects the coarse macro word grid channel of the inner march
+    /// renderer (T2.3). Without it the renderer keeps its provisional
+    /// all-empty grid (conservative miss).
+    pub fn set_macro_channel(&mut self, rx: Receiver<voxel_march::MacroWordBatch>) {
+        self.march.set_macro_channel(rx);
+    }
+
     /// Ingests pending brick uploads without drawing (loading screen).
     /// Returns the resident brick count.
     pub fn poll_uploads(&mut self, target: &voxel_engine::app::RenderTarget<'_>) -> u32 {
@@ -627,8 +634,10 @@ impl MarchOverlayRenderer {
     /// Live graphics knobs from the settings menu. Defaults keep the shipped look.
     pub fn apply_settings(&mut self, settings: &crate::settings::GameSettings) {
         self.march.set_fov_degrees(settings.fov);
-        self.march
-            .set_render_distance_scale(settings.render_distance);
+        // One resolved view distance drives both the march clip and the
+        // skip grid (plan P1.2): the clip never runs past the streamed land.
+        let resolved = crate::settings::resolve_distance(settings);
+        self.march.set_max_trace_cubes(resolved.clip_cubes);
         self.march.set_lod_distance_scale(settings.lod_distance);
         self.march.set_shadow_technique(settings.shadow_technique());
         self.march.set_shadow_quality(settings.shadow_quality());
@@ -636,8 +645,7 @@ impl MarchOverlayRenderer {
         self.march
             .set_temporal_upscale(settings.upscaling.is_temporal());
         // GPU skip grid sized for the view distance's window.
-        self.march
-            .set_view_columns(settings.view_distance.params().view_columns());
+        self.march.set_view_columns(resolved.view_columns());
         self.march.set_visual_fx(settings.effects.visual_fx());
         self.march
             .set_shadow_distance_scale(settings.shadow_distance);

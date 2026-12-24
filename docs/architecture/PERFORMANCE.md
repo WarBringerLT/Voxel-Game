@@ -38,8 +38,9 @@ LOD: coarsen when a fine cube subtends ≈ **one pixel**.
 
 | Pool | Soft budget | Notes |
 |---|---|---|
-| CPU working set | **10–24 GB** | Stock streaming + deltas + audio; do not require >24 GB |
+| CPU working set | **10–24 GB** | Stock streaming + deltas + audio + macro-summary tier (RAM, ≤ ~0.75 GB at Extreme); do not require >24 GB |
 | GPU brick atlas / page table | ≤ **2.5 GB** | Resident hot/warm only |
+| GPU coarse macro word grid | ≤ **2 MiB** | 1 × i32 per 64×64-cube block (max solid Y); side cap 1024 → ≤ 4 MiB absolute; presets 90 KiB (Near) … 1.9 MiB (Extreme@2.0) |
 | Shadow cascades (default) | ≤ **256 MB** | e.g. 3 × 1024² depth or R8 occupancy |
 | Debris / flight plan buffers | ≤ **256 MB** | Cap instances |
 | Framebuffers / HI-Z / UI | ≤ **500 MB** | Render scale helps |
@@ -128,6 +129,62 @@ Baseline vs skips: `cargo test -p voxel-march skips_reduce_steps_vs_baseline_abo
 | ring2 (derived) | `2×` enter/exit | Promote to 4× for far outdoor fields |
 
 Far 2×/4× sampling OR-merges fine cells and steps DDA by scale — fewer voxel steps past the near ring. CPU: `TraceOptions::with_lod` / `lod_near_is_fine_far_is_coarse_and_cuts_voxel_steps`.
+
+### Render-distance overhaul — measured results (2026-12-24, Phases 1–3)
+
+Honest framing: Phase 3 is a **tail/cost-model change** (worst-case steps),
+not an FPS win; the probe deltas are within measurement noise. The real
+wins are playability (no drop-spam, no loading hang) and bounded worst-case
+frame cost.
+
+**Marcher cost (Phase 3, `march.wgsl` + `cpu_trace.rs`):**
+
+- Far band (past the coarse-tier entry) is capped at `entry + 128` steps
+  (`FAR_STEP_BUDGET`); `MAX_TRACE_STEPS = 512` stays near-band-only.
+  Per-frame start dither (`hash21(clip.xy + jitter.xy·1024)`) is resolved
+  by the existing TAAU; `select_lod` hysteresis untouched.
+- Sky shortcut: rays whose entire in-clip path the macro tier proves
+  solid (`macro_path_proven`, ≤256-cell DDA lookahead) end via the normal
+  miss/fog path instead of marching to `max_trace`. Only a word ≠ EMPTY
+  may end a ray early (soundness gate).
+- Measured worst-case steps @1280×720, 10 views: max 512–519 →
+  coarse-entry+128 (aerial 512→130, expanded 519→138, farmyard 518→142,
+  road 306→194, standing 317→175). >128-step share ≈ flat (road
+  2.68→2.69 %) — those are legitimate near-band rays.
+- Sampling-error cost (budget cuts far hits to sky): 6/10 views
+  pixel-identical; aerial 0.021 %, farmyard 0.120 %, road 0.285 %,
+  standing 0.831 % of pixels differ — all confined to narrow horizon
+  bands (seam concentration ~29–32×); sky pixels 0.0000 % diff. Shimmer
+  A/B (8 jitter phases): flat, worst-case fireflies unchanged.
+- 1080p Extreme probes (eye_north / rise_25m / aerial_70m, F3 wall time):
+  before 33.15 / 33.29 / 33.25 ms vs after 34.79 / 31.98 / 31.24 ms —
+  inside the ±1.5 ms noise band (3-run baseline). Owner manual Extreme
+  run owed (CP5 package).
+
+**Residency (Phase 1 + T1.10 fix):**
+
+- Water-mark eviction (0.85 latch / 0.60 drain) + starved-adder fixes;
+  drop-spam replaced by once-per-crossing info logs.
+- **T1.10:** the streamer's requested window is capped at the eviction
+  high water (0.85 × 4,194,304 = 3,565,158 bricks) at both computation
+  sites. Before: Extreme requested 3,725,315 ⇒ the `loading.rs` gate
+  (`resident ≥ expected`) was unsatisfiable ⇒ **loading hung at Extreme**.
+  After: window 3,563,010 ≤ high water ⇒ load completes (probe-proven).
+- **Watch item (zero-headroom churn):** with the window sitting exactly
+  at high water, sustained motion drains to 60 % while the streamer
+  refills — observed once as 135,410 dropped bricks + a 100 ms sim stall
+  during an aerial probe measurement. The owner's Normal auto-path has
+  ~27 % headroom and never trips it. If the manual Extreme run shows
+  hitching, the concrete follow-up is a headroom margin
+  (window ≤ high water × ~0.95). Owner decision.
+
+**Macro tier cost (Phase 2):** measured ≈ 0 (road view 1280×720 @2 M:
+30.1 ms ON vs 30.4 ms OFF, RTX 3060 Laptop). RAM ≤ ~727 MiB at Extreme
+(≈ 3 % of the 10–24 GB band); GPU word grid 90 KiB (Near) … 506 KiB
+(Extreme) … 1.89 MiB (Extreme@2.0) — see budget table above.
+
+Evidence: `AI/PR_RENDER_DISTANCE_TASKS.md` (SSOT, T1.x–T3.x rows + CP
+log); captures/probes under `%TEMP%\opencode\t3_evidence\` (temp).
 
 ---
 
