@@ -27,8 +27,13 @@ use crate::ui_draw::UiDraw;
 /// than this window, so play streams the nearest ~2.6 M bricks (~1.6 GB
 /// atlas with the 64 Ki-brick capacity steps, inside the RTX 3060 6 GB
 /// budget). Walking restreams in small batches rather than uploading the
-/// whole map.
-pub const GPU_BRICK_WINDOW: usize = 2_600_000;
+/// whole map. Clamped to the fine-budget ceiling (plan P1.1) so it can
+/// never exceed what the atlas holds.
+pub const GPU_BRICK_WINDOW: usize = if 2_600_000 > crate::settings::FINE_BUDGET_CAP {
+    crate::settings::FINE_BUDGET_CAP
+} else {
+    2_600_000
+};
 
 /// Bricks streamed in per simulation tick after the window moves (~2.5 MB,
 /// ~240 k bricks/s at 60 Hz, ahead of a 50 km/h tractor's ~170 k/s).
@@ -307,15 +312,19 @@ struct Progress {
 pub struct WorldStart {
     /// Open-world chunk cache cap (bytes).
     pub cache_bytes: usize,
-    /// View distance: GPU budget, streamer grid, frontier radii.
-    pub view: crate::settings::ViewParams,
+    /// View distance: GPU budget, streamer grid, frontier radii and the
+    /// march clip, preset × slider scale ([`crate::settings::resolve_distance`]).
+    pub view: crate::settings::Resolved,
 }
 
 impl Default for WorldStart {
     fn default() -> Self {
         Self {
             cache_bytes: crate::frontier::DEFAULT_CACHE_BYTES,
-            view: crate::settings::ViewDistance::Normal.params(),
+            view: crate::settings::resolve_view_distance(
+                crate::settings::ViewDistance::Normal,
+                1.0,
+            ),
         }
     }
 }
@@ -324,7 +333,7 @@ impl WorldStart {
     pub fn from_settings(settings: &crate::settings::GameSettings) -> Self {
         Self {
             cache_bytes: settings.world_cache_bytes(),
-            view: settings.view_distance.params(),
+            view: crate::settings::resolve_distance(settings),
         }
     }
 }
@@ -402,7 +411,7 @@ impl Loading {
                 let world_map = Arc::new(load_or_render_world_map(&layout, &overview, seed));
                 let refuel_spots = layout.refuel_spots();
                 let frontier = FrontierStream::new(Arc::clone(&layout), start.cache_bytes);
-                let view = start.view;
+                let view = start.view.params;
                 frontier.set_radii(view.load_radius, view.drop_radius);
                 set(STEP_PREGEN, 0.0);
                 let pregen_start = std::time::Instant::now();
@@ -417,6 +426,11 @@ impl Loading {
                 );
                 // Pre-built land ships with the initial window, not as edits.
                 let _ = world.drain_dirty();
+                // Macro summaries (T2.2): bootstrap the RAM tier once —
+                // covers the designed farm (outside the frontier's chunk
+                // rects, never insert-synced) plus the pregen ring and any
+                // save-restored bricks. O(bricks), once at load.
+                frontier.seed_macros(&world);
                 log::info!(
                     "open world: seed 0x{seed:016x}, {} fields, {} petrol stations, {chunks} chunks round the spawn in {:.1?}",
                     layout.fields().len(),

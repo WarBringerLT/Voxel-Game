@@ -12,8 +12,8 @@ use voxel_bricks::{BrickMap, VoxelBox, VoxelPos};
 use voxel_engine::app::{RenderTarget, SurfaceInfo};
 use voxel_engine::gpu::{AdapterSelectError, GpuConfig, GpuContext, GpuError};
 use voxel_march::{
-    BrickGpuUpdate, BrickUploadBatch, CameraSnapshot, MarchRenderer, batch_all_bricks,
-    trace_camera_center, upload_channel,
+    BrickGpuUpdate, BrickUploadBatch, CameraSnapshot, MacroWordBatch, MarchRenderer,
+    batch_all_bricks, macro_channel, trace_camera_center, upload_channel,
 };
 
 const WIDTH: u32 = 320;
@@ -541,6 +541,7 @@ fn gpu_incremental_uploads_match_a_fresh_upload() {
     tx.send(BrickUploadBatch {
         updates: gone,
         upload_bytes: 0,
+        hint: Default::default(),
     })
     .expect("send removals");
     tx.send(batch_all_bricks(&end)).expect("send adds");
@@ -558,4 +559,72 @@ fn gpu_incremental_uploads_match_a_fresh_upload() {
     assert_ne!(before, want, "the two maps must look different");
     let differing = after.iter().zip(&want).filter(|(a, b)| a != b).count();
     assert_eq!(differing, 0, "streamed frame differs from a fresh upload");
+}
+
+/// T2.3/T2.4 regression: a whole batch sent on the macro channel must
+/// actually reach the GPU grid. The drain's supersede logic once dropped
+/// the LAST whole batch (off-by-one in `macro_superseded_prefix`), which
+/// silently disabled the entire coarse tier: the grid side stayed at the
+/// provisional 8 and `macro_grid.w` never enabled. A dirty batch for a
+/// side the renderer never configured must stay dropped (stale), and one
+/// for the configured side must not disturb the grid.
+#[test]
+fn gpu_macro_whole_batch_reaches_the_grid() {
+    let _gpu = gpu_test_lock();
+    let Some(ctx) = shared_context() else {
+        return;
+    };
+    let device = ctx.device();
+    let queue = ctx.queue();
+    let surface = SurfaceInfo {
+        gpu: ctx,
+        device,
+        queue,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let (_tx, rx) = upload_channel();
+    let mut renderer = MarchRenderer::new(&surface, rx, BlockTable::builtin());
+    renderer.upload_initial(device, queue, batch_all_bricks(&test_map()));
+    assert_eq!(renderer.macro_grid_side(), 8, "provisional until a batch");
+
+    let (macro_tx, macro_rx) = macro_channel();
+    renderer.set_macro_channel(macro_rx);
+    // Stale dirty batch for a side the renderer never saw: must drop.
+    macro_tx
+        .send(MacroWordBatch {
+            side: 192,
+            whole: false,
+            slots: vec![0],
+            words: vec![7],
+        })
+        .expect("send stale dirty");
+    // The whole batch: reconfigures the grid at its side.
+    macro_tx
+        .send(MacroWordBatch {
+            side: 64,
+            whole: true,
+            slots: Vec::new(),
+            words: vec![42; 64 * 64],
+        })
+        .expect("send whole batch");
+    // A dirty batch for the now-configured side: applies in place.
+    macro_tx
+        .send(MacroWordBatch {
+            side: 64,
+            whole: false,
+            slots: vec![3],
+            words: vec![99],
+        })
+        .expect("send dirty");
+    renderer.poll_uploads(device, queue);
+    assert_eq!(
+        renderer.macro_grid_side(),
+        64,
+        "the whole batch must reconfigure the grid"
+    );
+    // One more poll with an empty channel must be a no-op (side stays).
+    renderer.poll_uploads(device, queue);
+    assert_eq!(renderer.macro_grid_side(), 64);
 }

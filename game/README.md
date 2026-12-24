@@ -49,7 +49,8 @@ voxel_game [OPTIONS]
 | `--tractor-shots <DIR>` | Parks each new tractor (utility, mower, field) and writes PPM shots, including the mower tractor's front hitch. Implies `--walkable`. Does not change the map. |
 | `--far-lod on\|off` | Both far LODs (brick boxes + field proxy) for this run |
 | `--brick-lod on\|off` / `--field-proxy on\|off` | One far LOD at a time |
-| `--far-lod-distance <0.5–2>` / `--lod-distance <0.5–2>` / `--render-distance <0.5–2>` / `--render-scale <0.5–1>` | Same as the settings sliders |
+| `--far-lod-distance <0.5–2>` / `--lod-distance <0.5–2>` / `--render-distance <0.5–2>` / `--render-scale <0.5–1>` | Same as the settings sliders (`--render-distance` sets the **View distance** scale: clip, GPU budget and land together) |
+| `--view-distance <V>` | `auto` \| `near` \| `normal` \| `mid` \| `far` \| `very-far` \| `extreme`: the distance preset (resets the View distance scale to 100 %) |
 | `--lod-tint` | Tint pixels by LOD (blue 2×, green 4×, orange brick boxes, magenta field proxy) |
 | `--no-overlay` | Hide the F3 panel |
 | `--camera dx,dy,dz,yaw,pitch` | Free camera, meters from the spawn feet, degrees (implies `--walkable`) |

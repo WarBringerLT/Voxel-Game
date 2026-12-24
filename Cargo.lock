@@ -2414,6 +2414,7 @@ dependencies = [
  "voxel-player",
  "voxel-prof",
  "voxel-quest",
+ "voxel-stream",
  "voxel-time",
  "voxel-vehicle",
  "voxel-walkable-map",

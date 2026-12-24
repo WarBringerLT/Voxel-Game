@@ -30,9 +30,12 @@ use std::time::{Duration, Instant};
 pub use cache::CacheStats;
 use cache::{ChunkCache, Claim, decode_chunk, encode_chunk};
 
-use voxel_bricks::{BRICK_SIZE, Brick, BrickMap, BrickPos};
+use voxel_bricks::{BRICK_SIZE, Brick, BrickMap, BrickPos, DirtyBrick};
 use voxel_field::{CropKind, FIELD_TILE, FieldMap, FieldSettled, GrowthNow, ScanClassifier};
-use voxel_march::BrickStreamer;
+use voxel_march::{BrickStreamer, MAX_MACRO_GRID_SIDE};
+use voxel_stream::{
+    MACRO_BLOCK_BRICKS, MACRO_BLOCK_CUBES, MacroGridUpdate, MacroStats, MacroWindow,
+};
 use voxel_time::GameClock;
 use voxel_walkable_map::{
     FRONTIER_CHUNK, FrontierLayout, build_frontier_chunk, frontier_chunk_rects, start_stage,
@@ -57,6 +60,32 @@ const PREFETCH_EVERY_TICKS: u32 = 15;
 const PREFETCH_MAX: usize = 4096;
 /// Chunk size assumed for prefetch room before any chunk is cached.
 const PREFETCH_CHUNK_BYTES: usize = 2 << 20;
+/// Fine-brick columns per frontier-chunk side (`FRONTIER_CHUNK` cubes /
+/// `BRICK_SIZE`), and the macro blocks per chunk side that follow (a
+/// chunk's span in the macro window, T2.2).
+const CHUNK_BRICKS: i32 = FRONTIER_CHUNK / BRICK_SIZE;
+const CHUNK_MACROS: i32 = CHUNK_BRICKS / MACRO_BLOCK_BRICKS;
+/// Margin (macro blocks) added to the coarse word grid side beyond the
+/// resident disc's diameter: covers the forward-lead reach (`LEAD_SECONDS`
+/// × speed, ~22 blocks at tractor top speed) and eviction lag, so two
+/// resident blocks never alias onto one toroidal slot. Aliasing beyond
+/// this is counted (`MacroStats::aliases`), never fatal.
+const MACRO_GRID_MARGIN_BLOCKS: usize = 16;
+
+/// Side of the coarse macro word grid (T2.3) for a `drop_radius` in
+/// cubes: the resident disc's diameter in macro blocks, rounded up to a
+/// whole chunk span (8 blocks), plus [`MACRO_GRID_MARGIN_BLOCKS`], and
+/// clamped to [`MAX_MACRO_GRID_SIDE`]. The disc stretches forward by the
+/// lead (`drop_radius + lead` cubes) and shrinks behind (`drop_radius /
+/// 1.5`), so the worst-case span `1.667 · drop_radius + lead` stays
+/// below the diameter bound at every preset's top speed. Pinned by
+/// `macro_grid_side_covers_every_preset`.
+pub fn macro_grid_side(drop_radius: f32) -> usize {
+    let diameter_blocks = (2.0 * drop_radius / MACRO_BLOCK_CUBES as f32).ceil() as usize;
+    let span = MACRO_BLOCK_BRICKS as usize;
+    let side = diameter_blocks.div_ceil(span) * span + MACRO_GRID_MARGIN_BLOCKS;
+    side.min(MAX_MACRO_GRID_SIDE as usize)
+}
 /// Default cache cap when none is given (bytes).
 pub const DEFAULT_CACHE_BYTES: usize = 1 << 30;
 /// Seconds of travel the build focus leads the player by.
@@ -227,6 +256,9 @@ struct Inner {
     /// The chunk being dropped (partly gone from the world).
     dropping: Option<Dropping>,
     loaded: HashSet<ChunkKey>,
+    /// Coarse macro summaries (T2.2): chunks mount their 8 × 8 block span
+    /// as they insert and the span is evicted again when the chunk drops.
+    macros: MacroWindow,
     workers: usize,
     /// Growth "new game" moment for stock sowings of fresh chunks.
     stock_start: GrowthNow,
@@ -664,6 +696,9 @@ impl Inner {
                     spans.push((bx, bz, lo, hi, added));
                     budget = budget.saturating_sub(n);
                     self.stats.bricks_in += n;
+                    // Macro summaries follow the insert (the height table
+                    // is already up to date; sync overwrites, never merges).
+                    self.macros.sync_brick_column(world, bx, bz);
                 }
                 if !settled.is_empty() {
                     // The tile's columns are in: register its fields, their
@@ -691,6 +726,11 @@ impl Inner {
                 chunk.next_tile += 1;
             }
             let key = chunk.key;
+            // The macro window mirrors chunk residency (T2.2): every
+            // loaded chunk owns its 8 × 8 block span — empty chunks
+            // included, so drops evict exactly what inserts mounted.
+            self.macros
+                .mount_span(key.0 * CHUNK_BRICKS, key.1 * CHUNK_BRICKS, CHUNK_MACROS);
             self.inserting = None;
             self.loaded.insert(key);
             self.stats.chunks_in += 1;
@@ -776,6 +816,11 @@ impl Inner {
                 }
             }
             if drop.strips.is_empty() && drop.next >= drop.columns.len() {
+                // The chunk is out of the world: evict its macro span with
+                // it (the window mirrors chunk residency, T2.2).
+                let (cx, cz) = drop.key;
+                self.macros
+                    .evict_span(cx * CHUNK_BRICKS, cz * CHUNK_BRICKS, CHUNK_MACROS);
                 self.dropping = None;
                 self.stats.chunks_out += 1;
             }
@@ -821,6 +866,10 @@ impl FrontierStream {
             "open world: {workers} chunk workers, chunk cache {} MiB",
             cache_bytes >> 20
         );
+        // The coarse word grid starts at the default radii's size (T2.3):
+        // the first drain is a whole write, `set_radii` re-sizes later.
+        let mut macros = MacroWindow::new();
+        macros.set_grid_side(macro_grid_side(DROP_RADIUS));
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 layout,
@@ -833,6 +882,7 @@ impl FrontierStream {
                 inserting: None,
                 dropping: None,
                 loaded: HashSet::new(),
+                macros,
                 workers,
                 stock_start: GrowthNow::from_clock(&GameClock::default()),
                 load_radius: LOAD_RADIUS,
@@ -849,10 +899,13 @@ impl FrontierStream {
     /// Sets the build / drop radii (cubes; the view distance). Applies
     /// from the next tick: farther chunks are queued nearest first and
     /// chunks past a smaller drop radius leave under the drop slice.
+    /// Re-sizes the coarse macro word grid (T2.3) to the new disc.
     pub fn set_radii(&self, load: f32, drop: f32) {
         let mut inner = self.lock();
         inner.load_radius = load.max(FRONTIER_CHUNK as f32);
         inner.drop_radius = drop.max(inner.load_radius);
+        let side = macro_grid_side(inner.drop_radius);
+        inner.macros.set_grid_side(side);
     }
 
     /// Caps the chunk cache (bytes; old chunks are evicted when it shrinks).
@@ -863,6 +916,40 @@ impl FrontierStream {
     /// Cache totals (hits, misses, bytes, …).
     pub fn cache_stats(&self) -> CacheStats {
         self.lock().cache.stats()
+    }
+
+    /// Macro-summary totals (T2.2: RAM-tier accounting, tests, reporting).
+    pub fn macro_stats(&self) -> MacroStats {
+        self.lock().macros.stats()
+    }
+
+    /// Side of the configured coarse word grid (0 before the first
+    /// [`Self::set_radii`] / construction; T2.3).
+    pub fn macro_grid_side(&self) -> usize {
+        self.lock().macros.grid_side()
+    }
+
+    /// Drains changed coarse-grid words for the GPU (T2.3): `None` when
+    /// nothing changed. The game converts the update into a
+    /// `voxel_march::MacroWordBatch` and sends it over the macro channel.
+    pub fn take_macro_dirty(&self) -> Option<MacroGridUpdate> {
+        self.lock().macros.take_macro_dirty()
+    }
+
+    /// One-shot macro bootstrap: syncs every occupied brick column of
+    /// `world` into the macro window. Covers land the frontier never
+    /// inserts (the designed farm lies outside the frontier's chunk rects)
+    /// and world state restored from a save. Call once at load, after the
+    /// world is fully built — O(bricks), not per tick.
+    pub fn seed_macros(&self, world: &BrickMap) {
+        self.lock().macros.seed(world);
+    }
+
+    /// Propagates brick edits (player, machinery) to the macro summaries:
+    /// feed the dirty list `UploadQueue::enqueue_dirty` (voxel-upload)
+    /// returned. Idempotent; cheap when `dirty` is empty.
+    pub fn sync_dirty(&self, world: &BrickMap, dirty: &[DirtyBrick]) {
+        self.lock().macros.sync_dirty(world, dirty);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -915,8 +1002,18 @@ impl FrontierStream {
             drop(tx);
             let mut inner = self.lock();
             for chunk in rx {
+                let cols: Vec<(i32, i32)> = chunk.columns.iter().map(|c| (c.0, c.1)).collect();
                 for (_, _, _, _, bricks) in chunk.columns {
                     world.insert_column_bricks(bricks);
+                }
+                // Macro summaries: mount the chunk's 8 × 8 span and sync
+                // its brick columns (the height table is up to date now).
+                let (cx, cz) = chunk.key;
+                inner
+                    .macros
+                    .mount_span(cx * CHUNK_BRICKS, cz * CHUNK_BRICKS, CHUNK_MACROS);
+                for &(bx, bz) in &cols {
+                    inner.macros.sync_brick_column(world, bx, bz);
                 }
                 inner.loaded.insert(chunk.key);
                 done += 1;
@@ -1767,5 +1864,224 @@ mod tests {
         stats("take", take);
         stats("frontier", fr);
         stats("filter", filt);
+    }
+
+    /// The coarse word grid side pinned for every view-distance preset
+    /// (T2.3): disc diameter in macro blocks (8-aligned) + margin. Worst
+    /// preset Extreme @ scale 2.0 (drop 22 000) → 704² slots ≈ 1.9 MiB
+    /// VRAM, far under the 128 MiB storage floor `required_device_limits`
+    /// already guarantees. The side must also cover the asymmetric
+    /// eviction extent: forward `drop + lead`, behind `drop / 1.5`,
+    /// lateral `0.8 · drop` (worst span ≈ 1.667 · drop + lead).
+    #[test]
+    fn macro_grid_side_covers_every_preset() {
+        let presets = [
+            (4300.0, 152),   // Near
+            (5600.0, 192),   // Normal / Auto
+            (6500.0, 224),   // Mid
+            (7350.0, 248),   // Far
+            (9150.0, 304),   // VeryFar
+            (11_000.0, 360), // Extreme
+            (22_000.0, 704), // Extreme @ scale 2.0
+        ];
+        for &(drop, want) in &presets {
+            assert_eq!(macro_grid_side(drop), want, "drop {drop}");
+        }
+        // The resident span never exceeds the side (lead ≈ 24 blocks at
+        // tractor top speed; the margin absorbs it with room to spare).
+        for &(drop, side) in &presets {
+            let span = 1.667 * drop / MACRO_BLOCK_CUBES as f32 + 24.0;
+            assert!(
+                (span as usize) <= side,
+                "drop {drop}: span {span} > side {side}"
+            );
+        }
+        // The clamp keeps the buffer ≤ 4 MiB even for a pathological radius.
+        assert!(macro_grid_side(1e9) <= MAX_MACRO_GRID_SIDE as usize);
+    }
+
+    /// T2.4 soundness pin: the shader reads macro-word slots unconditionally
+    /// (gated only by the enable flag `frame.macro_grid.w`). Aliasing a
+    /// traceable query onto a resident block would need
+    /// `|k_q − k_r|∞ ≥ side`; traceable queries lie within `clip / 64` macro
+    /// blocks of the camera and residents within the forward reach
+    /// `(drop + lead) / 64`, so the sum must stay below the side at every
+    /// preset × scale. `clip = min(8192·scale, load·1.05·scale)` — the 8192
+    /// cap only tightens the bound, so scale 2.0 is the worst case.
+    #[test]
+    fn macro_grid_aliasing_invariant_holds() {
+        let lead_cubes = crate::session::STREAM_LEAD_MAX_M / voxel_bricks::VOXEL_SIZE_M;
+        for preset in crate::settings::ViewDistance::ALL {
+            for scale in [0.5f32, 1.0, 1.5, 2.0] {
+                let r = crate::settings::resolve_view_distance(preset, scale);
+                let drop = r.params.drop_radius;
+                let side = macro_grid_side(drop) as f32;
+                let reach = r.clip_cubes / 64.0 + (drop + lead_cubes) / 64.0;
+                assert!(
+                    reach < side,
+                    "{preset:?} @ {scale}: clip/64 + (drop+lead)/64 = {reach} >= side {side}"
+                );
+            }
+        }
+    }
+
+    /// The macro window mirrors chunk residency (T2.2): every loaded
+    /// chunk owns its 8 × 8 block span, heights round-trip against the
+    /// world, and the spans evict exactly when the chunks drop — the
+    /// resident payload stays a small bounded working set.
+    #[test]
+    fn macro_window_mirrors_chunk_residency() {
+        use voxel_stream::MACRO_BLOCK_BYTES;
+
+        let layout = Arc::new(FrontierLayout::new(SEED, 100));
+        let classifier = FieldMap::from_builtin().scan_classifier();
+        let frontier = FrontierStream::with_workers(Arc::clone(&layout), 0, 0);
+        let mut world = seeded_world();
+        let mut fields = FieldMap::from_builtin();
+        let mut streamer = {
+            let mut s = BrickStreamer::new(&world, [0.0, 0.0, 0.0], 50_000_000);
+            s.follow_focus(STREAM_GRID_HALF);
+            s
+        };
+        insert_all(
+            &frontier,
+            &mut world,
+            &mut fields,
+            &mut streamer,
+            built(&layout, &classifier),
+            limits(usize::MAX, usize::MAX),
+        );
+
+        // Every loaded chunk owns its span; the summaries match the
+        // world's height table at the chunk corners.
+        let keys = test_keys();
+        {
+            let inner = frontier.lock();
+            let stats = inner.macros.stats();
+            assert_eq!(stats.blocks, keys.len() * 64);
+            // Working-set bound: payload = blocks × MACRO_BLOCK_BYTES —
+            // 7 chunks ≈ 3.5 MiB, a rounding error next to the chunk cache.
+            assert_eq!(stats.bytes, stats.blocks * MACRO_BLOCK_BYTES);
+            assert!(stats.bytes < 8 << 20, "{} bytes resident", stats.bytes);
+            for &(cx, cz) in &keys {
+                let (bx, bz) = (cx * CHUNK_BRICKS, cz * CHUNK_BRICKS);
+                let mkey = MacroWindow::key_of_brick(bx, bz);
+                for (lx, lz) in [(0, 0), (7, 7)] {
+                    assert_eq!(
+                        inner.macros.height_at(mkey, lx, lz),
+                        world.max_solid_y(bx * BRICK_SIZE + lx, bz * BRICK_SIZE + lz),
+                        "chunk ({cx}, {cz}) corner"
+                    );
+                }
+            }
+        }
+
+        // Drop everything (focus far away): each chunk's span evicts with it.
+        let mut inner = frontier.lock();
+        inner.drop_radius = DROP_RADIUS;
+        let mut ticks = 0;
+        while !inner.loaded.is_empty() || inner.dropping.is_some() {
+            inner.drop_step(
+                &mut world,
+                &mut fields,
+                &mut streamer,
+                Focus::still([1.0e6, 0.0]),
+                limits(0, usize::MAX),
+            );
+            ticks += 1;
+            assert!(ticks < 100_000);
+        }
+        assert_eq!(inner.macros.block_count(), 0);
+        assert_eq!(
+            inner.macros.stats().evicts,
+            keys.len() as u64 * 64,
+            "every mounted span evicted"
+        );
+    }
+
+    /// Land the frontier never inserts — the designed farm lies inside
+    /// the map rect, where `frontier_chunk_rects` is empty — reaches the
+    /// macro window through `seed_macros` only, and seeded blocks survive
+    /// chunk churn (they are not frontier-owned, so drops never evict
+    /// them).
+    #[test]
+    fn seeded_macros_cover_farm_land_across_chunk_churn() {
+        let layout = Arc::new(FrontierLayout::new(SEED, 100));
+        let classifier = FieldMap::from_builtin().scan_classifier();
+        let frontier = FrontierStream::with_workers(Arc::clone(&layout), 0, 0);
+        let mut world = seeded_world();
+        // Farm-like land inside the map rect (never frontier-generated).
+        assert!(frontier_chunk_rects(0, 0).is_empty());
+        world
+            .fill(
+                voxel_bricks::VoxelBox::new(
+                    voxel_bricks::VoxelPos::new(100, -40, 100),
+                    voxel_bricks::VoxelPos::new(140, 20, 140),
+                ),
+                7,
+            )
+            .unwrap();
+        let _ = world.drain_dirty();
+
+        frontier.seed_macros(&world);
+        // Cube (100, 100) → brick (12, 12) → block (1, 1); the block
+        // covers cubes 64..127, so the local cube is 100 − 64 = 36.
+        let mkey = MacroWindow::key_of_brick(12, 12);
+        assert_eq!(mkey, (1, 1));
+        let farm_blocks = {
+            let inner = frontier.lock();
+            assert!(inner.macros.is_mounted(mkey));
+            assert_eq!(
+                inner.macros.height_at(mkey, 36, 36),
+                world.max_solid_y(100, 100)
+            );
+            assert!(inner.macros.brick_occupied(12, 12));
+            inner.macros.block_count()
+        };
+
+        // Insert then drop the frontier chunks around it: the farm blocks
+        // are untouched, every test-chunk span is gone.
+        let mut fields = FieldMap::from_builtin();
+        let mut streamer = {
+            let mut s = BrickStreamer::new(&world, [0.0, 0.0, 0.0], 50_000_000);
+            s.follow_focus(STREAM_GRID_HALF);
+            s
+        };
+        insert_all(
+            &frontier,
+            &mut world,
+            &mut fields,
+            &mut streamer,
+            built(&layout, &classifier),
+            limits(usize::MAX, usize::MAX),
+        );
+        let mut inner = frontier.lock();
+        inner.drop_radius = DROP_RADIUS;
+        let mut ticks = 0;
+        while !inner.loaded.is_empty() || inner.dropping.is_some() {
+            inner.drop_step(
+                &mut world,
+                &mut fields,
+                &mut streamer,
+                Focus::still([1.0e6, 0.0]),
+                limits(0, usize::MAX),
+            );
+            ticks += 1;
+            assert!(ticks < 100_000);
+        }
+        assert!(inner.macros.is_mounted(mkey), "farm block survived");
+        assert_eq!(
+            inner.macros.height_at(mkey, 36, 36),
+            world.max_solid_y(100, 100)
+        );
+        for &(cx, cz) in &test_keys() {
+            let (bx, bz) = (cx * CHUNK_BRICKS, cz * CHUNK_BRICKS);
+            for kx in 0..CHUNK_MACROS {
+                for kz in 0..CHUNK_MACROS {
+                    assert!(!inner.macros.is_mounted((bx / 8 + kx, bz / 8 + kz)));
+                }
+            }
+        }
+        assert!(inner.macros.block_count() < farm_blocks + test_keys().len() * 64);
     }
 }

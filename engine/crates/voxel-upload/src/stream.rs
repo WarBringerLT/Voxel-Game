@@ -27,8 +27,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use voxel_bricks::{BRICK_SIZE, Brick, BrickMap, BrickPos};
 
-use crate::batch::{BrickGpuUpdate, BrickUploadBatch, GpuBrickRecord, OwnedBatch};
+use crate::batch::{BrickGpuUpdate, BrickUploadBatch, EvictHint, GpuBrickRecord, OwnedBatch};
 use crate::hash::FastMap;
+use crate::resident::{MAX_RESIDENT_BRICKS, high_water_bricks};
 
 /// Cubes the focus must move before the window is recomputed (~10 m).
 pub const STREAM_STEP_CUBES: f32 = 400.0;
@@ -211,11 +212,22 @@ pub struct BrickStreamer {
     /// Bricks dropped from the map (open-world chunks) that must leave the
     /// GPU even inside the window.
     pending_drop: Vec<BrickPos>,
+    /// Camera velocity (cubes/s, XZ): rides batches as eviction steering so
+    /// the render thread evicts bricks behind the movement first (T1.2).
+    velocity: [f32; 2],
 }
 
 impl BrickStreamer {
     /// Indexes `map` and picks the window around `focus` (cubes).
+    ///
+    /// `max_bricks` is capped at the eviction high water (see
+    /// [`high_water_bricks`]): a budget above the mark floods the atlas and
+    /// the T1.2 drain then fights the upload, so the loader's "whole window
+    /// resident" gate can never be met (loading deadlock, Phase 3 probing).
+    /// Production capacity is [`MAX_RESIDENT_BRICKS`] (`set_capacity` is
+    /// small-scale tests only), so the cap is a constant here.
     pub fn new(map: &BrickMap, focus: [f32; 3], max_bricks: usize) -> Self {
+        let max_bricks = max_bricks.min(high_water_bricks(MAX_RESIDENT_BRICKS));
         let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for (pos, _) in map.iter_bricks() {
             x0 = x0.min(pos.x);
@@ -270,6 +282,7 @@ impl BrickStreamer {
             compact_at: COMPACT_MIN,
             leaving: VecDeque::new(),
             pending_remove: Vec::new(),
+            velocity: [0.0; 2],
         };
         streamer.rings = streamer.choose_rings(streamer.focus);
         streamer
@@ -473,9 +486,10 @@ impl BrickStreamer {
 
     /// Changes the brick cap and (in follow mode) the grid half size at
     /// runtime (view distance), queueing the window difference at once.
-    /// Cheap when nothing changed.
+    /// Cheap when nothing changed. The cap is clamped like [`Self::new`]'s.
     pub fn set_limits(&mut self, max_bricks: usize, half: i32) {
         let half = half.max(64);
+        let max_bricks = max_bricks.min(high_water_bricks(MAX_RESIDENT_BRICKS));
         let follow = self.follow.map(|_| half);
         if max_bricks == self.max_bricks && follow == self.follow {
             return;
@@ -546,9 +560,35 @@ impl BrickStreamer {
         }
     }
 
-    /// Next batch to send: up to `budget_bricks × 2` pending removals, then
-    /// (once no removal is left) pending adds up to `budget_bricks`. `None`
-    /// when nothing is pending.
+    /// Camera velocity (cubes/s, XZ) for eviction steering: the render
+    /// thread prefers evicting bricks behind the movement so driving
+    /// forward does not evict-then-immediately-refetch (T1.2). The session
+    /// sets this each tick before draining batches; zero is the safe
+    /// default (pure distance ranking).
+    pub fn set_velocity(&mut self, velocity: [f32; 2]) {
+        self.velocity = velocity;
+    }
+
+    /// Eviction steering stamped on outgoing batches: the window focus,
+    /// velocity, and the squared window radius in cubes². The radius
+    /// matches [`ring`] semantics exactly: `ring(d2) < rings` ⟺
+    /// `d2 < (rings × RING)²`. The render thread pins in-window bricks so
+    /// eviction never punches holes the streamer would not refill.
+    fn evict_hint(&self) -> EvictHint {
+        let r = (self.rings.max(0) as f64) * RING as f64;
+        EvictHint {
+            focus: self.focus,
+            velocity: self.velocity,
+            window_r2: r * r,
+        }
+    }
+
+    /// Next batch to send: up to `budget_bricks × 2` pending removals and
+    /// pending adds up to `budget_bricks`. Adds flow alongside removals —
+    /// the resident set's eviction water marks (T1.2) enforce the hard cap,
+    /// so a busy removal stream can no longer starve the adds (the old
+    /// steady state converged on a stalled loader). `None` when nothing is
+    /// pending.
     pub fn take_batch(&mut self, map: &BrickMap, budget_bricks: usize) -> Option<BrickUploadBatch> {
         let (mut updates, adds) = self.collect_batch(map, budget_bricks)?;
         let records = build_records(map, &adds);
@@ -564,6 +604,7 @@ impl BrickStreamer {
         Some(BrickUploadBatch {
             updates,
             upload_bytes,
+            hint: self.evict_hint(),
         })
     }
 
@@ -576,7 +617,11 @@ impl BrickStreamer {
             .into_iter()
             .filter_map(|pos| map.brick(pos).map(|b| (pos, b.clone())))
             .collect();
-        Some(OwnedBatch { updates, bricks })
+        Some(OwnedBatch {
+            updates,
+            bricks,
+            hint: self.evict_hint(),
+        })
     }
 
     /// The next batch's removals (as updates) and the bricks it adds.
@@ -610,9 +655,6 @@ impl BrickStreamer {
                 record: None,
             })
             .collect();
-        if !self.pending_drop.is_empty() {
-            return Some((dropped, Vec::new()));
-        }
         self.list_removals(budget_bricks * REMOVE_BUDGET_FACTOR);
         let n_remove = self
             .pending_remove
@@ -633,18 +675,19 @@ impl BrickStreamer {
                     record: None,
                 }),
         );
+        // Adds flow alongside removals (T1.3): the old gate (adds only once
+        // removals had fully drained) stalled the loader in the full-atlas
+        // steady state — removals trickle every tick while the window moves,
+        // so adds never went out. The eviction water marks enforce the cap.
         let mut adds: Vec<BrickPos> = Vec::new();
-        // Adds wait for the removals so the resident set stays under the cap.
-        if self.pending_remove.is_empty() && self.leaving.is_empty() {
-            while adds.len() < budget_bricks {
-                let Some((bx, bz)) = self.pending_add.pop_front() else {
-                    break;
-                };
-                if ring(column_d2(bx, bz, focus)) >= rings {
-                    continue;
-                }
-                self.column_bricks(map, bx, bz, &mut adds);
+        while adds.len() < budget_bricks {
+            let Some((bx, bz)) = self.pending_add.pop_front() else {
+                break;
+            };
+            if ring(column_d2(bx, bz, focus)) >= rings {
+                continue;
             }
+            self.column_bricks(map, bx, bz, &mut adds);
         }
         Some((updates, adds))
     }
@@ -654,6 +697,9 @@ impl BrickStreamer {
     /// bricks so later windows include them.
     pub fn filter(&mut self, batch: BrickUploadBatch) -> BrickUploadBatch {
         let mut upload_bytes = 0u64;
+        // The batch's eviction steering (stamped by `take_batch`) rides
+        // through: edits do not change the window.
+        let hint = batch.hint;
         let mut updates = Vec::with_capacity(batch.updates.len());
         for update in batch.updates {
             if !update.removed {
@@ -670,6 +716,7 @@ impl BrickStreamer {
         BrickUploadBatch {
             updates,
             upload_bytes,
+            hint,
         }
     }
 
@@ -1047,7 +1094,8 @@ fn clamp_y(by: i32) -> i16 {
 }
 
 /// Squared XZ distance (cubes) from a brick column's centre to `focus`.
-fn column_d2(bx: i32, bz: i32, focus: [f32; 2]) -> i64 {
+/// `pub(crate)`: the resident set reuses it for eviction ranking (T1.2).
+pub(crate) fn column_d2(bx: i32, bz: i32, focus: [f32; 2]) -> i64 {
     let half = BRICK_SIZE as f32 * 0.5;
     let dx = (bx * BRICK_SIZE) as f32 + half - focus[0];
     let dz = (bz * BRICK_SIZE) as f32 + half - focus[1];
@@ -1146,6 +1194,34 @@ mod tests {
         let d = |p: &BrickPos| (p.x * 8 + 4).pow(2) + (p.z * 8 + 4).pow(2);
         assert!(d(&win[0]) <= d(win.last().unwrap()));
         assert!(win.iter().all(|&p| s.wants(p)));
+    }
+
+    /// Sizing pin (loading deadlock fix, Phase 1 scope, found during Phase
+    /// 3 probing): the window must stay at or below the eviction high water
+    /// for every budget the game can request — Near, Normal/Auto, the
+    /// FINE_BUDGET_CAP far presets (Extreme @ scale 2.0 uses the same
+    /// budget; scale widens land radii, not the brick budget), the full
+    /// atlas (the ultra-dense-world path) and a pathological value — at
+    /// both assignment sites. Mirrors `macro_grid_side_covers_every_preset`.
+    #[test]
+    fn window_budget_is_capped_at_eviction_high_water() {
+        let map = ground(6000); // ~4.5 M bricks: above the high water, so the cap binds
+        let hi = high_water_bricks(MAX_RESIDENT_BRICKS);
+        // new() clamps: an uncapped whole-map window would exceed the mark.
+        let s = BrickStreamer::new(&map, [0.0, 20.0, 0.0], usize::MAX);
+        assert!(s.window_bricks() <= hi, "new(): {}", s.window_bricks());
+        // The live view-distance path (set_limits) clamps too.
+        let mut s = BrickStreamer::new(&map, [0.0, 20.0, 0.0], 1_000);
+        for &budget in &[
+            1_500_000usize,
+            2_600_000,
+            4_128_768,
+            MAX_RESIDENT_BRICKS as usize,
+            usize::MAX,
+        ] {
+            s.set_limits(budget, 256);
+            assert!(s.window_bricks() <= hi, "budget {budget}");
+        }
     }
 
     #[test]

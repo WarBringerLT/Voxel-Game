@@ -60,6 +60,19 @@ const fn skip_grid_buffer_bytes(columns: u64) -> u64 {
     (columns * columns * 2 + tiles * tiles) * 4 + (8192 * 8192)
 }
 
+/// Hard ceiling for the coarse macro word grid side (T2.3): slots =
+/// `side²`, one `i32` word per macro block. The sizing rule
+/// (`game/src/frontier.rs::macro_grid_side`) derives the side from the
+/// drop radius plus the forward-lead extent; this is the defensive clamp
+/// so a pathological radius can never allocate an unbounded GPU buffer
+/// (blocks beyond the clamp alias — counted, never fatal).
+pub const MAX_MACRO_GRID_SIDE: u64 = 1024;
+
+/// Bytes of the coarse macro word grid at `side²` slots (one `i32` each).
+pub const fn macro_grid_buffer_bytes(side: u64) -> u64 {
+    side * side * 4
+}
+
 /// Storage/buffer sizes required for the resident brick atlas (WP-E05)
 /// and the largest column skip grid.
 pub const fn required_device_limits() -> DeviceLimitRequest {
@@ -105,5 +118,22 @@ mod tests {
             part * crate::resident::ATLAS_CELL_PARTS as u64,
             "cell parts cover the ceiling"
         );
+    }
+
+    #[test]
+    fn coarse_macro_grid_fits_the_existing_floor() {
+        // T2.3 deviation (documented): the coarse word grid never inflates
+        // `required_device_limits` — even at the hard side ceiling it is
+        // two orders of magnitude below the wgpu-default 128 MiB storage
+        // binding / 256 MiB buffer floors the request already guarantees.
+        let worst = macro_grid_buffer_bytes(MAX_MACRO_GRID_SIDE);
+        assert_eq!(worst, 4 << 20); // 1024² × 4 B = 4 MiB
+        assert!(worst <= 128 << 20, "fits the storage-binding floor");
+        assert!(worst <= 256 << 20, "fits the buffer-size floor");
+        // The realistic worst preset (Extreme @ scale 2.0, side 704 — see
+        // `game/src/frontier.rs::macro_grid_side`) is ~1.9 MiB.
+        let extreme = macro_grid_buffer_bytes(704);
+        assert!(extreme < worst);
+        assert!(extreme <= 2 << 20);
     }
 }

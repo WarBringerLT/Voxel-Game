@@ -78,6 +78,7 @@ fn streaming_upload_cost() {
             BrickUploadBatch {
                 updates,
                 upload_bytes: 0,
+                hint: Default::default(),
             },
         );
     }
@@ -90,6 +91,7 @@ fn streaming_upload_cost() {
         tx.send(BrickUploadBatch {
             updates,
             upload_bytes: 0,
+            hint: Default::default(),
         })
         .unwrap();
         renderer.follow_camera(eye(f));

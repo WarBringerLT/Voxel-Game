@@ -2237,10 +2237,6 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
         ("Fullscreen".into(), on_off(settings.fullscreen)),
         ("FOV".into(), format!("{:.0}°", settings.fov)),
         (
-            "Render Distance".into(),
-            format!("{:.0}%", settings.render_distance * 100.0),
-        ),
-        (
             "LOD Distance".into(),
             format!("{:.0}%", settings.lod_distance * 100.0),
         ),
@@ -2268,7 +2264,11 @@ fn video_labels(settings: &GameSettings) -> Vec<(String, String)> {
             format!("{:.0}%", settings.render_scale * 100.0),
         ),
         ("Upscaling".into(), settings.upscaling.label().into()),
-        ("View distance".into(), settings.view_distance_label()),
+        (
+            "View distance".into(),
+            format!("{:.0}%", settings.view_distance_scale * 100.0),
+        ),
+        ("Distance presets".into(), settings.view_distance_label()),
         ("World cache (RAM)".into(), settings.world_cache_label()),
         ("Compass".into(), on_off(settings.show_compass)),
         ("Back".into(), String::new()),
@@ -2382,9 +2382,11 @@ mod tests {
         assert_eq!(labels[ui::VIDEO_RENDER_SCALE].0, "Render Scale");
         assert_eq!(labels[ui::VIDEO_WORLD_CACHE].0, "World cache (RAM)");
         assert_eq!(labels[ui::VIDEO_VIEW_DISTANCE].0, "View distance");
+        assert_eq!(labels[ui::VIDEO_PRESETS].0, "Distance presets");
         assert_eq!(labels[ui::VIDEO_UPSCALING].0, "Upscaling");
         assert!(ui::video_hint(ui::VIDEO_RENDER_SCALE).is_some_and(|h| h.contains("65–75%")));
         assert!(ui::video_hint(ui::VIDEO_VIEW_DISTANCE).is_some());
+        assert!(ui::video_hint(ui::VIDEO_PRESETS).is_some());
         assert_eq!(labels[ui::VIDEO_COMPASS].0, "Compass");
         assert_eq!(labels.last().unwrap().0, "Back");
         assert!(ui::video_hint(ui::VIDEO_WORLD_CACHE).is_some());

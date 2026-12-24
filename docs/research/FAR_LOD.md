@@ -18,7 +18,8 @@ trees). Code: `engine/crates/voxel-march` (`shaders/march.wgsl`, `skip.rs`,
 Both start distances follow the pixel footprint (`grade.w`, radians per
 pixel of the traced image), so a lower Render Scale or a smaller window
 moves them closer, and never start inside ring 2 (`≥ 1.25 × ring-2 enter`).
-They scale with **LOD Distance** and **Far LOD Distance** (Render Distance only moves the far clip).
+They scale with **LOD Distance** and **Far LOD Distance** (View distance
+moves the far clip and the streamed land radius, not the far-LOD starts).
 
 ### Heightfield-safe columns
 
@@ -142,8 +143,14 @@ brick gets a fresh `brick_summary`.
 
 ## Not done here (next steps)
 
-* **Clipmap streaming:** the proxy only needs column max/min + one summary
-  per column, so far tiles can stay resident without their bricks
-  (the full `homestead_01` would need ~35 M bricks; the atlas holds ~4.2 M).
+* **Clipmap streaming:** *partly done* by the coarse macro tier
+  (T2.3/T2.4, 2026-12-24): one `i32` word per 64×64-cube block (max solid
+  world Y, `i32::MIN` = empty) keeps far tiles' silhouettes resident
+  without their bricks — `march.wgsl` samples fine bricks → coarse tier →
+  height-grid/void, so far detail inside the streamed disc degrades to a
+  coarse summary instead of going absent (the old "cube below" fallback
+  void hole is gone). Remaining: per-column min/max + summary proxy data
+  for field-accurate far tiles beyond the brick disc (the full
+  `homestead_01` would need ~35 M bricks; the atlas holds ~4.2 M).
 * **Wind on the proxy:** cheap per-column sway, faded out before the near rings.
 * **Irradiance probes** from brick summaries for bounce light under canopies.

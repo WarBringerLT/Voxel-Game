@@ -172,6 +172,10 @@ struct WalkablePlay {
     /// Builds GPU records off the sim thread; every batch to the renderer
     /// (window and edits) goes through it, in order.
     upload_builder: voxel_march::UploadBuilder,
+    /// Coarse macro word channel (T2.3): the frontier's dirty grid words
+    /// go to the renderer over it; whole-buffer rewrites follow grid
+    /// (re)configuration.
+    macro_tx: Sender<voxel_march::MacroWordBatch>,
     garage_door: voxel_walkable_map::GarageDoorSpec,
     garage_open: f32,
     map_data: Arc<MapData>,
@@ -219,7 +223,7 @@ struct WalkablePlay {
     frontier: crate::frontier::FrontierStream,
     /// View distance applied to the streamer and frontier (`None` until
     /// the first tick checks the settings).
-    view: Option<crate::settings::ViewParams>,
+    view: Option<crate::settings::Resolved>,
     /// Open-world layout (field numbers for the multiplayer field state).
     layout: Arc<voxel_walkable_map::FrontierLayout>,
     /// Multiplayer session (host or guest); `None` while single player.
@@ -252,6 +256,17 @@ impl Drop for WalkablePlay {
             c.bytes_per_chunk() >> 10,
             c.evictions
         );
+        let m = self.frontier.macro_stats();
+        log::info!(
+            "macro summaries: {} blocks ({} MiB), {} mounts, {} evicts, {} resyncs, {} aliases (grid side {})",
+            m.blocks,
+            m.bytes >> 20,
+            m.mounts,
+            m.evicts,
+            m.resyncs,
+            m.aliases,
+            self.frontier.macro_grid_side()
+        );
         // A guest's clock and weather are the host's: never saved.
         if self.net_role() != Some(NetRole::Guest) {
             crate::clock::save(&self.clock);
@@ -274,20 +289,23 @@ fn apply_world_settings(play: &mut WalkablePlay, settings: &GameSettings) {
     // under the usual per-tick budget), frontier radii (farther chunks
     // queue nearest first; insert / drop keep their time slices, so the
     // tick budget holds at any radius and the outer ring fills in later).
-    let view = settings.view_distance.params();
+    let view = crate::settings::resolve_distance(settings);
     if play.view != Some(view) {
         if let Some(old) = play.view {
             log::info!(
-                "view distance: {} ({} → {} bricks, land {:.0} m)",
+                "view distance: {} @ {:.0}% ({} → {} bricks, land {:.0} m)",
                 settings.view_distance.label(),
-                old.gpu_bricks,
-                view.gpu_bricks,
+                settings.view_distance_scale * 100.0,
+                old.params.gpu_bricks,
+                view.params.gpu_bricks,
                 view.load_m()
             );
         }
         play.view = Some(view);
-        play.streamer.set_limits(view.gpu_bricks, view.grid_half);
-        play.frontier.set_radii(view.load_radius, view.drop_radius);
+        play.streamer
+            .set_limits(view.params.gpu_bricks, view.params.grid_half);
+        play.frontier
+            .set_radii(view.params.load_radius, view.params.drop_radius);
     }
 }
 
@@ -295,6 +313,8 @@ struct BootSim {
     mode: SessionMode,
     play_intent: Arc<Mutex<Option<MenuAction>>>,
     upload_tx: Sender<voxel_march::BrickUploadBatch>,
+    /// Coarse macro word channel (T2.3); cloned into [`WalkablePlay`].
+    macro_tx: Sender<voxel_march::MacroWordBatch>,
     overlay_enabled: Arc<AtomicBool>,
     heatmap_enabled: Arc<AtomicBool>,
     shadow_technique: Arc<AtomicU32>,
@@ -998,6 +1018,7 @@ impl Simulation for BootSim {
                         entered: false,
                         streamer: loaded.streamer,
                         upload_builder: voxel_march::UploadBuilder::new(self.upload_tx.clone()),
+                        macro_tx: self.macro_tx.clone(),
                         garage_door: loaded.garage_door,
                         garage_open: 0.0,
                         map_data: loaded.map_data,
@@ -1656,6 +1677,15 @@ impl Simulation for BootSim {
                     } else {
                         feet
                     };
+                    // Vehicle velocity (cubes/s, XZ): eviction steering for
+                    // the render thread (victims behind the movement go
+                    // first) and the frontier's look-ahead share one value.
+                    let velocity = play.machinery.driven_state().map_or([0.0; 2], |s| {
+                        let v = s.speed / voxel_bricks::VOXEL_SIZE_M;
+                        let f = s.forward_xz();
+                        [f[0] * v, f[1] * v]
+                    });
+                    play.streamer.set_velocity(velocity);
                     let timer = scope(Probe::StreamWindow);
                     play.streamer.update(stream_focus);
                     drop(timer);
@@ -1705,16 +1735,17 @@ impl Simulation for BootSim {
                     play.particles.step(step.dt);
                     drop(timer);
                     let timer = scope(Probe::DirtyUpload);
-                    play.upload_queue.enqueue_dirty(&mut play.world);
+                    // The drained list fans out to the macro summaries
+                    // (T2.2): player edits must propagate to the RAM tier
+                    // too, not just the GPU upload queue.
+                    let dirty = play.upload_queue.enqueue_dirty(&mut play.world);
+                    play.frontier.sync_dirty(&play.world, &dirty);
                     drop(timer);
                     let _t = scope(Probe::Frontier);
                     // Open world: build / drop chunks round the player, ahead
                     // of a moving vehicle. Must follow `enqueue_dirty`.
-                    let velocity = play.machinery.driven_state().map_or([0.0; 2], |s| {
-                        let v = s.speed / voxel_bricks::VOXEL_SIZE_M;
-                        let f = s.forward_xz();
-                        [f[0] * v, f[1] * v]
-                    });
+                    // (`velocity` was hoisted above the streamer update so
+                    // the batch hint carries it — T1.2.)
                     play.frontier.tick(
                         &mut play.world,
                         &mut play.fields,
@@ -1722,6 +1753,18 @@ impl Simulation for BootSim {
                         feet,
                         velocity,
                     );
+                    // Coarse macro words (T2.3): drain the frontier's dirty
+                    // grid into the renderer channel. The first drain after
+                    // (re)configuration is a whole-buffer write covering the
+                    // seeded farm state; later drains are a handful of slots.
+                    if let Some(u) = play.frontier.take_macro_dirty() {
+                        let _ = play.macro_tx.send(voxel_march::MacroWordBatch {
+                            side: u.side as u32,
+                            whole: u.whole,
+                            slots: u.slots,
+                            words: u.words,
+                        });
+                    }
                     // Edits outside the window stay off the GPU (the window
                     // uploads them fresh when it reaches them).
                     let batch = play.streamer.filter(play.upload_queue.take_budgeted());
@@ -2297,6 +2340,7 @@ pub fn run_boot(
     let settings = Arc::new(Mutex::new(loaded));
 
     let (upload_tx, upload_rx) = upload_channel();
+    let (macro_tx, macro_rx) = voxel_march::macro_channel();
     let overlay_enabled = new_overlay_flag();
     if let Ok(s) = settings.lock() {
         overlay_enabled.store(s.show_overlay, Ordering::Relaxed);
@@ -2354,6 +2398,7 @@ pub fn run_boot(
             mode: start_mode,
             play_intent,
             upload_tx,
+            macro_tx,
             overlay_enabled: overlay_for_sim,
             heatmap_enabled: heatmap_for_sim,
             shadow_technique: shadow_for_sim,
@@ -2398,6 +2443,10 @@ pub fn run_boot(
                 gpu_resident: Arc::clone(&gpu_resident_render),
                 settings: settings_for_render,
             };
+            // Coarse macro word channel (T2.3): the sim drains the frontier
+            // grid into it every play tick; the renderer applies it inside
+            // its budgeted upload poll.
+            boot.walkable.set_macro_channel(macro_rx);
             if let Some(path) = spike_log {
                 boot.walkable.set_spike_log(path);
             }

@@ -58,11 +58,14 @@ pub use skip::{
     SkipFlags,
 };
 pub use upload::{
-    BrickGpuUpdate, BrickStreamer, BrickUploadBatch, DeviceLimitRequest, GpuBrickRecord,
-    MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks, STREAM_STEP_CUBES, UPLOAD_CHUNK_BRICKS,
-    UploadBudget, UploadCounters, UploadQueue, batch_all_bricks, batch_brick_positions,
-    batch_bricks_near, batch_residency_delta, drain_upload_batch, mix3_page,
-    nearest_brick_positions, page_hash, required_device_limits, upload_channel,
+    BrickGpuUpdate, BrickStreamer, BrickUploadBatch, DeviceLimitRequest, EvictHint, GpuBrickRecord,
+    MAX_MACRO_GRID_SIDE, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentBricks, STREAM_STEP_CUBES,
+    UPLOAD_CHUNK_BRICKS, UploadBudget, UploadCounters, UploadQueue, batch_all_bricks,
+    batch_brick_positions, batch_bricks_near, batch_residency_delta, drain_upload_batch,
+    macro_channel, macro_grid_buffer_bytes, mix3_page, nearest_brick_positions, page_hash,
+    required_device_limits, upload_channel,
 };
-pub use upload::{OwnedBatch, UploadBuilder, bricks_in_flight, note_bricks_applied};
+pub use upload::{
+    MacroWordBatch, OwnedBatch, UploadBuilder, bricks_in_flight, note_bricks_applied,
+};
 pub use work::{LIVE_CAP, SPAWN_CAP, WorkParticle, WorkPool};

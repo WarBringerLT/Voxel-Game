@@ -10,13 +10,16 @@ use crate::skip::{ColumnSkipGrid, TILE_BRICKS};
 
 pub use voxel_upload::{
     ATLAS_PART_BRICKS, BrickGpuUpdate, BrickStreamer, BrickUploadBatch, CELL_WORDS_PER_BRICK,
-    DeviceLimitRequest, GpuBrickHeader, GpuBrickRecord, MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE,
-    ResidentDirty, STREAM_STEP_CUBES, UPLOAD_CHUNK_BRICKS, UploadBudget, UploadCounters,
-    UploadQueue, batch_all_bricks, batch_brick_positions, batch_bricks_near, batch_residency_delta,
-    drain_upload_batch, mix3_page, nearest_brick_positions, page_hash, required_device_limits,
+    DeviceLimitRequest, EvictHint, GpuBrickHeader, GpuBrickRecord, MAX_MACRO_GRID_SIDE,
+    MAX_RESIDENT_BRICKS, PAGE_TABLE_SIZE, ResidentDirty, STREAM_STEP_CUBES, UPLOAD_CHUNK_BRICKS,
+    UploadBudget, UploadCounters, UploadQueue, batch_all_bricks, batch_brick_positions,
+    batch_bricks_near, batch_residency_delta, drain_upload_batch, macro_channel,
+    macro_grid_buffer_bytes, mix3_page, nearest_brick_positions, page_hash, required_device_limits,
     upload_channel,
 };
-pub use voxel_upload::{OwnedBatch, UploadBuilder, bricks_in_flight, note_bricks_applied};
+pub use voxel_upload::{
+    MacroWordBatch, OwnedBatch, UploadBuilder, bricks_in_flight, note_bricks_applied,
+};
 
 /// Brick columns per side of the GPU column skip grid: a fixed toroidal
 /// window round the camera (8 B/column on the GPU = 32 MiB). The sim's
@@ -76,16 +79,29 @@ impl ResidentBricks {
     /// the batch, not to the 2 M resident bricks. Columns outside the grid
     /// window are only tracked in `stacks` (filled when they enter).
     pub fn apply_batch_owned(&mut self, batch: BrickUploadBatch) -> u32 {
-        if batch.updates.is_empty() {
-            return self.inner.apply_batch_owned(batch);
+        // Eviction steering (T1.2): streamed batches carry the live window;
+        // edit-queue batches have the default hint (no window info), so keep
+        // the last known steering instead of clearing it — in-window pinning
+        // must survive between streamed batches.
+        if batch.hint.window_r2 > 0.0 {
+            self.inner.set_evict_hint(batch.hint);
         }
-        let mut touched: Vec<(i32, i32)> = Vec::with_capacity(batch.updates.len() / 2 + 1);
-        let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-        let moves: Vec<(BrickPos, bool)> =
+        // Water-mark drain BEFORE the batch's adds: evicting first frees
+        // slots so the adds land without tripping inline eviction.
+        self.inner.maybe_evict();
+        let mut moves: Vec<(BrickPos, bool)> =
             batch.updates.iter().map(|u| (u.pos, u.removed)).collect();
         let uploads = self.inner.apply_batch_owned(batch);
         self.brick_count = self.inner.brick_count;
         self.total_upload_bytes = self.inner.total_upload_bytes;
+        // Evicted columns leave the resident set like removals: patch the
+        // stacks / skip grid so ghost columns are not traced.
+        moves.extend(self.inner.take_evicted().into_iter().map(|pos| (pos, true)));
+        if moves.is_empty() {
+            return uploads;
+        }
+        let mut touched: Vec<(i32, i32)> = Vec::with_capacity(moves.len() / 2 + 1);
+        let (mut x0, mut z0, mut x1, mut z1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for (pos, _) in moves {
             let key = (pos.x, pos.z);
             let ys = self.stacks.entry(key).or_default();
@@ -432,6 +448,7 @@ mod tests {
         BrickUploadBatch {
             updates,
             upload_bytes: 0,
+            hint: Default::default(),
         }
     }
 

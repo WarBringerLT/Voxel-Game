@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use voxel_bricks::{BrickMap, BrickPos};
+use voxel_bricks::{BrickMap, BrickPos, DirtyBrick};
 
-use crate::batch::{BrickGpuUpdate, BrickUploadBatch, build_batch_from_dirty};
+use crate::batch::{BrickGpuUpdate, BrickUploadBatch, EvictHint, build_batch_from_dirty};
 use crate::limits::brick_payload_bytes;
 
 /// Soft per-frame caps (PERFORMANCE GPU upload bucket ≈ 1.5 ms).
@@ -96,17 +96,20 @@ impl UploadQueue {
     }
 
     /// Drains [`BrickMap::drain_dirty`] into the pending queue (snapshots brick data now).
-    pub fn enqueue_dirty(&mut self, map: &mut BrickMap) {
+    /// Returns the drained entries so the caller can fan them out to other
+    /// consumers of brick edits (the macro summaries, `voxel-stream::macros`).
+    pub fn enqueue_dirty(&mut self, map: &mut BrickMap) -> Vec<DirtyBrick> {
         let dirty = map.drain_dirty();
         if dirty.is_empty() {
             self.counters.dirty_pending = self.pending.len() as u32;
-            return;
+            return dirty;
         }
         let batch = build_batch_from_dirty(&dirty, map);
         for update in batch.updates {
             self.push_update(update);
         }
         self.counters.dirty_pending = self.pending.len() as u32;
+        dirty
     }
 
     /// Enqueues an already-built batch (tests / bootstrap splitting).
@@ -158,6 +161,10 @@ impl UploadQueue {
         BrickUploadBatch {
             updates,
             upload_bytes,
+            // Edit-queue batches carry no window info; the render wrapper
+            // keeps the last streamed hint instead of clearing it (see
+            // `ResidentBricks::apply_batch_owned`).
+            hint: EvictHint::default(),
         }
     }
 

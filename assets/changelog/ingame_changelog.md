@@ -1,3 +1,20 @@
+## 136 — View distance overhaul: the big presets finally work
+2026-12-24
+The open world now streams smoothly at every view distance: distant chunks are dropped and brought back silently instead of spamming the log, Far / Very far / Extreme no longer hang on the loading screen over dense maps, and the two old distance settings are now one.
+
+### What's New?
+- A new Mid distance preset — six in total: Near, Mid, Normal, Far, Very far and Extreme.
+- One distance control: the View distance slider (50–200 %) and the Distance presets sit together in Settings → Video, and picking a preset resets the slider to 100 %.
+- Far views keep a coarse summary of distant terrain in system memory (about 0.7 GB at Extreme), so the horizon stays solid without flooding the graphics card.
+- Rays that can prove only sky lies ahead stop early instead of marching the full distance, so the big view distances cost far less per frame.
+
+### What has changed?
+- The old Render distance row is gone; existing saves carry their value over to the new View distance slider automatically.
+- No more "atlas full; dropped" spam: when graphics memory fills, the most distant chunks are quietly dropped and streamed back in as you move.
+- Fixed: loading a dense world at Far, Very far or Extreme could sit on the loading screen forever.
+- Fixed: rare worst-case frames (hundreds of ray steps in one pixel) are now bounded, so the 1 % low-FPS row no longer craters at the big presets.
+- Auto-detection still never picks below Normal on a 6 GB graphics card.
+
 ## 135 — Farms, shared economy and full multiplayer sync
 2026-12-18
 Play together like in Farming Simulator: create or join farms with ranks, share money, land and machines, and see each other drive and work the fields live.
