@@ -179,9 +179,10 @@
    further builder work on this feature.
   **Git state (2026-12-24):** branch `feat/render-distance-lod`
    created from `feat/voxel-props` @ `155ee47`; feature committed as
-   `c676d1d` (46 files, +5,997/-407; build 136: in-game changelog
-   row + BUILD bump + long-form root `CHANGELOG.md`). Not pushed;
-   PR #133 untouched; root junk untracked.
+   `c676d1d` (46 files, +5,997/-407). **Pushed; PR #137 opened
+   (main ← feat/render-distance-lod); build number aligned 136 →
+   137** (in-game changelog row + `version.rs` BUILD + root
+   `CHANGELOG.md`), PR #133 untouched; root junk untracked.
 
 - **Render-distance / LOD residency plan (2026-12-22, docs-only, no code, v2):**
   research + phased plan in `docs/research/RENDER_DISTANCE_PLAN.md` for the

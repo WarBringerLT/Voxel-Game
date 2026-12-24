@@ -87,7 +87,8 @@ feature. Owner owes: manual Extreme+Mid run per
 unblocked by T1.10), decisions §6 (a) T5.4 ladder, (b) macro-first
 reorder, (c) churn headroom margin. **Git state (2026-12-24): branch
 `feat/render-distance-lod` created from `feat/voxel-props` @
-`155ee47`; feature committed as `c676d1d`** (46 files, +5,997/-407;
-build 136 = in-game changelog row + `version.rs` BUILD bump +
-long-form root `CHANGELOG.md`; not pushed; PR #133 untouched; root
-junk stays untracked).
+`155ee47`; feature committed as `c676d1d`** (46 files, +5,997/-407).
+**Pushed; PR #137 opened (main ← feat/render-distance-lod); build
+number aligned 136 -> 137** (in-game changelog row + `version.rs`
+BUILD + root `CHANGELOG.md`). PR #133 untouched; root junk stays
+untracked.

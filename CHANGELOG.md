@@ -8,7 +8,7 @@ each build.
 
 ---
 
-## 136 — View distance / LOD residency overhaul
+## 137 — View distance / LOD residency overhaul
 
 **Dates:** planned 2026-12-22, implemented 2026-12-23 … 2026-12-24.
 **Branch:** `feat/render-distance-lod` (from `feat/voxel-props` @

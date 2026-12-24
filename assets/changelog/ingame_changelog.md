@@ -1,4 +1,4 @@
-## 136 — View distance overhaul: the big presets finally work
+## 137 — View distance overhaul: the big presets finally work
 2026-12-24
 The open world now streams smoothly at every view distance: distant chunks are dropped and brought back silently instead of spamming the log, Far / Very far / Extreme no longer hang on the loading screen over dense maps, and the two old distance settings are now one.
 
