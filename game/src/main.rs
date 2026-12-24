@@ -8,6 +8,7 @@
 //! **`--march-smoke`:** tiny fly-cam slab for WP-E06 regression only.
 //! **`--debris-smoke`:** cut ~1k leave-world cubes (WP-E09) over a small slab.
 
+mod build_mode;
 mod changelog;
 mod changelog_ui;
 mod character;
@@ -24,6 +25,7 @@ mod farm;
 mod farms_ui;
 mod field_hud;
 mod frontier;
+mod game_data;
 mod gpu_timer;
 mod hud;
 mod invite_ui;
@@ -83,6 +85,7 @@ use voxel_march::{
 use voxel_player::PlayerController;
 use voxel_walkable_map::{WalkableMap, build_walkable_map};
 
+use crate::build_mode::BuildMode;
 use overlay::{
     MarchOverlayRenderer, handle_debug_toggles, new_overlay_flag, player_input_from_step,
 };
@@ -160,6 +163,10 @@ Options:
                        Implies --walkable
   --dev-tab <TAB>      Developer menu tab for --dev-menu / --ui-screen dev-menu:
                        time (default) | vehicles | teleport | misc | weather
+  --production-mode <MODE>
+                        devbuild (default) | production. Production silently
+                        ignores every dev/test argument (values included) and
+                        disables the F8 developer menu.
   -h, --help           Print this help
 
 Exit codes: 0 = OK, 1 = GPU/runtime failure, 2 = bad arguments
@@ -282,10 +289,80 @@ enum Command {
     Help,
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+/// True when `arg` is a dev/test argument that consumes the next argv
+/// element as its value. Used to skip dev arguments **together with their
+/// value** in production mode (R1.2, design D3). Keep in sync with USAGE.
+fn takes_value(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--frames"
+            | "--seconds"
+            | "--width"
+            | "--height"
+            | "--adapter"
+            | "--stats"
+            | "--capture"
+            | "--capture-frame"
+            | "--play-shots"
+            | "--tractor-shots"
+            | "--shadow"
+            | "--far-lod"
+            | "--brick-lod"
+            | "--field-proxy"
+            | "--far-lod-distance"
+            | "--render-distance"
+            | "--lod-distance"
+            | "--render-scale"
+            | "--upscaling"
+            | "--view-distance"
+            | "--world-cache"
+            | "--camera"
+            | "--lod-views"
+            | "--lod-configs"
+            | "--lod-shots"
+            | "--time"
+            | "--date"
+            | "--skip-days"
+            | "--time-scale"
+            | "--weather"
+            | "--snow-depth"
+            | "--wetness"
+            | "--ui-screen"
+            | "--dev-tab"
+    )
+}
+
+/// Parses argv. `production` (from the [`build_mode::prescan`] pass in
+/// `main()`) makes every dev/test argument silently ignored together with
+/// its value; only `-h/--help` and `--production-mode` act. Devbuild
+/// behavior is unchanged.
+fn parse_args(args: impl IntoIterator<Item = String>, production: bool) -> Result<Command, String> {
     let mut cli = Cli::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        // Production (R1.2, D3): skip every dev/test argument together
+        // with its value — no statics set, no dirs created, nothing
+        // written. Unknown arguments are ignored too.
+        if production {
+            match arg.as_str() {
+                "-h" | "--help" => return Ok(Command::Help),
+                "--production-mode" => {
+                    let value = args
+                        .next()
+                        .ok_or("--production-mode needs devbuild|production")?;
+                    BuildMode::parse(&value).ok_or_else(|| {
+                        format!("--production-mode expected devbuild|production, got {value:?}")
+                    })?;
+                }
+                other => {
+                    if takes_value(other) {
+                        let _ = args.next();
+                    }
+                    continue;
+                }
+            }
+            continue;
+        }
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--require-nvidia" => cli.policy.require_nvidia_discrete = true,
@@ -566,6 +643,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                         .parse()
                         .map_err(|_| format!("--capture-frame needs an integer, got {value:?}"))?,
                 );
+            }
+            "--production-mode" => {
+                let value = args
+                    .next()
+                    .ok_or("--production-mode needs devbuild|production")?;
+                BuildMode::parse(&value).ok_or_else(|| {
+                    format!("--production-mode expected devbuild|production, got {value:?}")
+                })?;
+                // The global flag was already set from the pre-scan in
+                // main(); re-validating here keeps direct parse_args()
+                // calls (tests) honest.
             }
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -1314,7 +1402,19 @@ fn run_march_smoke(cli: Cli) -> ExitCode {
 
 fn main() -> ExitCode {
     init_logging();
-    match parse_args(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Pre-scan (D3): the build mode is extracted before the main parse loop
+    // so production filtering can run; the global flag is set once, before
+    // run() executes. An invalid value exits 2 like any bad argument.
+    let mode = match build_mode::prescan(&args) {
+        Ok(mode) => mode,
+        Err(message) => {
+            eprintln!("error: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    build_mode::set(mode);
+    match parse_args(args, build_mode::is_production()) {
         Ok(Command::Run(cli)) => run(*cli),
         Ok(Command::Help) => {
             println!("{USAGE}");
@@ -1333,7 +1433,12 @@ mod tests {
     use voxel_walkable_map::STOCK_MAP_ID;
 
     fn parse(args: &[&str]) -> Result<Command, String> {
-        parse_args(args.iter().map(|arg| (*arg).to_owned()))
+        parse_args(args.iter().map(|arg| (*arg).to_owned()), false)
+    }
+
+    /// Parses as if `--production-mode production` had been pre-scanned.
+    fn parse_production(args: &[&str]) -> Result<Command, String> {
+        parse_args(args.iter().map(|arg| (*arg).to_owned()), true)
     }
 
     #[test]
@@ -1470,6 +1575,219 @@ mod tests {
         assert_eq!(cli.ui_screen, UiScreen::DevMenu);
         assert_eq!(cli.dev_tab, DevTab::Time);
         assert!(parse(&["--dev-tab", "nope"]).is_err());
+    }
+
+    #[test]
+    fn production_mode_argument_parse() {
+        // R1.1: the flag itself parses in both modes; invalid values fail.
+        let Command::Run(cli) = parse(&["--production-mode", "devbuild"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(cli.frames, None);
+        assert!(parse(&["--production-mode", "production"]).is_ok());
+        assert!(parse(&["--production-mode", "PRODUCTION"]).is_ok());
+        assert!(parse(&["--production-mode", "nope"]).is_err());
+        assert!(parse(&["--production-mode"]).is_err());
+        // The value may not look like another flag.
+        assert!(parse(&["--production-mode", "--frames", "5"]).is_err());
+    }
+
+    #[test]
+    fn production_silently_ignores_dev_args_with_their_values() {
+        // R1.2: every dev/test argument is ignored together with its value;
+        // zero side effects — nothing is stored, nothing is created.
+        let Command::Run(cli) = parse_production(&[
+            "--production-mode",
+            "production",
+            "--frames",
+            "90",
+            "--seconds",
+            "2.5",
+            "--capture",
+            "out.ppm",
+            "--capture-frame",
+            "3",
+            "--stats",
+            "stats.txt",
+            "--width",
+            "800",
+            "--height",
+            "600",
+            "--demo-input",
+            "--walkable",
+            "--dev-menu",
+            "--dev-tab",
+            "teleport",
+            "--ui-screen",
+            "dev-menu",
+            "--regen-map",
+            "--test-map",
+            "--mow-field",
+            "--shadow",
+            "off",
+            "--camera",
+            "0,2,0,90,0",
+            "--lod-views",
+            "aerial_70m",
+            "--lod-configs",
+            "both",
+            "--time",
+            "19:30",
+            "--date",
+            "2027-03-2",
+            "--skip-days",
+            "9",
+            "--time-scale",
+            "60",
+            "--weather",
+            "snow",
+            "--snow-depth",
+            "8",
+            "--wetness",
+            "0.4",
+            "--upscaling",
+            "spatial",
+            "--view-distance",
+            "far",
+            "--world-cache",
+            "4",
+            "--far-lod",
+            "on",
+            "--brick-lod",
+            "off",
+            "--field-proxy",
+            "on",
+            "--far-lod-distance",
+            "1.5",
+            "--render-distance",
+            "1.5",
+            "--lod-distance",
+            "1.5",
+            "--render-scale",
+            "0.75",
+            "--lod-tint",
+            "--no-overlay",
+            "--no-vsync",
+            "--require-nvidia",
+            "--adapter",
+            "RTX",
+            "--march-smoke",
+            "--debris-smoke",
+            "--totally-unknown-flag",
+        ])
+        .unwrap() else {
+            panic!("expected Run");
+        };
+        // Everything stayed at its devbuild default.
+        assert_eq!(cli.frames, None);
+        assert_eq!(cli.seconds, None);
+        assert!(cli.capture.is_none());
+        assert!(cli.capture_frame.is_none());
+        assert!(cli.stats.is_none());
+        assert!(!cli.demo_input);
+        assert!(!cli.walkable);
+        assert!(!cli.dev_menu);
+        assert!(!cli.march_smoke);
+        assert!(!cli.debris_smoke);
+        // `--no-vsync` was ignored: vsync stays at its default.
+        assert!(cli.vsync);
+        assert!(!cli.policy.require_nvidia_discrete);
+        assert!(cli.policy.name_filter.is_none());
+        assert_eq!(cli.shadow, ShadowTechnique::Cascades);
+        assert_eq!(cli.ui_screen, UiScreen::Default);
+        assert_eq!(cli.width, app::DEFAULT_WIDTH);
+        assert_eq!(cli.height, app::DEFAULT_HEIGHT);
+        assert!(cli.overrides.is_empty());
+        assert!(cli.clock.is_empty());
+        assert!(cli.weather.is_empty());
+        // No dev-only statics were touched (zero side effects).
+        assert!(!crate::loading::REGEN_MAP.load(Ordering::Relaxed));
+        assert!(!crate::loading::TEST_MAP.load(Ordering::Relaxed));
+        assert!(!crate::loading::MOW_FIELD.load(Ordering::Relaxed));
+        assert!(crate::shots::PLAY_SHOTS.get().is_none());
+        assert!(crate::tractor_shots::TRACTOR_SHOTS.get().is_none());
+        assert!(crate::lod_shots::LOD_SHOTS.get().is_none());
+        assert!(crate::lod_shots::VIEW_FILTER.get().is_none());
+        assert!(crate::lod_shots::CONFIG_FILTER.get().is_none());
+    }
+
+    #[test]
+    fn production_does_not_create_shot_dirs() {
+        // R1.2: `--play-shots` / `--lod-shots` create their folder while
+        // parsing in devbuild; in production they must not.
+        let dir = std::env::temp_dir().join(format!(
+            "voxel_prod_ignore_shots_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir_str = dir.to_str().expect("temp path is UTF-8");
+        let _ = std::fs::remove_dir_all(&dir);
+        let Command::Run(_) =
+            parse_production(&["--play-shots", dir_str, "--lod-shots", dir_str]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert!(
+            !dir.exists(),
+            "production must not create the shots folder {dir_str:?}"
+        );
+    }
+
+    #[test]
+    fn production_help_and_mode_still_act() {
+        // R1.2: only -h/--help and --production-mode act in production.
+        assert!(matches!(
+            parse_production(&["--help"]).unwrap(),
+            Command::Help
+        ));
+        assert!(matches!(parse_production(&["-h"]).unwrap(), Command::Help));
+        assert!(matches!(
+            parse_production(&["--frames", "5", "--help"]).unwrap(),
+            Command::Help
+        ));
+        let Command::Run(_) = parse_production(&["--production-mode", "production"]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert!(parse_production(&["--production-mode", "nope"]).is_err());
+        assert!(parse_production(&["--production-mode"]).is_err());
+    }
+
+    #[test]
+    fn takes_value_covers_the_dev_arg_list() {
+        for arg in [
+            "--frames",
+            "--capture",
+            "--camera",
+            "--lod-shots",
+            "--ui-screen",
+            "--time",
+            "--dev-tab",
+            "--adapter",
+        ] {
+            assert!(takes_value(arg), "{arg} takes a value");
+        }
+        for arg in [
+            "--walkable",
+            "--dev-menu",
+            "--regen-map",
+            "--test-map",
+            "--mow-field",
+            "--no-vsync",
+            "--lod-tint",
+            "--no-overlay",
+            "--march-smoke",
+            "--debris-smoke",
+            "--demo-input",
+            "--require-nvidia",
+        ] {
+            assert!(!takes_value(arg), "{arg} takes no value");
+        }
+        assert!(!takes_value("--help"));
+        assert!(!takes_value("--production-mode"));
     }
 
     #[test]

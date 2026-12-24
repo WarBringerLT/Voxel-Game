@@ -2,6 +2,60 @@
 
 ## Current
 
+- **Production-mode + game_data + MP-cache program (started 2026-12-24,
+  orchestrator + two subagents).** Authoritative plan:
+  `C:\Users\WarBringerLT\.opencode\plan\voxel-game-production-gamedata-mpcache.md`
+  (R1.1–R2.10, D1–D11, WP-0–WP-8). Phase 1 = `--production-mode
+  <devbuild|production>` + portable `game_data/` next to the exe + docs;
+  Phase 2 = seed-keyed MP chunk cache (hash table + root hash + diff-only
+  sync, BLAKE3+zstd, proto MAJOR 1→2). Two subagents only, disjoint file
+  ownership, never commit; orchestrator verifies each WP (full gauntlet)
+  before the next.
+  **WP-2 VERIFIED 2026-12-24** (Subagent B `homevault/qwen4#low`):
+  `game/src/build_mode.rs` (new; prescan + `is_production()` + pure
+  `dev_menu_gate`) + `--production-mode` in `main.rs` (prescan before
+  parse; case-insensitive; invalid → exit 2; production silently ignores
+  every dev arg WITH its value, zero side effects) + F8 gate
+  (`session.rs:1239`) + `open_menu` guard (`dev_menu.rs:825`) +
+  guest-dev-off (`world_net.rs:609` + 3 read sites). 10 tests incl.
+  ignore-with-value over 45 args. Gauntlet green: fmt --check, clippy
+  -D warnings, `cargo test --workspace` (voxel_game 345 passed).
+  Judgment calls flagged for review: unknown args silently ignored in
+  production (assumed valueless); single-player `DevAccess` stays `Full`
+  (unreachable via the F8/open_menu gates). Manual exe smoke = WP-3.
+  **WP-1 VERIFIED 2026-12-24** (Subagent A `laptop/qwen4-laptop#low`):
+  `game/src/game_data.rs` (new; `root()` = test-override >
+  `VOXEL_GAME_DATA` > `<exe dir>/game_data` > cwd; lazy idempotent
+  `ensure_layout()` writing `map_templates/Homestead/README.md`) +
+  settings/profile/saves/loading rewired; %APPDATA% storage logic deleted
+  (residue = doc comments + negative test assertions); `migrate_legacy`
+  path-driven, untouched. One flagged out-of-scope line: `mod game_data;`
+  in main.rs (required to compile). 6 new tests. Combined-tree gauntlet
+  re-run by orchestrator: fmt/clippy green, `cargo test --workspace`
+  **1097 passed / 0 failed**.
+  **Next: WP-3 DONE 2026-12-24 (orchestrator) — PHASE 1 SHIPPABLE.**
+  Python suites green (voxelize 46 OK; server 45 OK, 1 skipped). Exe smoke
+  from a temp dir: `game_data/` created next to the exe with the full
+  layout (saves/, map_templates/Homestead/README.md, multiplayer_cache/,
+  world_cache/), exit 0; `%APPDATA%\Voxel-Game` provably untouched (37
+  files, newest 19:55:20 before and after); `--production-mode nope` →
+  exit 2; `production --help` → exit 0. Docs updated: docs/ux/SAVES.md
+  (Locations + one-time manual migration mapping), game/README.md,
+  saves/README.md, scripts/windows/package_release.bat + README.md,
+  docs/ux/INGAME_CHANGELOG.md, docs/ux/DEV_MENU.md. Repo `saves/cache/
+  *.vxw` now orphaned dev data (accepted, D2). Commit/PR/release awaits
+  owner approval. Then Phase 2: WP-4..8 (MP cache program).
+
+- **GitHub release v1.0.137 published 2026-12-24 — first prebuilt
+  release.** `main` @ `e5edb00` (PR #137 merged; build renumbered 136
+  → 137) → `cargo build --release` (green, 44 s) →
+  `scripts/windows/package_release.bat` →
+  `releases/ALPHA V1.0.137/Voxel-Game-ALPHA V1.0.137.zip` (6,090,039
+  B; contains `Voxel-Game/voxel_game.exe` only) → GitHub release
+  `v1.0.137` "Alpha Release v1.0.137" (name owner-confirmed; asked
+  136). Players unzip and run `Voxel-Game\voxel_game.exe`. No source
+  changes; `releases/` stays untracked.
+
 - **Render-distance overhaul — BUILD IN FLIGHT (2026-12-23):** owner
   approved plan v2 and switched from a two-agent split to a single builder
   subagent (`laptop/qwen4-laptop`) with the main session orchestrating
@@ -241,11 +295,12 @@
 
 ## Next
 
-1. **Render-distance build (2026-12-23):** builder subagent CP0→CP5 per
-   `AI/prompts/BUILDER_PROMPT.md`; track in
-   `AI/PR_RENDER_DISTANCE_TASKS.md`. Orchestrator reviews each CP, then
-   hands the owner the T4.2 manual-verification package. Owner decides on
-   commits/PRs and the deferred FSR (T5.1).
+1. **Render-distance overhaul — DONE, merged (PR #137 `e5edb00`) and
+   shipped in GitHub release v1.0.137.** No further builder work. Owner
+   owes the manual Extreme+Mid run per
+   `AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` §4 and decisions §6 (T5.4
+   ladder, macro-first reorder, churn headroom); FSR 2 (T5.1) stays
+   deferred.
 2. **Story & progression docs (WP-D02, branch `docs/story-progression`):**
    `docs/gameplay/STORY_AND_PROGRESSION.md` written + locked docs reconciled
    (VISION rows 8/12/21, FARMING_SIM_LOOP sell economy, ROADMAP, SHOPS lease model,

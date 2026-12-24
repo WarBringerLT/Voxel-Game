@@ -8,8 +8,12 @@ REM comes from game\src\version.rs (the same number the main menu shows).
 REM The zip contains the Voxel-Game folder with the .exe at its root, so
 REM players just unzip and double-click it.
 REM Nothing else is shipped: no source, docs, assets or AI files. The .exe has
-REM shaders, fonts and UI baked in (include_bytes!/include_str!); saves and
-REM settings are written to %APPDATA%, so no data files are needed next to it.
+REM shaders, fonts and UI baked in (include_bytes!/include_str!). All game data
+REM (saves, settings, profile, world cache, map templates, multiplayer cache)
+REM is written to a portable game_data/ folder created next to the .exe on
+REM first run, so no data files are needed next to it. Players with an old
+REM %APPDATA%\Voxel-Game folder must copy it to game_data/ once - see
+REM docs/ux/SAVES.md (Migration).
 REM Exit codes: 0 = packaged, 1 = missing exe or staging failure,
 REM             2 = no Cargo.toml or version not found, 3 = zip failed.
 

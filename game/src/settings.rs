@@ -1380,17 +1380,9 @@ pub fn settings_path() -> PathBuf {
     config_dir().join("settings.json")
 }
 
+/// Portable `<exe dir>/game_data/` (plan D1); `%APPDATA%` storage is gone.
 pub(crate) fn config_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("Voxel-Game");
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(xdg).join("voxel-game");
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".config").join("voxel-game");
-    }
-    PathBuf::from(".")
+    crate::game_data::root()
 }
 
 /// Test helper: round-trip through a temp file.

@@ -4,6 +4,8 @@ Crate `voxel_game`: the game executable (`target/release/voxel_game.exe`). Farmi
 
 Stack: Rust, depends on `engine/` (wgpu). Contracts: `docs/ux/*`, `docs/gameplay/*`, `docs/multiplayer/*`. Packages: `WP-U*`, `WP-G*`, `WP-V*`, `WP-N03+`.
 
+**Portable data:** everything the game writes (saves, `settings.json`, `profile.json`, world cache, `map_templates/`, `multiplayer_cache/`) lives in `game_data/` next to the executable, created on first run. `VOXEL_GAME_DATA=<dir>` overrides the location. Migration from the old `%APPDATA%` folder: [docs/ux/SAVES.md](../docs/ux/SAVES.md#migration).
+
 ## Splash → Main Menu (WP-U01)
 
 Default boot stays in one process **and one winit EventLoop**: short splash → **Main Menu** (English) → New Game / Continue switches into walkable without recreating the loop (`game/src/session.rs`). A second `EventLoop` per process is impossible on winit and was the menu→Continue crash.
@@ -26,6 +28,7 @@ voxel_game [OPTIONS]
 
 | Option | Effect |
 |---|---|
+| `--production-mode <devbuild\|production>` | Release mode. Default `devbuild` (everything below acts). In `production` every dev/test argument is **silently ignored together with its value** (no captures, no shot dirs, no statics set), only `-h/--help` and `--production-mode` act, and F8 / the developer menu / guest dev access are gated off. Invalid value exits 2. |
 | *(default)* | Splash → Main Menu |
 | `--walkable` | Skip menu; walkable map + player + marcher + F3 overlay (WP-I01) |
 | `--march-smoke` | Tiny fly-cam slab (WP-E06 regression only) |
@@ -79,9 +82,9 @@ After the map loads, the window focuses and the mouse locks for interactive play
 
 **Game time.** A game day lasts 40 real minutes: 05:00–21:00 (sunrise, day, sunset) takes 25 minutes, the night 15. Months have 3 days (36-day year). New Game starts on 1 Jun 2026 at 08:00; Continue picks up the saved date (`clock.json` beside the wallet, written every minute and when you leave play). The pause menu stops the clock. The sun, sky and light follow the clock: warm sunrise and sunset, the golden-hour look at about 18:10, a dark-blue moonlit night. See `docs/architecture/GAME_TIME.md`.
 
-**Developer menu (F8).** In every build, opened only by **F8** (rebindable: Settings → Controls → Developer Menu). Tabs: **Time & date** (skip +1 h / +6 h / +1 day / +1 month / next morning, skip to 06/08/12/18/21/00, set time and date, speed ×1 / ×10 / ×60 / ×600, pause time), **Vehicles** (spawn any tractor or implement in front of you, recover the farm tractor, bring an implement to you, despawn spawned machines), **Teleport** (spawn, shops, every field plot, the plot selected on the map, an X / Z stepper), **Money & misc** (+£1k / £10k / £100k, perf overlay, LOD tint) and **Weather** (clear / cloudy / rain / storm / snow at light or heavy, snow depth 0 / 10 / 30 cm, dry / soaked ground, hold, 3-day forecast). Mouse or Up/Down, Left/Right, Enter; Tab or 1–5 switch tabs; F8 or Escape closes. The world and the clock keep running while it is open. Details: `docs/ux/DEV_MENU.md`.
+**Developer menu (F8).** In **dev builds** (the default; `--production-mode production` gates it off — F8, `--dev-menu` and guest dev access all become no-ops), opened only by **F8** (rebindable: Settings → Controls → Developer Menu). Tabs: **Time & date** (skip +1 h / +6 h / +1 day / +1 month / next morning, skip to 06/08/12/18/21/00, set time and date, speed ×1 / ×10 / ×60 / ×600, pause time), **Vehicles** (spawn any tractor or implement in front of you, recover the farm tractor, bring an implement to you, despawn spawned machines), **Teleport** (spawn, shops, every field plot, the plot selected on the map, an X / Z stepper), **Money & misc** (+£1k / £10k / £100k, perf overlay, LOD tint) and **Weather** (clear / cloudy / rain / storm / snow at light or heavy, snow depth 0 / 10 / 30 cm, dry / soaked ground, hold, 3-day forecast). Mouse or Up/Down, Left/Right, Enter; Tab or 1–5 switch tabs; F8 or Escape closes. The world and the clock keep running while it is open. Details: `docs/ux/DEV_MENU.md`.
 
-**World cache.** The first New Game generates the farm (multithreaded) and stores it in `saves/cache/walkable_test_01.vxw` (git-ignored; set `VOXEL_WORLD_CACHE` to move it). Later starts load it in seconds. Delete the file or pass `--regen-map` for a fresh farm.
+**World cache.** The first New Game generates the farm (multithreaded) and stores it in `game_data/world_cache/walkable_test_01.vxw` (created next to the exe on first run; set `VOXEL_WORLD_CACHE` to move it). Later starts load it in seconds. Delete the file or pass `--regen-map` for a fresh farm.
 
 **Render Scale** (Settings → Video, 50–100 %) traces the voxel world at a fraction of the window resolution and upscales with a light sharpen — the biggest GPU knob.
 

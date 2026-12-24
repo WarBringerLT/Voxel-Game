@@ -1235,7 +1235,10 @@ impl Simulation for BootSim {
                             if self.allow_mouse_lock {
                                 step.app.set_cursor_captured(true);
                             }
-                        } else {
+                        } else if crate::build_mode::dev_menu_gate(
+                            crate::build_mode::is_production(),
+                        ) {
+                            // R1.7 / D4: F8 is a no-op in production.
                             play.map_view.open = false;
                             let feet = play.player.feet_position();
                             play.dev.open_menu(&play.clock, feet);

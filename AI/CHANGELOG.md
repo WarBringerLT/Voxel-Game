@@ -1374,3 +1374,109 @@ all changes uncommitted on `feat/voxel-props`.
   `cargo test -p voxel-upload -p voxel-march -p voxel_game` exit 0.
   CP5 report emitted - final checkpoint; the owner package is its
   deliverable. No commits, ever.
+
+## 2026-12-24 - First GitHub release: Alpha Release v1.0.137 (prebuilt Windows zip)
+
+- Owner asked for a downloadable release so others can play without
+  building. Pulled `main` `d3dfc4d` -> `e5edb00` (21 commits; PR #137
+  render-distance/LOD overhaul merged; build renumbered 136 -> 137 in
+  `ef08c16`), built `cargo build --release` (44 s, green) ->
+  `target/release/voxel_game.exe` (15,518,720 B).
+- Packaged with the repo's own `scripts/windows/package_release.bat`
+  (version from `game/src/version.rs` BUILD) ->
+  `releases/ALPHA V1.0.137/Voxel-Game-ALPHA V1.0.137.zip` (6,090,039
+  B). Zip contents verified: `Voxel-Game/voxel_game.exe` only - shaders,
+  fonts and UI are baked in; saves/settings go to `%APPDATA%`.
+- Published the first GitHub release on the repo: tag `v1.0.137`, title
+  "Alpha Release v1.0.137" (owner confirmed 137 after asking for 136 -
+  main was renumbered by the merge), notes summarised from root
+  `CHANGELOG.md` #137. Asset sanitized by GitHub to
+  `Voxel-Game-ALPHA.V1.0.137.zip`. URL:
+  https://github.com/WarBringerLT/Voxel-Game/releases/tag/v1.0.137
+- No source changes; local `releases/` stays untracked. Owner still owes
+  the manual Extreme+Mid verification (`AI/OWNER_VERIFICATION_RENDER_DISTANCE.md`
+  §4) and decisions §6 from the render-distance feature.
+
+## 2026-12-24 - WP-2 production mode + dev-menu gating (Phase 1, verified)
+
+- Started the production-mode / portable-game_data / MP-cache program.
+  Authoritative plan:
+  C:\Users\WarBringerLT\.opencode\plan\voxel-game-production-gamedata-mpcache.md
+  (R1.1-R2.10, D1-D11, WP-0-WP-8). Two subagents, disjoint file
+  ownership, never commit; orchestrator verifies each WP before the next.
+- **WP-2 DONE + VERIFIED** (Subagent B, homevault/qwen4#low):
+  new game/src/build_mode.rs (BuildMode, prescan, is_production,
+  pure dev_menu_gate) + --production-mode <devbuild|production> in
+  main.rs (pre-scan before the parse loop; case-insensitive; invalid or
+  value-less => exit 2; listed in USAGE/--help).
+- In production every dev/test CLI arg is silently ignored TOGETHER WITH
+  its value (zero side effects: no statics set, no dirs created, no
+  captures/stats written); only -h/--help and --production-mode act.
+  Devbuild behaviour unchanged (CI dev args keep working).
+- F8/dev-menu gated off in production: session.rs F8 handler,
+  dev_menu.rs::open_menu (defence in depth) and world_net.rs guest
+  dev access (host never grants / guest never accepts).
+- 10 tests added, incl. ignore-with-value over 45 dev args and the
+  no-shot-dirs + guest-dev-off gates. Gauntlet green: cargo fmt --all --
+  --check, cargo clippy --workspace --all-targets -- -D warnings,
+  cargo test --workspace (voxel_game bin 345 passed / 0 failed).
+- Flagged judgment calls: unknown args silently ignored in production
+  (assumed value-less); single-player DevAccess stays Full (the
+  F8/open_menu gates make it unreachable). Manual exe smoke = WP-3.
+- WP-1 (portable game_data/ storage, Subagent A laptop/qwen4-laptop)
+  still running. No commits.
+
+## 2026-12-24 - WP-1 portable game_data/ storage (Phase 1, verified)
+
+- New `game/src/game_data.rs`: `root()` resolves test-override >
+  `VOXEL_GAME_DATA` > `<exe dir>/game_data` > cwd and lazily (re)creates
+  the portable layout - `saves/`, `map_templates/Homestead/` (with a
+  reserved-purpose README; the Homestead map definition moves here from
+  exe-embedded data later), `multiplayer_cache/`, `world_cache/`.
+- `settings.rs` (`config_dir`), `profile.rs` (`config_root`), `saves.rs`
+  (`saves_root`) and `loading.rs` (`world_cache_path`, `VOXEL_WORLD_CACHE`
+  override kept) all rewired onto game_data; the `%APPDATA%`/XDG storage
+  logic is deleted. `migrate_legacy` is path-driven and needed no change.
+  `version.txt` now follows `config_dir()` into game_data automatically.
+- One flagged out-of-scope line: `mod game_data;` in `main.rs` (required
+  to compile). Dev world cache regenerates once under
+  `game_data/world_cache/` (repo `saves/cache/` special case removed -
+  accepted in plan D2).
+- 6 new tests (layout idempotent + non-clobbering, test-root > env
+  override, derived paths, save slot under game_data and provably not
+  %APPDATA%, settings/profile round-trip, world cache default). The ~30
+  `with_temp_saves` tests stay green through the new redirect.
+- Gauntlet (orchestrator re-run on the combined WP-1+WP-2 tree):
+  `cargo fmt --all -- --check` PASS; `cargo clippy --workspace --all-targets
+  -- -D warnings` PASS; `cargo test --workspace` **1097 passed / 0 failed**.
+- Phase 1 (WP-0..2) code-complete. Remaining: WP-3 (Python suites, exe
+  smoke, migration mapping docs) -> Phase 1 shippable. No commits.
+
+## 2026-12-24 - WP-3 Phase 1 verify + docs - PHASE 1 SHIPPABLE
+
+- Python suites green on the final tree: `python -m unittest discover -s
+  tools/voxelize` 46 OK; `python -m unittest` (server/) 45 OK, 1 skipped.
+- Exe smoke (orchestrator): built debug exe, copied to a temp dir and ran
+  it there - `game_data/` was created next to the exe with the full layout
+  (saves/, map_templates/Homestead/ + README.md, multiplayer_cache/,
+  world_cache/), run exited 0; `%APPDATA%\Voxel-Game` provably untouched
+  (37 files, newest write 19:55:20 - identical before and after). CLI:
+  `--production-mode nope` -> exit 2; `--production-mode production
+  --help` -> exit 0 with the option listed.
+- Save-lands-under-game_data is proven by the unit test
+  `slots_live_under_the_portable_game_data_folder`; the interactive
+  in-game save/reload check is the owner's manual step (see plan doc WP-3
+  check-list).
+- Docs updated for the portable folder + production mode:
+  `docs/ux/SAVES.md` (new Locations table + one-time manual migration
+  mapping incl. the dev `saves/cache/` row), `game/README.md`
+  (portable-data note, `--production-mode` row, F8 + world-cache
+  paragraphs), `saves/README.md`, `scripts/windows/package_release.bat`
+  header + `scripts/windows/README.md`, `docs/ux/INGAME_CHANGELOG.md`
+  (version.txt location), `docs/ux/DEV_MENU.md` (production gating row).
+- Repo `saves/cache/*.vxw` files are now orphaned dev data (the
+  repo-checkout special case was removed) - accepted in plan D2; they
+  regenerate under `game_data/world_cache/` on the next dev run.
+- **PHASE 1 (WP-0..3) complete and verified. Shippable** - commit/PR/
+  release awaits owner approval. Next: Phase 2 WP-4..8 (MP cache).
+  No commits made.

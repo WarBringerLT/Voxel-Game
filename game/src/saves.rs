@@ -1,7 +1,7 @@
 //! Save slots (`docs/ux/SAVES.md`): one folder per world under
-//! `<config>/saves/slot_NN/`, a `meta.json` per slot (created, last played,
-//! play time, character, seed), the active slot every save file goes to,
-//! and the multiplayer guest scratch folder.
+//! `<game_data>/saves/slot_NN/`, a `meta.json` per slot (created, last
+//! played, play time, character, seed), the active slot every save file
+//! goes to, and the multiplayer guest scratch folder.
 //!
 //! OWNER: agent A (saves backend). Contract: `AI/MENUS_MP_PLAN.md`.
 //! Signatures here are fixed; other agents code against them.
@@ -188,9 +188,9 @@ fn guest_dir() -> PathBuf {
     saves_root().join("guest")
 }
 
-/// `<config>/saves/`.
+/// `<game_data>/saves/` (portable, next to the exe).
 pub fn saves_root() -> PathBuf {
-    crate::profile::config_root().join("saves")
+    crate::game_data::saves_root()
 }
 
 /// `<config>/saves/slot_NN/`.
@@ -630,6 +630,24 @@ mod tests {
             fs::remove_dir_all(slot_dir(id)).unwrap();
             assert!(!has_any_slot());
             assert_eq!(activate(id), Err(SaveError::NotFound));
+            reset_for_tests();
+        });
+    }
+
+    #[test]
+    fn slots_live_under_the_portable_game_data_folder() {
+        with_temp_saves(|| {
+            reset_for_tests();
+            let id = create_slot().unwrap();
+            // The rewired API resolves through game_data: the temp root
+            // stands in for `<exe dir>/game_data`.
+            let root = crate::game_data::root();
+            assert!(slot_dir(id).starts_with(root.join("saves")));
+            assert!(slot_dir(id).join("meta.json").is_file());
+            // Never the old `%APPDATA%` location.
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                assert!(!slot_dir(id).starts_with(std::path::Path::new(&appdata)));
+            }
             reset_for_tests();
         });
     }

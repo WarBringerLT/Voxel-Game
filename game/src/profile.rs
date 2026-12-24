@@ -11,8 +11,6 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::settings::settings_path;
-
 /// Tests point the wallet at a temp folder so they never share a balance.
 static TEST_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(test)]
@@ -68,24 +66,18 @@ fn profile_path() -> PathBuf {
     {
         return dir.join("profile.json");
     }
-    settings_path()
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("profile.json")
+    crate::game_data::root().join("profile.json")
 }
 
-/// Folder holding `settings.json`, `profile.json` and `saves/` (a temp
-/// folder under test).
+/// Folder holding `settings.json`, `profile.json` and `saves/` — the
+/// portable `game_data/` folder (a temp folder under test).
 pub(crate) fn config_root() -> PathBuf {
     if let Ok(dir) = TEST_DIR.lock()
         && let Some(dir) = dir.as_ref()
     {
         return dir.clone();
     }
-    settings_path()
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .to_path_buf()
+    crate::game_data::root()
 }
 
 fn test_dir() -> Option<PathBuf> {
@@ -115,6 +107,11 @@ fn wallet_path() -> PathBuf {
 #[cfg(test)]
 pub fn with_temp_saves<T>(f: impl FnOnce() -> T) -> T {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Serialise against tests that mutate the game_data location (env or
+    // test root); same lock order everywhere (profile lock first).
+    let _gd_guard = crate::game_data::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     crate::saves::reset_for_tests();
     let dir = std::env::temp_dir().join(format!(
         "voxel-saves-{}-{}",
@@ -128,11 +125,15 @@ pub fn with_temp_saves<T>(f: impl FnOnce() -> T) -> T {
     if let Ok(mut slot) = TEST_DIR.lock() {
         *slot = Some(dir.clone());
     }
+    // Everything resolved through game_data (settings, saves, cache) lands
+    // in the same temp folder.
+    crate::game_data::set_test_root(Some(dir.clone()));
     let out = f();
     crate::saves::reset_for_tests();
     if let Ok(mut slot) = TEST_DIR.lock() {
         *slot = None;
     }
+    crate::game_data::set_test_root(None);
     let _ = fs::remove_dir_all(&dir);
     out
 }
@@ -426,6 +427,27 @@ mod tests {
                 list.iter().filter(|r| r.addr.ip().octets()[3] == 5).count(),
                 1
             );
+        });
+    }
+
+    #[test]
+    fn settings_and_profile_round_trip_under_the_temp_root() {
+        with_temp_saves(|| {
+            // Both files sit side by side in the portable game_data root.
+            let root = crate::game_data::root();
+            assert_eq!(config_root(), root);
+            assert_eq!(crate::settings::settings_path(), root.join("settings.json"));
+            assert_eq!(profile_path(), root.join("profile.json"));
+            let settings = crate::settings::GameSettings {
+                show_compass: false,
+                ..crate::settings::GameSettings::default()
+            };
+            crate::settings::save_to(&settings, &crate::settings::settings_path());
+            assert!(!crate::settings::GameSettings::load().show_compass);
+            save_username("RoundTrip");
+            assert_eq!(nickname(), "RoundTrip");
+            assert!(root.join("settings.json").is_file());
+            assert!(root.join("profile.json").is_file());
         });
     }
 

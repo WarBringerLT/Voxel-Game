@@ -26,7 +26,7 @@ cd Voxel-Game
 |---|---|
 | [pull_latest.bat](pull_latest.bat) | `fetch` + fast-forward `main`; skip work if already at latest; print status |
 | [build_release.bat](build_release.bat) | `cargo build --release` for the workspace; checks that `voxel_game.exe` exists and prints its full path. Exit 0 built, 1 toolchain or build failure, 2 no `Cargo.toml` |
-| [package_release.bat](package_release.bat) | Zip the latest `voxel_game.exe` into `releases\ALPHA V1.0.<BUILD>\Voxel-Game-ALPHA V1.0.<BUILD>.zip` (version from `BUILD` in `game\src\version.rs`, the number the main menu shows). The zip contains a `Voxel-Game\` folder with the `.exe` at its root — nothing else (no source/docs/AI files; shaders, fonts and UI are baked into the exe, saves go to `%APPDATA%`). Exit 0 packaged, 1 missing exe (run `build_release.bat` first), 2 no `Cargo.toml`/version, 3 zip failed |
+| [package_release.bat](package_release.bat) | Zip the latest `voxel_game.exe` into `releases\ALPHA V1.0.<BUILD>\Voxel-Game-ALPHA V1.0.<BUILD>.zip` (version from `BUILD` in `game\src\version.rs`, the number the main menu shows). The zip contains a `Voxel-Game\` folder with the `.exe` at its root — nothing else (no source/docs/AI files; shaders, fonts and UI are baked into the exe, all game data is written to a portable `game_data\` folder next to the exe — see `docs/ux/SAVES.md`). Exit 0 packaged, 1 missing exe (run `build_release.bat` first), 2 no `Cargo.toml`/version, 3 zip failed |
 
 Run from anywhere; scripts `cd` to the repo root (two levels up from `scripts/windows`).
 
