@@ -85,6 +85,9 @@ Phase 3 probe numbers accepted). No further builder work on this
 feature. Owner owes: manual Extreme+Mid run per
 `AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` §4 (Extreme load hang
 unblocked by T1.10), decisions §6 (a) T5.4 ladder, (b) macro-first
-reorder, (c) churn headroom margin. Owner owns git - tree uncommitted
-on `feat/voxel-props` @ `155ee47`, PR #133 untouched, root junk never
-committed.
+reorder, (c) churn headroom margin. **Git state (2026-12-24): branch
+`feat/render-distance-lod` created from `feat/voxel-props` @
+`155ee47`; feature committed as `c676d1d`** (46 files, +5,997/-407;
+build 136 = in-game changelog row + `version.rs` BUILD bump +
+long-form root `CHANGELOG.md`; not pushed; PR #133 untouched; root
+junk stays untracked).

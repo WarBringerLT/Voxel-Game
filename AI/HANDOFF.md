@@ -176,8 +176,12 @@
    sides 192/360 pinned frontier.rs:1880-1884). Package handed to
    owner. Owner owes: manual Extreme+Mid run (package §4), decisions
    §6 (T5.4 ladder / macro-first reorder / headroom margin). No
-   further builder work on this feature; tree uncommitted, owner owns
-   git.
+   further builder work on this feature.
+  **Git state (2026-12-24):** branch `feat/render-distance-lod`
+   created from `feat/voxel-props` @ `155ee47`; feature committed as
+   `c676d1d` (46 files, +5,997/-407; build 136: in-game changelog
+   row + BUILD bump + long-form root `CHANGELOG.md`). Not pushed;
+   PR #133 untouched; root junk untracked.
 
 - **Render-distance / LOD residency plan (2026-12-22, docs-only, no code, v2):**
   research + phased plan in `docs/research/RENDER_DISTANCE_PLAN.md` for the
