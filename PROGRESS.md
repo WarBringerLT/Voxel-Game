@@ -136,12 +136,14 @@ Authoritative plan:
   any missing artifact as fabrication until proven otherwise.
 
 ## Next
-- **PR #138 OPEN** (created 2026-12-25): `feat/production-mode-gamedata`
-  → main; commits `d2cb598` (Phase 1) + `dc3d956` (release workflow + WP-4 +
-  WP-5 + build 138); WP-6 serving half + doc/plan reconciliation to be
-  committed + pushed on the same branch (CI restarts). Owner merges after CI
-  green, then release per `docs/RELEASING.md` (tag `v1.0.138`).
+- **PR #138 MERGED 2026-12-25** (`c3ee504`, build 138: Phase 1 + release
+  workflow + WP-4 + WP-5). **WP-6 serving half -> PR #139** (branch
+  `feat/wp6-chunk-sync-serving`, BUILD bumped 138->139 + both changelogs
+  per `docs/RELEASING.md`). Owner decides release timing: cut `v1.0.138`
+  from current main before #139 merges, or wait and cut `v1.0.139` (notes
+  would aggregate #138 + #139).
 - Phase 2 continues: WP-6 remainder (D10 autosave gate + live-world cache
-  population) → WP-7 (guest sync) → WP-8 (loopback integration + docs).
+  population) -> WP-7 (guest sync; `GameAssembler::chunkable()` must grow
+  there) -> WP-8 (loopback integration + docs).
 - Carried over: owner owes manual Extreme+Mid verification per
   `AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` §4.

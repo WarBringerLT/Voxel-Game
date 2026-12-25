@@ -1,3 +1,10 @@
+## 139 - Multiplayer chunk syncing behind the scenes
+2026-12-25
+The session server and the in-game host can now store and serve world chunk data, so joining players will eventually download only the chunks they are missing. Nothing visible changes in-game yet.
+
+### What has changed?
+- The multiplayer server and the in-game host now exchange world chunk tables and chunk data behind the scenes; downloading only missing chunks when joining arrives in the next updates.
+
 ## 138 - Production mode, portable game folder and multiplayer groundwork
 2026-12-25
 The game now ships as a clean production build that keeps everything it writes in one portable game_data folder next to the executable, and the multiplayer protocol moves to version 2 with a chunk cache that will let joining players download only the chunks they are missing.

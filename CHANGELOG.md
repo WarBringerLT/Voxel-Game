@@ -8,6 +8,70 @@ each build.
 
 ---
 
+## 139 - WP-6 serving half: chunk-sync store-and-forward + embedded-host serving; D8 plan reconciled
+
+**Dates:** implemented 2026-12-25.
+**Branch:** `feat/wp6-chunk-sync-serving` (from `main` @ `c3ee504`).
+**Plan:** `voxel-game-production-gamedata-mpcache.md` WP-6 (serving half);
+resolves the two flags raised in the build-138 PR report (D8 opcode
+numbering deviation + WP-6 chunk-sync gap). Two subagents on disjoint file
+sets; orchestrator verified both lanes + full gauntlet before opening.
+
+### Summary
+
+The WP-6 serving half lands in two lanes: the Python session server becomes
+a store-and-forward hub for the chunk-sync messages (`ChunkTable`,
+`ChunkRequest`, `ChunkData`, `SyncStatus`), and the embedded host serves the
+same messages from an installed `ChunkSnapshot` (default off; no snapshot =
+bit-identical legacy behaviour). The plan's D8 numbering deviation is
+reconciled at its source: a dated amendment settles 0x66-0x69 and marks
+WP-5 DONE.
+
+### Server lane (`server/**`)
+
+- `protocol.py`: 8 chunk-sync codecs with caps mirroring
+  `engine/crates/voxel-net/src/world.rs` (table 123 + 1M x 41 B, blob
+  41 + 64 MiB, request 4096 keys, SyncStatus fixed 17 B, phase 0-5),
+  panic-free bounds-checked decoders.
+- `server.py`: host uploads ChunkTable + ChunkData blobs (chunked,
+  reassemble + validate + store verbatim so joiners can verify the
+  41-byte entry hash); stored table served to guests after `WorldReady`;
+  `ChunkRequest` answered from stored blobs (unique keys, unknown skipped,
+  connection alive); `SyncStatus` accepted + dropped from any peer; guest
+  chunk uploads / malformed frames disconnect (existing idiom). New-host
+  reset + host-departure cleanup.
+- +10 tests (`server/` suite 55 OK, 1 skipped).
+
+### Host lane (`game/**`)
+
+- `world_sync.rs`: `ChunkSnapshot` {table, root_hash, blobs} +
+  `from_mp_cache` builder (ascending keys, canonical bytes via
+  `mp_cache::canonical_chunk_bytes`, fails closed on missing blobs).
+- `mp_cache.rs`: additive `raw_blob` (stored blob as-is, R2.10).
+- `net/host.rs`: `State.snapshot`/`State.map_image` + setter plumbing
+  (`NetHandle::set_chunk_snapshot`/`set_map_image`); `WorldReady` ->
+  matching root = `SyncStatus` complete / stale root = chunked
+  `ChunkTable`; `ChunkRequest` -> chunked `ChunkData` (table-entry hash +
+  blob); `MapImageRequest` -> `MapImageChunk` when installed; guest
+  `SyncStatus` accepted, malformed drops the guest.
+- +6 loopback tests (`cargo test -p voxel_game`: 364 pass / 3 ignored).
+
+### Orchestrator fixes + reconciliation
+
+- `voxel-net` `lib.rs` re-exports `SyncStatus` (WP-5 export gap; the host
+  decode hack is replaced with direct struct construction).
+- Plan file: D8 amendment (append-only) settles ChunkTable 0x66 /
+  ChunkRequest 0x67 / ChunkData 0x68 / SyncStatus 0x69; WP-5 [x] DONE;
+  decisions-log entry; WP-6 progress note.
+- Docs: `PACKET_DESIGN.md` + `PROTOCOL.md` status notes updated.
+
+### Deferred (recorded in the plan)
+
+- D10 autosave-if-stale + live-world cache population (anchors:
+  `session.rs:start_host` / `update_world_info`).
+- ack+resume -> WP-8; guest download flow + `GameAssembler::chunkable()`
+  growth -> WP-7.
+
 ## 138 - Production mode + portable game_data + MP cache core + proto 2.0 chunk-sync wire protocol
 
 **Dates:** implemented 2026-12-24..2026-12-25.
