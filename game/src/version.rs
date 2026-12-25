@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::settings::{NO_SAVE, config_dir};
 
 /// The PR number of the PR shipping this feature.
-pub const BUILD: u32 = 138;
+pub const BUILD: u32 = 139;
 
 /// Short version label, e.g. `ALPHA V1.0.119`.
 pub fn version_label() -> String {

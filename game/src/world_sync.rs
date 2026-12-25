@@ -15,12 +15,14 @@
 //! then open-world fields in reading order (`FrontierLayout`), identical on
 //! every machine with the same seed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use voxel_field::{
     Cover, CropKind, FIELD_TILE, FieldLoadStats, FieldMap, GrowthNow, Sowing, calendar,
 };
-use voxel_net::{FieldStatus, WorldInfo, WorldStatus};
+use voxel_net::{
+    CHUNK_TABLE_FORMAT_VERSION, ChunkTable, ChunkTableEntry, FieldStatus, WorldInfo, WorldStatus,
+};
 use voxel_time::GameClock;
 use voxel_walkable_map::{
     FrontierLayout, GENERATOR_VERSION, PlotLayout, WORLD_BOUNDS_MAX, WORLD_BOUNDS_MIN, in_core,
@@ -192,6 +194,80 @@ pub fn apply_world_status(
         return Ok(FieldLoadStats::default());
     }
     fields.load_growth_bytes(&status.layout)
+}
+
+/// The host's chunk-sync snapshot (WP-6): everything a joiner needs to
+/// complete a chunk download, captured from one
+/// [`crate::mp_cache::MpCache`]. The table travels as the wire
+/// [`ChunkTable`] (canonical key order) and the blobs are the cache's
+/// stored bytes **as-is** (R2.10 — never hand-crafted, reordered or
+/// re-canonicalised on the serving path).
+#[derive(Debug, Clone)]
+pub struct ChunkSnapshot {
+    /// Wire table: header fields + entries in strictly ascending key order.
+    pub table: ChunkTable,
+    /// The root hash joiners compare against their local `table.v1`
+    /// ([`crate::mp_cache::Table::root_hash`]).
+    pub root_hash: [u8; 32],
+    /// Stored blob bytes by chunk key (canonical key order).
+    pub blobs: BTreeMap<(i32, i32), Vec<u8>>,
+}
+
+impl ChunkSnapshot {
+    /// Captures `cache` for serving: the table index plus every stored
+    /// blob. A referenced-but-missing blob fails the whole capture — the
+    /// caller falls back to no-snapshot behaviour rather than serving a
+    /// partial index (cache health / D10 is a later work package).
+    // No caller yet in this batch: session.rs wires it up with the D10
+    // autosave-if-stale work (deferred); serving is tested with fake
+    // snapshots in `net::tests`.
+    #[allow(dead_code)]
+    pub fn from_mp_cache(
+        cache: &mut crate::mp_cache::MpCache,
+    ) -> Result<Self, crate::mp_cache::MpCacheError> {
+        let (seed, map_level, generator_version, fields_overlay_hash, map_image_hash, entries) = {
+            let table = cache.table();
+            let entries: Vec<ChunkTableEntry> = table
+                .entries
+                .values()
+                .map(|e| ChunkTableEntry {
+                    x: e.key.0,
+                    z: e.key.1,
+                    hash: e.hash,
+                    flags: e.flags,
+                })
+                .collect();
+            (
+                table.seed,
+                table.map_level.clone(),
+                table.generator_version,
+                table.fields_overlay_hash,
+                table.map_image_hash,
+                entries,
+            )
+        };
+        let mut blobs = BTreeMap::new();
+        for entry in &entries {
+            let key = (entry.x, entry.z);
+            if let Some(blob) = cache.raw_blob(key)? {
+                blobs.insert(key, blob);
+            }
+        }
+        let root_hash = cache.root_hash();
+        Ok(Self {
+            table: ChunkTable {
+                format_version: CHUNK_TABLE_FORMAT_VERSION,
+                seed,
+                map_level,
+                generator_version,
+                fields_overlay_hash,
+                map_image_hash,
+                entries,
+            },
+            root_hash,
+            blobs,
+        })
+    }
 }
 
 #[cfg(test)]

@@ -748,3 +748,303 @@ fn host_only_opcodes_from_a_guest_are_ignored() {
     a.send(GameMsg::Occupy { vehicle: 9 });
     msg_of(&h, |m| matches!(m, GameMsg::Occupy { vehicle: 9 }));
 }
+
+// --- chunk sync (WP-6 host serving) -------------------------------------------
+//
+// Raw `TcpStream` guests on purpose: the game client's `GameAssembler`
+// rejects FLAG_CHUNK for opcodes outside `chunkable()`, and chunk-sync
+// opcodes (ChunkTable/ChunkData/MapImageChunk) are not in that list —
+// serving is verified here at the wire level, reassembling manually.
+
+/// A three-chunk snapshot with fake (arbitrary, R2.10-style "stored as-is")
+/// blob bytes; keys strictly ascending as `encode_chunk_table` requires.
+fn fake_snapshot() -> crate::world_sync::ChunkSnapshot {
+    use voxel_net::{CHUNK_TABLE_FORMAT_VERSION, ChunkTable, ChunkTableEntry};
+    let mut blobs = std::collections::BTreeMap::new();
+    blobs.insert((-1, 0), vec![0xde, 0xad, 0xbe, 0xef]);
+    blobs.insert((0, -1), vec![0xca, 0xfe, 0xba, 0xbe, 0x00]);
+    blobs.insert((0, 0), vec![0x01, 0x02]);
+    crate::world_sync::ChunkSnapshot {
+        table: ChunkTable {
+            format_version: CHUNK_TABLE_FORMAT_VERSION,
+            seed: 42,
+            map_level: "raw-test-level".to_owned(),
+            generator_version: 3,
+            fields_overlay_hash: [0; 32],
+            map_image_hash: 0,
+            entries: vec![
+                ChunkTableEntry {
+                    x: -1,
+                    z: 0,
+                    hash: [1; 32],
+                    flags: 0,
+                },
+                ChunkTableEntry {
+                    x: 0,
+                    z: -1,
+                    hash: [2; 32],
+                    flags: 0,
+                },
+                ChunkTableEntry {
+                    x: 0,
+                    z: 0,
+                    hash: [3; 32],
+                    flags: 0,
+                },
+            ],
+        },
+        root_hash: [7; 32],
+        blobs,
+    }
+}
+
+/// Hello + ClientVersion admitted and joined; the stream keeps the 100 ms
+/// read timeout `read_until` / the no-response windows rely on.
+fn raw_sync_guest(h: &NetHandle, name: &str) -> (TcpStream, u64) {
+    let admitted = voxel_net::hello(addr(h), name).expect("hello");
+    let mut s = admitted.stream;
+    let frame = voxel_net::encode_frame(
+        voxel_net::Opcode::ClientVersion as u16,
+        &voxel_net::game_msg::encode_client_version(1),
+        0,
+        admitted.session_id,
+        1,
+        voxel_net::PROTO_MAJOR,
+        voxel_net::PROTO_MINOR,
+    )
+    .expect("encode ClientVersion");
+    s.write_all(&frame).expect("write ClientVersion");
+    s.flush().expect("flush");
+    s.set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("read timeout");
+    (s, admitted.session_id)
+}
+
+fn send_sync_frame(s: &mut TcpStream, op: voxel_net::Opcode, body: &[u8], sid: u64, seq: u32) {
+    let f = voxel_net::encode_frame(
+        op as u16,
+        body,
+        0,
+        sid,
+        seq,
+        voxel_net::PROTO_MAJOR,
+        voxel_net::PROTO_MINOR,
+    )
+    .expect("encode frame");
+    s.write_all(&f).expect("write frame");
+    s.flush().expect("flush");
+}
+
+/// Reads until `want` arrives, reassembling chunked bodies; everything else
+/// (version verdict, world info, roster) is skipped. Panics on timeout.
+fn read_until_body(s: &mut TcpStream, want: voxel_net::Opcode) -> Vec<u8> {
+    let end = Instant::now() + T;
+    let mut asm: Option<voxel_net::ChunkAssembler> = None;
+    loop {
+        let f = match voxel_net::read_frame(s) {
+            Ok(f) => f,
+            Err(voxel_net::ReadFrameError::TimedOut) => {
+                assert!(Instant::now() < end, "timed out waiting for {want:?}");
+                continue;
+            }
+            Err(e) => panic!("read error waiting for {want:?}: {e:?}"),
+        };
+        if voxel_net::Opcode::from_u16(f.opcode) != Some(want) {
+            continue;
+        }
+        if f.flags & voxel_net::FLAG_CHUNK == 0 {
+            return f.payload;
+        }
+        let a = asm
+            .get_or_insert_with(|| voxel_net::ChunkAssembler::new(voxel_net::MAX_CHUNK_BLOB_BYTES));
+        if let Some(body) = a.push(&f.payload).expect("chunk stream") {
+            return body;
+        }
+    }
+}
+
+/// Reads for `window`, allowing nothing but join-frame noise; panics if a
+/// world-sync response opcode shows up.
+fn expect_silence(s: &mut TcpStream, window: Duration) {
+    let end = Instant::now() + window;
+    while Instant::now() < end {
+        match voxel_net::read_frame(s) {
+            Ok(f) => {
+                let op = voxel_net::Opcode::from_u16(f.opcode);
+                assert!(
+                    !matches!(
+                        op,
+                        Some(voxel_net::Opcode::ChunkTable)
+                            | Some(voxel_net::Opcode::ChunkData)
+                            | Some(voxel_net::Opcode::MapImageChunk)
+                            | Some(voxel_net::Opcode::SyncStatus)
+                    ),
+                    "unexpected {op:?} frame"
+                );
+            }
+            Err(voxel_net::ReadFrameError::TimedOut) => continue,
+            Err(e) => panic!("unexpected read error: {e:?}"),
+        }
+    }
+}
+
+#[test]
+fn world_ready_with_a_stale_root_gets_the_chunk_table() {
+    let h = host(1);
+    let snap = fake_snapshot();
+    h.set_chunk_snapshot(Some(std::sync::Arc::new(snap.clone())));
+    let (mut s, sid) = raw_sync_guest(&h, "RawSync001");
+    until(|| h.peer_count() == 1);
+    let ready = voxel_net::WorldReady {
+        generated_radius_cubes: 64,
+        root_hash: [0; 32],
+    };
+    send_sync_frame(
+        &mut s,
+        voxel_net::Opcode::WorldReady,
+        &voxel_net::encode_world_ready(&ready),
+        sid,
+        2,
+    );
+    let body = read_until_body(&mut s, voxel_net::Opcode::ChunkTable);
+    let table = voxel_net::decode_chunk_table(&body).expect("decode ChunkTable");
+    assert_eq!(table, snap.table);
+    assert_eq!(h.peer_count(), 1);
+}
+
+#[test]
+fn chunk_request_serves_known_keys_and_skips_unknown_ones() {
+    let h = host(1);
+    let snap = fake_snapshot();
+    h.set_chunk_snapshot(Some(std::sync::Arc::new(snap.clone())));
+    let (mut s, sid) = raw_sync_guest(&h, "RawSync002");
+    until(|| h.peer_count() == 1);
+    let req = voxel_net::ChunkRequest {
+        keys: vec![(-1, 0), (5, 5), (-1, 0)],
+    };
+    send_sync_frame(
+        &mut s,
+        voxel_net::Opcode::ChunkRequest,
+        &voxel_net::encode_chunk_request(&req).expect("encode ChunkRequest"),
+        sid,
+        2,
+    );
+    let body = read_until_body(&mut s, voxel_net::Opcode::ChunkData);
+    let data = voxel_net::decode_chunk_data(&body).expect("decode ChunkData");
+    assert_eq!((data.x, data.z), (-1, 0));
+    assert_eq!(data.hash, [1; 32]);
+    assert_eq!(data.flags, 0);
+    // R2.10: the blob travels exactly as stored, byte for byte.
+    assert_eq!(data.blob, snap.blobs[&(-1, 0)]);
+    // The unknown key and the duplicate got no answer, and the guest lives.
+    expect_silence(&mut s, Duration::from_millis(300));
+    assert_eq!(h.peer_count(), 1);
+}
+
+#[test]
+fn world_ready_with_a_matching_root_gets_a_complete_sync_status() {
+    let h = host(1);
+    let snap = fake_snapshot();
+    h.set_chunk_snapshot(Some(std::sync::Arc::new(snap.clone())));
+    let (mut s, sid) = raw_sync_guest(&h, "RawSync003");
+    until(|| h.peer_count() == 1);
+    let ready = voxel_net::WorldReady {
+        generated_radius_cubes: 64,
+        root_hash: snap.root_hash,
+    };
+    send_sync_frame(
+        &mut s,
+        voxel_net::Opcode::WorldReady,
+        &voxel_net::encode_world_ready(&ready),
+        sid,
+        2,
+    );
+    let body = read_until_body(&mut s, voxel_net::Opcode::SyncStatus);
+    let status = voxel_net::decode_sync_status(&body).expect("decode SyncStatus");
+    assert_eq!(status.phase, 4);
+    assert_eq!(status.chunks_done, 3);
+    assert_eq!(status.chunks_total, 3);
+    assert_eq!(status.last_key, (0, 0));
+    // No chunk table follows a complete confirm.
+    expect_silence(&mut s, Duration::from_millis(300));
+    assert_eq!(h.peer_count(), 1);
+}
+
+#[test]
+fn guest_sync_status_is_accepted_and_a_malformed_one_drops_the_guest() {
+    let h = host(1);
+    let (mut s, sid) = raw_sync_guest(&h, "RawSync004");
+    until(|| h.peer_count() == 1);
+    // voxel-net does not re-export the `SyncStatus` struct (see the
+    // `complete_sync_status` note in host.rs): decode a zero body, fill.
+    let mut ok = voxel_net::decode_sync_status(&[0u8; voxel_net::SYNC_STATUS_LEN])
+        .expect("zero status decodes");
+    ok.phase = 3;
+    ok.chunks_done = 1;
+    ok.chunks_total = 3;
+    ok.last_key = (2, 3);
+    send_sync_frame(
+        &mut s,
+        voxel_net::Opcode::SyncStatus,
+        &voxel_net::encode_sync_status(&ok),
+        sid,
+        2,
+    );
+    // A valid report changes nothing and keeps the guest on.
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(h.peer_count(), 1);
+    // A malformed one is a corrupt stream: the guest goes, the host stays.
+    send_sync_frame(&mut s, voxel_net::Opcode::SyncStatus, &[1, 2, 3], sid, 3);
+    until(|| h.peer_count() == 0);
+    let g = guest(&h, "Guest00004", 1, 1);
+    connected(&g);
+}
+
+#[test]
+fn map_image_request_serves_the_installed_image() {
+    let h = host(1);
+    let image: Vec<u8> = (0..5000).map(|i| (i % 251) as u8).collect();
+    h.set_map_image(Some(std::sync::Arc::new(image.clone())));
+    let (mut s, sid) = raw_sync_guest(&h, "RawSync005");
+    until(|| h.peer_count() == 1);
+    // Empty payload per PACKET_DESIGN; any payload is accepted.
+    send_sync_frame(&mut s, voxel_net::Opcode::MapImageRequest, &[], sid, 2);
+    let body = read_until_body(&mut s, voxel_net::Opcode::MapImageChunk);
+    assert_eq!(body, image);
+    assert_eq!(h.peer_count(), 1);
+}
+
+#[test]
+fn without_a_snapshot_the_sync_frames_are_no_ops_and_the_guest_stays() {
+    let h = host(1);
+    let (mut s, sid) = raw_sync_guest(&h, "RawSync006");
+    until(|| h.peer_count() == 1);
+    let ready = voxel_net::WorldReady {
+        generated_radius_cubes: 64,
+        root_hash: [0; 32],
+    };
+    send_sync_frame(
+        &mut s,
+        voxel_net::Opcode::WorldReady,
+        &voxel_net::encode_world_ready(&ready),
+        sid,
+        2,
+    );
+    let req = voxel_net::ChunkRequest {
+        keys: vec![(0, 0), (1, 1)],
+    };
+    send_sync_frame(
+        &mut s,
+        voxel_net::Opcode::ChunkRequest,
+        &voxel_net::encode_chunk_request(&req).expect("encode ChunkRequest"),
+        sid,
+        3,
+    );
+    send_sync_frame(&mut s, voxel_net::Opcode::MapImageRequest, &[], sid, 4);
+    // Nothing comes back (join-frame noise excepted), nothing drops anyone.
+    expect_silence(&mut s, Duration::from_secs(1));
+    assert_eq!(h.peer_count(), 1);
+    // The host still parses and enforces: a malformed WorldReady drops it.
+    send_sync_frame(&mut s, voxel_net::Opcode::WorldReady, &[9; 35], sid, 5);
+    until(|| h.peer_count() == 0);
+}

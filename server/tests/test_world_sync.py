@@ -36,6 +36,24 @@ def make_status(layout: bytes = b"\x01\x02\x03\x04", cover: int = 1) -> bytes:
     )
 
 
+def make_entry(x: int, z: int, fill: int = 0xAA) -> p.ChunkTableEntry:
+    return p.ChunkTableEntry(x, z, bytes([fill]) * 32, 0)
+
+
+def make_table(entries=None) -> p.ChunkTable:
+    if entries is None:
+        entries = (make_entry(1, 2), make_entry(3, 4, 0xBB))
+    return p.ChunkTable(
+        format_version=1,
+        seed=0xDEADBEEFCAFEBABE,
+        map_level="world",
+        generator_version=3,
+        fields_overlay_hash=bytes(32),
+        map_image_hash=7,
+        entries=tuple(entries),
+    )
+
+
 class CodecTests(unittest.TestCase):
     def test_world_info_round_trip(self) -> None:
         info = make_info(12345)
@@ -119,6 +137,100 @@ class CodecTests(unittest.TestCase):
         with self.assertRaises(p.WorldMsgError):
             asm.push(chunk(0, 5))  # empty chunk, non-empty total
 
+    def test_chunk_table_round_trip(self) -> None:
+        table = make_table()
+        raw = p.encode_chunk_table(table)
+        self.assertEqual(p.decode_chunk_table(raw), table)
+        for n in range(len(raw)):
+            with self.assertRaises(p.WorldMsgError, msg=n):
+                p.decode_chunk_table(raw[:n])
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(raw + b"\0")
+        # An empty table (no entries) is valid.
+        empty = make_table(entries=())
+        self.assertEqual(p.decode_chunk_table(p.encode_chunk_table(empty)), empty)
+
+    def test_chunk_table_rejects(self) -> None:
+        def body(map_level: bytes, entries: bytes = b"", count: int = None) -> bytes:
+            n = len(entries) // p.CHUNK_TABLE_ENTRY_LEN if count is None else count
+            return (
+                struct.pack("<HQ", 1, 5)
+                + bytes([len(map_level)]) + map_level
+                + struct.pack("<I32sQI", 3, b"\0" * 32, 9, n)
+                + entries
+            )
+
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(body(b""))  # empty map_level
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(body(b"x" * (p.MAX_MAP_LEVEL_LEN + 1)))
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(body(b"\xff\xfe"))  # not utf8
+        raw = bytearray(p.encode_chunk_table(make_table()))
+        raw[0] = 2  # unsupported format version
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(bytes(raw))
+        one = struct.pack("<ii32sB", 1, 2, b"\0" * 32, 0)
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(body(b"lvl", one + one))  # duplicate keys
+        unsorted = struct.pack("<ii32sB", 2, 2, b"\0" * 32, 0) + one
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(body(b"lvl", unsorted + one))  # descending
+        # entry_count above the cap, and above the bytes available.
+        for count in (p.MAX_CHUNK_TABLE_ENTRIES + 1, 0xFFFFFFFF):
+            with self.assertRaises(p.WorldMsgError):
+                p.decode_chunk_table(body(b"lvl", count=count))
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_table(body(b"lvl", one, count=2))
+
+    def test_chunk_request(self) -> None:
+        req = p.ChunkRequest(((1, 2), (3, 4), (1, 2)))  # duplicates allowed
+        raw = p.encode_chunk_request(req)
+        self.assertEqual(p.decode_chunk_request(raw), req)
+        self.assertEqual(p.decode_chunk_request(struct.pack("<I", 0)).keys, ())
+        for n in range(len(raw)):
+            with self.assertRaises(p.WorldMsgError, msg=n):
+                p.decode_chunk_request(raw[:n])
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_request(raw + b"\0")  # trailing bytes
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_request(struct.pack("<I", p.MAX_CHUNK_REQUEST_KEYS + 1))
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_request(struct.pack("<III", 2, 0, 0))  # count lies
+
+    def test_chunk_data(self) -> None:
+        blob = bytes(range(256)) * 3
+        data = p.ChunkData(7, -9, b"\xcc" * 32, 0, blob)
+        raw = p.encode_chunk_data(data)
+        self.assertEqual(len(raw), p.CHUNK_DATA_HEADER_LEN + len(blob))
+        self.assertEqual(p.decode_chunk_data(raw), data)
+        empty = p.ChunkData(0, 0, bytes(32), 0, b"")
+        self.assertEqual(p.decode_chunk_data(p.encode_chunk_data(empty)), empty)
+        for n in range(p.CHUNK_DATA_HEADER_LEN):
+            with self.assertRaises(p.WorldMsgError, msg=n):
+                p.decode_chunk_data(raw[:n])
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_chunk_data(b"\0" * (p.MAX_CHUNK_DATA_BYTES + 1))
+
+    def test_sync_status(self) -> None:
+        s = p.SyncStatus(3, 5, 10, (1, -2))
+        raw = p.encode_sync_status(s)
+        self.assertEqual(len(raw), p.SYNC_STATUS_LEN)
+        self.assertEqual(p.decode_sync_status(raw), s)
+        for n in range(len(raw)):
+            with self.assertRaises(p.WorldMsgError, msg=n):
+                p.decode_sync_status(raw[:n])
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_sync_status(raw + b"\0")  # fixed length, never padded
+        with self.assertRaises(p.WorldMsgError):
+            p.decode_sync_status(
+                p.encode_sync_status(p.SyncStatus(p.SYNC_STATUS_MAX_PHASE + 1, 0, 0, (0, 0)))
+            )
+        extreme = p.SyncStatus(
+            p.SYNC_STATUS_MAX_PHASE, 0xFFFFFFFF, 0xFFFFFFFF, (-2**31, 2**31 - 1)
+        )
+        self.assertEqual(p.decode_sync_status(p.encode_sync_status(extreme)), extreme)
+
 
 def send_chunked(sock, opcode: int, body: bytes, session_id: int) -> None:
     for raw in p.split_into_chunk_frames(opcode, body, session_id, 2):
@@ -195,6 +307,125 @@ class WorldSyncTcpTests(unittest.TestCase):
                 frame(p.Opcode.WORLD_INFO, make_info().encode(), session_id=ack2.session_id, seq=2)
             )
             self.assertFalse(is_open(other, wait=1.0))
+
+    def test_chunk_table_served_after_world_ready(self) -> None:
+        table = make_table(entries=(make_entry(-5, 3), make_entry(0, 0), make_entry(2, 9, 0xCC)))
+        table_body = p.encode_chunk_table(table)
+        with ServerThread() as server:
+            host, ack = join(server.port, "HostFarmer")
+            sid = ack.session_id
+            host.sendall(frame(p.Opcode.WORLD_INFO, make_info().encode(), session_id=sid, seq=2))
+            send_chunked(host, p.Opcode.CHUNK_TABLE, table_body, sid)
+            time.sleep(0.3)  # let the server store the table
+            sock, ack2 = join(server.port, "Joiner01")
+            first = read_reply(sock)
+            self.assertEqual(first.opcode, p.Opcode.WORLD_INFO)
+            sid2 = ack2.session_id
+            sock.sendall(
+                frame(p.Opcode.WORLD_READY, p.WorldReady(8, bytes(32)).encode(), session_id=sid2, seq=2)
+            )
+            got = read_chunked(sock, p.Opcode.CHUNK_TABLE, p.MAX_CHUNK_TABLE_BYTES)
+            self.assertEqual(got, table_body)
+            self.assertEqual(p.decode_chunk_table(got), table)
+            self.assertTrue(is_open(sock))
+            sock.close()
+            host.close()
+
+    def test_chunk_request_served(self) -> None:
+        key = (5, 7)
+        blob = bytes(range(256)) * 4
+        entry = p.ChunkData(key[0], key[1], b"\xab" * 32, 0, blob)
+        body = p.encode_chunk_data(entry)
+        with ServerThread() as server:
+            host, ack = join(server.port, "HostFarmer")
+            sid = ack.session_id
+            host.sendall(frame(p.Opcode.WORLD_INFO, make_info().encode(), session_id=sid, seq=2))
+            send_chunked(host, p.Opcode.CHUNK_DATA, body, sid)
+            time.sleep(0.3)  # let the server store the blob
+            sock, ack2 = join(server.port, "Joiner01")
+            first = read_reply(sock)
+            self.assertEqual(first.opcode, p.Opcode.WORLD_INFO)
+            sid2 = ack2.session_id
+            # Duplicate and unknown keys: exactly one ChunkData, then silence.
+            req = p.ChunkRequest((key, (999, 999), key))
+            sock.sendall(
+                frame(p.Opcode.CHUNK_REQUEST, p.encode_chunk_request(req), session_id=sid2, seq=2)
+            )
+            got = read_chunked(sock, p.Opcode.CHUNK_DATA, p.MAX_CHUNK_DATA_BYTES)
+            self.assertEqual(got, body)
+            decoded = p.decode_chunk_data(got)
+            self.assertEqual((decoded.x, decoded.z), key)
+            self.assertEqual(decoded.blob, blob)
+            self.assertTrue(is_open(sock))  # connection stays alive
+            sock.close()
+            host.close()
+
+    def test_sync_status_accepted_from_host_and_guest(self) -> None:
+        with ServerThread() as server:
+            host, ack = join(server.port, "HostFarmer")
+            sid = ack.session_id
+            host.sendall(frame(p.Opcode.WORLD_INFO, make_info().encode(), session_id=sid, seq=2))
+            host.sendall(
+                frame(
+                    p.Opcode.SYNC_STATUS,
+                    p.encode_sync_status(p.SyncStatus(1, 0, 3, (0, 0))),
+                    session_id=sid,
+                    seq=3,
+                )
+            )
+            self.assertTrue(is_open(host))
+            sock, ack2 = join(server.port, "Joiner01")
+            first = read_reply(sock)
+            self.assertEqual(first.opcode, p.Opcode.WORLD_INFO)
+            sock.sendall(
+                frame(
+                    p.Opcode.SYNC_STATUS,
+                    p.encode_sync_status(p.SyncStatus(4, 3, 3, (2, 2))),
+                    session_id=ack2.session_id,
+                    seq=2,
+                )
+            )
+            self.assertTrue(is_open(sock))
+            sock.close()
+            host.close()
+
+    def test_oversized_chunk_table_disconnects(self) -> None:
+        with ServerThread() as server:
+            host, ack = join(server.port, "HostFarmer")
+            sid = ack.session_id
+            host.sendall(frame(p.Opcode.WORLD_INFO, make_info().encode(), session_id=sid, seq=2))
+            # First chunk declares a total above the reassembly cap; the cap is
+            # checked before any memory is buffered.
+            payload = struct.pack("<II", 0, p.MAX_CHUNK_TABLE_BYTES + 1) + b"\0" * 16
+            host.sendall(
+                frame(p.Opcode.CHUNK_TABLE, payload, flags=p.FLAG_CHUNK, session_id=sid, seq=3)
+            )
+            self.assertFalse(is_open(host, wait=1.0))
+            host.close()
+
+    def test_chunk_uploads_from_guest_disconnect(self) -> None:
+        with ServerThread() as server:
+            host, ack = join(server.port, "HostFarmer")
+            sid = ack.session_id
+            host.sendall(frame(p.Opcode.WORLD_INFO, make_info().encode(), session_id=sid, seq=2))
+            time.sleep(0.2)
+            sock, ack2 = join(server.port, "Joiner01")
+            read_reply(sock)  # WorldInfo
+            sid2 = ack2.session_id
+            body = p.encode_chunk_data(p.ChunkData(1, 2, bytes(32), 0, b"x"))
+            sock.sendall(frame(p.Opcode.CHUNK_DATA, body, flags=p.FLAG_CHUNK, session_id=sid2, seq=2))
+            self.assertFalse(is_open(sock, wait=1.0))
+            sock.close()
+            # A fresh guest cannot upload a ChunkTable either.
+            sock2, ack3 = join(server.port, "Joiner02")
+            read_reply(sock2)  # WorldInfo
+            table_body = p.encode_chunk_table(make_table())
+            sock2.sendall(
+                frame(p.Opcode.CHUNK_TABLE, table_body, flags=p.FLAG_CHUNK, session_id=ack3.session_id, seq=2)
+            )
+            self.assertFalse(is_open(sock2, wait=1.0))
+            sock2.close()
+            host.close()
 
 
 if __name__ == "__main__":

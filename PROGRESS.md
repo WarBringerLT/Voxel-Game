@@ -101,6 +101,22 @@ Authoritative plan:
   embedded-host note). Full gauntlet green 5/5. Server opcode whitelist
   gap = WP-6 (flagged to owner). BUILD 137→138 + both `## 138` changelog
   blocks written before the PR per `docs/RELEASING.md`.
+- **WP-6 serving half DONE + VERIFIED 2026-12-25** (two subagents, disjoint
+  files, orchestrator-verified): Python server store-and-forward
+  (`server/vxmp_server/{protocol.py,server.py}`: 8 chunk codecs, host
+  ChunkTable/ChunkData upload+store, serve-table-after-WorldReady,
+  ChunkRequest serving, SyncStatus accept, caps + hostile-input disconnects;
+  +10 tests, 55 OK); embedded host (`game/src/net/host.rs` +
+  `world_sync.rs` `ChunkSnapshot::from_mp_cache` + additive
+  `mp_cache::raw_blob`: WorldReady→table/complete-SyncStatus,
+  ChunkRequest→ChunkData, MapImageRequest→MapImageChunk, guest SyncStatus
+  accept, no-snapshot no-op; +6 loopback tests, 364 pass). Plan reconciled:
+  D8 amendment (0x66–0x69 settled), WP-5 [x], decisions log + WP-6
+  progress note. Orchestrator fixed the `SyncStatus` re-export gap in
+  `voxel-net/lib.rs` + simplified the host hack; docs status notes updated.
+  Gauntlet 5/5 green. Deferred: D10 autosave-if-stale + live-world cache
+  population (anchors noted), ack+resume → WP-8; guest flow → WP-7
+  (`GameAssembler::chunkable()` must grow there).
 - Prior task (release v1.0.137) complete — see `AI/CHANGELOG.md` for history.
 
 ## Failed
@@ -120,10 +136,14 @@ Authoritative plan:
   any missing artifact as fabrication until proven otherwise.
 
 ## Next
-- PR #138 (`feat/production-mode-gamedata` → main) covers Phase 1
-  (commit `d2cb598`) + release workflow + WP-4 + WP-5 + version/changelog
-  bump; owner merges, then release per `docs/RELEASING.md`.
-- Phase 2 continues: WP-6 (host sync + server opcode whitelist) → WP-7
-  (guest sync) → WP-8 (loopback integration + docs).
+- **PR #138 MERGED 2026-12-25** (`c3ee504`, build 138: Phase 1 + release
+  workflow + WP-4 + WP-5). **WP-6 serving half -> PR #139** (branch
+  `feat/wp6-chunk-sync-serving`, BUILD bumped 138->139 + both changelogs
+  per `docs/RELEASING.md`). Owner decides release timing: cut `v1.0.138`
+  from current main before #139 merges, or wait and cut `v1.0.139` (notes
+  would aggregate #138 + #139).
+- Phase 2 continues: WP-6 remainder (D10 autosave gate + live-world cache
+  population) -> WP-7 (guest sync; `GameAssembler::chunkable()` must grow
+  there) -> WP-8 (loopback integration + docs).
 - Carried over: owner owes manual Extreme+Mid verification per
   `AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` §4.

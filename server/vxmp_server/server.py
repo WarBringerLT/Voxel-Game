@@ -10,6 +10,8 @@ from typing import Dict, Optional
 from .protocol import (
     DEFAULT_PORT,
     FLAG_CHUNK,
+    MAX_CHUNK_DATA_BYTES,
+    MAX_CHUNK_TABLE_BYTES,
     MAX_MAP_IMAGE_BYTES,
     MAX_WORLD_STATUS_BYTES,
     MAX_PLAYERS,
@@ -22,7 +24,11 @@ from .protocol import (
     RejectReason,
     WorldInfo,
     WorldMsgError,
+    decode_chunk_data,
+    decode_chunk_request,
+    decode_chunk_table,
     decode_hello,
+    decode_sync_status,
     encode_hello_ack,
     encode_hello_reject,
     parse_frame,
@@ -72,6 +78,11 @@ class VxmpServer:
         self._world_info: Optional[WorldInfo] = None
         self._map_image: Optional[bytes] = None
         self._world_status: Optional[bytes] = None
+        # Chunk-sync state: the host's latest ChunkTable body and its chunk
+        # blobs. A stored ChunkData body is the full 41-byte entry header plus
+        # blob, relayed verbatim so joiners can verify the hash.
+        self._chunk_table: Optional[bytes] = None
+        self._chunk_blobs: Dict[tuple, bytes] = {}
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port)
@@ -133,6 +144,8 @@ class VxmpServer:
                 self._world_info = None
                 self._map_image = None
                 self._world_status = None
+                self._chunk_table = None
+                self._chunk_blobs = {}
             username = self._players.pop(peer_id)
             log.info(
                 "%s: %s (peer %d) left, %d/%d players",
@@ -197,13 +210,18 @@ class VxmpServer:
 
         Host: the first client to send WorldInfo while no host exists. It then
         uploads the map image (MapImageChunk) and pushes WorldStatus, both
-        chunked. Joiners get WorldInfo right after HelloAck (if a host world
-        exists) and may send MapImageRequest, WorldReady, WorldStatusRequest;
-        requests with nothing stored are ignored. Anything else disconnects.
+        chunked, and may upload the chunk-sync index (ChunkTable) and chunk
+        blobs (ChunkData). Joiners get WorldInfo right after HelloAck (if a
+        host world exists), the ChunkTable after WorldReady, and may send
+        MapImageRequest, WorldReady, WorldStatusRequest and ChunkRequest;
+        requests with nothing stored are ignored. SyncStatus is accepted from
+        anyone and dropped. Anything else disconnects.
         """
         seq = 1  # HelloAck used seq 1
         map_asm = ChunkAssembler(MAX_MAP_IMAGE_BYTES)
         status_asm = ChunkAssembler(MAX_WORLD_STATUS_BYTES)
+        table_asm = ChunkAssembler(MAX_CHUNK_TABLE_BYTES)
+        blob_asm = ChunkAssembler(MAX_CHUNK_DATA_BYTES)
         ready = False
 
         async def send(frames: list) -> None:
@@ -242,6 +260,8 @@ class VxmpServer:
                     self._host_peer = peer_id
                     self._map_image = None
                     self._world_status = None
+                    self._chunk_table = None
+                    self._chunk_blobs = {}
                     log.info("%s: peer %d is the host", peer, peer_id)
                 elif op == Opcode.MAP_IMAGE_CHUNK and chunked and is_host:
                     body = map_asm.push(frame.payload)
@@ -255,6 +275,21 @@ class VxmpServer:
                     if body is not None:
                         validate_world_status(body)
                         self._world_status = body
+                elif op == Opcode.CHUNK_TABLE and chunked and is_host:
+                    body = table_asm.push(frame.payload)
+                    if body is not None:
+                        decode_chunk_table(body)
+                        self._chunk_table = body
+                        log.info("%s: stored chunk table, %d bytes", peer, len(body))
+                elif op == Opcode.CHUNK_DATA and chunked and is_host:
+                    body = blob_asm.push(frame.payload)
+                    if body is not None:
+                        data = decode_chunk_data(body)
+                        self._chunk_blobs[(data.x, data.z)] = body
+                        log.info(
+                            "%s: stored chunk (%d, %d), %d bytes",
+                            peer, data.x, data.z, len(body),
+                        )
                 elif op == Opcode.MAP_IMAGE_REQUEST and not is_host:
                     if self._map_image is not None:
                         await send(
@@ -263,12 +298,31 @@ class VxmpServer:
                 elif op == Opcode.WORLD_READY and not is_host and not chunked:
                     decode_world_ready(frame.payload)
                     ready = True
+                    if self._chunk_table is not None:
+                        await send(
+                            next_frames(Opcode.CHUNK_TABLE, self._chunk_table, True)
+                        )
                 elif op == Opcode.WORLD_STATUS_REQUEST and not is_host:
                     # Status is only served after WorldReady.
                     if ready and self._world_status is not None:
                         await send(
                             next_frames(Opcode.WORLD_STATUS, self._world_status, True)
                         )
+                elif op == Opcode.CHUNK_REQUEST and not is_host and not chunked:
+                    # One ChunkData per unique known key; unknown keys are
+                    # skipped silently and the connection stays alive.
+                    keys = dict.fromkeys(decode_chunk_request(frame.payload).keys)
+                    for key in keys:
+                        body = self._chunk_blobs.get(key)
+                        if body is not None:
+                            await send(next_frames(Opcode.CHUNK_DATA, body, True))
+                elif op == Opcode.SYNC_STATUS and not chunked:
+                    status = decode_sync_status(frame.payload)
+                    log.info(
+                        "%s: sync status phase %d, %d/%d chunks, last key %s",
+                        peer, status.phase, status.chunks_done, status.chunks_total,
+                        status.last_key,
+                    )
                 else:
                     log.warning(
                         "%s: disconnecting, opcode %#06x not valid here", peer, op

@@ -44,7 +44,7 @@ pub use world::{
     ChunkTable, ChunkTableEntry, FIELD_STATUS_LEN, FieldStatus, MAX_CHUNK_BLOB_BYTES,
     MAX_CHUNK_DATA_BYTES, MAX_CHUNK_REQUEST_KEYS, MAX_CHUNK_TABLE_BYTES, MAX_CHUNK_TABLE_ENTRIES,
     MAX_FIELDS, MAX_LAYOUT_BYTES, MAX_MAP_IMAGE_BYTES, MAX_MAP_LEVEL_LEN, MAX_WORLD_STATUS_BYTES,
-    SYNC_STATUS_LEN, SYNC_STATUS_MAX_PHASE, WORLD_INFO_LEN, WORLD_READY_LEN, WorldInfo,
+    SYNC_STATUS_LEN, SYNC_STATUS_MAX_PHASE, SyncStatus, WORLD_INFO_LEN, WORLD_READY_LEN, WorldInfo,
     WorldMsgError, WorldReady, WorldStatus, decode_chunk_data, decode_chunk_payload,
     decode_chunk_request, decode_chunk_table, decode_sync_status, decode_world_info,
     decode_world_ready, decode_world_status, encode_chunk_data, encode_chunk_request,

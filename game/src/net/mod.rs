@@ -14,6 +14,7 @@ pub mod public_ip;
 mod wire;
 
 use std::net::SocketAddrV4;
+use std::sync::Arc;
 
 pub use voxel_net::{WorldInfo, WorldStatus};
 
@@ -286,6 +287,23 @@ impl NetHandle {
     pub fn update_world_info(&self, info: WorldInfo) {
         if let Inner::Host(h) = &self.inner {
             h.update_world_info(info);
+        }
+    }
+
+    /// Host: installs the chunk-sync snapshot joiners download from
+    /// (WP-6); `None` restores the no-snapshot behaviour (WorldReady /
+    /// ChunkRequest / MapImageRequest become no-ops). Guests: no-op.
+    pub fn set_chunk_snapshot(&self, snapshot: Option<Arc<crate::world_sync::ChunkSnapshot>>) {
+        if let Inner::Host(h) = &self.inner {
+            h.set_chunk_snapshot(snapshot);
+        }
+    }
+
+    /// Host: installs the world map image served on `MapImageRequest`
+    /// (WP-6); `None` restores the no-image behaviour. Guests: no-op.
+    pub fn set_map_image(&self, image: Option<Arc<Vec<u8>>>) {
+        if let Inner::Host(h) = &self.inner {
+            h.set_map_image(image);
         }
     }
 
