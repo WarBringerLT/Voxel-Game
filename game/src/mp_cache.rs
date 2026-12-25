@@ -746,6 +746,29 @@ impl MpCache {
         Ok(Some(bricks))
     }
 
+    /// The stored blob bytes of `key` **as-is**: the compressed bytes the
+    /// cache holds on disk, never re-canonicalised or re-compressed
+    /// (R2.10 — chunk-sync serving must send exactly what the cache
+    /// stored). `Ok(None)` = the table has never seen the chunk; `Err` =
+    /// the chunk is referenced but the blob is missing or unreadable.
+    pub fn raw_blob(&mut self, key: ChunkKey) -> Result<Option<Vec<u8>>, MpCacheError> {
+        let Some(entry) = self.table.entries.get(&key).copied() else {
+            return Ok(None);
+        };
+        let blob = fs::read(self.blob_path(&entry.hash)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                MpCacheError::BadBlob("blob file missing")
+            } else {
+                MpCacheError::Io(e)
+            }
+        })?;
+        if blob.len() as u64 > MAX_BLOB_COMPRESSED_BYTES {
+            return Err(MpCacheError::BadBlob("compressed blob over the hard cap"));
+        }
+        self.touch(&entry.hash);
+        Ok(Some(blob))
+    }
+
     /// Local write path (edits made while playing): canonicalise, hash,
     /// zstd, land the blob atomically, *then* point the table at it and
     /// save. Returns the new chunk hash.

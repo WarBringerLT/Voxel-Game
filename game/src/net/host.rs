@@ -1,7 +1,7 @@
 //! Embedded host: TCP listener, per-guest threads, relay of poses/skins,
 //! world info / world status serving. OWNER: agent C.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -13,9 +13,13 @@ use std::time::{Duration, Instant};
 
 use voxel_net::game_msg::{self as gm, WirePose};
 use voxel_net::{
-    Opcode, ReadFrameError, RejectReason, WorldInfo, WorldStatus, decode_hello, decode_world_ready,
-    encode_hello_ack, encode_hello_reject, encode_world_info, encode_world_status, read_frame,
+    ChunkData, ChunkRequest, Opcode, ReadFrameError, RejectReason, SyncStatus, WorldInfo,
+    WorldReady, WorldStatus, decode_chunk_request, decode_hello, decode_sync_status,
+    decode_world_ready, encode_chunk_data, encode_chunk_table, encode_hello_ack,
+    encode_hello_reject, encode_sync_status, encode_world_info, encode_world_status, read_frame,
 };
+
+use crate::world_sync::ChunkSnapshot;
 
 use super::wire::{
     Dir, GameAssembler, Out, decode_game, encode_game, pose_to_wire, spawn_writer, wire_to_pose,
@@ -53,6 +57,13 @@ struct State {
     polled_guest_version: u64,
     status: Option<(Arc<Vec<u8>>, Instant)>,
     status_pending: Vec<PeerId>,
+    /// WP-6: the chunk-sync snapshot joiners download from. `None` keeps
+    /// today's behaviour: `WorldReady` / `ChunkRequest` / `MapImageRequest`
+    /// are no-ops and the guest stays connected.
+    snapshot: Option<Arc<ChunkSnapshot>>,
+    /// WP-6: world map image bytes served on `MapImageRequest`
+    /// (`None` = joiners keep their cached copy).
+    map_image: Option<Arc<Vec<u8>>>,
     publishing: bool,
     conns: Vec<(u64, TcpStream)>,
     next_conn: u64,
@@ -115,6 +126,8 @@ impl HostNet {
                 polled_guest_version: 0,
                 status: None,
                 status_pending: Vec::new(),
+                snapshot: None,
+                map_image: None,
                 publishing: false,
                 conns: Vec::new(),
                 next_conn: 0,
@@ -265,6 +278,18 @@ impl HostNet {
 
     pub fn update_world_info(&self, info: WorldInfo) {
         self.shared.lock().world_info = info;
+    }
+
+    /// WP-6: installs (or clears, with `None`) the chunk-sync snapshot
+    /// joiners download from.
+    pub fn set_chunk_snapshot(&self, snapshot: Option<Arc<ChunkSnapshot>>) {
+        self.shared.lock().snapshot = snapshot;
+    }
+
+    /// WP-6: installs (or clears, with `None`) the world map image served
+    /// on `MapImageRequest`.
+    pub fn set_map_image(&self, map_image: Option<Arc<Vec<u8>>>) {
+        self.shared.lock().map_image = map_image;
     }
 
     pub fn peer_count(&self) -> usize {
@@ -558,11 +583,26 @@ fn run_connection(stream: &mut TcpStream, shared: &Arc<Shared>) -> Option<PeerId
                 }
             }
             Some(Opcode::WorldReady) => {
-                if decode_world_ready(&frame.payload).is_err() {
+                let Ok(ready) = decode_world_ready(&frame.payload) else {
+                    break;
+                };
+                serve_world_ready(shared, id, &ready);
+            }
+            Some(Opcode::WorldStatusRequest) => serve_status(shared, id),
+            Some(Opcode::ChunkRequest) => {
+                let Ok(req) = decode_chunk_request(&frame.payload) else {
+                    break;
+                };
+                serve_chunk_request(shared, id, &req);
+            }
+            Some(Opcode::MapImageRequest) => serve_map_image(shared, id),
+            Some(Opcode::SyncStatus) => {
+                // Guest progress report; nothing acts on it yet (WP-8).
+                // Malformed = corrupt stream, drop the guest.
+                if decode_sync_status(&frame.payload).is_err() {
                     break;
                 }
             }
-            Some(Opcode::WorldStatusRequest) => serve_status(shared, id),
             Some(Opcode::SkinChange) => {
                 let Ok(character) = gm::decode_skin_change(&frame.payload) else {
                     break;
@@ -649,6 +689,111 @@ fn serve_status(shared: &Arc<Shared>, id: PeerId) {
                 st.status_pending.push(id);
             }
         }
+    }
+}
+
+/// The "sync complete" `SyncStatus` body (phase 4, everything done).
+fn complete_sync_status(done: u32) -> Vec<u8> {
+    encode_sync_status(&SyncStatus {
+        phase: 4,
+        chunks_done: done,
+        chunks_total: done,
+        last_key: (0, 0),
+    })
+}
+
+/// WP-6: the joiner finished generating and reports its cache root hash.
+/// Matching root → nothing to download: confirm with a complete
+/// `SyncStatus` (unchunked). Otherwise → the full chunk table. No
+/// snapshot installed → no-op (proto 1.0 behaviour; the guest stays
+/// connected and `WorldStatus` keeps running as before).
+fn serve_world_ready(shared: &Arc<Shared>, id: PeerId, ready: &WorldReady) {
+    let st = shared.lock();
+    let Some(snapshot) = st.snapshot.clone() else {
+        return;
+    };
+    let Some(g) = st.guests.get(&id) else {
+        return;
+    };
+    if ready.root_hash == snapshot.root_hash {
+        let done = snapshot.table.entries.len() as u32;
+        let _ = g
+            .out
+            .send(Out::msg(Opcode::SyncStatus, complete_sync_status(done)));
+        return;
+    }
+    match encode_chunk_table(&snapshot.table) {
+        Ok(body) => {
+            let _ = g.out.send(Out::Chunked {
+                op: Opcode::ChunkTable as u16,
+                body: Arc::new(body),
+            });
+        }
+        Err(e) => log::warn!("chunk table not sendable: {e}"),
+    }
+}
+
+/// WP-6: the joiner's missing-chunk list. Every unique key the snapshot
+/// holds is answered with its stored blob as one `ChunkData` transfer
+/// (entry hash from the table, blob as-is — R2.10). Unknown keys and
+/// missing blobs are silently skipped: there is no error opcode yet.
+fn serve_chunk_request(shared: &Arc<Shared>, id: PeerId, req: &ChunkRequest) {
+    let st = shared.lock();
+    let Some(snapshot) = st.snapshot.clone() else {
+        return;
+    };
+    let Some(g) = st.guests.get(&id) else {
+        return;
+    };
+    let mut answered: HashSet<(i32, i32)> = HashSet::new();
+    for key in &req.keys {
+        if !answered.insert(*key) {
+            continue;
+        }
+        let Some(blob) = snapshot.blobs.get(key) else {
+            continue;
+        };
+        // Table entries are in strictly ascending key order.
+        let Ok(idx) = snapshot
+            .table
+            .entries
+            .binary_search_by(|e| (e.x, e.z).cmp(key))
+        else {
+            continue;
+        };
+        let entry = &snapshot.table.entries[idx];
+        let body = ChunkData {
+            x: entry.x,
+            z: entry.z,
+            hash: entry.hash,
+            flags: entry.flags,
+            blob: blob.clone(),
+        };
+        match encode_chunk_data(&body) {
+            Ok(body) => {
+                let _ = g.out.send(Out::Chunked {
+                    op: Opcode::ChunkData as u16,
+                    body: Arc::new(body),
+                });
+            }
+            Err(e) => log::warn!("chunk {key:?} not sendable: {e}"),
+        }
+    }
+}
+
+/// WP-6: the joiner wants the world map image. The request carries no
+/// codec (PACKET_DESIGN: empty payload), so any payload is accepted. No
+/// image stored → no-op (joiners keep their cached copy).
+fn serve_map_image(shared: &Arc<Shared>, id: PeerId) {
+    let st = shared.lock();
+    let Some(image) = st.map_image.clone() else {
+        return;
+    };
+    if let Some(g) = st.guests.get(&id) {
+        let _ = g.out.send(Out::Chunked {
+            op: Opcode::MapImageChunk as u16,
+            body: image,
+        });
     }
 }
 

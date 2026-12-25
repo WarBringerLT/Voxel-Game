@@ -229,6 +229,25 @@ MAX_WORLD_STATUS_BYTES = 48 * 1024 * 1024
 MAX_LAYOUT_BYTES = 16 * 1024 * 1024
 MAX_FIELDS = 1_000_000
 
+# Chunk sync (proto 2.0); caps mirror engine/crates/voxel-net/src/world.rs.
+MAX_CHUNK_TABLE_ENTRIES = 1_000_000
+CHUNK_TABLE_FORMAT_VERSION = 1
+MAX_MAP_LEVEL_LEN = 64
+SYNC_STATUS_MAX_PHASE = 5
+# One ChunkTable row: x i32 + z i32 + hash[32] + flags u8 (mp_cache::TABLE_ENTRY_LEN)
+CHUNK_TABLE_ENTRY_LEN = 41
+# Largest ChunkTable header: format_version u16 + seed u64 + map_level (1..=64)
+# + generator_version u32 + fields_overlay_hash[32] + map_image_hash u64 + count u32
+CHUNK_TABLE_HEADER_MAX = 2 + 8 + 1 + MAX_MAP_LEVEL_LEN + 4 + 32 + 8 + 4
+MAX_CHUNK_TABLE_BYTES = (
+    CHUNK_TABLE_HEADER_MAX + MAX_CHUNK_TABLE_ENTRIES * CHUNK_TABLE_ENTRY_LEN
+)
+MAX_CHUNK_BLOB_BYTES = 64 * 1024 * 1024
+CHUNK_DATA_HEADER_LEN = CHUNK_TABLE_ENTRY_LEN
+MAX_CHUNK_DATA_BYTES = CHUNK_DATA_HEADER_LEN + MAX_CHUNK_BLOB_BYTES
+MAX_CHUNK_REQUEST_KEYS = 4_096
+SYNC_STATUS_LEN = 17
+
 # seed, generator_version, bounds x4, spawn x3, pregen, map_len, map_hash, game_seconds
 _WORLD_INFO = struct.Struct("<QI4i3fIIQd")
 # generated_radius_cubes, root_hash (BLAKE3 world root; 32 zero bytes = none)
@@ -397,3 +416,189 @@ def validate_world_status(body: bytes) -> float:
     if blob > MAX_LAYOUT_BYTES or blob != n - pos:
         raise WorldMsgError("layout length does not match the body")
     return game_seconds
+
+
+# --- Chunk sync (seed-keyed multiplayer cache, proto 2.0) --------------------
+# Layouts mirror engine/crates/voxel-net/src/world.rs; see PACKET_DESIGN.md
+# "World sync (open world)". Decoders are bounds-checked before any allocation.
+
+# ChunkTable row / ChunkData header: x i32, z i32, hash[32], flags u8.
+_CHUNK_TABLE_ENTRY = struct.Struct("<ii32sB")
+# phase u8, chunks_done u32, chunks_total u32, last_key (i32, i32).
+_SYNC_STATUS = struct.Struct("<BIIii")
+assert _CHUNK_TABLE_ENTRY.size == CHUNK_TABLE_ENTRY_LEN
+assert _SYNC_STATUS.size == SYNC_STATUS_LEN
+
+
+@dataclass(frozen=True)
+class ChunkTableEntry:
+    x: int
+    z: int
+    hash: bytes
+    flags: int
+
+
+@dataclass(frozen=True)
+class ChunkTable:
+    format_version: int
+    seed: int
+    map_level: str
+    generator_version: int
+    # BLAKE3-32 of the canonical fields overlay; 32 zero bytes = none yet.
+    fields_overlay_hash: bytes
+    # FNV-1a of the map image; 0 = none.
+    map_image_hash: int
+    # ChunkTableEntry rows in strictly ascending (x, z) order.
+    entries: tuple
+
+
+@dataclass(frozen=True)
+class ChunkRequest:
+    # (x, z) keys; duplicates allowed, the host answers each unique key once.
+    keys: tuple
+
+
+@dataclass(frozen=True)
+class ChunkData:
+    x: int
+    z: int
+    hash: bytes
+    flags: int
+    blob: bytes
+
+
+@dataclass(frozen=True)
+class SyncStatus:
+    # 0 idle, 1 table, 2 request, 3 transfer, 4 complete, 5 failed.
+    phase: int
+    chunks_done: int
+    chunks_total: int
+    last_key: tuple
+
+
+def encode_chunk_table(table: ChunkTable) -> bytes:
+    """Body of `ChunkTable` (0x0066) before chunking; validates like the decoder."""
+    if table.format_version != CHUNK_TABLE_FORMAT_VERSION:
+        raise WorldMsgError("unsupported chunk table format version")
+    map_level = table.map_level.encode("utf-8")
+    if not map_level or len(map_level) > MAX_MAP_LEVEL_LEN:
+        raise WorldMsgError("map_level length out of range")
+    entries = tuple(table.entries)
+    if len(entries) > MAX_CHUNK_TABLE_ENTRIES:
+        raise WorldMsgError("chunk table entry count exceeds the cap")
+    for a, b in zip(entries, entries[1:]):
+        if (a.x, a.z) >= (b.x, b.z):
+            raise WorldMsgError("chunk table entries not in canonical key order")
+    out = struct.pack("<HQ", table.format_version, table.seed)
+    out += bytes([len(map_level)]) + map_level
+    out += struct.pack("<I", table.generator_version)
+    out += table.fields_overlay_hash
+    out += struct.pack("<Q", table.map_image_hash)
+    out += struct.pack("<I", len(entries))
+    for e in entries:
+        out += _CHUNK_TABLE_ENTRY.pack(e.x, e.z, e.hash, e.flags)
+    return out
+
+
+def decode_chunk_table(body: bytes) -> ChunkTable:
+    """Decode a reassembled `ChunkTable`; entry count checked against the cap
+    and the bytes available before anything is allocated. Trailing bytes reject."""
+    n = len(body)
+    pos = 0
+
+    def take(count: int) -> bytes:
+        nonlocal pos
+        if pos + count > n:
+            raise WorldMsgError("ChunkTable truncated")
+        out = body[pos:pos + count]
+        pos += count
+        return out
+
+    (format_version,) = struct.unpack_from("<H", take(2))
+    if format_version != CHUNK_TABLE_FORMAT_VERSION:
+        raise WorldMsgError("unsupported chunk table format version")
+    (seed,) = struct.unpack_from("<Q", take(8))
+    map_len = take(1)[0]
+    if map_len == 0 or map_len > MAX_MAP_LEVEL_LEN:
+        raise WorldMsgError("map_level length out of range")
+    try:
+        map_level = take(map_len).decode("utf-8")
+    except UnicodeDecodeError:
+        raise WorldMsgError("map_level not utf8") from None
+    (generator_version,) = struct.unpack_from("<I", take(4))
+    fields_overlay_hash = take(32)
+    (map_image_hash,) = struct.unpack_from("<Q", take(8))
+    (count,) = struct.unpack_from("<I", take(4))
+    if count > MAX_CHUNK_TABLE_ENTRIES or count * CHUNK_TABLE_ENTRY_LEN > n - pos:
+        raise WorldMsgError("chunk table entry count exceeds the body")
+    entries = []
+    prev = None
+    for _ in range(count):
+        x, z, h, flags = _CHUNK_TABLE_ENTRY.unpack(take(CHUNK_TABLE_ENTRY_LEN))
+        if prev is not None and prev >= (x, z):
+            raise WorldMsgError("chunk table entries not in canonical key order")
+        prev = (x, z)
+        entries.append(ChunkTableEntry(x, z, h, flags))
+    if pos != n:
+        raise WorldMsgError(f"{n - pos} trailing bytes after the ChunkTable body")
+    return ChunkTable(
+        format_version, seed, map_level, generator_version,
+        fields_overlay_hash, map_image_hash, tuple(entries),
+    )
+
+
+def encode_chunk_request(req: ChunkRequest) -> bytes:
+    """Body of `ChunkRequest` (0x0067), unchunked."""
+    keys = tuple(req.keys)
+    if len(keys) > MAX_CHUNK_REQUEST_KEYS:
+        raise WorldMsgError("chunk request count exceeds the cap")
+    out = struct.pack("<I", len(keys))
+    for x, z in keys:
+        out += struct.pack("<ii", x, z)
+    return out
+
+
+def decode_chunk_request(body: bytes) -> ChunkRequest:
+    n = len(body)
+    if n < 4:
+        raise WorldMsgError("ChunkRequest truncated")
+    (count,) = struct.unpack_from("<I", body)
+    if count > MAX_CHUNK_REQUEST_KEYS or count * 8 > n - 4:
+        raise WorldMsgError("chunk request count exceeds the body")
+    if n != 4 + count * 8:
+        raise WorldMsgError(
+            f"{n - 4 - count * 8} trailing bytes after the ChunkRequest body"
+        )
+    return ChunkRequest(tuple(struct.iter_unpack("<ii", body[4:])))
+
+
+def encode_chunk_data(data: ChunkData) -> bytes:
+    """Body of `ChunkData` (0x0068) before chunking: entry header + blob."""
+    if len(data.blob) > MAX_CHUNK_BLOB_BYTES:
+        raise WorldMsgError("chunk blob exceeds the cap")
+    return _CHUNK_TABLE_ENTRY.pack(data.x, data.z, data.hash, data.flags) + data.blob
+
+
+def decode_chunk_data(body: bytes) -> ChunkData:
+    if len(body) < CHUNK_DATA_HEADER_LEN:
+        raise WorldMsgError("ChunkData truncated")
+    if len(body) > MAX_CHUNK_DATA_BYTES:
+        raise WorldMsgError("chunk blob exceeds the cap")
+    x, z, h, flags = _CHUNK_TABLE_ENTRY.unpack_from(body)
+    return ChunkData(x, z, h, flags, body[CHUNK_DATA_HEADER_LEN:])
+
+
+def encode_sync_status(status: SyncStatus) -> bytes:
+    """Body of `SyncStatus` (0x0069); fixed length, never chunked."""
+    return _SYNC_STATUS.pack(
+        status.phase, status.chunks_done, status.chunks_total, *status.last_key
+    )
+
+
+def decode_sync_status(body: bytes) -> SyncStatus:
+    if len(body) != SYNC_STATUS_LEN:
+        raise WorldMsgError(f"SyncStatus must be {SYNC_STATUS_LEN} bytes")
+    phase, chunks_done, chunks_total, last_x, last_z = _SYNC_STATUS.unpack(body)
+    if phase > SYNC_STATUS_MAX_PHASE:
+        raise WorldMsgError("sync status phase out of range")
+    return SyncStatus(phase, chunks_done, chunks_total, (last_x, last_z))
