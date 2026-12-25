@@ -59,12 +59,12 @@ pub fn read_frame<R: Read>(r: &mut R) -> Result<Frame, ReadFrameError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::encode_frame;
+    use crate::frame::{PROTO_MAJOR, PROTO_MINOR, encode_frame};
 
     #[test]
     fn reads_back_to_back_frames_then_closed() {
-        let mut data = encode_frame(0x83, &[1, 2], 0, 5, 1, 1, 0).unwrap();
-        data.extend(encode_frame(0x81, &[7], 0, 5, 2, 1, 0).unwrap());
+        let mut data = encode_frame(0x83, &[1, 2], 0, 5, 1, PROTO_MAJOR, PROTO_MINOR).unwrap();
+        data.extend(encode_frame(0x81, &[7], 0, 5, 2, PROTO_MAJOR, PROTO_MINOR).unwrap());
         let mut r = &data[..];
         assert_eq!(read_frame(&mut r).unwrap().payload, vec![1, 2]);
         assert_eq!(read_frame(&mut r).unwrap().seq, 2);
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn truncated_and_garbage_are_errors() {
-        let data = encode_frame(0x83, &[1, 2], 0, 5, 1, 1, 0).unwrap();
+        let data = encode_frame(0x83, &[1, 2], 0, 5, 1, PROTO_MAJOR, PROTO_MINOR).unwrap();
         let mut r = &data[..data.len() - 1];
         assert!(matches!(
             read_frame(&mut r),

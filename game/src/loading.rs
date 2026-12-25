@@ -87,32 +87,15 @@ pub static TEST_MAP: AtomicBool = AtomicBool::new(false);
 /// `--mow-field`: after the window loads, mow every growing hay column.
 pub static MOW_FIELD: AtomicBool = AtomicBool::new(false);
 
-/// Where the generated farm is stored between runs (local only; `saves/`
-/// is git-ignored). `VOXEL_WORLD_CACHE` overrides it. Without that, the
-/// repository's `saves/cache/` is used when the game runs from a checkout
-/// (found from the working directory or the executable's folders), else
-/// the OS config dir.
+/// Where the generated farm is stored between runs: `<game_data>/
+/// world_cache/` (portable, next to the exe; plan D2). `VOXEL_WORLD_CACHE`
+/// overrides the whole path (dev experiments).
 pub fn world_cache_path() -> std::path::PathBuf {
     let file = format!("{}.vxw", voxel_walkable_map::STOCK_MAP_ID);
     if let Ok(p) = std::env::var("VOXEL_WORLD_CACHE") {
         return p.into();
     }
-    let mut roots: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        roots.extend(exe.ancestors().skip(1).map(|p| p.to_path_buf()));
-    }
-    for root in roots {
-        if root.join("saves").is_dir() && root.join("Cargo.toml").is_file() {
-            return root.join("saves").join("cache").join(file);
-        }
-    }
-    crate::settings::settings_path()
-        .parent()
-        .map(|d| d.join("cache").join(&file))
-        .unwrap_or_else(|| file.into())
+    crate::game_data::world_cache_dir().join(file)
 }
 
 /// The stored farm for `seed` (one file per world seed, beside the
@@ -728,5 +711,39 @@ mod tests {
             }
         }
         assert!(last > 0.95);
+    }
+
+    #[test]
+    fn world_cache_defaults_under_game_data() {
+        // Respect an outer `VOXEL_WORLD_CACHE` override (dev machines); the
+        // rewiring is only about the default location.
+        if std::env::var("VOXEL_WORLD_CACHE").is_ok() {
+            return;
+        }
+        let _guard = crate::game_data::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "voxel-loading-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::game_data::set_test_root(Some(dir.clone()));
+        let cache = dir.join("world_cache");
+        assert_eq!(
+            world_cache_path(),
+            cache.join(format!("{}.vxw", voxel_walkable_map::STOCK_MAP_ID))
+        );
+        // `root()` guarantees the layout, so `world_cache/` already exists.
+        assert!(cache.is_dir());
+        // Per-seed farm and map-image paths derive from the same folder.
+        assert!(world_cache_path_for(0xabcd).starts_with(&cache));
+        assert!(world_map_path_for(0xabcd).starts_with(&cache));
+        crate::game_data::set_test_root(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

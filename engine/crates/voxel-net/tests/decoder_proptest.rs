@@ -2,8 +2,8 @@
 //! force an allocation larger than MAX_FRAME_LEN.
 
 use voxel_net::{
-    MAX_FRAME_LEN, MalformedReply, PREFIX_LEN, decode_frame, decode_hello_ack, decode_hello_reject,
-    decode_prefix,
+    MAX_FRAME_LEN, MalformedReply, PREFIX_LEN, PROTO_MAJOR, decode_frame, decode_hello_ack,
+    decode_hello_reject, decode_prefix,
 };
 
 /// Tiny deterministic LCG so we need no extra crate on the CI path.
@@ -49,7 +49,7 @@ fn decode_frame_never_panics_on_arbitrary_bodies() {
         rng.fill(&mut body);
         // Claim a matching prefix so decode_frame is exercised.
         let prefix = voxel_net::FramePrefix {
-            proto_major: 1,
+            proto_major: PROTO_MAJOR,
             proto_minor: 0,
             frame_len: len as u32,
         };
@@ -62,7 +62,7 @@ fn hostile_frame_len_is_rejected_before_body_read() {
     // Simulate what a TCP reader must do: inspect 12 bytes, refuse without
     // allocating 4 GiB when frame_len is u32::MAX.
     let mut prefix = Vec::from(*b"VXMP");
-    prefix.extend_from_slice(&1u16.to_le_bytes());
+    prefix.extend_from_slice(&PROTO_MAJOR.to_le_bytes());
     prefix.extend_from_slice(&0u16.to_le_bytes());
     prefix.extend_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(
@@ -78,7 +78,7 @@ fn ack_and_reject_decoders_reject_garbage_payloads() {
         let mut payload = vec![0u8; (rng.next_u32() % 32) as usize];
         rng.fill(&mut payload);
         let ack_frame = voxel_net::Frame {
-            proto_major: 1,
+            proto_major: PROTO_MAJOR,
             proto_minor: 0,
             opcode: 0x0002,
             flags: 0,

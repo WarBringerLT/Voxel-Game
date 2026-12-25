@@ -820,6 +820,12 @@ pub enum DevInput {
 
 impl DevMenu {
     pub fn open_menu(&mut self, clock: &GameClock, feet: [f32; 3]) {
+        // Defense in depth (R1.7 / D4): production never opens the developer
+        // menu, even if a caller slips past the session's F8 gate.
+        if !crate::build_mode::dev_menu_gate(crate::build_mode::is_production()) {
+            log::warn!("developer menu is disabled in production mode");
+            return;
+        }
         self.open = true;
         self.draft = clock.date().into();
         self.coord = [feet[0], feet[2]];

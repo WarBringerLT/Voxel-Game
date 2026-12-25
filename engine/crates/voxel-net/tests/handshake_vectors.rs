@@ -173,17 +173,17 @@ fn every_client_vector_has_a_matching_decoder_path_for_its_reply() {
 
 #[test]
 fn newer_minor_hello_encodes_with_trailing_bytes_like_the_vector() {
-    // The vector is a 1.1 sender; we can build the same bytes with encode_hello_bytes
+    // The vector is a 2.1 sender; we can build the same bytes with encode_hello_bytes
     // plus an append, matching the wire layout the server accepts.
     let username = b"Farmer01";
-    let mut frame = encode_hello_bytes(username, 1, 1).unwrap();
+    let mut frame = encode_hello_bytes(username, 2, 1).unwrap();
     frame.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
     // Adjust frame_len for the four trailing payload bytes.
     let new_len = (frame.len() - PREFIX_LEN) as u32;
     frame[8..12].copy_from_slice(&new_len.to_le_bytes());
     assert_eq!(
         bytes_to_hex(&frame),
-        "56584d50010001001d00000001000000000000000000000000000000084661726d65723031deadbeef"
+        "56584d50020001001d00000001000000000000000000000000000000084661726d65723031deadbeef"
     );
 }
 

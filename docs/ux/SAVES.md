@@ -6,22 +6,34 @@ Architecture: [../architecture/WORLD_AND_SAVES.md](../architecture/WORLD_AND_SAV
 
 | Context | Path |
 |---|---|
-| Windows | `%APPDATA%/Voxel-Game/saves/` |
-| Linux | `~/.local/share/voxel-game/saves/` |
-| macOS | `~/Library/Application Support/Voxel-Game/saves/` |
-| Dev | repo `saves/` (gitignored data) |
+| All platforms | `<folder of voxel_game.exe>/game_data/saves/` |
+| Override | `VOXEL_GAME_DATA=<dir>` env var (full layout created there) |
+| Dev | same portable folder; tests redirect into a temp folder |
 
-Config root = the folder holding `settings.json` / `profile.json` (a temp
-folder in tests).
+Since the 2026-12-24 portable-storage change **everything the game writes
+lives in `game_data/` next to the executable** — saves, `settings.json`,
+`profile.json`, the world cache, `map_templates/` and the multiplayer
+cache. The old per-OS locations (`%APPDATA%/Voxel-Game`,
+`~/.local/share/voxel-game`, `~/Library/Application Support/Voxel-Game`)
+are no longer used; see *Migration* below.
+
+Config root = the `game_data/` folder itself (a temp folder in tests).
 
 ```
-<config>/
+<game_data>/
+  settings.json           video/audio/controls, saved on change
   profile.json            username, character, mp skins per seed, recent servers (global)
+  version.txt             build number acknowledgement
   saves/
     slot_01/ … slot_99/   one world each; "Save slot N" in the Load Save panel
       meta.json  clock.json  world_seed.txt  wallet.json  inventory.json
       progress.json  weather.json  fields.bin
     guest/                multiplayer joiner scratch, wiped on every join
+  world_cache/            generated farm files, one per seed (VOXEL_WORLD_CACHE overrides)
+  map_templates/
+    Homestead/            reserved: the Homestead map definition moves here
+                          from exe-embedded data later (README inside)
+  multiplayer_cache/      seed-keyed chunk cache (multiplayer sync)
 ```
 
 - New world / hosted new world: `saves::create_slot` takes the lowest free id.
@@ -32,6 +44,27 @@ folder in tests).
 - Joiners never write a real slot (`saves/guest/`).
 
 ## Migration
+
+### One-time manual move from the old per-OS folder (owner step)
+
+The game no longer reads the old locations. To keep an existing world,
+copy its contents into `game_data/` next to the exe **once**, before the
+first launch of the new build (there is no automatic migration):
+
+| Old (Windows) | New |
+|---|---|
+| `%APPDATA%\Voxel-Game\saves\` | `<exe dir>\game_data\saves\` |
+| `%APPDATA%\Voxel-Game\settings.json` | `<exe dir>\game_data\settings.json` |
+| `%APPDATA%\Voxel-Game\profile.json` | `<exe dir>\game_data\profile.json` |
+| `%APPDATA%\Voxel-Game\version.txt` | `<exe dir>\game_data\version.txt` |
+| `%APPDATA%\Voxel-Game\cache\*.vxw` | *(optional)* `<exe dir>\game_data\world_cache\` — or let it regenerate |
+| repo checkout `saves\cache\*.vxw` (dev only) | *(optional)* `<exe dir>\game_data\world_cache\` — or let it regenerate |
+
+On Linux/macOS the old roots were `~/.local/share/voxel-game/` and
+`~/Library/Application Support/Voxel-Game/` — same mapping. Leave the old
+folder in place as a backup until you have verified the copied save loads.
+
+### Legacy loose-file migration (automatic, unchanged)
 
 At boot `saves::migrate_legacy` moves loose per-world files from the config
 root (`clock.json`, `world_seed.txt`, `wallet.json`, `inventory.json`,

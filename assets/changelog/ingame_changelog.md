@@ -1,4 +1,17 @@
-## 137 — View distance overhaul: the big presets finally work
+## 138 - Production mode, portable game folder and multiplayer groundwork
+2026-12-25
+The game now ships as a clean production build that keeps everything it writes in one portable game_data folder next to the executable, and the multiplayer protocol moves to version 2 with a chunk cache that will let joining players download only the chunks they are missing.
+
+### What's New?
+- Production mode: a packaged game starts in production mode automatically - the F8 developer menu and every debug/test switch stay off, and a PRODUCTION.mode marker ships next to the executable.
+- Portable installs: saves, settings, profile, world cache and the new multiplayer cache all live in the game_data folder next to the game. Copy or move the folder and everything comes with it (moving your old saves from %APPDATA% is a documented one-time step).
+- A release packaging script builds the production game and zips it ready to share.
+
+### What has changed?
+- Multiplayer protocol v2 (behind the scenes): a joining player now announces its chunk-cache state, and new chunk-sync messages (table, request, data, progress) lay the groundwork for downloading only missing chunks. Host and guest syncing arrives in the next updates - nothing visible changes in-game yet.
+- Intentional break: a v1 client can no longer connect to a v2 server and vice versa. Mixed-version play is refused by design; keep all players on the same build.
+
+## 137 - View distance overhaul: the big presets finally work
 2026-12-24
 The open world now streams smoothly at every view distance: distant chunks are dropped and brought back silently instead of spamming the log, Far / Very far / Extreme no longer hang on the loading screen over dense maps, and the two old distance settings are now one.
 

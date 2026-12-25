@@ -18,5 +18,6 @@
 | [art/](art/) | Art direction + reference stills |
 | [multiplayer/](multiplayer/) | Coop (TCP, packets, session crypto), [vehicle sync](multiplayer/VEHICLE_SYNC.md) |
 | [research/](research/) | Cited technique summaries |
+| [RELEASING.md](RELEASING.md) | Release workflow prompt: version = PR number (latest + 1), changelogs before the PR, release-notes aggregation, packaging + GitHub Releases |
 | [../AI/](../AI/) | Agent cache (not contracts) |
 | [../scripts/windows/](../scripts/windows/) | Windows pull/build helpers |

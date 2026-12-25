@@ -8,7 +8,7 @@ A testing overlay for the owner and agents: skip time, spawn and recover machine
 |---|---|
 | Key | **F8** (`BindAction::DevMenu`, "Developer Menu" on Settings → Controls, rebindable) |
 | Close | **F8** again or **Escape** (Escape does not also open pause) |
-| Builds | Every build, release too (owner request). Nothing else opens it: no other key, menu entry or chord |
+| Builds | **Dev builds** (the default) only. `voxel_game --production-mode production` gates F8 off entirely — the key is a no-op, `--dev-menu`/`--ui-screen dev-menu` are ignored with their values, and multiplayer guest dev access is refused (host never grants, guest never accepts). Nothing else opens the menu in a dev build either: no other key, menu entry or chord. Option reference: [game/README.md](../../game/README.md) |
 | Launch | `--dev-menu` opens it as soon as play starts (implies `--walkable`); `--dev-tab time\|vehicles\|teleport\|misc\|weather` picks the tab |
 | Capture | `--ui-screen dev-menu [--dev-tab …] --capture out.ppm --seconds 80` captures it about 2 s after the map shows |
 

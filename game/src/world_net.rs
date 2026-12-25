@@ -596,6 +596,19 @@ pub fn dev_route(action: &DevAction) -> DevRoute {
     }
 }
 
+/// R1.7 / D4: production forces the host's guest-dev checkbox off at the
+/// source — the host never grants and the guest never accepts dev access.
+/// Pure (takes the flag as input) so the gate is unit-testable; the
+/// wrapper reads the global flag at the call sites.
+pub fn guest_dev_gate(checkbox: bool, production: bool) -> bool {
+    checkbox && !production
+}
+
+/// [`guest_dev_gate`] with the process-wide build mode.
+pub fn effective_guest_dev(checkbox: bool) -> bool {
+    guest_dev_gate(checkbox, crate::build_mode::is_production())
+}
+
 /// Menu mode for this client.
 pub fn dev_access(role: Option<NetRole>, guest_dev_menu: bool) -> DevAccess {
     match (role, guest_dev_menu) {
@@ -885,7 +898,8 @@ impl MsgSink for PlaySink<'_> {
     }
 
     fn dev_command(&mut self, from: PeerId, body: Vec<u8>) {
-        let allow = self.economy.registry().settings.guest_dev_menu;
+        // R1.7 / D4: production force-off — guests are never accepted.
+        let allow = effective_guest_dev(self.economy.registry().settings.guest_dev_menu);
         let verdict = match super::dev_menu::decode_action(&body) {
             None => Err("The host did not understand that action."),
             Some(action) => host_accepts_dev(allow, &action).map(|()| action),
@@ -1138,7 +1152,9 @@ impl WalkablePlay {
     /// work, economy / quest / vehicle / clock / weather traffic.
     pub(super) fn world_tick(&mut self, dt: f32) {
         let role = self.net_role();
-        let guest_dev = self.economy.registry().settings.guest_dev_menu;
+        // R1.7 / D4: production force-off — host never grants, guest never
+        // accepts (the checkbox stays as saved; only the gate flips).
+        let guest_dev = effective_guest_dev(self.economy.registry().settings.guest_dev_menu);
         self.dev.set_access(dev_access(role, guest_dev));
         self.refresh_rights();
         let keys = unique_item_keys(&vehicle_net::vehicles(&self.machinery));
@@ -1580,8 +1596,9 @@ impl WalkablePlay {
             }) else {
                 continue;
             };
-            // Re-check: the host may have switched the box off meanwhile.
-            let allow = self.economy.registry().settings.guest_dev_menu;
+            // Re-check: the host may have switched the box off meanwhile;
+            // production forces it off too (R1.7 / D4).
+            let allow = effective_guest_dev(self.economy.registry().settings.guest_dev_menu);
             let reply = match host_accepts_dev(allow, &action) {
                 Err(text) => (false, text.to_string()),
                 Ok(()) => {
@@ -1641,6 +1658,11 @@ impl WalkablePlay {
         env: &super::dev_menu::DevEnv<'_>,
     ) -> String {
         if let DevAction::AllowGuestDev(on) = action {
+            // R1.7 / D4: production never toggles nor grants guest dev
+            // access (SetGuestDevMenu force-off).
+            if crate::build_mode::is_production() {
+                return "The developer menu is disabled in production mode.".to_owned();
+            }
             let id = self
                 .economy
                 .request(EconCommand::Farm(Command::SetGuestDevMenu(on)));

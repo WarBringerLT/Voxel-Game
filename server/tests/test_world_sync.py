@@ -55,11 +55,16 @@ class CodecTests(unittest.TestCase):
             p.decode_world_info(bad.encode())
 
     def test_world_ready(self) -> None:
-        raw = p.WorldReady(12, 5).encode()
+        raw = p.WorldReady(12, bytes([7] * 32)).encode()
         self.assertEqual(len(raw), p.WORLD_READY_LEN)
-        self.assertEqual(p.decode_world_ready(raw), p.WorldReady(12, 5))
+        self.assertEqual(
+            p.decode_world_ready(raw), p.WorldReady(12, bytes([7] * 32))
+        )
         with self.assertRaises(p.WorldMsgError):
             p.decode_world_ready(raw[:-1])
+        # 32 zero bytes = no cache index yet
+        none = p.WorldReady(0, bytes(32))
+        self.assertEqual(p.decode_world_ready(none.encode()), none)
 
     def test_status_validation(self) -> None:
         body = make_status()
@@ -169,7 +174,7 @@ class WorldSyncTcpTests(unittest.TestCase):
             sock.sendall(frame(p.Opcode.WORLD_STATUS_REQUEST, session_id=sid2, seq=3))
             self.assertTrue(is_open(sock))
             sock.sendall(
-                frame(p.Opcode.WORLD_READY, p.WorldReady(8, 0).encode(), session_id=sid2, seq=4)
+                frame(p.Opcode.WORLD_READY, p.WorldReady(8, bytes(32)).encode(), session_id=sid2, seq=4)
             )
             sock.sendall(frame(p.Opcode.WORLD_STATUS_REQUEST, session_id=sid2, seq=5))
             self.assertEqual(

@@ -172,6 +172,40 @@ fn dev_routes_and_permissions() {
 }
 
 #[test]
+fn production_forces_guest_dev_off() {
+    // R1.7 / D4: the host checkbox is forced off in production, so the
+    // host never grants (allow_guests stays false) and the guest never
+    // accepts (GuestLocked, actions refused).
+    assert!(guest_dev_gate(true, false), "devbuild keeps the checkbox");
+    assert!(!guest_dev_gate(true, true), "production kills the checkbox");
+    assert!(!guest_dev_gate(false, true));
+    let production_box = guest_dev_gate(true, true);
+    assert_eq!(
+        dev_access(Some(NetRole::Host), production_box),
+        DevAccess::Host {
+            allow_guests: false
+        }
+    );
+    assert_eq!(
+        dev_access(Some(NetRole::Guest), production_box),
+        DevAccess::GuestLocked
+    );
+    assert!(
+        host_accepts_dev(production_box, &DevAction::AddMoney(1)).is_err(),
+        "the host never accepts guest dev actions in production"
+    );
+    // devbuild is untouched by the gate.
+    assert_eq!(
+        dev_access(Some(NetRole::Host), guest_dev_gate(true, false)),
+        DevAccess::Host { allow_guests: true }
+    );
+    assert_eq!(
+        dev_access(Some(NetRole::Guest), guest_dev_gate(true, false)),
+        DevAccess::GuestAllowed
+    );
+}
+
+#[test]
 fn dev_access_by_role() {
     assert_eq!(dev_access(None, false), DevAccess::Full);
     assert_eq!(

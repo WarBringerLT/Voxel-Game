@@ -14,7 +14,7 @@ Client ↔ server framing that **only our protocol** understands. Small control 
 
 Before crypto handshake completes, frames are cleartext. After `CryptoReady`, application payloads ride inside encrypted frames (see SECURITY).
 
-**v1 layout (LOCKED recommendation):**
+**Frame layout (LOCKED; unchanged in proto 2.0):**
 
 ```
 [ magic:u32 = ASCII 'VXMP' as LE 0x504D5856 ]
@@ -47,7 +47,7 @@ If both compress flags set → reject. Uncompressed if neither set (small contro
 | 3 | `CHUNK` | payload is a `TransferChunk` fragment |
 | 4–15 | reserved | must be 0 |
 
-## Opcode table (v1)
+## Opcode table (v2)
 
 | Opcode | Name | Dir | Encrypted? | Notes |
 |---:|---|---|---|---|
@@ -75,7 +75,7 @@ If both compress flags set → reject. Uncompressed if neither set (small contro
 
 Bump `proto_major` on incompatible layout; `proto_minor` for additive opcodes.
 
-## Handshake wire format (proto 1.0, byte-exact)
+## Handshake wire format (proto 2.0, byte-exact)
 
 Implemented in cleartext by **WP-N01** (`server/`). This section is the contract for the Rust client. Conformance vectors: [handshake_vectors.json](handshake_vectors.json) — single frames with their expected reply, and multi-connection scenarios for the rules that depend on who is already connected. The server tests replay every entry over TCP.
 
@@ -86,7 +86,7 @@ All integers are unsigned little-endian. There is no padding.
 | Offset | Size | Field | Value |
 |---:|---:|---|---|
 | 0 | 4 | `magic` | bytes `56 58 4D 50` (`VXMP`) |
-| 4 | 2 | `proto_major` | `1` |
+| 4 | 2 | `proto_major` | `2` |
 | 6 | 2 | `proto_minor` | `0` |
 | 8 | 4 | `frame_len` | bytes after this field = `16 + payload length` |
 | 12 | 2 | `opcode` | |
@@ -119,7 +119,7 @@ username_len: u8              # 4..=16
 username:     u8[username_len]  # ASCII, every byte in A-Z a-z 0-9; no terminator
 ```
 
-The payload has no version field (the frame header carries it) and, in proto 1.0, nothing after the username.
+The payload has no version field (the frame header carries it) and, in proto 2.0, nothing after the username.
 
 ### `HelloAck` (0x0002, S→C)
 
@@ -188,7 +188,7 @@ Steps 8 to 10 happen as one step with nothing in between, which is what makes th
 `Hello`, username `Farmer01`:
 
 ```
-56 58 4d 50  01 00  00 00  19 00 00 00   # magic, 1.0, frame_len 25
+56 58 4d 50  02 00  00 00  19 00 00 00   # magic, 2.0, frame_len 25
 01 00  00 00                             # opcode Hello, flags 0
 00 00 00 00 00 00 00 00  00 00 00 00     # session_id 0, seq 0
 08 46 61 72 6d 65 72 30 31               # username_len 8, "Farmer01"
@@ -197,7 +197,7 @@ Steps 8 to 10 happen as one step with nothing in between, which is what makes th
 `HelloAck`, `peer_id` 1, `session_id` `0x1122334455667788`:
 
 ```
-56 58 4d 50  01 00  00 00  11 00 00 00   # magic, 1.0, frame_len 17
+56 58 4d 50  02 00  00 00  11 00 00 00   # magic, 2.0, frame_len 17
 02 00  00 00                             # opcode HelloAck, flags 0
 88 77 66 55 44 33 22 11  01 00 00 00     # session_id, seq 1
 01                                       # peer_id 1
@@ -206,7 +206,7 @@ Steps 8 to 10 happen as one step with nothing in between, which is what makes th
 `HelloReject`, `BAD_USERNAME`:
 
 ```
-56 58 4d 50  01 00  00 00  12 00 00 00   # magic, 1.0, frame_len 18
+56 58 4d 50  02 00  00 00  12 00 00 00   # magic, 2.0, frame_len 18
 03 00  00 00                             # opcode HelloReject, flags 0
 00 00 00 00 00 00 00 00  00 00 00 00     # session_id 0, seq 0
 03 00                                    # reason 3
@@ -228,7 +228,7 @@ Exact serde can be `bincode`/custom; document fields:
 
 ### Hello / HelloAck / HelloReject
 
-Byte-exact in [Handshake wire format](#handshake-wire-format-proto-10-byte-exact) above.
+Byte-exact in [Handshake wire format](#handshake-wire-format-proto-20-byte-exact) above.
 
 ### TransferOffer (world sync)
 
@@ -307,11 +307,17 @@ Joiners regenerate the identical seeded world locally, then fetch the live state
 | Opcode | Name | Dir | Body |
 |---|---|---|---|
 | 0x0060 | `WorldInfo` | Host→S (announce), S→joiner after `HelloAck` | 64 bytes |
-| 0x0061 | `WorldReady` | joiner→S | 12 bytes |
+| 0x0061 | `WorldReady` | joiner→S | 36 bytes |
 | 0x0062 | `MapImageRequest` | joiner→S | empty |
 | 0x0063 | `MapImageChunk` | S→joiner; Host→S upload | chunk (below) |
 | 0x0064 | `WorldStatusRequest` | joiner→S | empty |
 | 0x0065 | `WorldStatus` | S→joiner; Host→S push | chunk (below) |
+| 0x0066 | `ChunkTable` | Host→S; S→joiner | chunk (below) |
+| 0x0067 | `ChunkRequest` | joiner→S | ≤ 4096 keys |
+| 0x0068 | `ChunkData` | Host→S; S→joiner | entry header + blob, chunk (below) |
+| 0x0069 | `SyncStatus` | either | 17 bytes |
+
+**Numbering deviation:** the design plan (D8) reserved `ChunkTable` = 0x64 and `ChunkRequest` = 0x65, but those slots were already taken by `WorldStatusRequest` / `WorldStatus` in the implemented protocol. Chunk-sync shifted to 0x66–0x69; the deviation is recorded in the codecs (`engine/crates/voxel-net/src/frame.rs`, `server/vxmp_server/protocol.py`).
 
 ### `WorldInfo` (64 bytes; a newer minor may append, receivers ignore extra bytes)
 
@@ -326,9 +332,9 @@ Joiners regenerate the identical seeded world locally, then fetch the live state
 | 48 | 8 | `map_image_hash: u64` (opaque; game-chosen hash, 0 = none) |
 | 56 | 8 | `game_seconds: f64` |
 
-### `WorldReady` (12 bytes)
+### `WorldReady` (36 bytes; proto 2.0)
 
-`generated_radius_cubes: u32`, `have_map_image_hash: u64` (0 = none).
+`generated_radius_cubes: u32`, `root_hash: [u8;32]` — the BLAKE3 world root hash of the joiner's local `table.v1` cache index (`game/src/mp_cache.rs`); 32 zero bytes = no cache index yet, in which case the host must send a full `ChunkTable`. Proto 1.0 carried `have_map_image_hash: u64` (12-byte body); the incompatible layout change is the reason for the proto 2.0 major bump.
 
 ### Chunk payload (`MapImageChunk`, `WorldStatus`; `FLAG_CHUNK` always set)
 
@@ -348,11 +354,41 @@ Joiners regenerate the identical seeded world locally, then fetch the live state
 
 `FieldStatus` (29 bytes): `id u32` (≥ 1), `crop u8` (0 none), `cover u8` (0 unknown, 1 growing, 2 harvested, 3 ploughed, 4 harrowed, 5 mud, 6 sown, 7 collected), `stage u8`, `stages_total u8`, `sown_game_day f64`, `ripe_game_day f64` (NaN = unknown), `seeded_permille u16` (0..=1000), `fertilised_permille u16` (0..=1000), `owner u8` (0 nobody/for sale, 1 host farm, 2+ player slot). `layout` is used for fields under 95 % seeded so all clients see the identical sown pattern. Trailing bytes after `layout` are an error.
 
+### `ChunkTable` (0x0066; reassembled, `FLAG_CHUNK`)
+
+The host's seed-keyed chunk index, mirroring the on-disk `table.v1` format (`game/src/mp_cache.rs`) minus the magic. Reassembly is capped at `MAX_CHUNK_TABLE_BYTES` (header + 1 000 000 × 41 B).
+
+| Field | Type |
+|---|---|
+| `format_version` | u16 (only `1` exists) |
+| `seed` | u64 |
+| `map_level` | u8 length (1..=64) + UTF-8 bytes |
+| `generator_version` | u32 |
+| `fields_overlay_hash` | [u8;32] (BLAKE3-32 of the canonical fields overlay; 32 zeros = none received yet) |
+| `map_image_hash` | u64 (FNV-1a of the map image; 0 = none) |
+| `entry_count` | u32 (≤ 1 000 000, and `count × 41` ≤ remaining bytes) |
+| `entries[]` | 41 B each: `x i32`, `z i32`, `hash [u8;32]`, `flags u8` |
+
+Entries travel in strictly ascending canonical key order `(x, z)`; a duplicate or out-of-order row is rejected. `flags` is reserved — always 0 today (future: stock/edited bit), mirroring `mp_cache`.
+
+### `ChunkRequest` (0x0067)
+
+`count: u32` (≤ 4096), then `count` × `x i32, z i32`: the chunk keys the joiner is missing. Duplicate keys are allowed and harmless; the host answers each unique key once.
+
+### `ChunkData` (0x0068; reassembled, `FLAG_CHUNK`)
+
+One transfer per chunk: a 41-byte `ChunkTableEntry` header (`x i32`, `z i32`, `hash [u8;32]`, `flags u8`) followed by the compressed canonical blob. Split and reassembled exactly like `MapImageChunk` (`split_into_chunk_frames` + `ChunkAssembler`); reassembly cap `MAX_CHUNK_DATA_BYTES` = 41 + 64 MiB. The joiner verifies `hash` against the blob before writing it to its cache.
+
+### `SyncStatus` (0x0069; 17 bytes, never chunked)
+
+`phase: u8` (0 idle, 1 table, 2 request, 3 transfer, 4 complete, 5 failed), `chunks_done: u32`, `chunks_total: u32`, `last_key: i32, i32` (key of the chunk most recently sent/received, for progress display). Fixed length; any other length is rejected.
+
 ### Host and server rules
 
 - **Host election:** the first admitted client that sends `WorldInfo` while no host exists becomes the host (no separate message). A second `WorldInfo` (even from the host) disconnects the sender. When the host disconnects, the server drops all stored world state.
 - The host then uploads the map image (`MapImageChunk`, total must equal `map_image_len`) and pushes `WorldStatus` whenever it changes; the server keeps only the latest of each in memory.
 - Joiners receive `WorldInfo` immediately after `HelloAck` if a host world exists. `MapImageRequest` is answered with the chunked image; `WorldStatusRequest` is answered with the chunked latest status only after `WorldReady`. Requests with nothing stored are ignored (no error opcode yet). Host-only opcodes from a non-host, or any other opcode, disconnect.
+- The chunk-sync opcodes (0x0066–0x0069) are the WP-5 wire contract; server and host handling ships with WP-6. Until then they are unknown opcodes like any other.
 - Frames after `HelloAck` must carry the assigned `session_id`.
 
 ## Gameplay packets (embedded host, "magic packets")

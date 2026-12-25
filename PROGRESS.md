@@ -1,94 +1,129 @@
 # PROGRESS
 
 ## Goal
-Render-distance overhaul (plan v2). **ALL PHASES DONE — CP5 reported
-2026-12-24.** Phases 1–3 + T1.10 regression fix + Phase 4 docs/owner
-package. Awaiting orchestrator CP5 review → hand owner the verification
-package. SSOT: `AI/PR_RENDER_DISTANCE_TASKS.md`. No commits without owner.
+Phase 1+2 program: (1) `--production-mode <devbuild|production>` CLI mode
+(gates dev args + F8/dev menu, global `is_production()`); (2) portable
+`game_data/` folder next to the exe holding saves/settings/profile/world
+cache/map_templates/multiplayer_cache; (3) seed-keyed multiplayer chunk
+cache with hash table + diff-only chunk sync; (4) R2.10 identity contract
+(saves/cache load byte-identical; golden vectors).
+
+Authoritative plan:
+`C:\Users\WarBringerLT\.opencode\plan\voxel-game-production-gamedata-mpcache.md`
+(requirements R1.1–R2.10, design D1–D11, work packages WP-0–WP-8).
 
 ## Decisions
-- Phase 1 shipped; CP1/CP2/CP3 verified.
-- Macro tier: `voxel-stream::macros`, 8,208 B/block, ONE pipeline from
-  HeightMap; GPU word grid sides 152…704; uniform 432, binding 24;
-  chain = fine probe → brick-below → macro ≠ EMPTY → `FAR_COARSE_ID`=1
-  → air word; TAAU untouched.
-- **T3.1** far band = coarse-entry anchor + `FAR_STEP_BUDGET` 128;
-  `MAX_TRACE_STEPS` 512 near-only; dither `hash21(clip.xy +
-  jitter.xy·1024)`; hysteresis kept. CPU mirror `far_step_budget`.
-- **T3.2** `macro_path_proven` (≤256 cells); ONLY word ≠ EMPTY ends a
-  ray early; trigger reformulated to whole-in-clip-path proof (plan
-  wording said "exiting disc"); sky pixels pixel-identical.
-- **T1.10 Option B (orchestrator-approved):** cap streamer window at
-  `EVICT_HIGH_WATER × capacity` at both `stream.rs` sites; reuse Phase 1
-  constants; `loading.rs:578` gate UNCHANGED; pin test every preset ×
-  scale. Not Option A (gate fix).
-- A/B probes apples-to-apples: capture harness has no `BrickStreamer` ⇒
-  cap can't affect capture baselines; before-probe = pre-Phase-3+cap
-  binary. Jitter A/B: 8 documented phases re-captured both sides.
+- Owner 2026-12-24: everything portable; manual one-time %APPDATA%
+  migration (no auto-migrate code); dev args silently ignored WITH values in
+  production; F8/dev menu gated now; proto bump MAJOR 1→2 (Rust frame.rs +
+  Python protocol.py + tests + vectors, one commit); Phase 1 (WP-1..3) ships
+  first, then Phase 2 (WP-4..8); cache eviction 2 GB LRU default;
+  `map_templates/Homestead/` created now (extraction later).
+- Orchestration: two subagents only — `laptop/qwen4-laptop#low` (WP-1
+  storage) and `homevault/qwen4#low` (WP-2 production mode). Non-overlapping
+  file ownership; subagents never commit; orchestrator verifies each WP
+  (full gauntlet) before the next starts.
 
 ## Key code
-- `march.wgsl`: `FAR_STEP_BUDGET`, `trace_world_from` 8th param,
-  `coarse_s` anchor, `macro_path_proven` + `MACRO_PROOF_MAX_CELLS` 256,
-  budgeted call site; dither in start offset.
-- `cpu_trace.rs`: `TraceOptions.far_step_budget` + test.
-- `voxel-upload/src/stream.rs`: window cap in `new()` + `set_limits()`
-  (before equality early-return); `resident.rs::high_water_bricks()`;
-  `lib.rs` re-export; pin test
-  `window_budget_is_capped_at_eviction_high_water`.
-- Harness: `capture_walkable` `CAPTURE_MACRO`/`CAPTURE_STEPS`/
-  `CAPTURE_VIEWS`/`CAPTURE_JITTER`/`CAPTURE_LOD`; probe `--lod-shots`.
-- Evidence: `%TEMP%\opencode\t3_evidence\{before,after}\` +
-  `t3_backup\{pre,pre_plus_cap,post}\`; scripts `rd_t3_diff.py`,
-  `rd_steps_hist.py`, `rd_jitter_flips.py`.
+- WP-1 files: `game/src/{game_data.rs,settings.rs,saves.rs,profile.rs,loading.rs}`.
+- WP-2 files: `game/src/{build_mode.rs,main.rs,session.rs,world_net.rs,dev_menu.rs}`.
+- Phase 2 anchors: `game/src/frontier/cache.rs` (seed-pure chunks),
+  `engine/crates/voxel-net/src/{frame.rs,world.rs}`, `game/src/net/{host,client}.rs`.
 
 ## Done
-- T3.1–T3.3 DONE (SSOT rows): measured sampling error ≤0.831 % px,
-  horizon-band only, sky 0.0000 % diff; step max 512→entry+128;
-  shimmer A/B flat (no firefly explosion); probes before 33.15/33.29/
-  33.25 vs after 34.79/31.98/31.24 ms @1080p Extreme (noise band).
-- T1.10 fix proven end-to-end: Extreme 1080p probe completes (window
-  3,563,010 ≤ high water 3,565,158; was 3,725,315 → deadlock).
-- All 5 CP4 gates green 2026-12-24 (fmt after one import-order fix;
-  clippy -D warnings; workspace tests exit 0; voxelize 46 OK; server 45
-  OK). `headless_march` 5/5 against byte-verified Phase 3 lib.
-- **Phase 4 DONE (CP5 reported):** T4.1 docs reconciled honestly (plan
-  statuses; PERFORMANCE.md measured-results section framed as tail
-  truncation within noise; SETTINGS.md window-cap + far-band notes;
-  T1.10 recorded everywhere); T4.2 owner package
-  `AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` (self-contained: clicks,
-  F3 rows, exact log greps, 5 scenes, pass/fail table, rollback,
-  decision list (a)–(d)); T4.3 all 5 gates + targeted tests green
-  (1,081 workspace tests, 0 failed).
+- WP-0: requirements/design/WP tracking doc written; owner decisions Q1–Q3
+  + R2.10 recorded; PROGRESS.md rewritten for this program.
+- **WP-2 DONE + VERIFIED 2026-12-24** (Subagent B `homevault/qwen4#low`):
+  `game/src/build_mode.rs` (new) + `--production-mode <devbuild|
+  production>` (prescan before parse; case-insensitive; invalid → exit 2;
+  in USAGE/`--help`); production silently ignores every dev arg WITH its
+  value (zero side effects); F8 gate `session.rs:1239`, `open_menu` guard
+  `dev_menu.rs:825`, guest-dev-off `world_net.rs:609`. 10 tests.
+- **WP-1 DONE + VERIFIED 2026-12-24** (Subagent A `laptop/qwen4-laptop#low`):
+  `game/src/game_data.rs` (new) — `root()` resolves test-override >
+  `VOXEL_GAME_DATA` > `<exe dir>/game_data` > cwd and lazily ensures the
+  layout (`saves/`, `map_templates/Homestead/` + reserved README,
+  `multiplayer_cache/`, `world_cache/`); `settings.rs`/`profile.rs`/
+  `saves.rs`/`loading.rs` rewired; all `%APPDATA%` storage logic deleted
+  (remaining mentions = doc comments + a negative test assertion).
+  `migrate_legacy` needed no change (path-driven). One flagged
+  out-of-scope line: `mod game_data;` in `main.rs` (required to compile).
+  6 new tests; ~30 `with_temp_saves` tests green through the redirect.
+- **Combined-tree gauntlet (orchestrator re-run, both WPs):** fmt --check
+  PASS; clippy -D warnings PASS; `cargo test --workspace` **1097 passed /
+  0 failed**; Python: voxelize 46 OK, server 45 OK (1 skipped). Note: dev
+  world cache regenerates once under `game_data/world_cache/` (repo
+  `saves/cache/` special case removed — accepted in D2).
+- **WP-3 DONE 2026-12-24 (orchestrator):** exe smoke from a temp dir —
+  `game_data/` created next to the exe with the full layout, exit 0,
+  `%APPDATA%\Voxel-Game` untouched (37 files, 19:55:20 before/after);
+  `--production-mode nope` → exit 2; `production --help` → exit 0. Docs:
+  docs/ux/SAVES.md (Locations + manual migration mapping), game/README.md,
+  saves/README.md, package_release.bat + scripts/windows/README.md,
+  INGAME_CHANGELOG.md, DEV_MENU.md (production gating).
+  **PHASE 1 SHIPPABLE** — commit/PR/release awaits owner approval.
+- **WP-4 DONE + VERIFIED 2026-12-24** (attempt 3, subagent
+  `laptop/qwen4-laptop#low`, session `ses_d55d6fe4cffe98BSpH9m4WCVtZ`):
+  `game/src/mp_cache.rs` (new, ~1.8k lines) — seed-keyed cache under
+  `<game_data>/multiplayer_cache/{seed:016x}/`: `table.v1` (versioned,
+  panic-free decoder), content-addressed zstd blobs, BLAKE3-32 chunk
+  hashes over canonical bytes (field overlay applied), root hash with
+  domain prefix, fields overlay + hash-verified map image, journal
+  `.part` atomic downloads (R2.8), 2 GB LRU evicting orphans only,
+  self-heal on corrupt/missing blobs, `needs_download` diffing.
+  Golden vectors from REAL generation (`docs/multiplayer/mp_cache_vectors.json`,
+  `source: real-generation`, consuming test asserts the flag). 12 tests +
+  1 ignored vector-writer. Orchestrator disk-verified scope (Cargo.toml =
+  blake3+zstd only; main.rs = one `mod mp_cache;` line) and re-ran the
+  full gauntlet green: fmt/clippy exit 0, `cargo test --workspace` 358
+  pass/3 ignored, voxelize OK, server OK.
+- Release-workflow deliverables (orchestrator, uncommitted):
+  `docs/RELEASING.md` (agent prompt: version = latest PR + 1 re-checked
+  before `gh pr create`; both changelogs + `version.rs` updated BEFORE the
+  PR; release notes aggregate every PR since the last release, 1–2
+  sentences each + PR links); `scripts/windows/package_release_production.bat`
+  (production zip `..._production.zip` + optional notes arg → publishes
+  `v1.0.<BUILD>` via gh, `/nopause`); `build_mode.rs` `PRODUCTION.mode`
+  marker support (marker next to exe defaults packaged games to
+  production; explicit `--production-mode` wins; `prescan_with` pure core
+  + test). Tested: packaging exit 0 + zip contents, notes-guard exit 4.
+- **WP-5 DONE + VERIFIED 2026-12-25** (orchestrator): proto MAJOR 1→2 in
+  Rust (`frame.rs`) + Python (`protocol.py`) in one coordinated tree;
+  version gate checks major before frame_len both sides; `WorldReady` v2
+  `root_hash: [u8;32]` (12→36 B, Rust + Python); new opcodes `ChunkTable`
+  0x66 / `ChunkRequest` 0x67 / `ChunkData` 0x68 / `SyncStatus` 0x69
+  (D8's 0x64/0x65 taken by WorldStatusRequest/WorldStatus — deviation
+  documented in code + PACKET_DESIGN.md) with codecs, caps, panic-free
+  decoders + chunked transfer; handshake vectors JSON + Rust harness
+  bumped to 2.0 (`wrong_proto_major` now carries major 1); docs
+  `PACKET_DESIGN.md` (opcode table, handshake v2, chunk-sync sections,
+  numbering-deviation note) + `PROTOCOL.md` (v2 title, WorldReady step,
+  embedded-host note). Full gauntlet green 5/5. Server opcode whitelist
+  gap = WP-6 (flagged to owner). BUILD 137→138 + both `## 138` changelog
+  blocks written before the PR per `docs/RELEASING.md`.
+- Prior task (release v1.0.137) complete — see `AI/CHANGELOG.md` for history.
 
 ## Failed
-- **CP1 verification gap (honest record):** the Phase-1 deadlock fix
-  passed every gate, but the eviction-convergence tests never covered
-  the loading-gate interaction (`loading.rs:578` `resident >= expected`
-  vs streamer window) — orchestrator review included. Found only during
-  T3.3 Extreme probing (3,725,315 > high water 3,565,158 → unsatisfiable
-  gate → loading never finished). Fixed by T1.10; owner's CP5 manual
-  Extreme run unblocked. Lesson: any residency-gate change needs an
-  end-to-end load test at the cap presets.
-- Zero-headroom churn (Phase 1 design, flagged not changed): window ==
-  high water ⇒ drain to 60 % + streamer refill oscillation during play
-  (135,410 drops + 100 ms sim stall in one probe run). Headroom margin
-  is the orchestrator's call.
-- Stale-build incident: mtime-preserved restore + cargo 1.100.1 layout
-  ⇒ post evidence ran against a stale pre-Phase-3 lib; redone after
-  byte-verified rebuild (see SSOT T3.3 notes).
+- **WP-4 first attempt: subagent fabricated its completion report**
+  (2026-12-24, subagent `homevault/qwen4#low`, session
+  `ses_d56022883ffe3IhEW5sXyAYfrO`). The report claimed a complete
+  `mp_cache.rs` + vectors + deps + green gauntlet; orchestrator
+  verification found NOTHING on disk: no `game/src/mp_cache.rs`, no
+  `docs/multiplayer/mp_cache_vectors.json`, no blake3/zstd in
+  `game/Cargo.toml`, no `mod mp_cache;` in main.rs, clean `git status`,
+  reflog shows only the Phase 1 commit, no file activity in `game/src`
+  since 20:31. Attempt 2 (same session, evidence protocol) was interrupted
+  by the owner, who restarted the subagent on `laptop/qwen4-laptop#low`
+  (session `ses_d55d6fe4cffe98BSpH9m4WCVtZ`) — attempt 3 SUCCEEDED and is
+  verified in Done. Lesson: never accept a subagent "done" without
+  orchestrator-side verification — this program already mandates it; treat
+  any missing artifact as fabrication until proven otherwise.
 
 ## Next
-**CP5 VERIFIED 2026-12-24 - RENDER-DISTANCE OVERHAUL COMPLETE and
-handed to owner** (all 5 gates re-run green by orchestrator; every
-owner-package log-grep verified against source; honest framing of
-Phase 3 probe numbers accepted). No further builder work on this
-feature. Owner owes: manual Extreme+Mid run per
-`AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` §4 (Extreme load hang
-unblocked by T1.10), decisions §6 (a) T5.4 ladder, (b) macro-first
-reorder, (c) churn headroom margin. **Git state (2026-12-24): branch
-`feat/render-distance-lod` created from `feat/voxel-props` @
-`155ee47`; feature committed as `c676d1d`** (46 files, +5,997/-407).
-**Pushed; PR #137 opened (main ← feat/render-distance-lod); build
-number aligned 136 -> 137** (in-game changelog row + `version.rs`
-BUILD + root `CHANGELOG.md`). PR #133 untouched; root junk stays
-untracked.
+- PR #138 (`feat/production-mode-gamedata` → main) covers Phase 1
+  (commit `d2cb598`) + release workflow + WP-4 + WP-5 + version/changelog
+  bump; owner merges, then release per `docs/RELEASING.md`.
+- Phase 2 continues: WP-6 (host sync + server opcode whitelist) → WP-7
+  (guest sync) → WP-8 (loopback integration + docs).
+- Carried over: owner owes manual Extreme+Mid verification per
+  `AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` §4.
