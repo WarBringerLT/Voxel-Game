@@ -160,7 +160,9 @@ impl GuestNet {
             Opcode::WorldReady,
             encode_world_ready(&WorldReady {
                 generated_radius_cubes: generated_radius,
-                have_map_image_hash: 0,
+                // Zero root hash = no local cache index yet; the host answers
+                // with a full ChunkTable. WP-7 fills in the real mp_cache root.
+                root_hash: [0u8; 32],
             }),
         );
         self.send(Opcode::WorldStatusRequest, Vec::new());

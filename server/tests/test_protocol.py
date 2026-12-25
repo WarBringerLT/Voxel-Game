@@ -37,7 +37,12 @@ class Encoding(unittest.TestCase):
 class FrameLenBounds(unittest.TestCase):
     @staticmethod
     def prefix(frame_len: int) -> bytes:
-        return b"VXMP" + (1).to_bytes(2, "little") + bytes(2) + frame_len.to_bytes(4, "little")
+        return (
+            b"VXMP"
+            + protocol.PROTO_MAJOR.to_bytes(2, "little")
+            + bytes(2)
+            + frame_len.to_bytes(4, "little")
+        )
 
     def test_bounds_are_inclusive(self) -> None:
         self.assertEqual(protocol.MAX_FRAME_LEN, 262144)
@@ -60,7 +65,9 @@ class Flags(unittest.TestCase):
     @staticmethod
     def parse(flags: int) -> protocol.Frame:
         body = (0x0020).to_bytes(2, "little") + flags.to_bytes(2, "little") + bytes(12)
-        return protocol.parse_frame(protocol.Prefix(1, 0, len(body)), body)
+        return protocol.parse_frame(
+            protocol.Prefix(protocol.PROTO_MAJOR, 0, len(body)), body
+        )
 
     def test_defined_flags_are_accepted(self) -> None:
         for flags in (0x0000, 0x0001, 0x0002, 0x0004, 0x0008, 0x000D, 0x000E):

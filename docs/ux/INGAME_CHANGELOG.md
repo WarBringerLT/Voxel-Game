@@ -67,7 +67,10 @@ Rules:
 ## Version + acknowledgement semantics
 
 - `version.rs` holds `pub const BUILD: u32`. **BUILD must equal the PR number of
-  the PR shipping the change.** Bump it when you open a new PR.
+  the PR shipping the change.** Bump it when you open a new PR — predict the
+  number as *(latest PR + 1)* and update both changelogs **before** opening the
+  PR. Full release workflow (changelogs first, packaging, GitHub Releases,
+  release-notes aggregation): [docs/RELEASING.md](../RELEASING.md).
 - The main menu shows `Game Version: ALPHA V1.0.<BUILD>` bottom-right.
 - Acknowledgement is a plain file `version.txt` in the portable data folder
   (`<exe dir>/game_data/`) holding the build number. On startup the

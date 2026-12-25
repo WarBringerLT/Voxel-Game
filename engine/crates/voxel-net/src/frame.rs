@@ -5,7 +5,11 @@ use crate::error::MalformedReply;
 /// ASCII `VXMP` as four bytes (wire order). Spec also writes the LE u32 `0x504D5856`.
 pub const MAGIC: [u8; 4] = *b"VXMP";
 
-pub const PROTO_MAJOR: u16 = 1;
+/// Proto 2.0 (owner decision 2026-12-24): `WorldReady` carries the BLAKE3
+/// world root hash and the chunk-sync opcodes 0x0066–0x0069 join the world
+/// sync block. A MAJOR bump: mixed-version peers can never connect (the
+/// server rejects other majors and the game version-gates on the exact build).
+pub const PROTO_MAJOR: u16 = 2;
 pub const PROTO_MINOR: u16 = 0;
 
 pub const PREFIX_LEN: usize = 12;
@@ -37,6 +41,13 @@ pub enum Opcode {
     MapImageChunk = 0x0063,
     WorldStatusRequest = 0x0064,
     WorldStatus = 0x0065,
+    /// Chunk sync (seed-keyed multiplayer cache, proto 2.0). The plan drafted
+    /// these at 0x0064–0x0067, but 0x0064/0x0065 are taken by
+    /// WorldStatusRequest/WorldStatus, so the block starts at 0x0066.
+    ChunkTable = 0x0066,
+    ChunkRequest = 0x0067,
+    ChunkData = 0x0068,
+    SyncStatus = 0x0069,
     ClientVersion = 0x0070,
     VersionVerdict = 0x0071,
     PlayerJoined = 0x0080,
@@ -81,6 +92,10 @@ impl Opcode {
             0x0063 => Some(Self::MapImageChunk),
             0x0064 => Some(Self::WorldStatusRequest),
             0x0065 => Some(Self::WorldStatus),
+            0x0066 => Some(Self::ChunkTable),
+            0x0067 => Some(Self::ChunkRequest),
+            0x0068 => Some(Self::ChunkData),
+            0x0069 => Some(Self::SyncStatus),
             0x0070 => Some(Self::ClientVersion),
             0x0071 => Some(Self::VersionVerdict),
             0x0080 => Some(Self::PlayerJoined),
@@ -227,23 +242,37 @@ mod tests {
             p.extend_from_slice(name);
             p
         };
-        let bytes = encode_frame(Opcode::Hello as u16, &payload, 0, 0, 0, 1, 0).unwrap();
+        let bytes = encode_frame(Opcode::Hello as u16, &payload, 0, 0, 0, 2, 0).unwrap();
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             hex,
-            "56584d50010000001900000001000000000000000000000000000000084661726d65723031"
+            "56584d50020000001900000001000000000000000000000000000000084661726d65723031"
         );
     }
 
     #[test]
     fn rejects_oversized_frame_len_before_body() {
         let mut prefix = Vec::from(MAGIC);
-        prefix.extend_from_slice(&1u16.to_le_bytes());
+        prefix.extend_from_slice(&PROTO_MAJOR.to_le_bytes());
         prefix.extend_from_slice(&0u16.to_le_bytes());
         prefix.extend_from_slice(&262145u32.to_le_bytes());
         assert_eq!(
             decode_prefix(&prefix),
             Err(MalformedReply::FrameLenTooLarge(262145))
+        );
+    }
+
+    #[test]
+    fn rejects_old_major_before_looking_at_frame_len() {
+        // A proto 1.0 prefix is refused by the version gate even though its
+        // frame_len would be fine: the rest of the layout may differ.
+        let mut prefix = Vec::from(MAGIC);
+        prefix.extend_from_slice(&1u16.to_le_bytes());
+        prefix.extend_from_slice(&0u16.to_le_bytes());
+        prefix.extend_from_slice(&16u32.to_le_bytes());
+        assert_eq!(
+            decode_prefix(&prefix),
+            Err(MalformedReply::VersionMismatch(1))
         );
     }
 

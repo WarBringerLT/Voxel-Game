@@ -39,6 +39,9 @@ voxel-time = { path = "../engine/crates/voxel-time" }
 # Weather: seasonal events, temperature, wetness, snow cover, forecast.
 voxel-weather = { path = "../engine/crates/voxel-weather" }
 voxel-net = { path = "../engine/crates/voxel-net" }
+# WP-4 multiplayer cache: chunk hashes (BLAKE3-32) and blob compression (zstd).
+blake3 = "1"
+zstd = "0.13"
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.30"
 serde = { version = "1", features = ["derive"] }

@@ -36,6 +36,7 @@ mod map_ui;
 mod menu;
 mod menu_mp;
 mod menu_saves;
+mod mp_cache;
 mod nametags;
 mod net;
 mod overlay;

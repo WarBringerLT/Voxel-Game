@@ -121,7 +121,7 @@ class Hello(unittest.TestCase):
             with alice, bob:
                 for ack in (alice_ack, bob_ack):
                     self.assertEqual(ack.opcode, OP_HELLO_ACK)
-                    self.assertEqual((ack.proto_major, ack.proto_minor), (1, 0))
+                    self.assertEqual((ack.proto_major, ack.proto_minor), (2, 0))
                     self.assertEqual(ack.flags, 0)
                     self.assertEqual(ack.seq, 1)
                     self.assertNotEqual(ack.session_id, 0)

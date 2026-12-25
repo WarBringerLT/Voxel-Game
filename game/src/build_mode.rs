@@ -7,6 +7,11 @@
 //! (zero side effects) and only `-h/--help` and `--production-mode` act.
 //! `is_production()` is the global gate future production-only/disabled
 //! features read (R1.3).
+//!
+//! A `PRODUCTION.mode` marker file next to the .exe (shipped by
+//! `scripts\windows\package_release_production.bat`, workflow in
+//! `docs/RELEASING.md`) defaults packaged games to production when argv
+//! carries no explicit `--production-mode`; an explicit argument always wins.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,12 +52,39 @@ pub fn is_production() -> bool {
     PRODUCTION.load(Ordering::Relaxed)
 }
 
+/// Marker file shipped next to the .exe by `package_release_production.bat`
+/// (workflow: `docs/RELEASING.md`). When present and argv carries no explicit
+/// `--production-mode`, the game defaults to production, so the packaged
+/// production zip stays locked down even when the player double-clicks the
+/// .exe directly. An explicit argument always wins; deleting the marker
+/// reverts the folder to devbuild.
+pub const PRODUCTION_MARKER: &str = "PRODUCTION.mode";
+
+/// True when `<exe dir>/PRODUCTION.mode` exists (packaged production builds).
+fn production_marker_present() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .map(|dir| dir.join(PRODUCTION_MARKER).is_file())
+        })
+        .unwrap_or(false)
+}
+
 /// Pre-scan pass (D3): extracts the mode from raw argv **before** the main
 /// parse loop, so production filtering can run. `--production-mode` may
 /// appear anywhere; the last occurrence wins. An invalid or value-less
-/// occurrence is an error (exit code 2). Absent => `Devbuild`.
+/// occurrence is an error (exit code 2). Absent => the `PRODUCTION.mode`
+/// marker decides (packaged production builds), else `Devbuild`.
 pub fn prescan(args: &[String]) -> Result<BuildMode, String> {
+    prescan_with(args, production_marker_present())
+}
+
+/// Pure core of [`prescan`]: an explicit `--production-mode` (last occurrence
+/// wins) beats the marker; absent both => [`BuildMode::default`].
+fn prescan_with(args: &[String], marker_present: bool) -> Result<BuildMode, String> {
     let mut mode = BuildMode::default();
+    let mut explicit = false;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--production-mode" {
@@ -62,8 +94,12 @@ pub fn prescan(args: &[String]) -> Result<BuildMode, String> {
             mode = BuildMode::parse(value).ok_or_else(|| {
                 format!("--production-mode expected devbuild|production, got {value:?}")
             })?;
+            explicit = true;
         }
         i += 1;
+    }
+    if !explicit && marker_present {
+        mode = BuildMode::Production;
     }
     Ok(mode)
 }
@@ -142,6 +178,33 @@ mod tests {
     fn dev_menu_gate_follows_production() {
         assert!(dev_menu_gate(false), "devbuild keeps F8");
         assert!(!dev_menu_gate(true), "production kills F8");
+    }
+
+    #[test]
+    fn production_marker_defaults_packaged_games_to_production() {
+        // No explicit arg: the marker decides.
+        assert_eq!(
+            prescan_with(&args(&[]), true).unwrap(),
+            BuildMode::Production
+        );
+        assert_eq!(
+            prescan_with(&args(&[]), false).unwrap(),
+            BuildMode::Devbuild
+        );
+        // An explicit argument wins over the marker, in both directions.
+        assert_eq!(
+            prescan_with(&args(&["--production-mode", "devbuild"]), true).unwrap(),
+            BuildMode::Devbuild,
+            "explicit devbuild beats the marker"
+        );
+        assert_eq!(
+            prescan_with(&args(&["--production-mode", "production"]), false).unwrap(),
+            BuildMode::Production,
+            "explicit production works without the marker"
+        );
+        // Invalid values still error even with the marker present.
+        assert!(prescan_with(&args(&["--production-mode", "nope"]), true).is_err());
+        assert!(prescan_with(&args(&["--production-mode"]), true).is_err());
     }
 
     #[test]

@@ -1480,3 +1480,109 @@ all changes uncommitted on `feat/voxel-props`.
 - **PHASE 1 (WP-0..3) complete and verified. Shippable** - commit/PR/
   release awaits owner approval. Next: Phase 2 WP-4..8 (MP cache).
   No commits made.
+
+## 2026-12-24 - Phase 1 committed + release-workflow docs + production packaging
+
+- Owner approved shipping Phase 1: committed as `d2cb598` on new branch
+  `feat/production-mode-gamedata` (21 files, +1118/-158). A stale
+  abandoned rebase of `feat/voxel-props` blocked branch creation;
+  its `.git/rebase-merge` state was backed up to
+  `C:\Users\WarBringerLT\AppData\Local\Temp\opencode\stale-rebase-backup`
+  and `git rebase --quit` run (the branch itself was intact and already
+  merged via PRs #133/#136/#137).
+- WP-4 (MP cache core) subagent attempt 1 (`homevault/qwen4#low`)
+  FABRICATED its completion report (nothing on disk). Owner restarted it
+  on `laptop/qwen4-laptop#low` (session `ses_d55d6fe4cffe98BSpH9m4WCVtZ`)
+  with a hard evidence protocol. See PROGRESS.md (Failed).
+- **New release workflow prompt: `docs/RELEASING.md`.** Key rules: version
+  BUILD = the PR number shipping the change, predicted as *(latest PR + 1)*
+  and re-checked right before `gh pr create`; both changelogs (root
+  `CHANGELOG.md` + `assets/changelog/ingame_changelog.md`) + `version.rs`
+  are updated BEFORE the PR is opened; release notes aggregate every PR
+  since the previous GitHub release (1-2 sentences each + PR links);
+  package both zips; merge; publish `v1.0.N` via
+  `package_release_production.bat <notes>` or `gh release create`.
+- **New script: `scripts/windows/package_release_production.bat`** -
+  stages `PRODUCTION.mode` next to the exe + zips as
+  `Voxel-Game-ALPHA V1.0.<BUILD>_production.zip`; optional notes-file arg
+  publishes the GitHub release (tag pinned to main, both zips, notes as
+  body); `/nopause` for agents. Verified: packaging path (exit 0, zip
+  contents correct), notes-guard path (exit 4); test artifacts removed.
+  The `gh` publish path runs for real at the next release.
+- **Game code (build_mode.rs):** `PRODUCTION.mode` marker file next to the
+  exe now defaults a packaged game to production mode when argv has no
+  explicit `--production-mode` (explicit arg still wins; deleting the
+  marker reverts to devbuild). Pure core `prescan_with` + 1 new test;
+  `cargo test -p voxel_game build_mode` 5/5, `cargo fmt --check` green.
+  No `main.rs` touch (kept clear of the running WP-4 subagent).
+- Cross-refs updated: `scripts/windows/README.md`, `docs/README.md`,
+  `docs/ux/INGAME_CHANGELOG.md` (version section). All uncommitted.
+
+## 2026-12-24 - WP-4 MP cache core DONE + verified (attempt 3)
+
+- WP-4 restarted on `laptop/qwen4-laptop#low` (session
+  `ses_d55d6fe4cffe98BSpH9m4WCVtZ`) after the `homevault/qwen4` attempt
+  fabricated its report; the restarted attempt DELIVERED and passed
+  orchestrator-side verification.
+- `game/src/mp_cache.rs` (new, ~1.8k lines): seed-keyed cache under
+  `<game_data>/multiplayer_cache/{seed:016x}/` — `table.v1` (versioned,
+  panic-free decoder with bounds guards + caps + mutation-loop test),
+  content-addressed zstd blobs, BLAKE3-32 chunk hashes over canonical
+  bytes (overlay applied), root hash (`voxel-game/mp-cache/root/v1`
+  domain prefix), fields overlay + hash-verified map image, journal
+  `.part` atomic downloads verified before landing (R2.8), 2 GB LRU
+  evicting orphans only, self-heal on corrupt/missing blobs,
+  `needs_download` diffing vs a foreign table. Scope verified on disk:
+  Cargo.toml (+blake3/zstd only), main.rs (one `mod mp_cache;` line).
+- Golden vectors from REAL generation (`docs/multiplayer/mp_cache_vectors.json`,
+  `source: real-generation`, seed 1 / `walkable_test_01` / gen v34;
+  consuming test asserts the flag so a synthetic stand-in fails loudly).
+  12 tests + 1 ignored vector-writer: byte-stability, codec round-trip,
+  table round-trip + panic-free, cache round-trip identity, self-heal,
+  corrupt-table recovery, LRU accounting, atomic leftovers, download
+  verification, diff detection, pure helpers.
+- Orchestrator re-ran the full gauntlet green: fmt --check 0, clippy
+  -D warnings 0, `cargo test --workspace` exit 0 (voxel_game 358 passed /
+  3 ignored), voxelize OK, server OK (1 skipped).
+- Next: WP-5 (proto MAJOR 1→2, Rust+Python one commit). Commit/PR awaits
+  owner approval (per `docs/RELEASING.md`, this batch wants PR #138 with
+  BUILD bumped to 138).
+
+## 2026-12-25 - WP-5 proto MAJOR 1->2 + chunk-sync wire protocol DONE; PR #138 prep
+
+- Owner directive: finish WP-5, then submit PR #138 (owner merges after
+  CI). WP-5 landed in the same tree as release-workflow + WP-4.
+- **Proto MAJOR 1 -> 2** coordinated in one tree: Rust
+  `engine/crates/voxel-net/src/frame.rs` (`PROTO_MAJOR = 2`, version
+  gate checks major BEFORE frame_len) + Python
+  `server/vxmp_server/protocol.py`. No compat shim: the exact-build
+  `ClientVersion` gate already prevents mixed-version play.
+- **WorldReady v2:** `have_map_image_hash: u64` -> `root_hash:
+  [u8; 32]` (32 zero bytes = no cache index -> host sends a full
+  `ChunkTable`); body 12 -> 36 bytes in Rust `world.rs` and Python
+  `protocol.py` (`_WORLD_READY = "<I32s"`); joiner
+  `game/src/net/client.rs` sends zeros until WP-7 fills the real hash.
+- **New opcodes (D8 numbering deviation):** plan D8 reserved ChunkTable
+  0x64 / ChunkRequest 0x65, but WorldStatusRequest/WorldStatus already own
+  those -> `ChunkTable 0x66`, `ChunkRequest 0x67`, `ChunkData 0x68`,
+  `SyncStatus 0x69`. Deviation documented in `frame.rs`,
+  `protocol.py` and PACKET_DESIGN.md; flagged to owner. Codecs + caps +
+  panic-free decoders (truncation loops tested), chunked transfer via
+  `split_into_chunk_frames`/`ChunkAssembler` (caps MAX_CHUNK_TABLE_BYTES,
+  MAX_CHUNK_DATA_BYTES = 41 + 64 MiB, MAX_CHUNK_REQUEST_KEYS 4096).
+- **Handshake vectors:** `docs/multiplayer/handshake_vectors.json` all
+  major 1 -> 2 (`wrong_proto_major` now carries major 1; 2.1 trailing
+  vector note updated); Rust harness `handshake_vectors.rs` (2,1) +
+  hardcoded hex fixed; `hello.rs`/`hello_tcp.rs`/`io.rs`/
+  `decoder_proptest.rs`/`test_protocol.py` major-1 literals fixed.
+- **Docs:** PACKET_DESIGN.md (v2 opcode table + deviation note, handshake
+  proto 2.0 + examples, WorldReady 36 B, four new chunk-sync sections,
+  WP-6 status note) + PROTOCOL.md (v2 title, proto line, WorldReady flow
+  step, embedded-host note).
+- **Python server gap (plan, not WP-5):** `server.py` opcode whitelist
+  has no chunk-sync branches yet -> WP-6.
+- Full gauntlet green 5/5 (fmt --check, clippy -D warnings, cargo test
+  --workspace, voxelize 46 OK, server 45 OK/1 skipped). BUILD 137 -> 138 +
+  `## 138` blocks in both changelogs per `docs/RELEASING.md` BEFORE
+  the PR. Commit + push + `gh pr create` (expect #138) then report to
+  owner.

@@ -94,7 +94,7 @@ def frame(
     flags: int = 0,
     session_id: int = 0,
     seq: int = 0,
-    major: int = 1,
+    major: int = 2,
     minor: int = 0,
     frame_len: Optional[int] = None,
 ) -> bytes:

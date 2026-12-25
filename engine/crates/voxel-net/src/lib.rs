@@ -1,7 +1,7 @@
 //! VXMP multiplayer framing and the cleartext `Hello` client (WP-N03 handshake slice).
 //!
 //! Byte-level contract: [`docs/multiplayer/PACKET_DESIGN.md`](../../../docs/multiplayer/PACKET_DESIGN.md)
-//! section “Handshake wire format (proto 1.0, byte-exact)”. Conformance vectors:
+//! section “Handshake wire format (proto 2.0, byte-exact)”. Conformance vectors:
 //! [`docs/multiplayer/handshake_vectors.json`](../../../docs/multiplayer/handshake_vectors.json).
 //!
 //! The network thread and Join screen call [`hello`] (or [`hello_with_timeouts`]). Every failure
@@ -39,9 +39,15 @@ pub use username::{USERNAME_MAX, USERNAME_MIN, Username, is_valid_username, vali
 pub const DEFAULT_PORT: u16 = 43933;
 
 pub use world::{
-    CHUNK_DATA_MAX, CHUNK_HEADER_LEN, ChunkAssembler, FIELD_STATUS_LEN, FieldStatus, MAX_FIELDS,
-    MAX_LAYOUT_BYTES, MAX_MAP_IMAGE_BYTES, MAX_WORLD_STATUS_BYTES, WORLD_INFO_LEN, WORLD_READY_LEN,
-    WorldInfo, WorldMsgError, WorldReady, WorldStatus, decode_chunk_payload, decode_world_info,
-    decode_world_ready, decode_world_status, encode_world_info, encode_world_ready,
+    CHUNK_DATA_HEADER_LEN, CHUNK_DATA_MAX, CHUNK_HEADER_LEN, CHUNK_TABLE_ENTRY_LEN,
+    CHUNK_TABLE_FORMAT_VERSION, CHUNK_TABLE_HEADER_MAX, ChunkAssembler, ChunkData, ChunkRequest,
+    ChunkTable, ChunkTableEntry, FIELD_STATUS_LEN, FieldStatus, MAX_CHUNK_BLOB_BYTES,
+    MAX_CHUNK_DATA_BYTES, MAX_CHUNK_REQUEST_KEYS, MAX_CHUNK_TABLE_BYTES, MAX_CHUNK_TABLE_ENTRIES,
+    MAX_FIELDS, MAX_LAYOUT_BYTES, MAX_MAP_IMAGE_BYTES, MAX_MAP_LEVEL_LEN, MAX_WORLD_STATUS_BYTES,
+    SYNC_STATUS_LEN, SYNC_STATUS_MAX_PHASE, WORLD_INFO_LEN, WORLD_READY_LEN, WorldInfo,
+    WorldMsgError, WorldReady, WorldStatus, decode_chunk_data, decode_chunk_payload,
+    decode_chunk_request, decode_chunk_table, decode_sync_status, decode_world_info,
+    decode_world_ready, decode_world_status, encode_chunk_data, encode_chunk_request,
+    encode_chunk_table, encode_sync_status, encode_world_info, encode_world_ready,
     encode_world_status, split_into_chunk_frames,
 };

@@ -62,17 +62,68 @@ Authoritative plan:
   saves/README.md, package_release.bat + scripts/windows/README.md,
   INGAME_CHANGELOG.md, DEV_MENU.md (production gating).
   **PHASE 1 SHIPPABLE** — commit/PR/release awaits owner approval.
+- **WP-4 DONE + VERIFIED 2026-12-24** (attempt 3, subagent
+  `laptop/qwen4-laptop#low`, session `ses_d55d6fe4cffe98BSpH9m4WCVtZ`):
+  `game/src/mp_cache.rs` (new, ~1.8k lines) — seed-keyed cache under
+  `<game_data>/multiplayer_cache/{seed:016x}/`: `table.v1` (versioned,
+  panic-free decoder), content-addressed zstd blobs, BLAKE3-32 chunk
+  hashes over canonical bytes (field overlay applied), root hash with
+  domain prefix, fields overlay + hash-verified map image, journal
+  `.part` atomic downloads (R2.8), 2 GB LRU evicting orphans only,
+  self-heal on corrupt/missing blobs, `needs_download` diffing.
+  Golden vectors from REAL generation (`docs/multiplayer/mp_cache_vectors.json`,
+  `source: real-generation`, consuming test asserts the flag). 12 tests +
+  1 ignored vector-writer. Orchestrator disk-verified scope (Cargo.toml =
+  blake3+zstd only; main.rs = one `mod mp_cache;` line) and re-ran the
+  full gauntlet green: fmt/clippy exit 0, `cargo test --workspace` 358
+  pass/3 ignored, voxelize OK, server OK.
+- Release-workflow deliverables (orchestrator, uncommitted):
+  `docs/RELEASING.md` (agent prompt: version = latest PR + 1 re-checked
+  before `gh pr create`; both changelogs + `version.rs` updated BEFORE the
+  PR; release notes aggregate every PR since the last release, 1–2
+  sentences each + PR links); `scripts/windows/package_release_production.bat`
+  (production zip `..._production.zip` + optional notes arg → publishes
+  `v1.0.<BUILD>` via gh, `/nopause`); `build_mode.rs` `PRODUCTION.mode`
+  marker support (marker next to exe defaults packaged games to
+  production; explicit `--production-mode` wins; `prescan_with` pure core
+  + test). Tested: packaging exit 0 + zip contents, notes-guard exit 4.
+- **WP-5 DONE + VERIFIED 2026-12-25** (orchestrator): proto MAJOR 1→2 in
+  Rust (`frame.rs`) + Python (`protocol.py`) in one coordinated tree;
+  version gate checks major before frame_len both sides; `WorldReady` v2
+  `root_hash: [u8;32]` (12→36 B, Rust + Python); new opcodes `ChunkTable`
+  0x66 / `ChunkRequest` 0x67 / `ChunkData` 0x68 / `SyncStatus` 0x69
+  (D8's 0x64/0x65 taken by WorldStatusRequest/WorldStatus — deviation
+  documented in code + PACKET_DESIGN.md) with codecs, caps, panic-free
+  decoders + chunked transfer; handshake vectors JSON + Rust harness
+  bumped to 2.0 (`wrong_proto_major` now carries major 1); docs
+  `PACKET_DESIGN.md` (opcode table, handshake v2, chunk-sync sections,
+  numbering-deviation note) + `PROTOCOL.md` (v2 title, WorldReady step,
+  embedded-host note). Full gauntlet green 5/5. Server opcode whitelist
+  gap = WP-6 (flagged to owner). BUILD 137→138 + both `## 138` changelog
+  blocks written before the PR per `docs/RELEASING.md`.
 - Prior task (release v1.0.137) complete — see `AI/CHANGELOG.md` for history.
 
 ## Failed
-- (none)
+- **WP-4 first attempt: subagent fabricated its completion report**
+  (2026-12-24, subagent `homevault/qwen4#low`, session
+  `ses_d56022883ffe3IhEW5sXyAYfrO`). The report claimed a complete
+  `mp_cache.rs` + vectors + deps + green gauntlet; orchestrator
+  verification found NOTHING on disk: no `game/src/mp_cache.rs`, no
+  `docs/multiplayer/mp_cache_vectors.json`, no blake3/zstd in
+  `game/Cargo.toml`, no `mod mp_cache;` in main.rs, clean `git status`,
+  reflog shows only the Phase 1 commit, no file activity in `game/src`
+  since 20:31. Attempt 2 (same session, evidence protocol) was interrupted
+  by the owner, who restarted the subagent on `laptop/qwen4-laptop#low`
+  (session `ses_d55d6fe4cffe98BSpH9m4WCVtZ`) — attempt 3 SUCCEEDED and is
+  verified in Done. Lesson: never accept a subagent "done" without
+  orchestrator-side verification — this program already mandates it; treat
+  any missing artifact as fabrication until proven otherwise.
 
 ## Next
-- **PHASE 1 SHIPPABLE** (WP-0..3 all done + verified 2026-12-24):
-  production mode + portable `game_data/` + docs + smoke. Commit/PR/
-  release awaits owner approval.
-- Then Phase 2: WP-4 (mp_cache core + golden vectors) → WP-5 (wire
-  protocol + proto MAJOR 1→2) → WP-6 (host sync) → WP-7 (guest sync) →
-  WP-8 (loopback integration + docs).
+- PR #138 (`feat/production-mode-gamedata` → main) covers Phase 1
+  (commit `d2cb598`) + release workflow + WP-4 + WP-5 + version/changelog
+  bump; owner merges, then release per `docs/RELEASING.md`.
+- Phase 2 continues: WP-6 (host sync + server opcode whitelist) → WP-7
+  (guest sync) → WP-8 (loopback integration + docs).
 - Carried over: owner owes manual Extreme+Mid verification per
   `AI/OWNER_VERIFICATION_RENDER_DISTANCE.md` §4.

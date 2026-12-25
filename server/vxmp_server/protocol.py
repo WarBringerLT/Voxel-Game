@@ -12,7 +12,10 @@ import struct
 from dataclasses import dataclass
 
 MAGIC = b"VXMP"
-PROTO_MAJOR = 1
+# Proto 2.0: WorldReady carries the BLAKE3 world root hash and the chunk-sync
+# opcodes 0x0066-0x0069 join the world sync block. MAJOR bump: mixed-version
+# peers can never connect.
+PROTO_MAJOR = 2
 PROTO_MINOR = 0
 
 DEFAULT_PORT = 43933
@@ -54,6 +57,13 @@ class Opcode(enum.IntEnum):
     MAP_IMAGE_CHUNK = 0x0063
     WORLD_STATUS_REQUEST = 0x0064
     WORLD_STATUS = 0x0065
+    # Chunk sync (seed-keyed multiplayer cache, proto 2.0). The plan drafted
+    # these at 0x0064-0x0067, but 0x0064/0x0065 are taken by
+    # WORLD_STATUS_REQUEST/WORLD_STATUS, so the block starts at 0x0066.
+    CHUNK_TABLE = 0x0066
+    CHUNK_REQUEST = 0x0067
+    CHUNK_DATA = 0x0068
+    SYNC_STATUS = 0x0069
 
 
 class RejectReason(enum.IntEnum):
@@ -211,7 +221,7 @@ _FIELD_STATUS = struct.Struct("<I4B2d2HB")
 assert _FIELD_STATUS.size == FIELD_STATUS_LEN
 
 WORLD_INFO_LEN = 64
-WORLD_READY_LEN = 12
+WORLD_READY_LEN = 36
 CHUNK_HEADER_LEN = 8
 CHUNK_DATA_MAX = 128 * 1024
 MAX_MAP_IMAGE_BYTES = 16 * 1024 * 1024
@@ -221,7 +231,8 @@ MAX_FIELDS = 1_000_000
 
 # seed, generator_version, bounds x4, spawn x3, pregen, map_len, map_hash, game_seconds
 _WORLD_INFO = struct.Struct("<QI4i3fIIQd")
-_WORLD_READY = struct.Struct("<IQ")
+# generated_radius_cubes, root_hash (BLAKE3 world root; 32 zero bytes = none)
+_WORLD_READY = struct.Struct("<I32s")
 _CHUNK_HEADER = struct.Struct("<II")
 assert _WORLD_INFO.size == WORLD_INFO_LEN and _WORLD_READY.size == WORLD_READY_LEN
 
@@ -270,10 +281,11 @@ def decode_world_info(body: bytes) -> WorldInfo:
 @dataclass(frozen=True)
 class WorldReady:
     generated_radius_cubes: int
-    have_map_image_hash: int
+    # BLAKE3 world root hash of the local table.v1 index; 32 zero bytes = none.
+    root_hash: bytes
 
     def encode(self) -> bytes:
-        return _WORLD_READY.pack(self.generated_radius_cubes, self.have_map_image_hash)
+        return _WORLD_READY.pack(self.generated_radius_cubes, self.root_hash)
 
 
 def decode_world_ready(body: bytes) -> WorldReady:

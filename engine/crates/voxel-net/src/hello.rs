@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn decode_ack_and_rejects_from_vectors() {
         let ack = decode_hello_ack(&parse(
-            "56584d5001000000110000000200000088776655443322110100000001",
+            "56584d5002000000110000000200000088776655443322110100000001",
         ))
         .unwrap();
         assert_eq!(
@@ -251,7 +251,7 @@ mod tests {
 
         assert_eq!(
             decode_hello_reject(&parse(
-                "56584d500100000012000000030000000000000000000000000000000300"
+                "56584d500200000012000000030000000000000000000000000000000300"
             ))
             .unwrap(),
             RejectReason::BadUsername
@@ -263,11 +263,11 @@ mod tests {
         let hex = |b: Vec<u8>| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
         assert_eq!(
             hex(encode_hello_ack(1, 0x1122_3344_5566_7788)),
-            "56584d5001000000110000000200000088776655443322110100000001"
+            "56584d5002000000110000000200000088776655443322110100000001"
         );
         assert_eq!(
             hex(encode_hello_reject(RejectReason::BadUsername)),
-            "56584d500100000012000000030000000000000000000000000000000300"
+            "56584d500200000012000000030000000000000000000000000000000300"
         );
     }
 
@@ -278,7 +278,7 @@ mod tests {
             parse_bytes(&encode_hello(&name)).map(|f| decode_hello(&f)),
             Some(Ok("Farmer01".into()))
         );
-        let bad = encode_hello_bytes(b"ab", 1, 0).unwrap();
+        let bad = encode_hello_bytes(b"ab", PROTO_MAJOR, PROTO_MINOR).unwrap();
         assert_eq!(
             decode_hello(&parse_bytes(&bad).unwrap()),
             Err(RejectReason::BadUsername)

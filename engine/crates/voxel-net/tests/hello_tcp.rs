@@ -188,7 +188,7 @@ fn bad_username_from_server_decodes_as_reject() {
     // The public API refuses bad names before connect; exercise the wire path
     // with a crafted Hello from the conformance vectors.
     let server = ChildServer::spawn();
-    let underscore = hex("56584d500100000016000000010000000000000000000000000000000561625f6364");
+    let underscore = hex("56584d500200000016000000010000000000000000000000000000000561625f6364");
     let mut stream = TcpStream::connect(server.addr()).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))

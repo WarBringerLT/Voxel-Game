@@ -8,7 +8,83 @@ each build.
 
 ---
 
-## 137 — View distance / LOD residency overhaul
+## 138 - Production mode + portable game_data + MP cache core + proto 2.0 chunk-sync wire protocol
+
+**Dates:** implemented 2026-12-24..2026-12-25.
+**Branch:** `feat/production-mode-gamedata` (from `main` @ `e5edb00`).
+**Plan:** `voxel-game-production-gamedata-mpcache.md` (Phase 1 WP-0..3 +
+Phase 2 WP-4..8); Phase 2 lands WP-4 + WP-5 in this PR. **Release
+workflow:** `docs/RELEASING.md` (new in this PR).
+
+### Summary
+
+Phase 1 makes the game shippable: a production mode that gates off every
+dev surface, all writable state moved into a portable `game_data/` folder
+next to the executable, and a release-packaging script. Phase 2 starts the
+multiplayer chunk-cache work: WP-4 adds the seed-keyed on-disk cache core
+(`game/src/mp_cache.rs`), WP-5 bumps the wire protocol to MAJOR 2 and
+defines the chunk-sync messages (`ChunkTable`, `ChunkRequest`, `ChunkData`,
+`SyncStatus`) with Rust + Python codecs, conformance vectors and docs.
+Host/guest sync (WP-6/7) and loopback integration (WP-8) follow.
+
+### Phase 1 - production mode + portable game_data (WP-0..3, commit d2cb598)
+
+- `--production-mode <devbuild|production>` prescanned before arg parsing;
+  in production every dev/test CLI arg is ignored with its value (zero side
+  effects); F8/dev menu, `--dev-menu` and guest dev access gated off.
+- New `game/src/game_data.rs`: saves, `settings.json`, `profile.json`,
+  `version.txt`, world cache, `map_templates/Homestead/` and
+  `multiplayer_cache/` all live in `<exe dir>/game_data/` (lazy create;
+  `VOXEL_GAME_DATA` override); `%APPDATA%`/XDG storage logic deleted;
+  manual one-time migration documented in `docs/ux/SAVES.md`.
+- Docs reconciled; exe smoke verified.
+
+### Release workflow (new)
+
+- `docs/RELEASING.md`: version BUILD = the PR number shipping the change
+  (latest PR + 1, re-checked before `gh pr create`); both changelogs +
+  `version.rs` updated BEFORE the PR; release notes aggregate every PR
+  since the last release.
+- `scripts/windows/package_release_production.bat`: stages `PRODUCTION.mode`
+  next to the exe, zips `Voxel-Game-ALPHA V1.0.<BUILD>_production.zip`,
+  optional notes arg publishes the `v1.0.<BUILD>` GitHub release; `/nopause`
+  for agents.
+- `build_mode.rs`: a `PRODUCTION.mode` marker file next to the exe defaults
+  a packaged game to production mode (explicit `--production-mode` still
+  wins); pure `prescan_with` core + test.
+
+### WP-4 - seed-keyed MP cache core
+
+- `game/src/mp_cache.rs` (~1.8k lines): cache under
+  `<game_data>/multiplayer_cache/{seed:016x}/` - versioned `table.v1`
+  (panic-free decoder), content-addressed zstd blobs, BLAKE3-32 chunk hashes
+  over canonical bytes (overlay applied), domain-prefixed root hash, fields
+  overlay + hash-verified map image, journal `.part` atomic downloads, 2 GB
+  LRU evicting orphans only, self-heal, `needs_download` diffing.
+- Golden vectors from real generation
+  (`docs/multiplayer/mp_cache_vectors.json`); 12 tests + 1 ignored
+  vector-writer.
+
+### WP-5 - proto MAJOR 1->2 + chunk-sync wire protocol
+
+- `PROTO_MAJOR` 1 -> 2 in Rust (`frame.rs`) and Python (`protocol.py`) in
+  one coordinated change; the version gate checks major before frame length
+  on both sides. No compat shim: the exact-build `ClientVersion` gate
+  already prevents mixed-version play.
+- `WorldReady` v2: `have_map_image_hash: u64` -> `root_hash: [u8; 32]`
+  (zeros = no cache index -> host sends a full `ChunkTable`); body 12 -> 36
+  bytes (Rust + Python).
+- New opcodes (deviation from plan D8, which reserved 0x64/0x65 - taken by
+  `WorldStatusRequest`/`WorldStatus`): `ChunkTable` 0x66, `ChunkRequest`
+  0x67, `ChunkData` 0x68, `SyncStatus` 0x69. Codecs + caps + panic-free
+  decoders (Rust `world.rs`, Python `protocol.py`), chunked transfer via
+  `split_into_chunk_frames`/`ChunkAssembler`.
+- Handshake conformance vectors bumped to proto 2.0
+  (`docs/multiplayer/handshake_vectors.json` + Rust harness); Python server
+  test suite green; `PACKET_DESIGN.md` + `PROTOCOL.md` updated.
+- Server opcode whitelist + host/guest handling: WP-6.
+
+## 137 - View distance / LOD residency overhaul
 
 **Dates:** planned 2026-12-22, implemented 2026-12-23 … 2026-12-24.
 **Branch:** `feat/render-distance-lod` (from `feat/voxel-props` @
